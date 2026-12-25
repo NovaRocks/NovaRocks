@@ -31,15 +31,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::query_execution::artifact::FragmentId;
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryId;
-use novarocks_rpc_codec::connector_read::{
-    ConnectorReadCodecError, ConnectorReadEncoder, quote_target,
-};
+use novarocks_rpc_codec::connector_read::{ConnectorReadCodecError, quote_target};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 
 use super::super::connector_domain::{
-    PlanNodeAssignmentState, Split, SplitAssignmentError, TaskSplitAssignment,
+    MeasuredSplit, PlanNodeAssignmentState, SplitAssignmentError, SplitUpdateSource,
 };
 use super::transport::{TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport};
 
@@ -268,7 +266,7 @@ struct ScanAssignment {
     /// Admitted tasks, frozen before the first round.
     targets: Vec<AssignmentTarget>,
     /// Enumerated splits that no target had room for yet.
-    suffix: VecDeque<Split>,
+    suffix: VecDeque<MeasuredSplit>,
     /// The source is exhausted and its close succeeded.
     source_ended: bool,
     /// Where the search for the lightest target starts, so ties rotate.
@@ -314,7 +312,7 @@ impl TaskSplitState {
     fn place(
         &mut self,
         scan: ScanNodeKey,
-        split: Split,
+        split: MeasuredSplit,
     ) -> Result<&mut TargetScan, SplitAssignmentSchedulerError> {
         let state = self.scans.get_mut(&scan).expect("frozen target scan");
         self.outstanding_weight += state.place(split)?;
@@ -485,7 +483,7 @@ impl SplitAssignmentScheduler {
     pub(crate) fn accept_batch(
         &mut self,
         scan: ScanNodeKey,
-        splits: Vec<Split>,
+        splits: Vec<MeasuredSplit>,
         source_ended: bool,
     ) -> Result<(), SplitAssignmentSchedulerError> {
         if self.closed {
@@ -709,9 +707,8 @@ impl SplitAssignmentScheduler {
                 queue.plan_node_id,
                 progress.operation_limit,
                 progress.update_wait,
-                state.pending().iter().enumerate().map(|(offset, split)| {
-                    encoder.encode_scheduled_split(first + offset as u64, node, split.split())
-                }),
+                first,
+                state.pending().iter().map(MeasuredSplit::encoded_len),
                 self.scans[&scan].is_exhausted(),
             )
             .map_err(SplitAssignmentSchedulerError::Codec)?;
@@ -722,16 +719,28 @@ impl SplitAssignmentScheduler {
                 *queue,
                 Some(&super::transport::WindowDecision {
                     occupancy: state.occupancy(self.scans[&scan].suffix.len()),
-                    send: Some(super::transport::WindowSend::new(first, &quote)),
+                    send: Some(super::transport::WindowSend::new(
+                        first,
+                        &quote,
+                        state.pending(),
+                    )),
                 }),
             );
-            let assignment = task.sequences.freeze(quote.assignment)?;
-            let sealed = assignment.no_more_splits();
-            state.issue(first, assignment.splits().len());
+            let (identity, node) = (progress.task, queue.plan_node_id);
+            let sealed = quote.sealed;
+            let offer = task.sequences.issue(node, first, quote.splits, sealed)?;
+            let splits = state.issue(first, quote.splits);
             if sealed {
                 state.seal = Seal::Sent;
             }
-            let request = TaskSplitAssignment::new(target.task_key, assignment);
+            let request = Arc::new(SplitUpdateSource::new(
+                identity,
+                node,
+                offer,
+                splits,
+                quote.assignment_bytes,
+                Arc::clone(encoder),
+            ));
             let ticket = self
                 .transport
                 .begin(self.execution_id, target, &request)

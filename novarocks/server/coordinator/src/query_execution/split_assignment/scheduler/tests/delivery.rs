@@ -118,19 +118,15 @@ fn a_split_that_no_message_can_carry_fails_before_any_request() {
 #[test]
 fn the_seal_goes_alone_when_the_last_message_is_full() {
     let mut bench = Bench::with(query(2), 1, 200, 64 << 20);
-    let only = Split::new(bench.splits.split(STANDARD, 64 * MIB));
+    let only = bench.splits.measured(STANDARD, 64 * MIB);
     bench.port.change(0, |progress| {
         progress.operation_limit = quote_target(
             progress.task,
             progress.queues[0].plan_node_id,
             progress.operation_limit,
             progress.update_wait,
-            std::iter::once(
-                bench
-                    .splits
-                    .encoder()
-                    .encode_scheduled_split(1, 1, only.split()),
-            ),
+            1,
+            std::iter::once(only.encoded_len()),
             false,
         )
         .unwrap()

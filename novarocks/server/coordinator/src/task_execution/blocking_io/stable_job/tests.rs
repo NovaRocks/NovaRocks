@@ -16,13 +16,6 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_api::connector::read_stack::adapter::{
-    ReadRuntimeAdapter, TypedConnectorReadRuntime,
-};
-use novarocks_connector_api::connector::read_stack::{ColumnHandle, ConnectorSplit};
-use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
-use std::thread::ThreadId;
-
 use std::{
     sync::{atomic::AtomicUsize, mpsc},
     time::{Duration, Instant},
@@ -43,6 +36,20 @@ fn gated_apply(input: &mut ApplyInput, _: &ConnectorSourceCloseResult<'_>) -> Op
     input.entered.send(()).unwrap();
     input.release.recv_timeout(Duration::from_secs(5)).unwrap();
     Some(17)
+}
+fn assert_spawn_cause(error: &ConnectorBlockingIoError, expected: i32) {
+    use std::error::Error;
+    for view in [error as &dyn Error, error.original.as_ref() as &dyn Error] {
+        let mut original = view.source();
+        loop {
+            let cause = original.expect("typed original executor error");
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                assert_eq!(io.raw_os_error(), Some(expected));
+                break;
+            }
+            original = cause.source();
+        }
+    }
 }
 #[tokio::test]
 async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
@@ -161,91 +168,6 @@ async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
-}
-
-fn assert_spawn_cause(error: &ConnectorBlockingIoError, expected: i32) {
-    use std::error::Error;
-    for view in [error as &dyn Error, error.original.as_ref() as &dyn Error] {
-        let mut original = view.source();
-        loop {
-            let cause = original.expect("typed original executor error");
-            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-                assert_eq!(io.raw_os_error(), Some(expected));
-                break;
-            }
-            original = cause.source();
-        }
-    }
-}
-
-#[tokio::test]
-async fn connector_owner_runs_same_instance_progress_after_a_real_spawn_boundary_refusal() {
-    use novarocks_query::execution_error::QueryFailureReason;
-
-    let mut owner = ConnectorBlockingIoSupervisor::new(Handle::current());
-    let mut submitter = owner.clone();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    assert!(submitter.shutdown_until(deadline).await.is_err());
-    let observation = owner.observation();
-    assert_eq!(observation.kind(), ExecutorKind::ConnectorIo);
-    assert_eq!(observation.snapshot().threads, 0);
-    submitter
-        .executor_for_test()
-        .fail_next_thread_spawn_for_test(std::io::Error::from_raw_os_error(35));
-    let mut refused: ConnectorOperationJob<()> =
-        submitter.prepare_split_enumeration(Vec::new(), (), |_, _| {
-            panic!("OS-refused work must stay in the original caller")
-        });
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    let Poll::Ready(Err(error)) = refused.poll_progress(&mut cx) else {
-        panic!("thread spawn failure should be typed on the original call");
-    };
-    assert_eq!(
-        error.failure_fact(),
-        QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact()
-    );
-    assert!(error.to_string().contains("connector_io"));
-    assert_spawn_cause(&error, 35);
-    assert!(refused.withdraw_unpublished());
-    assert_eq!(observation.snapshot().spawn_failures, 1);
-    assert_eq!(observation.snapshot().threads, 0);
-
-    let (at_a, a_entered) = mpsc::sync_channel(1);
-    let (b_done, from_b) = mpsc::sync_channel(1);
-    let mut a = submitter.prepare_split_enumeration(Vec::new(), (at_a, from_b), |input, _| {
-        let current = std::thread::current();
-        assert!(current.name().unwrap().starts_with("connector-io-"));
-        input.0.send(current.id()).unwrap();
-        Some(input.1.recv_timeout(Duration::from_secs(5)).unwrap())
-    });
-    assert!(a.poll_progress(&mut cx).is_pending());
-    let first_thread = a_entered.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(observation.snapshot().running_jobs, 1);
-    let mut b = submitter.prepare_split_enumeration(Vec::new(), b_done, |input, _| {
-        let current = std::thread::current();
-        assert!(current.name().unwrap().starts_with("connector-io-"));
-        input.send(current.id()).unwrap();
-        Some(current.id())
-    });
-    let mut b_out = None;
-    b.finish_in(&mut b_out).await;
-    let second_thread = b_out.unwrap().unwrap();
-    let mut a_out = None;
-    a.finish_in(&mut a_out).await;
-    assert_eq!(a_out.unwrap().unwrap(), second_thread);
-    assert_ne!(first_thread, second_thread);
-    assert!(a.actual_exit_observed() && b.actual_exit_observed());
-    owner.shutdown_until(deadline).await.unwrap();
-    assert_eq!(observation.snapshot().threads, 0);
-    let mut closed = submitter.prepare_split_enumeration(Vec::new(), (), |_, _| Some(()));
-    let Poll::Ready(Err(error)) = closed.poll_progress(&mut cx) else {
-        panic!("closed Connector owner must refuse a new call");
-    };
-    assert_eq!(
-        error.failure_fact(),
-        QueryFailureReason::ExecutorSourceContract.failure_fact()
-    );
-    assert!(closed.withdraw_unpublished());
 }
 
 #[tokio::test]
@@ -393,246 +315,6 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
-}
-
-#[derive(Debug)]
-struct CloseCause(Arc<AtomicUsize>);
-impl std::fmt::Display for CloseCause {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("original typed close cause")
-    }
-}
-impl std::error::Error for CloseCause {}
-impl novarocks_execution_types::failure::FailureProjection for CloseCause {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        novarocks_connector_types::ConnectorError::new(
-            novarocks_connector_types::ConnectorErrorKind::Unavailable,
-            "fixture close fact",
-        )
-        .failure_fact()
-    }
-}
-impl Drop for CloseCause {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
-    }
-}
-struct TypedCloseSource {
-    cause: Option<CloseCause>,
-    dropped: Arc<AtomicUsize>,
-    calls: Arc<AtomicUsize>,
-}
-impl novarocks_connector_api::connector::read_stack::ConnectorSplitSource for TypedCloseSource {
-    fn next_batch(
-        &mut self,
-        _: usize,
-        _: &novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilterSnapshot,
-    ) -> Result<
-        novarocks_connector_api::connector::read_stack::ConnectorSplitBatch<
-            novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
-        >,
-        novarocks_connector_types::ConnectorError,
-    > {
-        Ok(novarocks_connector_api::connector::read_stack::ConnectorSplitBatch::finished())
-    }
-    fn is_finished(&self) -> bool {
-        false
-    }
-    fn close(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
-        self.calls.fetch_add(1, Ordering::AcqRel);
-        Err(novarocks_connector_types::ConnectorError::from_domain(
-            novarocks_connector_types::ConnectorErrorKind::Unavailable,
-            self.cause.take().expect("one original close cause"),
-        ))
-    }
-}
-impl Drop for TypedCloseSource {
-    fn drop(&mut self) {
-        self.dropped.fetch_add(1, Ordering::AcqRel);
-    }
-}
-fn close_original_source(
-    input: &mut crate::query_execution::split_assignment::SupervisedSplitSource,
-    result: &ConnectorSourceCloseResult<'_>,
-) -> Option<()> {
-    if let Err(error) = input.retire_in(result) {
-        result.record_error(error);
-    }
-    Some(())
-}
-#[tokio::test]
-async fn real_source_box_exits_on_original_worker_and_typed_close_header_survives() {
-    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
-    let cause_drops = Arc::new(AtomicUsize::new(0));
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let source = crate::query_execution::split_assignment::SupervisedSplitSource::fixture(
-        Box::new(TypedCloseSource {
-            cause: Some(CloseCause(Arc::clone(&cause_drops))),
-            dropped: Arc::clone(&dropped),
-            calls: Arc::clone(&calls),
-        }),
-    );
-    let mut job = supervisor.prepare_split_source_close(Vec::new(), source, close_original_source);
-    let mut output = None;
-    job.finish_in(&mut output).await;
-    assert!(output.take().unwrap().is_ok());
-    assert!(job.actual_exited);
-    assert_eq!(dropped.load(Ordering::Acquire), 1);
-    assert_eq!(calls.load(Ordering::Acquire), 1);
-    let primary = job
-        .source_close_failure()
-        .expect("same stable typed close error");
-    assert_eq!(
-        primary.kind(),
-        novarocks_connector_types::ConnectorErrorKind::Unavailable
-    );
-    assert_eq!(cause_drops.load(Ordering::Acquire), 0);
-    drop(job);
-    assert_eq!(cause_drops.load(Ordering::Acquire), 0);
-    drop(primary);
-    assert_eq!(cause_drops.load(Ordering::Acquire), 1);
-    supervisor
-        .shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct CanaryColumn;
-impl ColumnHandle for CanaryColumn {}
-
-// A concrete connector Split; the only role-visible value will be ConnectorReadSplit.
-struct CanarySplit {
-    entered: mpsc::Sender<ThreadId>,
-    watchdog_entered: mpsc::Sender<()>,
-    release: Mutex<mpsc::Receiver<()>>,
-    exited: mpsc::Sender<bool>,
-    drop_count: Arc<AtomicUsize>,
-}
-impl fmt::Debug for CanarySplit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OpaqueConnectorSplitDropCanary")
-    }
-}
-impl ConnectorSplit for CanarySplit {
-    fn retained_size_in_bytes(&self) -> u64 {
-        // A connector fact about this fixture, not an allocator/whole-graph bound.
-        std::mem::size_of::<Self>() as u64
-    }
-}
-impl Drop for CanarySplit {
-    fn drop(&mut self) {
-        self.drop_count.fetch_add(1, Ordering::SeqCst);
-        let _ = self.entered.send(std::thread::current().id());
-        let _ = self.watchdog_entered.send(());
-        let released = self
-            .release
-            .get_mut()
-            .map(|receiver| receiver.recv_timeout(Duration::from_secs(2)).is_ok())
-            .unwrap_or(false);
-        let _ = self.exited.send(released);
-    }
-}
-
-struct CanaryConnector {
-    binding: novarocks_connector_types::ConnectorReadBinding,
-}
-impl TypedConnectorReadRuntime for CanaryConnector {
-    type Table = ();
-    type Execution = ();
-    type Column = CanaryColumn;
-    type Transaction = ();
-    type Split = CanarySplit;
-
-    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
-        &self.binding
-    }
-    fn transaction(&self) -> Self::Transaction {}
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread() {
-    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
-    let (control, root, window) = super::super::tests::admitted();
-    let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
-            .unwrap();
-    let pin = responsibility.join_pin();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (watchdog_tx, watchdog_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let (exited_tx, exited_rx) = mpsc::channel();
-    let drop_count = Arc::new(AtomicUsize::new(0));
-    let watchdog = std::thread::spawn(move || {
-        let observed_enter = watchdog_rx.recv_timeout(Duration::from_secs(2)).is_ok();
-        if observed_enter {
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        (observed_enter, release_tx.send(()).is_ok())
-    });
-    let selected_catalog_name = CatalogName::parse("drop.canary").unwrap();
-    let adapter = ReadRuntimeAdapter::new(Arc::new(CanaryConnector {
-        binding: novarocks_connector_types::ConnectorReadBinding::new(
-            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
-            ConnectorName::parse("drop-canary").unwrap(),
-        ),
-    }));
-    let split = adapter.wrap_split(CanarySplit {
-        entered: entered_tx,
-        watchdog_entered: watchdog_tx,
-        release: Mutex::new(release_rx),
-        exited: exited_tx,
-        drop_count: Arc::clone(&drop_count),
-    });
-    drop(adapter);
-    let backing = responsibility.retain_backing();
-    drop(responsibility);
-    let mut job =
-        supervisor.prepare_split_source_close(vec![pin], (Some(split), backing), |input, _| {
-            drop(input.0.take());
-            Some(())
-        });
-    root.owner.complete();
-    root.business.release();
-    drop(window);
-    let before_wait = control.snapshot();
-    let waiter_thread = std::thread::current().id();
-    let mut outcome = None;
-    let mut wait = Box::pin(job.finish_in(&mut outcome));
-    use std::future::Future;
-    assert!(
-        wait.as_mut()
-            .poll(&mut Context::from_waker(std::task::Waker::noop()))
-            .is_pending()
-    );
-    drop(wait);
-    let destructor_thread = entered_rx.recv_timeout(Duration::from_secs(2));
-    let while_drop_held = control.snapshot();
-    let watchdog_result = watchdog.join();
-    let destructor_exited = exited_rx.recv_timeout(Duration::from_secs(2));
-    job.finish_in(&mut outcome).await;
-    assert!(job.actual_exit_observed());
-    assert!(matches!(outcome, Some(Ok(()))));
-    drop(job);
-    super::super::tests::until(|| control.snapshot().scopes.is_empty());
-    let after = control.snapshot();
-    control.close_admission();
-    let workload_exit = control.shutdown();
-    supervisor
-        .shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert_eq!(before_wait.root_responsibilities, 1);
-    assert_eq!(before_wait.result_windows.held_positions, [0, 0, 1, 0]);
-    assert_eq!(while_drop_held.root_responsibilities, 1);
-    assert_eq!(while_drop_held.result_windows.held_positions, [0, 0, 1, 0]);
-    assert!(matches!(watchdog_result, Ok((true, true))));
-    assert!(matches!(destructor_exited, Ok(true)));
-    assert!(after.scopes.is_empty());
-    assert!(workload_exit.is_ok());
-    assert_eq!(drop_count.load(Ordering::SeqCst), 1);
-    assert_ne!(destructor_thread.unwrap(), waiter_thread);
 }
 
 #[test]

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::connector_domain::TaskSplitAssignment;
+use crate::query_execution::connector_domain::SplitUpdateSource;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -58,7 +58,7 @@ impl TaskUpdateTransport for NeverSend {
         &self,
         _: QueryExecutionId,
         _: &AssignmentTarget,
-        _: &TaskSplitAssignment,
+        _: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         unreachable!("the original enumeration fails before transport delivery")
     }

@@ -27,6 +27,10 @@ use std::time::Instant;
 
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_connector_types::ConnectorError;
+use novarocks_query::{
+    api::StatementBackendHealthFailure,
+    cpu::{ElasticPublishRefusal, ExecutorJobFailure},
+};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::artifact::FragmentId;
@@ -43,7 +47,7 @@ use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoBacking, ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor,
-    ConnectorOperationJob as ConnectorBlockingIoJob, ConnectorSourceCloseResult,
+    ConnectorIoJob, ConnectorOperationJob as ConnectorBlockingIoJob, ConnectorSourceCloseResult,
 };
 use crate::task_execution::error::TaskExecutionError;
 #[cfg(test)]
@@ -295,7 +299,7 @@ impl RoundSplitSourceRecipe {
 /// prepared artifacts are consumed by staging.
 ///
 /// It owns open connector split sources and the original accesses of covered
-/// scans. The Ready owner borrows close_in if staging or Start fails;
+/// scans. The Ready owner calls start_close if staging or Start fails;
 /// dropping the plan is neither cleanup dispatch nor a successful exit proof.
 pub(crate) struct RoundSplitAssignmentPlan {
     targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
@@ -303,6 +307,7 @@ pub(crate) struct RoundSplitAssignmentPlan {
     initial_dynamic_filter_wait_cap: std::time::Duration,
     blocking_io: ConnectorBlockingIoSupervisor,
     deferred: BTreeMap<ScanNodeKey, DeferredSourceSlot>,
+    closing_deferred: DeferredSources,
 }
 
 pub(crate) type DeferredSources = BTreeMap<ScanNodeKey, Box<DeferredRoundSplitSource>>;
@@ -362,71 +367,112 @@ impl OpenRoundSplitSources {
         )
     }
 
-    pub(crate) fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        start_source_close_in(
-            &self.blocking_io,
-            &mut self.sources,
-            std::mem::take(&mut self.deferred),
-            job,
-        );
+    pub(crate) fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        start_source_close(&self.blocking_io, &mut self.sources, &mut self.deferred)
     }
 }
 
 impl Drop for OpenRoundSplitSources {
     fn drop(&mut self) {
-        // Only the existing stable close_in scheduler performs source retirement.
+        // Only start_close retires sources.
         // A dropped invalid owner cannot publish detached cleanup work.
     }
 }
 
-struct SourceCloseInput {
-    sources: Vec<RoundSplitSource>,
-    deferred_retiring: DeferredSources,
-}
-fn close_source_input(
-    input: &mut SourceCloseInput,
-    result: &ConnectorSourceCloseResult<'_>,
-) -> Option<()> {
-    for source in &mut input.sources {
-        if let Err(error) = source.source.retire_in(result) {
-            result.record_error(error);
-        }
-    }
-    // Source/encoder/feedback backing exits only on the actual worker after
-    // every original typed error is already in the same stable primary slot.
-    input.sources.clear();
-    input.deferred_retiring.clear();
-    Some(())
+/// Everything closing a set of opened sources can report. The first
+/// Connector error is the reason; a panic is reported when there is none.
+pub(crate) struct SourceCloseReport {
+    error: Option<Arc<ConnectorError>>,
+    panic: Option<ExecutorJobFailure>,
 }
 
-fn start_source_close_in(
+impl SourceCloseReport {
+    pub(crate) fn of(close: impl FnOnce(&ConnectorSourceCloseResult<'_>)) -> Self {
+        let (error, panic) = (Mutex::default(), Mutex::default());
+        close(&ConnectorSourceCloseResult::new(&error, &panic));
+        Self {
+            error: error.into_inner().unwrap_or_else(|e| e.into_inner()),
+            panic: panic.into_inner().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+}
+
+pub(crate) type SourceCloseJob = ConnectorIoJob<SourceCloseReport>;
+
+fn start_source_close(
     blocking_io: &ConnectorBlockingIoSupervisor,
     sources: &mut Vec<RoundSplitSource>,
-    deferred_retiring: DeferredSources,
-    job: &mut Option<ConnectorBlockingIoJob<()>>,
-) {
-    assert!(job.is_none(), "source close has one original receipt");
-    if sources.is_empty() && deferred_retiring.is_empty() {
-        return;
+    deferred: &mut DeferredSources,
+) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+    if sources.is_empty() && deferred.is_empty() {
+        return Ok(None);
     }
-    let pins = sources
-        .iter()
-        .filter_map(|source| source.source.join_pin())
-        .chain(
-            deferred_retiring
-                .values()
-                .filter_map(|source| source.join_pin()),
-        )
-        .collect();
-    let sources = std::mem::take(sources);
-    *job = Some(blocking_io.prepare_split_source_close(
-        pins,
-        SourceCloseInput {
-            sources,
-            deferred_retiring,
-        },
-        close_source_input,
-    ));
+    let mut input = Some((std::mem::take(sources), std::mem::take(deferred)));
+    let started = blocking_io.start(&mut input, |(mut sources, deferred)| {
+        SourceCloseReport::of(|report| {
+            for source in &mut sources {
+                if let Err(error) = source.source.retire_in(report) {
+                    report.record_error(error);
+                }
+            }
+            drop((sources, deferred));
+        })
+    });
+    if let Some(refused) = input {
+        (*sources, *deferred) = refused;
+    }
+    started.map(Some)
+}
+
+/// The close of sources whose execution never started. The caller may drop
+/// its wait and come back; the same job is still running then.
+#[derive(Default)]
+pub(crate) struct SourceClosing {
+    job: Option<SourceCloseJob>,
+    failure: Option<StatementBackendHealthFailure>,
+}
+
+impl SourceClosing {
+    pub(crate) const fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(crate) async fn run(
+        &mut self,
+        start: impl FnOnce() -> Result<Option<SourceCloseJob>, ElasticPublishRefusal>,
+    ) -> Result<(), StatementBackendHealthFailure> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        const WORKER: &str = "attempt source-close worker failed before a proven exit";
+        if self.job.is_none() {
+            self.job = start().map_err(|error| {
+                StatementBackendHealthFailure::actual_exit_unproven(WORKER, Arc::new(error))
+            })?;
+        }
+        let Some(job) = &mut self.job else {
+            return Ok(());
+        };
+        let outcome = job.finish().await;
+        self.job = None;
+        let failure = match outcome {
+            Ok(SourceCloseReport {
+                error: Some(error), ..
+            }) => StatementBackendHealthFailure::actual_exit_unproven(
+                "attempt source-close returned an original connector failure",
+                error,
+            ),
+            Ok(SourceCloseReport {
+                panic: Some(panic), ..
+            })
+            | Err(panic) => {
+                StatementBackendHealthFailure::actual_exit_unproven(WORKER, Arc::new(panic))
+            }
+            Ok(_) => return Ok(()),
+        };
+        self.failure = Some(failure.clone());
+        Err(failure)
+    }
 }
 
 impl RoundSplitAssignmentPlan {
@@ -451,6 +497,7 @@ impl RoundSplitAssignmentPlan {
             initial_dynamic_filter_wait_cap,
             blocking_io,
             deferred: BTreeMap::new(),
+            closing_deferred: BTreeMap::new(),
         }
     }
 
@@ -475,16 +522,18 @@ impl RoundSplitAssignmentPlan {
         self
     }
 
-    pub(crate) fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        start_source_close_in(
-            &self.blocking_io,
-            &mut self.sources,
+    pub(crate) fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        // A refused thread leaves the unopened sources where a retry finds them.
+        self.closing_deferred.extend(
             std::mem::take(&mut self.deferred)
                 .into_iter()
-                .map(|(scan, slot)| (scan, slot.source))
-                .collect(),
-            job,
+                .map(|(scan, slot)| (scan, slot.source)),
         );
+        start_source_close(
+            &self.blocking_io,
+            &mut self.sources,
+            &mut self.closing_deferred,
+        )
     }
 
     /// The scans whose opened source or deferred access this plan owns.
@@ -499,7 +548,7 @@ impl RoundSplitAssignmentPlan {
 
 impl Drop for RoundSplitAssignmentPlan {
     fn drop(&mut self) {
-        // Only the existing stable close_in scheduler performs source retirement.
+        // Only start_close retires sources.
         // A dropped invalid owner cannot publish detached cleanup work.
     }
 }

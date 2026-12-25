@@ -203,10 +203,10 @@ impl Writer {
             }
             SplitEvent::Update(delivery) => {
                 let reference = self.payload();
-                let (task, assignment, fact) = delivery.bind(reference);
+                let (source, fact) = delivery.bind(reference);
                 self.active()
                     .requests
-                    .install_split_payload(reference, task, assignment)
+                    .install_split_payload(reference, source)
                     .map_err(|error| {
                         super::logical::infrastructure(format!(
                             "split payload binding failed: {error:?}"

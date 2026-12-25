@@ -41,7 +41,6 @@ use novarocks_connector_types::{
 };
 use novarocks_execution_types::{PlanNodeId, TaskIdentity};
 use novarocks_proto::connector_read as dto;
-use prost::Message;
 
 use super::{
     CatalogTableHandle, ConnectorTableScanSource, ScheduledSplit, ValidatedColumnHandle,
@@ -81,12 +80,14 @@ impl ConnectorReadCodecError {
     }
 }
 
-/// Longest ordered prefix for one ordinary Apply item. The target limit
-/// already excludes the single response-limit field shared by batch items.
-/// The returned DTO holds the public retention facts for each selected split.
-#[derive(Debug)]
-pub struct QuotedSplitAssignment {
-    pub assignment: dto::SplitAssignment,
+/// How much of one offered batch a single ordinary Apply item can carry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SplitQuote {
+    /// Length of the longest ordered prefix that fits.
+    pub splits: usize,
+    /// Whether the terminal marker travels in the same assignment.
+    pub sealed: bool,
+    pub assignment_bytes: usize,
     pub operation_bytes: usize,
 }
 
@@ -105,38 +106,28 @@ fn size_failure(_: WireSizeError) -> ConnectorReadCodecError {
     split_capacity("split assignment wire size overflow")
 }
 
-/// Preview with the original connector and prospective sequence numbers. No
-/// operation identity, sequence or transport admission is acquired. A caller
-/// offering only part of a source batch must pass terminal=false.
+/// Price consecutive splits by the encoded lengths of their connector
+/// messages. No split is encoded and no identity or sequence is acquired. The
+/// target limit already excludes the response-limit field that batch items
+/// share. A caller offering only part of a source batch must pass
+/// `terminal=false`, and the offered range must end below `u64::MAX`.
 pub fn quote_target(
     identity: TaskIdentity,
     node: PlanNodeId,
     operation_limit: usize,
     update_wait: novarocks_execution_types::MaxWait,
-    candidates: impl ExactSizeIterator<Item = Result<dto::ScheduledSplit, ConnectorReadCodecError>>,
+    first_sequence: u64,
+    split_lengths: impl ExactSizeIterator<Item = usize>,
     terminal: bool,
-) -> Result<QuotedSplitAssignment, ConnectorReadCodecError> {
+) -> Result<SplitQuote, ConnectorReadCodecError> {
     let mut prefix = SplitPrefix::new(identity, node);
-    let mut assignment = dto::SplitAssignment {
-        plan_node_id: node.get(),
-        ..Default::default()
-    };
-    let offered = candidates.len();
-    for candidate in candidates {
-        let scheduled = candidate?;
-        if scheduled.plan_node_id != node.get() || scheduled.split.is_none() {
-            return Err(ConnectorReadCodecError::invalid(
-                "split assignment",
-                FieldPath::root("splits"),
-                "scheduled split must name this plan node and contain a split",
-            ));
-        }
-        let next = prefix
-            .append(scheduled.encoded_len())
-            .map_err(size_failure)?;
+    let mut splits = 0;
+    let offered = split_lengths.len();
+    for (length, sequence) in split_lengths.zip(first_sequence..) {
+        let next = prefix.append(sequence, length).map_err(size_failure)?;
         let required = next.price(false, update_wait).map_err(size_failure)?;
         if required > operation_limit {
-            if assignment.splits.is_empty() {
+            if splits == 0 {
                 return Err(split_capacity(format!(
                     "single split needs {required} Apply operation bytes, limit is {operation_limit}"
                 )));
@@ -144,38 +135,30 @@ pub fn quote_target(
             break;
         }
         prefix = next;
-        assignment.splits.push(scheduled);
+        splits += 1;
     }
-    if terminal && assignment.splits.len() == offered {
+    let mut sealed = false;
+    if terminal && splits == offered {
         let required = prefix.price(true, update_wait).map_err(size_failure)?;
         if required <= operation_limit {
-            assignment.no_more_splits = true;
-        } else if assignment.splits.is_empty() {
+            sealed = true;
+        } else if splits == 0 {
             return Err(split_capacity(format!(
                 "empty terminal needs {required} Apply operation bytes, limit is {operation_limit}"
             )));
         }
     }
-    if assignment.splits.is_empty() && !assignment.no_more_splits {
+    if splits == 0 && !sealed {
         return Err(ConnectorReadCodecError::invalid(
             "split assignment",
             FieldPath::root("splits"),
             "cannot quote an empty non-terminal split assignment",
         ));
     }
-    let sealed = assignment.no_more_splits;
-    if assignment.encoded_len() != prefix.assignment_len(sealed).map_err(size_failure)? {
-        return Err(ConnectorReadCodecError::new(
-            "split assignment",
-            ProtocolError::new(
-                FieldPath::root("split_assignment"),
-                ProtocolErrorKind::InconsistentFields,
-                "split wire length disagrees with its quote",
-            ),
-        ));
-    }
-    Ok(QuotedSplitAssignment {
-        assignment,
+    Ok(SplitQuote {
+        splits,
+        sealed,
+        assignment_bytes: prefix.assignment_len(sealed).map_err(size_failure)?,
         operation_bytes: prefix.price(sealed, update_wait).map_err(size_failure)?,
     })
 }

@@ -32,7 +32,7 @@ use novarocks_execution_types::{AttemptId, QueryId};
 
 use super::*;
 
-use crate::query_execution::connector_domain::TaskSplitAssignment;
+use crate::query_execution::connector_domain::SplitUpdateSource;
 use crate::query_execution::split_assignment::{
     AcceptedPlanNode, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -60,16 +60,16 @@ impl TaskUpdateTransport for AcknowledgedSplitUpdates {
         &self,
         _: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignment,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        let a = request.assignment();
+        let a = request.wire();
         let mut requests = self.requests.lock().unwrap();
         requests.push((
             target.worker_index,
-            a.splits().len(),
-            a.no_more_splits(),
-            a.splits().last().map_or(0, |split| split.sequence_id),
-            a.plan_node_id(),
+            a.splits.len(),
+            a.no_more_splits,
+            a.splits.last().map_or(0, |split| split.sequence_id),
+            a.plan_node_id,
         ));
         Ok(TaskUpdateTicket((requests.len() - 1) as u64))
     }
@@ -362,7 +362,6 @@ fn owned_round_source<S: ConnectorSplitSource + 'static>(
 #[test]
 fn borrowed_initialization_close_keeps_original_receipt_until_actual_source_exit() {
     use crate::task_execution::blocking_io::tests::{admitted, until};
-    use std::future::Future;
     // Release on assertion unwind too: the real worker must never leave
     // this fixture's runtime shutdown waiting for an abandoned test gate.
     struct Release(Option<mpsc::Sender<()>>);
@@ -402,24 +401,19 @@ fn borrowed_initialization_close_keeps_original_receipt_until_actual_source_exit
         responsibility,
         supervisor.clone(),
     ));
-    let mut job = None;
-    opened.close_in(&mut job);
-    runtime.block_on(std::future::poll_fn(|cx| {
-        let _ = job.as_mut().unwrap().poll_progress(cx);
-        std::task::Poll::Ready(())
-    }));
-    entered.recv_timeout(Duration::from_secs(2)).unwrap();
-    let mut outcome = None;
+    let mut closing = SourceClosing::default();
     runtime.block_on(async {
-        let wait = job.as_mut().unwrap().finish_in(&mut outcome);
+        let wait = closing.run(|| opened.start_close());
         tokio::pin!(wait);
-        std::future::poll_fn(|cx| {
-            assert!(wait.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
+        assert!(futures::poll!(wait.as_mut()).is_pending());
     });
-    assert!(job.is_some() && outcome.is_none());
+    entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    runtime.block_on(async {
+        let wait = closing.run(|| opened.start_close());
+        tokio::pin!(wait);
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+    });
+    assert!(closing.is_running());
     root.owner.complete();
     root.business.release();
     drop(window);
@@ -430,18 +424,13 @@ fn borrowed_initialization_close_keeps_original_receipt_until_actual_source_exit
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     release.0.take().unwrap().send(()).unwrap();
     runtime.block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            job.as_mut().unwrap().finish_in(&mut outcome),
-        )
-        .await
-        .expect("the same source-close job really joins");
+        tokio::time::timeout(Duration::from_secs(2), closing.run(|| opened.start_close()))
+            .await
+            .expect("the same source-close job finishes")
+            .unwrap();
     });
-    assert!(matches!(outcome, Some(Ok(()))));
     assert_eq!(closes.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    drop(job);
-    drop(outcome);
     drop(opened);
     until(|| control.snapshot().scopes.is_empty());
     control.close_admission();
@@ -458,22 +447,13 @@ async fn borrowed_plan_close_returns_the_original_connector_error() {
         QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap();
     let (release, released) = mpsc::channel();
     let (mut plan, _, closes) = failure_observation_plan(execution, supervisor, Some(released));
-    let mut job = None;
-    plan.close_in(&mut job);
+    let mut closing = SourceClosing::default();
     release.send(()).unwrap();
-    let mut outcome = None;
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        job.as_mut().unwrap().finish_in(&mut outcome),
-    )
-    .await
-    .expect("original close join returns its typed cause");
-    assert!(matches!(outcome, Some(Ok(()))));
-    let error = job
-        .as_ref()
-        .unwrap()
-        .source_close_failure()
-        .expect("original typed close error");
+    let health = tokio::time::timeout(Duration::from_secs(2), closing.run(|| plan.start_close()))
+        .await
+        .expect("the close finishes")
+        .expect_err("a connector close error is reported");
+    let error = health.cause().downcast_ref::<ConnectorError>().unwrap();
     assert_eq!(
         error.kind(),
         novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
@@ -482,16 +462,11 @@ async fn borrowed_plan_close_returns_the_original_connector_error() {
         error.message(),
         "original connector close diagnostics must remain private"
     );
-    let health = crate::query_execution::attempt_initialization::check_source_close(
-        job.as_ref().unwrap(),
-        outcome.as_ref().unwrap(),
-    )
-    .expect_err("a typed connector close error cannot become successful convergence");
-    let original = health.cause().downcast_ref::<ConnectorError>().unwrap();
-    assert!(
-        std::ptr::eq(original, error.as_ref()),
-        "health aliases the original typed cause"
-    );
+    let again = closing.run(|| plan.start_close()).await.unwrap_err();
+    assert!(std::ptr::eq(
+        error,
+        again.cause().downcast_ref::<ConnectorError>().unwrap()
+    ));
     assert_eq!(closes.load(Ordering::SeqCst), 1);
     assert!(plan.sources.is_empty());
     executors.shutdown().await;
@@ -589,68 +564,30 @@ fn typed_close_cause_survives_its_real_source_drop_panic() {
         responsibility,
         supervisor,
     ));
-    let mut job = None;
-    sources.close_in(&mut job);
-    let mut outcome = None;
-    runtime.block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            job.as_mut().unwrap().finish_in(&mut outcome),
-        )
-        .await
-        .expect("the actual source Drop panic is joined");
-        assert!(job.as_ref().unwrap().actual_exit_observed());
-    });
-    assert!(
-        matches!(outcome, Some(Err(_))),
-        "secondary raw worker cause remains in original outcome"
-    );
-    let mut completed_unit = None;
-    assert!(
-        job.as_mut()
-            .unwrap()
-            .take_completed_value_in(&mut completed_unit)
-    );
-    assert_eq!(completed_unit, Some(()));
-    let primary = job
-        .as_ref()
-        .unwrap()
-        .source_close_failure()
-        .expect("primary survived source Drop panic");
-    let health = crate::query_execution::attempt_initialization::check_source_close(
-        job.as_ref().unwrap(),
-        outcome.as_ref().unwrap(),
-    )
-    .expect_err("same primary source cannot become successful convergence");
-    let actual = health.cause().downcast_ref::<ConnectorError>().unwrap();
-    assert!(std::ptr::eq(actual, primary.as_ref()));
-    assert_eq!(primary.kind(), ConnectorErrorKind::Unavailable);
+    let mut closing = SourceClosing::default();
+    let health = runtime
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                closing.run(|| sources.start_close()),
+            )
+            .await
+            .expect("the close finishes")
+        })
+        .expect_err("the connector error outranks the later drop panic");
+    let error = health.cause().downcast_ref::<ConnectorError>().unwrap();
+    assert_eq!(error.kind(), ConnectorErrorKind::Unavailable);
     assert_eq!(closes.load(Ordering::SeqCst), 1);
     assert_eq!(source_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(panic_drops.load(Ordering::SeqCst), 1);
     assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
-    assert_eq!(panic_drops.load(Ordering::SeqCst), 0);
     root.owner.complete();
     root.business.release();
     drop(window);
-    assert_eq!(
-        control.snapshot().result_windows.held_positions,
-        [0, 0, 1, 0]
-    );
-    // Explicit disposition of this same fixture owner, not an exit
-    // receipt: primary and secondary remain distinct until actual Drop.
     drop(health);
-    drop(primary);
-    drop(outcome);
-    assert_eq!(
-        cause_drops.load(Ordering::SeqCst),
-        0,
-        "original job still anchors primary"
-    );
-    assert_eq!(panic_drops.load(Ordering::SeqCst), 0);
-    drop(job);
-    assert_eq!(panic_drops.load(Ordering::SeqCst), 1);
-    drop(sources);
+    drop(closing);
     assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
+    drop(sources);
     until(|| control.snapshot().scopes.is_empty());
     control.close_admission();
     assert!(control.shutdown().is_ok());
@@ -742,22 +679,21 @@ fn unclaimed_open_preserves_work_and_window_while_original_close_is_held() {
     );
     let mut retiring = OpenRoundSplitSources::with_capacity(1, supervisor.clone());
     retiring.push(late.take().unwrap().unwrap().into_round_source(feedback));
-    let mut close_job = None;
-    retiring.close_in(&mut close_job);
-    runtime.block_on(std::future::poll_fn(|cx| {
-        let _ = close_job.as_mut().unwrap().poll_progress(cx);
-        std::task::Poll::Ready(())
-    }));
+    let mut closing = SourceClosing::default();
+    runtime.block_on(async {
+        let wait = closing.run(|| retiring.start_close());
+        tokio::pin!(wait);
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+    });
     entered
         .recv_timeout(std::time::Duration::from_secs(2))
         .unwrap();
     let held = control.snapshot();
     let still_live = drops.load(std::sync::atomic::Ordering::SeqCst) == 0;
     release.send(()).unwrap();
-    let mut closed = None;
-    runtime.block_on(close_job.as_mut().unwrap().finish_in(&mut closed));
-    assert!(matches!(closed, Some(Ok(()))));
-    drop(close_job);
+    runtime
+        .block_on(closing.run(|| retiring.start_close()))
+        .unwrap();
     drop(retiring);
     drop(job);
     until(|| control.snapshot().scopes.is_empty());
@@ -804,26 +740,10 @@ fn source_batch_cleanup(panic_close: bool, panic_profile: bool) {
     root.owner.complete();
     root.business.release();
     drop(window);
-    let mut job = None;
-    opened.close_in(&mut job);
-    let mut outcome = None;
-    runtime.block_on(job.as_mut().unwrap().finish_in(&mut outcome));
-    assert!(job.as_ref().unwrap().actual_exit_observed());
+    let mut closing = SourceClosing::default();
+    let outcome = runtime.block_on(closing.run(|| opened.start_close()));
     assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 2);
-    if panic_close {
-        assert!(outcome.as_ref().unwrap().is_err());
-        let mut completed = None;
-        assert!(
-            job.as_mut()
-                .unwrap()
-                .take_completed_value_in(&mut completed)
-        );
-        assert_eq!(completed, Some(()));
-    } else {
-        assert!(matches!(outcome, Some(Ok(()))));
-    }
-    drop(outcome);
-    drop(job);
+    assert_eq!(outcome.is_err(), panic_close);
     drop(opened);
     until(|| control.snapshot().scopes.is_empty());
     assert_eq!(closes.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -878,16 +798,10 @@ async fn partially_opened_sources_close_while_another_call_is_held() {
     let (closed, observe_close) = mpsc::channel();
     let mut opened = OpenRoundSplitSources::with_capacity(1, supervisor);
     opened.push(cleanup_test_source(closed));
-    let mut close_job = None;
-    opened.close_in(&mut close_job);
-    let mut close_outcome = None;
-    close_job
-        .as_mut()
-        .unwrap()
-        .finish_in(&mut close_outcome)
-        .await;
-    assert!(matches!(close_outcome, Some(Ok(()))));
-    drop(close_job);
+    SourceClosing::default()
+        .run(|| opened.start_close())
+        .await
+        .unwrap();
     drop(opened);
 
     observe_close
@@ -991,7 +905,7 @@ impl TaskUpdateTransport for NoCloseTaskUpdates {
         &self,
         _: QueryExecutionId,
         _: &AssignmentTarget,
-        _: &crate::query_execution::connector_domain::TaskSplitAssignment,
+        _: &Arc<SplitUpdateSource>,
     ) -> Result<
         crate::query_execution::split_assignment::TaskUpdateTicket,
         crate::query_execution::split_assignment::TaskUpdateTransportError,

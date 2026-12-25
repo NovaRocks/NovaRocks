@@ -84,7 +84,7 @@ impl Bench {
     pub(super) fn give(&mut self, node: i32, splits: &[(u64, u64)], ended: bool) {
         let splits = splits
             .iter()
-            .map(|&(weight, bytes)| Split::new(self.splits.split(weight, bytes)))
+            .map(|&(weight, bytes)| self.splits.measured(weight, bytes))
             .collect();
         self.scheduler
             .accept_batch(scan(node), splits, ended)

@@ -259,9 +259,9 @@ impl Supply {
                 SplitEvent::Update(update) => {
                     self.payloads += 1;
                     let payload = PayloadRef(NonZeroU64::new(self.payloads).unwrap());
-                    let (task, assignment, fact) = update.bind(payload);
+                    let (source, fact) = update.bind(payload);
                     self.requests
-                        .install_split_payload(payload, task, assignment)
+                        .install_split_payload(payload, source)
                         .unwrap();
                     self.script.fact(fact);
                 }

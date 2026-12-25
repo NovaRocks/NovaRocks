@@ -80,7 +80,7 @@ impl TaskUpdateTransport for ClosingQueues {
         &self,
         execution: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignment,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         self.inner.begin(execution, target, request)
     }

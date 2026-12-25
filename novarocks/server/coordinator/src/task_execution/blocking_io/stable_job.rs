@@ -182,19 +182,6 @@ impl ConnectorBlockingIoSupervisor {
         )
     }
 
-    pub(crate) fn prepare_split_source_close<I, T>(
-        &self,
-        pins: Vec<ConnectorBlockingIoJoinPin>,
-        input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-    ) -> ConnectorOperationJob<T>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
-    }
-
     pub(crate) fn prepare_split_assignment_close<I, T>(
         &self,
         pins: Vec<ConnectorBlockingIoJoinPin>,
@@ -468,6 +455,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             .take()?;
         Some(Ok(value))
     }
+    #[cfg(test)]
     pub(crate) async fn finish_in(
         &mut self,
         destination: &mut Option<Result<T, ConnectorBlockingIoError>>,

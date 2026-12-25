@@ -22,10 +22,11 @@
 //! a live backend, and keeps RPC transport ownership with the coordinator.
 
 use std::fmt;
+use std::sync::Arc;
 
 use super::scheduler::AssignmentTarget;
 use super::scheduler::SplitAssignmentStop;
-use crate::query_execution::connector_domain::TaskSplitAssignment;
+use crate::query_execution::connector_domain::SplitUpdateSource;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 pub(crate) use novarocks_attempt::split_delivery::AcceptedPlanNode;
@@ -161,24 +162,22 @@ pub(crate) struct WindowSend {
 impl WindowSend {
     pub(super) fn new(
         first: u64,
-        quote: &novarocks_rpc_codec::connector_read::QuotedSplitAssignment,
+        quote: &novarocks_rpc_codec::connector_read::SplitQuote,
+        pending: &std::collections::VecDeque<
+            crate::query_execution::connector_domain::MeasuredSplit,
+        >,
     ) -> Self {
-        let splits = &quote.assignment.splits;
         Self {
             operation_bytes: quote.operation_bytes,
-            selected: splits.len(),
-            retained_bytes: splits
+            selected: quote.splits,
+            retained_bytes: pending
                 .iter()
-                .map(|item| {
-                    item.split
-                        .as_ref()
-                        .expect("quoted split")
-                        .retained_size_in_bytes
-                })
+                .take(quote.splits)
+                .map(|split| split.retained_bytes())
                 .sum(),
             first,
-            last: splits.last().map_or(0, |item| item.sequence_id),
-            sealed: quote.assignment.no_more_splits,
+            last: (first + quote.splits as u64).saturating_sub(1),
+            sealed: quote.sealed,
         }
     }
 }
@@ -209,7 +208,7 @@ pub(crate) trait TaskUpdateTransport: Send + Sync {
         &self,
         execution_id: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignment,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError>;
 
     /// Observes a delivery. `None` means it is still owned by the substrate.
@@ -242,12 +241,12 @@ mod tests {
             &self,
             _execution_id: QueryExecutionId,
             _target: &AssignmentTarget,
-            request: &TaskSplitAssignment,
+            request: &Arc<SplitUpdateSource>,
         ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
             self.observed_request_addresses
                 .lock()
                 .expect("recording transport lock")
-                .push(std::ptr::from_ref(request).addr());
+                .push(Arc::as_ptr(request).addr());
             Ok(TaskUpdateTicket(1))
         }
 
@@ -294,7 +293,12 @@ mod tests {
             worker_index: 0,
             task_key: UniqueId::new(5, 6),
         };
-        let request = TaskSplitAssignment::empty_seal(target.task_key);
+        let request = crate::fixtures::splits::seal(
+            crate::query_execution::split_assignment::installed_test_progress(1)
+                .expect("installed target")
+                .task,
+            1,
+        );
         transport
             .begin(execution_id, &target, &request)
             .expect("first borrowed send");
@@ -307,7 +311,7 @@ mod tests {
                 .observed_request_addresses
                 .lock()
                 .expect("recording transport lock"),
-            vec![std::ptr::from_ref(&request).addr(); 2]
+            vec![Arc::as_ptr(&request).addr(); 2]
         );
     }
 }

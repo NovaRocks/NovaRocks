@@ -17,7 +17,7 @@
 
 //! Observe opens and retained children that external results cannot distinguish.
 use super::*;
-use crate::query_execution::connector_domain::TaskSplitAssignment;
+use crate::query_execution::connector_domain::SplitUpdateSource;
 use crate::query_execution::split_assignment::{
     AcceptedPlanNode, AssignmentTarget, SplitAssignmentSchedulerError, SplitAssignmentStop,
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
@@ -89,13 +89,10 @@ impl TaskUpdateTransport for Acks {
         &self,
         _: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignment,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        assert_eq!(request.task_key(), target.task_key);
-        let assignment = request.assignment();
-        assert!(assignment.splits().is_empty());
-        assert!(assignment.no_more_splits());
-        let node = assignment.plan_node_id();
+        assert_eq!(request.offer(), novarocks_execution_types::SplitOffer::Seal);
+        let node = request.node().get();
         let mut begins = self.begins.lock().unwrap();
         assert!(
             begins

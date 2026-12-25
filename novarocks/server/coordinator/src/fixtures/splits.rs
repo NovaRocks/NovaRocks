@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::query_execution::connector_domain::TaskSplitAssignment;
+use crate::query_execution::connector_domain::{MeasuredSplit, SplitUpdateSource};
 use crate::query_execution::split_assignment::{
     AcceptedPlanNode, AssignmentTarget, RoundSplitSource, ScanNodeKey, SplitAssignmentStop,
     SupervisedSplitSource, TargetProgress, TaskUpdateOutcome, TaskUpdateTicket,
@@ -30,7 +30,7 @@ use crate::query_execution::split_assignment::{
 use novarocks_connector_api::connector::{
     self as spi, ConnectorReadWireEncoder, read_stack as read,
 };
-use novarocks_execution_types::SplitProgress;
+use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitProgress, TaskIdentity};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 pub(crate) const MIB: u64 = 1 << 20;
@@ -68,6 +68,9 @@ impl read::adapter::TypedConnectorReadRuntime for Connector {
 }
 struct Encoder {
     payload: novarocks_connector_types::ConnectorEncodedPayload,
+    calls: AtomicUsize,
+    /// Calls past this many fail.
+    accepts: AtomicUsize,
 }
 impl spi::ConnectorReadWireEncoder for Encoder {
     fn owner(&self) -> &str {
@@ -107,6 +110,13 @@ impl spi::ConnectorReadWireEncoder for Encoder {
         novarocks_connector_types::ConnectorReadSplitPayload,
         novarocks_connector_types::ConnectorCodecError,
     > {
+        if self.calls.fetch_add(1, Ordering::SeqCst) >= self.accepts.load(Ordering::SeqCst) {
+            return Err(novarocks_connector_types::ConnectorCodecError::new(
+                novarocks_connector_types::ConnectorFieldPath::root("split"),
+                novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
+                "the fixture refuses this split",
+            ));
+        }
         Ok(novarocks_connector_types::ConnectorReadSplitPayload::new(
             novarocks_connector_types::ConnectorReadSplitCategory::SystemRelation,
             self.payload.clone(),
@@ -137,7 +147,11 @@ impl Splits {
             vec![0x42; body].into(),
         );
         Self {
-            encoder: Arc::new(Encoder { payload }),
+            encoder: Arc::new(Encoder {
+                payload,
+                calls: AtomicUsize::new(0),
+                accepts: AtomicUsize::new(usize::MAX),
+            }),
             adapter: read::adapter::ReadRuntimeAdapter::new(Arc::new(Connector {
                 binding: novarocks_connector_types::ConnectorReadBinding::new(catalog, name),
             })),
@@ -148,9 +162,41 @@ impl Splits {
         self.adapter.wrap_split(Unit { weight, bytes })
     }
 
+    pub(crate) fn measured(&self, weight: u64, bytes: u64) -> MeasuredSplit {
+        MeasuredSplit::measure(self.split(weight, bytes), &*self.encoder).unwrap()
+    }
+
     pub(crate) fn encoder(&self) -> Arc<dyn ConnectorReadWireEncoder> {
         self.encoder.clone()
     }
+
+    /// Makes every encoding after the first `calls` fail.
+    pub(crate) fn accept_only(&self, calls: usize) {
+        self.encoder.accepts.store(calls, Ordering::SeqCst);
+    }
+
+    /// How many splits this encoder has encoded, measurements included.
+    pub(crate) fn encodings(&self) -> usize {
+        self.encoder.calls.load(Ordering::SeqCst)
+    }
+}
+
+/// The terminal marker of one scan on one task.
+pub(crate) fn seal(task: TaskIdentity, node: i32) -> Arc<SplitUpdateSource> {
+    let node = PlanNodeId::new(node).unwrap();
+    let wire = novarocks_proto::connector_read::SplitAssignment {
+        plan_node_id: node.get(),
+        splits: Vec::new(),
+        no_more_splits: true,
+    };
+    Arc::new(SplitUpdateSource::new(
+        task,
+        node,
+        SplitOffer::Seal,
+        Vec::new(),
+        prost::Message::encoded_len(&wire),
+        Splits::new(0).encoder(),
+    ))
 }
 
 pub(crate) enum Answer {
@@ -193,10 +239,10 @@ impl TaskUpdateTransport for Port {
         &self,
         _: QueryExecutionId,
         to: &AssignmentTarget,
-        request: &TaskSplitAssignment,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        assert_eq!(request.task_key(), to.task_key);
-        let wire = request.assignment().to_proto();
+        let wire = request.wire();
+        assert_eq!(prost::Message::encoded_len(&wire), request.encoded_len());
         let mut state = self.0.lock().unwrap();
         state.sent.push((
             to.worker_index,

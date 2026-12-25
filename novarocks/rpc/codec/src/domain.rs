@@ -30,12 +30,11 @@
 //! answers only whether it is byte-identical to what is installed.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitOffer, SplitSequence,
-    SplitWatermark,
+    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitSequence, SplitWatermark,
 };
 use novarocks_execution_types::task_execution::operation::{
     CredentialUpdate, NodeExecutionDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
@@ -77,23 +76,19 @@ pub const MAX_DYNAMIC_FILTER_ENCODED_BYTES: usize = 16 * 1024 * 1024;
 /// the same bytes still compare as different content.
 pub struct WireContent<T> {
     wire: T,
-    fingerprint: ContentFingerprint,
+    domain_tag: &'static [u8],
     encoded_len: usize,
+    /// Computed for the first reader. Most content is never compared.
+    fingerprint: OnceLock<ContentFingerprint>,
 }
 
 impl<T: Message> WireContent<T> {
     pub fn new(domain_tag: &'static [u8], wire: T) -> Self {
-        let encoded = wire.encode_to_vec();
-        let mut hasher = Sha256::new();
-        hasher.update(domain_tag);
-        hasher.update(&encoded);
-        let digest = hasher.finalize();
-        let mut bytes = [0u8; 16];
-        bytes.copy_from_slice(&digest[..16]);
         Self {
-            fingerprint: ContentFingerprint::from_bytes(bytes),
-            encoded_len: encoded.len(),
+            encoded_len: wire.encoded_len(),
             wire,
+            domain_tag,
+            fingerprint: OnceLock::new(),
         }
     }
 
@@ -107,15 +102,23 @@ impl<T> fmt::Debug for WireContent<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("WireContent")
-            .field("fingerprint", &self.fingerprint)
+            .field("fingerprint", &self.fingerprint.get())
             .field("encoded_len", &self.encoded_len)
             .finish()
     }
 }
 
-impl<T: Send + Sync + 'static> CodecOwnedContent for WireContent<T> {
+impl<T: Message + 'static> CodecOwnedContent for WireContent<T> {
     fn fingerprint(&self) -> ContentFingerprint {
-        self.fingerprint
+        *self.fingerprint.get_or_init(|| {
+            let mut hasher = Sha256::new();
+            hasher.update(self.domain_tag);
+            hasher.update(self.wire.encode_to_vec());
+            let digest = hasher.finalize();
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            ContentFingerprint::from_bytes(bytes)
+        })
     }
 
     fn encoded_len(&self) -> usize {
@@ -292,14 +295,6 @@ impl WireCredential {
                 .zip(other.descriptors.iter())
                 .all(|(left, right)| left == right)
     }
-}
-
-/// Use the same public envelope checks for the original sender and receiver.
-pub fn split_offer(
-    assignment: &novarocks_proto::connector_read::SplitAssignment,
-    path: FieldPath,
-) -> Result<SplitOffer, ProtocolError> {
-    Ok(SplitAssignment::parse(assignment.clone(), path)?.offer())
 }
 
 /// Decode exactly one ordinary update. Withdrawals have a separate RPC.

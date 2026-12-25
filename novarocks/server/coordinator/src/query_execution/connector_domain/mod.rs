@@ -23,6 +23,8 @@
 
 mod handle;
 mod scheduling;
+mod update;
 
-pub(crate) use handle::Split;
-pub(crate) use scheduling::{PlanNodeAssignmentState, SplitAssignmentError, TaskSplitAssignment};
+pub(crate) use handle::MeasuredSplit;
+pub(crate) use scheduling::{PlanNodeAssignmentState, SplitAssignmentError};
+pub(crate) use update::SplitUpdateSource;

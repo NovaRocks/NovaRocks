@@ -34,8 +34,10 @@ use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkOwner, WorkSc
 use tokio::runtime::Handle;
 
 mod child_admission;
+mod io_job;
 mod stable_job;
 pub(crate) use child_admission::ConnectorBlockingIoAdmission;
+pub(crate) use io_job::ConnectorIoJob;
 pub(crate) use stable_job::ConnectorOperationJob;
 
 /// Why a submitted blocking call produced no Connector outcome.
@@ -231,6 +233,17 @@ pub(crate) struct ConnectorSourceCloseResult<'a> {
     source_drop_unproven: Option<&'a AtomicBool>,
 }
 impl<'a> ConnectorSourceCloseResult<'a> {
+    pub(crate) fn new(
+        failure: &'a Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
+        worker_failure: &'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
+    ) -> Self {
+        Self {
+            failure,
+            worker_failure: Some(worker_failure),
+            source_drop_unproven: None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn for_fixture(
         failure: &'a Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadColumnHandle, ConnectorSplitSource,
+    ConnectorReadColumnHandle, ConnectorReadSplit, ConnectorSplitSource,
 };
 use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, SplitSourceProfile};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
@@ -36,6 +36,7 @@ use super::scheduler::{
     AssignmentTarget, SplitAssignmentScheduler, SplitAssignmentSchedulerError, SplitAssignmentStop,
 };
 use super::transport::TaskUpdateTransport;
+use crate::query_execution::connector_domain::MeasuredSplit;
 use crate::runtime_filter::feedback::{InitialSplitFeedbackWait, RuntimeFilterFeedbackState};
 
 /// How many splits one batch pulls from a source.
@@ -117,12 +118,8 @@ impl RoundSplitEnumerationRequest {
 /// either adopt or close through supervised work.
 pub(crate) struct RoundSplitEnumerationResult {
     pub(crate) slot: usize,
-    pub(crate) batch: Result<
-        Option<
-            ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
-        >,
-        SplitAssignmentSchedulerError,
-    >,
+    pub(crate) batch:
+        Result<Option<ConnectorSplitBatch<MeasuredSplit>>, SplitAssignmentSchedulerError>,
     pub(crate) source: RoundSplitSource,
     waiting: Option<Arc<SplitBatchReadiness>>,
     profile: SplitSourceProfile,
@@ -385,43 +382,42 @@ impl RoundSplitAssignment {
                 return Ok(None);
             };
             let source = &mut request.source.source;
-            let Some(readiness) = &request.readiness else {
-                return source
-                    .next_batch(DEFAULT_PUMP_BATCH_SIZE, dynamic_filter)
-                    .map(Some);
-            };
-            let waker = Waker::from(Arc::clone(readiness));
-            match source.poll_next_batch(
-                &mut Context::from_waker(&waker),
-                DEFAULT_PUMP_BATCH_SIZE,
-                dynamic_filter,
-            ) {
-                Poll::Ready(batch) => batch.map(Some),
-                Poll::Pending => {
-                    waiting = request.readiness.take();
-                    Ok(None)
+            let batch = if let Some(readiness) = &request.readiness {
+                let waker = Waker::from(Arc::clone(readiness));
+                match source.poll_next_batch(
+                    &mut Context::from_waker(&waker),
+                    DEFAULT_PUMP_BATCH_SIZE,
+                    dynamic_filter,
+                ) {
+                    Poll::Ready(batch) => batch,
+                    Poll::Pending => {
+                        waiting = request.readiness.take();
+                        return Ok(None);
+                    }
                 }
-            }
+            } else {
+                source.next_batch(DEFAULT_PUMP_BATCH_SIZE, dynamic_filter)
+            };
+            let batch =
+                batch.map_err(|error| SplitAssignmentSchedulerError::SourceEnumeration {
+                    scan,
+                    fact: error.failure_fact(),
+                    detail: SafeDetail::truncating("enumerating the connector split source failed"),
+                })?;
+            measure_batch(batch, &*request.source.encoder).map(Some)
         }))
-        .map_err(|original| {
+        .unwrap_or_else(|original| {
             if let Some(retained) = retained {
                 retained.record_panic(original);
             } else {
                 drop(original);
             }
-            SplitAssignmentSchedulerError::SourceEnumeration {
+            Err(SplitAssignmentSchedulerError::SourceEnumeration {
                 scan,
                 fact: QueryFailureReason::SplitAssignmentFailed.failure_fact(),
                 detail: SafeDetail::truncating(
                     "the connector split source panicked while enumerating",
                 ),
-            }
-        })
-        .and_then(|batch| {
-            batch.map_err(|error| SplitAssignmentSchedulerError::SourceEnumeration {
-                scan,
-                fact: error.failure_fact(),
-                detail: SafeDetail::truncating("enumerating the connector split source failed"),
             })
         })
         .and_then(|batch| {
@@ -449,10 +445,7 @@ impl RoundSplitAssignment {
         &mut self,
         result: RoundSplitEnumerationResult,
     ) -> Result<
-        Option<(
-            super::ScanNodeKey,
-            ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
-        )>,
+        Option<(super::ScanNodeKey, ConnectorSplitBatch<MeasuredSplit>)>,
         SplitAssignmentSchedulerError,
     > {
         let scan = result.source.scan;
@@ -501,16 +494,10 @@ impl RoundSplitAssignment {
     pub(crate) fn deliver(
         &mut self,
         scan: super::ScanNodeKey,
-        batch: ConnectorSplitBatch<
-            novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
-        >,
+        batch: ConnectorSplitBatch<MeasuredSplit>,
     ) -> Result<bool, SplitAssignmentSchedulerError> {
         let no_more_splits = batch.no_more_splits();
-        let splits = batch
-            .into_splits()
-            .into_iter()
-            .map(super::super::connector_domain::Split::new)
-            .collect::<Vec<_>>();
+        let splits = batch.into_splits();
         let has_work = !splits.is_empty();
         if !has_work && !no_more_splits {
             return Ok(false);
@@ -613,6 +600,21 @@ pub(crate) type RoundSplitAssignmentStop = SplitAssignmentStop;
 
 /// Runs in the blocking job that owns this source. The original Box remains
 /// under the round's retirement owner after its close hook returns.
+/// A split that cannot be encoded keeps the whole batch from the scheduler.
+fn measure_batch(
+    batch: ConnectorSplitBatch<ConnectorReadSplit>,
+    encoder: &dyn ConnectorReadWireEncoder,
+) -> Result<ConnectorSplitBatch<MeasuredSplit>, SplitAssignmentSchedulerError> {
+    let no_more_splits = batch.no_more_splits();
+    let splits = batch
+        .into_splits()
+        .into_iter()
+        .map(|split| MeasuredSplit::measure(split, encoder))
+        .collect::<Result<_, _>>()
+        .map_err(SplitAssignmentSchedulerError::Codec)?;
+    Ok(ConnectorSplitBatch::new(splits, no_more_splits))
+}
+
 fn close_source(
     entry: &mut RoundSplitSource,
     collect_profile: bool,

@@ -34,12 +34,14 @@ use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_secret::SecretValue;
 
 use super::*;
+use crate::query_execution::split_assignment_round::SourceCloseReport;
 use novarocks_workload_control::{
     CancellationReason, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 
 use crate::query_execution::backend_execution_adapter::child_tests as original_source;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
+use crate::task_execution::blocking_io::ConnectorOperationJob as ConnectorBlockingIoJob;
 use novarocks_connector_api::connector as spi;
 use novarocks_query::api::ExecutionFailurePresentation;
 use read::adapter::*;
@@ -547,8 +549,8 @@ impl SerialAttemptInitialization for State {
         *ready = Some(());
         Ok(())
     }
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        self.sources.close_in(job);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        self.sources.start_close()
     }
 }
 
@@ -793,20 +795,6 @@ impl FixtureInitializationState {
             opened: recipe.cleanup,
         }))
     }
-
-    fn close_fixture_sources(
-        accepted: &mut Vec<ProtectedCleanup>,
-        _: &crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>,
-    ) -> Option<()> {
-        for mut cleanup in accepted.drain(..) {
-            if let Some(closed) = cleanup.closed.take() {
-                closed
-                    .send(())
-                    .expect("publish actual original source close");
-            }
-        }
-        Some(())
-    }
 }
 
 impl SerialAttemptInitialization for FixtureInitializationState {
@@ -873,18 +861,25 @@ impl SerialAttemptInitialization for FixtureInitializationState {
         Ok(())
     }
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        assert!(job.is_none());
-        if self.accepted.is_empty() {
-            return;
-        }
-        let supervisor = self.accepted[0].supervisor.clone();
-        let accepted = std::mem::take(&mut self.accepted);
-        *job = Some(supervisor.prepare_split_source_close(
-            Vec::new(),
-            accepted,
-            Self::close_fixture_sources,
-        ));
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        let Some(first) = self.accepted.first() else {
+            return Ok(None);
+        };
+        let supervisor = first.supervisor.clone();
+        let mut accepted = Some(std::mem::take(&mut self.accepted));
+        supervisor
+            .start(&mut accepted, |mut accepted| {
+                SourceCloseReport::of(|_| {
+                    for closed in accepted
+                        .iter_mut()
+                        .filter_map(|source| source.closed.take())
+                    {
+                        closed.send(()).expect("publish the source close");
+                    }
+                    drop(accepted);
+                })
+            })
+            .map(Some)
     }
 }
 

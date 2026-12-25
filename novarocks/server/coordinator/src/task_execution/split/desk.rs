@@ -21,7 +21,7 @@
 use super::{Emit, SplitEvent};
 use crate::{
     query_execution::{
-        connector_domain::TaskSplitAssignment,
+        connector_domain::SplitUpdateSource,
         split_assignment::{
             AssignmentTarget, SplitAssignmentStop, TargetProgress, TaskUpdateOutcome,
             TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
@@ -37,13 +37,7 @@ use novarocks_attempt::{
     start::PayloadRef,
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution_types::{
-    PlanNodeId, QueryExecutionId, SplitAssignmentIntent, TaskIdentity, TaskOperationId,
-};
-use novarocks_rpc_codec::{
-    FieldPath,
-    domain::{split_offer, wire_split_assignment},
-};
+use novarocks_execution_types::{QueryExecutionId, TaskIdentity, TaskOperationId};
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
@@ -53,8 +47,7 @@ use std::{
 struct Delivery {
     pump: PayloadRef,
     id: SplitDeliveryRef,
-    task: TaskIdentity,
-    assignment: SplitAssignmentIntent,
+    source: Arc<SplitUpdateSource>,
     payload: OnceLock<PayloadRef>,
 }
 
@@ -63,12 +56,9 @@ struct Delivery {
 pub(crate) struct SplitUpdate(Arc<Delivery>);
 
 impl SplitUpdate {
-    pub(crate) fn bind(
-        self,
-        payload: PayloadRef,
-    ) -> (TaskIdentity, SplitAssignmentIntent, ExecutorFact) {
+    pub(crate) fn bind(self, payload: PayloadRef) -> (Arc<SplitUpdateSource>, ExecutorFact) {
         let delivery = &self.0;
-        let assignment = &delivery.assignment;
+        let source = &delivery.source;
         delivery
             .payload
             .set(payload)
@@ -76,15 +66,15 @@ impl SplitUpdate {
         let fact = ExecutorFact::PumpTaskUpdate {
             pump: delivery.pump,
             delivery: delivery.id,
-            task: delivery.task,
+            task: source.task(),
             domain: TaskDomainIntent::SplitAssignment {
-                node: assignment.node(),
-                offer: assignment.offer(),
+                node: source.node(),
+                offer: source.offer(),
                 payload,
-                queued_bytes: assignment.payload().encoded_len(),
+                queued_bytes: source.encoded_len(),
             },
         };
-        (delivery.task, assignment.clone(), fact)
+        (source.clone(), fact)
     }
 }
 
@@ -303,17 +293,16 @@ impl TaskUpdateTransport for SplitDesk {
         &self,
         execution: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignment,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        if execution != self.execution || request.task_key() != target.task_key {
+        let task = self.tasks.get(&target.task_key).copied().ok_or_else(|| {
+            TaskUpdateTransportError::fatal("fragment instance is not a task of this attempt")
+        })?;
+        if execution != self.execution || request.task() != task {
             return Err(TaskUpdateTransportError::fatal(
                 "split delivery does not match the execution and target",
             ));
         }
-        let task = self.tasks.get(&target.task_key).copied().ok_or_else(|| {
-            TaskUpdateTransportError::fatal("fragment instance is not a task of this attempt")
-        })?;
-        let assignment = freeze(request).map_err(TaskUpdateTransportError::fatal)?;
         let mut state = self.state.lock().expect("split deliveries");
         if state.closed {
             return Err(TaskUpdateTransportError::closed(
@@ -321,11 +310,7 @@ impl TaskUpdateTransport for SplitDesk {
             ));
         }
         if let Some(id) = state.by_task.get(&task) {
-            let held = &state.flights[id].delivery.assignment;
-            if held.node() != assignment.node()
-                || held.offer() != assignment.offer()
-                || held.payload().fingerprint() != assignment.payload().fingerprint()
-            {
+            if !Arc::ptr_eq(&state.flights[id].delivery.source, request) {
                 return Err(TaskUpdateTransportError::fatal(format!(
                     "task {} already has a different split assignment in flight",
                     task.task_id()
@@ -341,8 +326,7 @@ impl TaskUpdateTransport for SplitDesk {
         let delivery = Arc::new(Delivery {
             pump: self.pump,
             id,
-            task,
-            assignment,
+            source: request.clone(),
             payload: OnceLock::new(),
         });
         state.flights.insert(
@@ -392,7 +376,7 @@ impl TaskUpdateTransport for SplitDesk {
             SplitDeliverySettlement::Local(detail) => Err(TaskUpdateTransportError::fatal(detail)),
         };
         let flight = state.flights.remove(&id).expect("settled delivery");
-        state.by_task.remove(&flight.delivery.task);
+        state.by_task.remove(&flight.delivery.source.task());
         drop(state);
         let payload = *flight
             .delivery
@@ -402,18 +386,4 @@ impl TaskUpdateTransport for SplitDesk {
         self.emit(SplitEvent::Retire(payload));
         Some(outcome)
     }
-}
-
-fn freeze(request: &TaskSplitAssignment) -> Result<SplitAssignmentIntent, String> {
-    let assignment = request.assignment();
-    let node = PlanNodeId::new(assignment.plan_node_id())
-        .map_err(|error| format!("plan node {}: {error}", assignment.plan_node_id()))?;
-    let proto = assignment.to_proto();
-    let offer = split_offer(&proto, FieldPath::root("split_assignment"))
-        .map_err(|error| error.to_string())?;
-    Ok(SplitAssignmentIntent::new(
-        node,
-        offer,
-        wire_split_assignment(proto),
-    ))
 }

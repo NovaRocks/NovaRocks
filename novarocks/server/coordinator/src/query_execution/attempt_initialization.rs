@@ -47,15 +47,15 @@ use crate::query_execution::lifecycle_plan::{
 use crate::query_execution::split_assignment::{RoundSplitSource, ScanNodeKey};
 use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, OpenedRoundSplitSource, RoundSplitAssignmentPlan,
-    RoundSplitSourceRecipe, assignment_targets,
+    RoundSplitSourceRecipe, SourceCloseJob, SourceClosing, assignment_targets,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
-    ConnectorBlockingIoSupervisor, ConnectorOperationJob as ConnectorBlockingIoJob,
+    ConnectorBlockingIoSupervisor,
 };
-use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 
 fn failed(message: impl Into<String>) -> DistributedQueryError {
@@ -213,7 +213,7 @@ trait SerialAttemptInitialization: Send + Sized + 'static {
 
     fn finish_in(&mut self, ready: &mut Option<Self::Ready>) -> Result<(), DistributedQueryError>;
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal>;
 }
 
 #[derive(Clone)]
@@ -256,8 +256,7 @@ struct InitializationProgress<S: SerialAttemptInitialization> {
     expected: Option<AttemptSourceIdentity>,
     opening: Option<S::Opening>,
     outcome: Option<AttemptSourceOpenOutcome<S::Opened>>,
-    close_job: Option<ConnectorBlockingIoJob<()>>,
-    close_outcome: Option<Result<(), ConnectorBlockingIoError>>,
+    closing_sources: SourceClosing,
     failure: Option<DistributedQueryError>,
     source_failure: Option<DistributedQueryError>,
     ready: Option<S::Ready>,
@@ -277,8 +276,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
             expected: None,
             opening: None,
             outcome: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
             failure: None,
             source_failure: None,
             ready: None,
@@ -401,39 +399,8 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
     }
 
     async fn close_accepted(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_none() {
-            self.state.close_in(&mut self.close_job);
-        }
-        if let Some(job) = &mut self.close_job {
-            if self.close_outcome.is_none() {
-                job.finish_in(&mut self.close_outcome).await;
-            }
-            check_source_close(job, self.close_outcome.as_ref().unwrap())?;
-            self.close_job = None;
-            self.close_outcome = None;
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn check_source_close(
-    job: &ConnectorBlockingIoJob<()>,
-    outcome: &Result<(), ConnectorBlockingIoError>,
-) -> Result<(), StatementBackendHealthFailure> {
-    if let Some(error) = job.source_close_failure() {
-        // Primary typed error was installed in the original job before any
-        // later source Drop/callback. A secondary JoinError stays in outcome.
-        return Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close returned an original connector failure",
-            error,
-        ));
-    }
-    match outcome {
-        Ok(()) => Ok(()),
-        Err(error) => Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close worker failed before a proven exit",
-            error.health_cause(),
-        )),
+        let state = &mut self.state;
+        self.closing_sources.run(|| state.start_close()).await
     }
 }
 
@@ -1173,14 +1140,13 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             split_assignment_plan,
             credential_leases: Some(credential_leases),
             closed_split_remainder: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
         });
         Ok(())
     }
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        self.sources.close_in(job);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        self.sources.start_close()
     }
 }
 
@@ -1397,8 +1363,7 @@ pub(crate) struct AttemptReady {
     // controlled final destruction; closing it never drops it on a poller.
     closed_split_remainder: Option<RoundSplitAssignmentPlan>,
     credential_leases: Option<QueryCredentialLeases>,
-    close_job: Option<ConnectorBlockingIoJob<()>>,
-    close_outcome: Option<Result<(), ConnectorBlockingIoError>>,
+    closing_sources: SourceClosing,
 }
 
 impl AttemptReady {
@@ -1417,8 +1382,7 @@ impl AttemptReady {
             split_assignment_plan: Some(plan),
             closed_split_remainder: None,
             credential_leases: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
         }
     }
 
@@ -1451,7 +1415,7 @@ impl AttemptReady {
     pub(crate) async fn close_empty_split_remainder(
         &mut self,
     ) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_some()
+        if self.closing_sources.is_running()
             || self
                 .split_assignment_plan
                 .as_ref()
@@ -1470,20 +1434,10 @@ impl AttemptReady {
     }
 
     pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_none()
-            && let Some(plan) = self.split_assignment_plan.as_mut()
-        {
-            plan.close_in(&mut self.close_job);
-        }
-        if let Some(job) = &mut self.close_job {
-            if self.close_outcome.is_none() {
-                job.finish_in(&mut self.close_outcome).await;
-            }
-            check_source_close(job, self.close_outcome.as_ref().unwrap())?;
-            self.close_job = None;
-            self.close_outcome = None;
-        }
-        Ok(())
+        let plan = self.split_assignment_plan.as_mut();
+        self.closing_sources
+            .run(|| plan.map_or(Ok(None), RoundSplitAssignmentPlan::start_close))
+            .await
     }
 }
 

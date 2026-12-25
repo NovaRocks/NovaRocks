@@ -25,7 +25,7 @@ use novarocks_connector_types::ConnectorError;
 use novarocks_execution_types::{AttemptId, QueryId};
 
 use crate::fixtures::splits::{Batches, Port, STANDARD, Splits, round_source};
-use crate::query_execution::connector_domain::TaskSplitAssignment;
+use crate::query_execution::connector_domain::SplitUpdateSource;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -46,7 +46,7 @@ impl TaskUpdateTransport for NeverSend {
         &self,
         _execution_id: QueryExecutionId,
         _target: &AssignmentTarget,
-        _request: &TaskSplitAssignment,
+        _request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         panic!("closing a round must not send a task update")
     }
@@ -305,6 +305,43 @@ fn runtime_filter_content_demand_delays_the_original_target_split_source() {
     assert!(batch.no_more_splits());
     assert_eq!(next_calls.load(Ordering::SeqCst), 1);
     round.close();
+}
+
+#[test]
+fn a_split_that_cannot_be_measured_withholds_its_whole_batch() {
+    let splits = Splits::new(8);
+    splits.accept_only(1);
+    let closes = Arc::new(AtomicUsize::new(0));
+    let source = Batches {
+        batches: [vec![splits.split(STANDARD, 1), splits.split(STANDARD, 2)]].into(),
+        fetches: Arc::default(),
+        closes: closes.clone(),
+    };
+    let execution = fixture_execution();
+    let scan = crate::query_execution::split_assignment::ScanNodeKey::new(1u32, 7);
+    let mut round = RoundSplitAssignment::new(
+        execution,
+        Arc::new(NeverSend),
+        BTreeMap::new(),
+        vec![round_source(
+            execution,
+            scan,
+            Box::new(source),
+            splits.encoder(),
+        )],
+        Duration::ZERO,
+    );
+    let RoundSplitEnumeration::Ready(request) = round.enumerate_once().unwrap() else {
+        panic!("the source is ready");
+    };
+    let result = RoundSplitAssignment::enumerate_source(*request);
+    // The failure comes before the terminal batch would close its source.
+    assert_eq!(closes.load(Ordering::SeqCst), 0);
+    let error = round.adopt_enumeration(result).unwrap_err();
+    assert!(matches!(&error, SplitAssignmentSchedulerError::Codec(_)));
+    assert!(error.execution_failure().is_some());
+    round.close();
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
 }
 
 #[test]

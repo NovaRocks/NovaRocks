@@ -216,29 +216,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     assert_eq!(probe.child_drops.load(Ordering::SeqCst), 1);
     assert!(probe.raw_received.load(Ordering::SeqCst));
     assert_eq!(probe.source_drops.load(Ordering::SeqCst), 0);
-    let job = initializing
-        .close_job
-        .as_ref()
-        .expect("the original source retirement job is stable");
-    assert!(!job.actual_exit_observed());
-    let raw = job
-        .source_close_failure()
-        .expect("typed close Err precedes held Source Drop");
-    assert_eq!(raw.failure_fact(), fact);
-    let carried = raw
-        .source()
-        .unwrap()
-        .downcast_ref::<SharedFailureCause>()
-        .unwrap();
-    assert_eq!(carried, &original_cause);
-    assert!(std::ptr::eq(
-        carried
-            .downcast_ref::<novarocks_connector_types::ConnectorError>()
-            .unwrap(),
-        original_cause
-            .downcast_ref::<novarocks_connector_types::ConnectorError>()
-            .unwrap(),
-    ));
+    assert!(initializing.closing_sources.is_running());
     assert!(
         control
             .snapshot()
@@ -252,13 +230,6 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .unwrap()
         .unwrap_err();
     assert_eq!(probe.source_drops.load(Ordering::SeqCst), 1);
-    assert!(
-        initializing
-            .close_job
-            .as_ref()
-            .unwrap()
-            .actual_exit_observed()
-    );
     assert_eq!(
         health
             .cause()
@@ -289,7 +260,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     assert_eq!(probe.close_calls.load(Ordering::SeqCst), 1);
     assert_eq!(probe.cpu_calls.load(Ordering::SeqCst), 1);
     assert!(initializing.ready.is_none());
-    drop(raw);
+    drop(health);
     drop(initializing);
     assert!(
         !control

@@ -20,11 +20,31 @@
 use super::*;
 use crate::task_execution::intent::OperationIntent;
 use novarocks_attempt::effect::TaskDomainIntent;
-use novarocks_execution_types::{
-    SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, UpdateTask,
-};
+use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, UpdateTask};
 
-fn split_quote(requests: &FrozenSendRequests, passive: &ProtocolIntent) -> usize {
+/// Resolves and materializes one operation the way a send job does.
+fn send(
+    requests: &FrozenSendRequests,
+    passive: &ProtocolIntent,
+) -> Result<OperationIntent, SendBindingError> {
+    let prepared = resolve(requests, passive)?;
+    Ok(prepared.materialize().unwrap().pop().unwrap())
+}
+
+fn resolve(
+    requests: &FrozenSendRequests,
+    passive: &ProtocolIntent,
+) -> Result<PreparedSendBatch, SendBindingError> {
+    PreparedSendBatch::resolve(
+        action(1),
+        &batch(vec![passive.clone()]),
+        requests,
+        &SendPayloads::new(BTreeMap::new()),
+    )
+}
+
+/// The price the core admits before anything is encoded.
+fn split_quote(passive: &ProtocolIntent) -> usize {
     use novarocks_rpc_codec::operation::wire_size;
     let ProtocolIntent::UpdateTask {
         envelope,
@@ -34,17 +54,38 @@ fn split_quote(requests: &FrozenSendRequests, passive: &ProtocolIntent) -> usize
     else {
         panic!("original update")
     };
-    let TaskDomainIntent::SplitAssignment { payload, .. } = &**domain else {
+    let TaskDomainIntent::SplitAssignment { queued_bytes, .. } = &**domain else {
         panic!("one original split")
     };
-    let original = &requests.split_payloads[payload].assignment;
-    wire_size::update_parts(
-        *envelope,
+    wire_size::task_update_sizes(
+        envelope.max_wait(),
         *identity,
-        wire_size::split_assignment(original).unwrap(),
-        false,
+        wire_size::UpdateFields::Split(*queued_bytes),
     )
     .unwrap()
+    .0
+}
+
+fn split_operation_bytes(update: &UpdateTask) -> usize {
+    use novarocks_rpc_codec::operation::wire_size;
+    wire_size::batch_item(wire_size::update(update, false).unwrap()).unwrap()
+}
+
+fn split_intent(
+    envelope: OperationEnvelope,
+    source: &SplitUpdateSource,
+    payload: PayloadRef,
+) -> ProtocolIntent {
+    ProtocolIntent::UpdateTask {
+        envelope,
+        identity: source.task(),
+        domain: Arc::new(TaskDomainIntent::SplitAssignment {
+            node: source.node(),
+            offer: source.offer(),
+            payload,
+            queued_bytes: source.encoded_len(),
+        }),
+    }
 }
 
 use novarocks_execution_types::{
@@ -140,10 +181,7 @@ fn core_exchange_updates_preserve_original_wire_request_on_replay() {
 
 #[test]
 fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exit() {
-    use novarocks_execution_types::{PlanNodeId, SplitOffer};
     use novarocks_execution_types::{StageId, TaskId};
-    use novarocks_proto::connector_read::SplitAssignment;
-    use novarocks_rpc_codec::domain::wire_split_assignment;
 
     let mut requests = FrozenSendRequests::default();
     let payload = PayloadRef(NonZeroU64::MIN);
@@ -154,57 +192,33 @@ fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exi
         TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let node = PlanNodeId::new(7).unwrap();
-    let original = wire_split_assignment(SplitAssignment {
-        plan_node_id: 7,
-        no_more_splits: true,
-        splits: Vec::new(),
-    });
+    let source = crate::fixtures::splits::seal(task, 7);
     requests
-        .install_split_payload(
-            payload,
-            task,
-            SplitAssignmentIntent::new(node, SplitOffer::Seal, original.clone()),
-        )
+        .install_split_payload(payload, source.clone())
         .unwrap();
     let envelope = OperationEnvelope::with_default_wait(
         novarocks_execution_types::testkit::task_operation_id(),
         OperationKind::UpdateTask,
     );
-    let passive = ProtocolIntent::UpdateTask {
-        envelope,
-        identity: task,
-        domain: Arc::new(TaskDomainIntent::SplitAssignment {
-            node,
-            offer: SplitOffer::Seal,
-            payload,
-            queued_bytes: original.encoded_len(),
-        }),
-    };
-    let quoted = split_quote(&requests, &passive);
+    let passive = split_intent(envelope, &source, payload);
+    let prepared = resolve(&requests, &passive).unwrap();
     assert!(
-        requests.split_payloads[&payload].request.get().is_none(),
-        "queue preflight must not allocate or claim a split request"
+        !source.is_encoded(),
+        "binding a send must not encode the update"
     );
-    let OperationIntent::UpdateTask(first) = requests.resolve(&passive).unwrap() else {
+    let OperationIntent::UpdateTask(first) = prepared.materialize().unwrap().pop().unwrap() else {
         panic!("split update")
     };
-    let OperationIntent::UpdateTask(replay) = requests.resolve(&passive).unwrap() else {
+    let OperationIntent::UpdateTask(replay) = send(&requests, &passive).unwrap() else {
         panic!("split replay")
     };
-    let TaskDomainUpdate::SplitAssignment(assignment) = first.domain() else {
-        panic!("original split assignment")
-    };
-    assert!(Arc::ptr_eq(assignment.payload(), &original));
     assert!(Arc::ptr_eq(&first, &replay));
-    assert_eq!(
-        quoted,
-        novarocks_rpc_codec::operation::wire_size::update(&first, false).unwrap()
-    );
+    assert_eq!(split_quote(&passive), split_operation_bytes(&first));
+    drop(source);
     drop(requests.take_split_payload(payload).unwrap());
     assert!(Arc::ptr_eq(&first, &replay));
     assert!(matches!(
-        requests.resolve(&passive),
+        send(&requests, &passive),
         Err(SendBindingError::MissingRequest)
     ));
     drop((first, replay));
@@ -248,122 +262,33 @@ fn original_send_freezes_creation_once_and_replays_the_same_payload() {
     assert!(weak.upgrade().is_none() && parts.upgrade().is_none());
 }
 
-use crate::query_execution::{
-    connector_domain::{PlanNodeAssignmentState, Split, TaskSplitAssignment},
-    split_assignment::AssignmentTarget,
-};
+use crate::{fixtures::splits::Splits, query_execution::connector_domain::SplitUpdateSource};
 use novarocks_attempt::graph::TaskGraph;
 use novarocks_cluster_types::CoordinatorProcessId;
-use novarocks_connector_api::connector::{self as spi, read_stack as read};
-use novarocks_execution_types::{PlanNodeId, SplitSequence, StageId, TaskId};
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Column;
-impl read::ColumnHandle for Column {}
-#[derive(Debug)]
-struct Unit;
-impl read::ConnectorSplit for Unit {
-    fn retained_size_in_bytes(&self) -> u64 {
-        1
-    }
-}
-struct Connector {
-    binding: novarocks_connector_types::ConnectorReadBinding,
-}
-impl read::adapter::TypedConnectorReadRuntime for Connector {
-    type Table = ();
-    type Execution = ();
-    type Column = Column;
-    type Transaction = ();
-    type Split = Unit;
-    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
-        &self.binding
-    }
-    fn transaction(&self) -> Self::Transaction {}
-}
-struct Encoder {
-    payload: novarocks_connector_types::ConnectorEncodedPayload,
-}
-impl spi::ConnectorReadWireEncoder for Encoder {
-    fn owner(&self) -> &str {
-        "original-nonempty-split"
-    }
-    fn encode_relation_payload(
-        &self,
-        _: &read::ConnectorReadRelation,
-    ) -> Result<
-        novarocks_connector_types::ConnectorReadRelationPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("this delivery component never encodes a relation")
-    }
-    fn encode_column_payload(
-        &self,
-        _: &read::ConnectorReadColumnHandle,
-    ) -> Result<
-        novarocks_connector_types::ConnectorEncodedPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("this delivery component never encodes a column")
-    }
-    fn encode_transaction_payload(
-        &self,
-        _: &read::ConnectorReadTransactionHandle,
-    ) -> Result<
-        novarocks_connector_types::ConnectorEncodedPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("this delivery component never encodes a transaction")
-    }
-    fn encode_split_payload(
-        &self,
-        _: &read::ConnectorReadSplit,
-    ) -> Result<
-        novarocks_connector_types::ConnectorReadSplitPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        Ok(novarocks_connector_types::ConnectorReadSplitPayload::new(
-            novarocks_connector_types::ConnectorReadSplitCategory::SystemRelation,
-            self.payload.clone(),
-        ))
-    }
-}
-fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAssignment {
-    let selected_catalog_name =
-        novarocks_connector_types::CatalogName::parse("original.nonempty").unwrap();
-    let catalog = novarocks_connector_types::CatalogHandle::new(
-        selected_catalog_name.clone(),
-        novarocks_connector_types::CatalogVersion::from_bytes([0x29; 32]),
-    );
-    let descriptor = novarocks_connector_types::CatalogConnectorBinding {
-        connector_name: novarocks_connector_types::ConnectorName::parse("original-nonempty")
-            .unwrap(),
-        catalog_name: selected_catalog_name,
-    };
-    let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
-        novarocks_connector_types::ConnectorEnvelopeHeader::new(
-            descriptor.connector_name.clone(),
-            catalog.clone(),
-            novarocks_connector_types::ConnectorCodecCategory::ReadSplit,
-        ),
-        vec![0x42].into(),
-    );
-    let adapter = read::adapter::ReadRuntimeAdapter::new(Arc::new(Connector {
-        binding: novarocks_connector_types::ConnectorReadBinding::new(
-            catalog,
-            descriptor.connector_name,
-        ),
-    }));
-    let assignment = PlanNodeAssignmentState::default()
-        .assign(
-            node.get(),
-            vec![Split::new(adapter.wrap_split(Unit))],
-            true,
-            Arc::new(Encoder { payload }),
-        )
-        .unwrap();
-    assert_eq!(assignment.splits().len(), 1);
-    assert!(assignment.no_more_splits());
-    TaskSplitAssignment::new(target.task_key, assignment)
+use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitSequence, StageId, TaskId};
+
+/// The last split of one scan, with the terminal marker.
+fn final_split(splits: &Splits, task: TaskIdentity, node: PlanNodeId) -> Arc<SplitUpdateSource> {
+    let split = splits.measured(100, 1);
+    let quote = novarocks_rpc_codec::connector_read::quote_target(
+        task,
+        node,
+        usize::MAX,
+        MaxWait::default_for(OperationKind::UpdateTask),
+        1,
+        std::iter::once(split.encoded_len()),
+        true,
+    )
+    .unwrap();
+    assert_eq!((quote.splits, quote.sealed), (1, true));
+    Arc::new(SplitUpdateSource::new(
+        task,
+        node,
+        SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true).unwrap(),
+        vec![split.into_split()],
+        quote.assignment_bytes,
+        splits.encoder(),
+    ))
 }
 
 /// A finite frozen component graph author, rather than guessed destinations
@@ -430,7 +355,6 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
 
 #[test]
 fn nonempty_split_reuses_both_frozen_targets_and_their_payloads_after_unknown() {
-    use novarocks_rpc_codec::domain::{split_offer, wire_split_assignment};
     let mut requests = FrozenSendRequests::default();
     let node = PlanNodeId::new(5).unwrap();
     let graph = original_graph(node);
@@ -440,95 +364,55 @@ fn nonempty_split_reuses_both_frozen_targets_and_their_payloads_after_unknown() 
         .collect();
     assert_eq!(targets.len(), 2);
     for (index, task) in targets.iter().enumerate() {
-        let target = AssignmentTarget {
-            worker_index: index,
-            task_key: task.task_key(),
-        };
-        let request = original_request(&target, node);
-        let proto = request.assignment().to_proto();
-        let offer = split_offer(
-            &proto,
-            novarocks_rpc_codec::FieldPath::root("split_assignment"),
-        )
-        .unwrap();
-        assert_eq!(
-            offer.range(),
-            Some((
-                SplitSequence::new(1).unwrap(),
-                SplitSequence::new(1).unwrap()
-            ))
-        );
-        assert!(offer.no_more_splits());
-        let canonical = wire_split_assignment(proto);
-        let canonical_exit = Arc::downgrade(&canonical);
+        let splits = Splits::new(8);
+        let source = final_split(&splits, task.identity(), node);
         let payload = PayloadRef(positive(index as u64 + 1));
-        let actual = task.identity();
         requests
-            .install_split_payload(
-                payload,
-                actual,
-                SplitAssignmentIntent::new(node, offer, canonical.clone()),
-            )
+            .install_split_payload(payload, source.clone())
             .unwrap();
         let operation = novarocks_execution_types::testkit::task_operation_id();
         let envelope = OperationEnvelope::with_default_wait(operation, OperationKind::UpdateTask);
-        let passive = ProtocolIntent::UpdateTask {
-            envelope,
-            identity: actual,
-            domain: Arc::new(TaskDomainIntent::SplitAssignment {
+        let passive = split_intent(envelope, &source, payload);
+        let domain = |node| {
+            Arc::new(TaskDomainIntent::SplitAssignment {
                 node,
-                offer,
+                offer: source.offer(),
                 payload,
-                queued_bytes: canonical.encoded_len(),
-            }),
+                queued_bytes: source.encoded_len(),
+            })
         };
-        let quote = split_quote(&requests, &passive);
-        assert!(requests.split_payloads[&payload].request.get().is_none());
         let contrary_task = ProtocolIntent::UpdateTask {
             envelope,
             identity: graph.root_identity(),
-            domain: Arc::new(TaskDomainIntent::SplitAssignment {
-                node,
-                offer,
-                payload,
-                queued_bytes: canonical.encoded_len(),
-            }),
+            domain: domain(node),
         };
-        assert!(matches!(
-            requests.resolve(&contrary_task),
-            Err(SendBindingError::WrongRequest)
-        ));
         let contrary_node = ProtocolIntent::UpdateTask {
             envelope,
-            identity: actual,
-            domain: Arc::new(TaskDomainIntent::SplitAssignment {
-                node: PlanNodeId::new(6).unwrap(),
-                offer,
-                payload,
-                queued_bytes: canonical.encoded_len(),
-            }),
+            identity: task.identity(),
+            domain: domain(PlanNodeId::new(6).unwrap()),
         };
-        assert!(matches!(
-            requests.resolve(&contrary_node),
-            Err(SendBindingError::WrongRequest)
-        ));
-        assert!(requests.split_payloads[&payload].request.get().is_none());
-        let OperationIntent::UpdateTask(first) = requests.resolve(&passive).unwrap() else {
+        for contrary in [contrary_task, contrary_node] {
+            assert!(matches!(
+                resolve(&requests, &contrary),
+                Err(SendBindingError::WrongRequest)
+            ));
+        }
+        let prepared = resolve(&requests, &passive).unwrap();
+        // Only the measurement has encoded this split so far.
+        assert!(!source.is_encoded());
+        assert_eq!(splits.encodings(), 1);
+        let OperationIntent::UpdateTask(first) = prepared.materialize().unwrap().pop().unwrap()
+        else {
             panic!("original request")
         };
-        let OperationIntent::UpdateTask(replay) = requests.resolve(&passive).unwrap() else {
-            panic!("original replay")
-        };
-        assert!(Arc::ptr_eq(&first, &replay));
+        assert_eq!(splits.encodings(), 2);
+        assert_eq!(split_quote(&passive), split_operation_bytes(&first));
         let request_exit = Arc::downgrade(&first);
         let TaskDomainUpdate::SplitAssignment(assignment) = first.domain() else {
             panic!("one split assignment")
         };
-        assert!(Arc::ptr_eq(assignment.payload(), &canonical));
-        assert_eq!(
-            quote,
-            novarocks_rpc_codec::operation::wire_size::update(&first, false).unwrap()
-        );
+        assert_eq!(assignment.payload().encoded_len(), source.encoded_len());
+        let payload_exit = Arc::downgrade(assignment.payload());
         let unknown = crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
             operation,
             OperationKind::UpdateTask,
@@ -537,16 +421,39 @@ fn nonempty_split_reuses_both_frozen_targets_and_their_payloads_after_unknown() 
             .attempt_observation(operation, action(5), false, None)
             .unwrap();
         assert!(novarocks_attempt::split_delivery::settle(&observation.reply).is_none());
-        let OperationIntent::UpdateTask(same) = requests.resolve(&passive).unwrap() else {
+        let OperationIntent::UpdateTask(same) = send(&requests, &passive).unwrap() else {
             panic!("same original operation")
         };
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!(same.envelope().operation_id(), operation);
+        // A replay with less time left changes the wait and nothing else.
+        let hurried = split_intent(
+            OperationEnvelope::new(
+                operation,
+                OperationKind::UpdateTask,
+                MaxWait::new(Duration::from_millis(1)).unwrap(),
+            ),
+            &source,
+            payload,
+        );
+        let OperationIntent::UpdateTask(hurried) = send(&requests, &hurried).unwrap() else {
+            panic!("the same update")
+        };
+        let TaskDomainUpdate::SplitAssignment(replayed) = hurried.domain() else {
+            panic!("one split assignment")
+        };
+        assert!(Arc::ptr_eq(replayed.payload(), assignment.payload()));
+        let foreign = OperationEnvelope::with_default_wait(
+            novarocks_execution_types::testkit::task_operation_id(),
+            OperationKind::UpdateTask,
+        );
+        assert!(source.materialize(foreign).is_err());
+        assert_eq!(splits.encodings(), 2);
         drop(requests.take_split_payload(payload).unwrap());
-        drop((first, replay, canonical));
-        assert!(canonical_exit.upgrade().is_some() && request_exit.upgrade().is_some());
+        drop((source, first, hurried));
+        assert!(payload_exit.upgrade().is_some() && request_exit.upgrade().is_some());
         drop(same);
-        assert!(canonical_exit.upgrade().is_none() && request_exit.upgrade().is_none());
+        assert!(payload_exit.upgrade().is_none() && request_exit.upgrade().is_none());
     }
     assert!(requests.is_empty());
 }

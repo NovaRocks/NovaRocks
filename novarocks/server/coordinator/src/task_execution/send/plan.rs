@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bind exact payloads before dispatch. Materialize task creations only after readiness.
+//! Bind exact payloads before dispatch. Task creations and split updates are
+//! encoded only after readiness.
 use super::{AttemptCreationHeaderMaterial, SendPayloads, payloads::CreationSource};
+use crate::query_execution::connector_domain::SplitUpdateSource;
 use crate::task_execution::{closing::CleanupRequest, intent::OperationIntent};
 use novarocks_attempt::{
     effect::{DispatchBatch, OperationIntent as ProtocolIntent, TaskDomainIntent},
@@ -24,25 +26,18 @@ use novarocks_attempt::{
 };
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use novarocks_execution_types::{
-    OperationEnvelope, OperationKind, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity,
-    TaskOperationId, UpdateTask,
+    OperationEnvelope, OperationKind, TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 /// Holds each frozen rich request once for its logical operation. Physical
 /// replays borrow the same backing by cloning the original intent handle.
 #[derive(Default)]
 pub(crate) struct FrozenSendRequests {
-    pub(in crate::task_execution) split_payloads: BTreeMap<PayloadRef, FrozenSplitPayload>,
+    split_payloads: BTreeMap<PayloadRef, Arc<SplitUpdateSource>>,
     creation_header: Option<Arc<AttemptCreationHeaderMaterial>>,
-}
-
-pub(crate) struct FrozenSplitPayload {
-    task: TaskIdentity,
-    pub(in crate::task_execution) assignment: SplitAssignmentIntent,
-    pub(in crate::task_execution) request: OnceLock<Arc<UpdateTask>>,
 }
 
 impl FrozenSendRequests {
@@ -58,33 +53,27 @@ impl FrozenSendRequests {
     pub(crate) fn install_split_payload(
         &mut self,
         reference: PayloadRef,
-        task: TaskIdentity,
-        assignment: SplitAssignmentIntent,
+        source: Arc<SplitUpdateSource>,
     ) -> Result<(), SendBindingError> {
         let Entry::Vacant(slot) = self.split_payloads.entry(reference) else {
             return Err(SendBindingError::WrongRequest);
         };
-        slot.insert(FrozenSplitPayload {
-            task,
-            assignment,
-            request: OnceLock::new(),
-        });
+        slot.insert(source);
         Ok(())
     }
 
     pub(crate) fn take_split_payload(
         &mut self,
         reference: PayloadRef,
-    ) -> Option<FrozenSplitPayload> {
+    ) -> Option<Arc<SplitUpdateSource>> {
         self.split_payloads.remove(&reference)
     }
 
-    fn resolve_split_payload(
+    fn split_update(
         &self,
-        envelope: OperationEnvelope,
         identity: TaskIdentity,
         domain: &TaskDomainIntent,
-    ) -> Result<OperationIntent, SendBindingError> {
+    ) -> Result<Arc<SplitUpdateSource>, SendBindingError> {
         let TaskDomainIntent::SplitAssignment {
             node,
             offer,
@@ -94,43 +83,18 @@ impl FrozenSendRequests {
         else {
             unreachable!("original split domain");
         };
-        let original = self
+        let source = self
             .split_payloads
             .get(payload)
             .ok_or(SendBindingError::MissingRequest)?;
-        if original.task != identity
-            || original.assignment.node() != *node
-            || original.assignment.offer() != *offer
-            || original.assignment.payload().encoded_len() != *queued_bytes
+        if source.task() != identity
+            || source.node() != *node
+            || source.offer() != *offer
+            || source.encoded_len() != *queued_bytes
         {
             return Err(SendBindingError::WrongRequest);
         }
-        if original.request.get().is_none() {
-            let request = UpdateTask::try_new(
-                envelope.operation_id(),
-                identity,
-                TaskDomainUpdate::SplitAssignment(original.assignment.clone()),
-            )
-            .map_err(|_| SendBindingError::WrongRequest)?;
-            let request = request.with_max_wait(envelope.max_wait());
-            if request.envelope() != envelope {
-                return Err(SendBindingError::WrongRequest);
-            }
-            assert!(original.request.set(Arc::new(request)).is_ok());
-        }
-        let request = original
-            .request
-            .get()
-            .expect("original frozen split request");
-        if request.envelope().operation_id() != envelope.operation_id() {
-            return Err(SendBindingError::WrongRequest);
-        }
-        if request.envelope() == envelope {
-            return Ok(OperationIntent::UpdateTask(request.clone()));
-        }
-        Ok(OperationIntent::UpdateTask(Arc::new(
-            request.as_ref().clone().with_max_wait(envelope.max_wait()),
-        )))
+        Ok(source.clone())
     }
 
     #[cfg(test)]
@@ -155,13 +119,6 @@ impl FrozenSendRequests {
                     .ok_or(SendBindingError::MissingRequest)?
                     .resolve(passive)?,
             ),
-            ProtocolIntent::UpdateTask {
-                envelope,
-                identity,
-                domain,
-            } if matches!(domain.as_ref(), TaskDomainIntent::SplitAssignment { .. }) => {
-                self.resolve_split_payload(*envelope, *identity, domain)?
-            }
             ProtocolIntent::UpdateTask {
                 envelope,
                 identity,
@@ -204,6 +161,7 @@ pub(crate) enum SendBindingError {
 enum Original {
     Ready(OperationIntent),
     Creation(OperationEnvelope, Arc<CreationSource>),
+    Split(OperationEnvelope, Arc<SplitUpdateSource>),
 }
 
 pub(crate) struct PreparedSendBatch {
@@ -250,6 +208,13 @@ impl PreparedSendBatch {
                         .get(*identity, *creation)
                         .ok_or(SendBindingError::MissingRequest)?,
                 ),
+                ProtocolIntent::UpdateTask {
+                    envelope,
+                    identity,
+                    domain,
+                } if matches!(domain.as_ref(), TaskDomainIntent::SplitAssignment { .. }) => {
+                    Original::Split(*envelope, requests.split_update(*identity, domain)?)
+                }
                 _ => {
                     let intent = requests.resolve(passive)?;
                     if intent.kind() != passive.kind()
@@ -323,6 +288,9 @@ impl PreparedSendBatch {
                 Original::Creation(envelope, source) => source
                     .materialize(envelope)
                     .map(OperationIntent::CreateTask),
+                Original::Split(envelope, source) => source
+                    .materialize(envelope)
+                    .map(OperationIntent::UpdateTask),
             })
             .collect()
     }

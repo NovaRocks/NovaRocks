@@ -41,7 +41,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 /// One fixed, non-cyclic wake header shared by the original request cells.
@@ -208,7 +208,23 @@ struct StreamBody {
 struct BodyReturn {
     // Read and written only while holding the original Body mutex.
     borrowed: AtomicBool,
-    wake: AtomicWaker,
+    /// Every caller that found the body on loan. Several deferred scans can
+    /// wait here at once, and one return has to reach all of them.
+    waiters: Mutex<Vec<Waker>>,
+}
+
+impl BodyReturn {
+    fn register(&self, waker: &Waker) {
+        let mut waiters = self.waiters.lock().unwrap_or_else(|p| p.into_inner());
+        if !waiters.iter().any(|waiting| waiting.will_wake(waker)) {
+            waiters.push(waker.clone());
+        }
+    }
+
+    fn wake_all(&self) {
+        let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|p| p.into_inner()));
+        waiters.into_iter().for_each(Waker::wake);
+    }
 }
 
 enum BodyLoanError {
@@ -231,7 +247,7 @@ impl<T> Drop for Loan<'_, T> {
         }
         drop(slot);
         if let Some(observer) = self.on_return {
-            observer.wake.wake();
+            observer.wake_all();
         }
     }
 }
@@ -815,7 +831,7 @@ impl MetadataIoAdmission {
     }
 
     fn observe_body_return(&self, cx: &Context<'_>) {
-        self.body_returned.wake.register(cx.waker());
+        self.body_returned.register(cx.waker());
         // Return may race waiter registration. Observe the slot before waking
         // and release its lock before notifying the observer.
         let available = self
@@ -824,7 +840,7 @@ impl MetadataIoAdmission {
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
         if available {
-            self.body_returned.wake.wake();
+            self.body_returned.wake_all();
         }
     }
 

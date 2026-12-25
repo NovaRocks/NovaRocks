@@ -61,13 +61,14 @@ fn admission(delivery: SplitDeliveryRef, settlement: Option<Settlement>) -> Effe
 fn the_original_ticket_and_operation_wait_for_the_selected_receipt() {
     let mut f = Desk::new();
     let stop = SplitAssignmentStop::default();
-    let ticket = f.begin(0, 5).unwrap();
+    let seal = f.seal(0, 5);
+    let ticket = f.begin(0, &seal).unwrap();
     let delivery = f.bind(0, payload(17));
     let operation = task_operation_id();
     f.desk.apply_notice(&admission(delivery, None)).unwrap();
     f.desk.apply_notice(&release(delivery, operation)).unwrap();
     assert_eq!(f.desk.poll(ticket, &stop), None);
-    assert_eq!(f.begin(0, 5).unwrap(), ticket);
+    assert_eq!(f.begin(0, &seal).unwrap(), ticket);
     assert!(f.events.is_empty());
     let receipt = AcceptedPlanNode {
         plan_node_id: 5,
@@ -100,14 +101,15 @@ fn the_original_ticket_and_operation_wait_for_the_selected_receipt() {
 fn tasks_can_hold_one_delivery_each_and_resolve_independently() {
     let mut f = Desk::new();
     let stop = SplitAssignmentStop::default();
-    let a = f.begin(0, 5).unwrap();
-    let b = f.begin(1, 7).unwrap();
+    let seal = f.seal(0, 5);
+    let a = f.begin(0, &seal).unwrap();
+    let b = f.begin(1, &f.seal(1, 7)).unwrap();
     assert_ne!(a, b);
     assert_eq!(
-        f.begin(0, 6).unwrap_err().kind(),
+        f.begin(0, &f.seal(0, 5)).unwrap_err().kind(),
         TaskUpdateTransportErrorKind::Fatal
     );
-    assert_eq!(f.begin(0, 5).unwrap(), a);
+    assert_eq!(f.begin(0, &seal).unwrap(), a);
     let first = f.bind(0, payload(17));
     let second = f.bind(1, payload(18));
     assert_eq!((first.0.get(), second.0.get()), (a.0, b.0));
@@ -145,7 +147,8 @@ fn tasks_can_hold_one_delivery_each_and_resolve_independently() {
 #[test]
 fn late_notifications_after_stop_do_not_reopen_the_scheduler() {
     let mut f = Desk::new();
-    let ticket = f.begin(0, 5).unwrap();
+    let seal = f.seal(0, 5);
+    let ticket = f.begin(0, &seal).unwrap();
     let delivery = f.bind(0, payload(17));
     let operation = task_operation_id();
     f.desk.apply_notice(&release(delivery, operation)).unwrap();
@@ -167,7 +170,7 @@ fn late_notifications_after_stop_do_not_reopen_the_scheduler() {
     f.desk.apply_notice(&admission(delivery, None)).unwrap();
     f.desk.apply_notice(&release(delivery, operation)).unwrap();
     assert_eq!(
-        f.begin(0, 5).unwrap_err().kind(),
+        f.begin(0, &seal).unwrap_err().kind(),
         TaskUpdateTransportErrorKind::Closed
     );
     assert!(f.events.is_empty());

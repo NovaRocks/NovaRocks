@@ -20,7 +20,7 @@
 use super::super::{Emit, SplitEvent, desk::SplitDesk, pump::SplitPump};
 use crate::{
     query_execution::{
-        connector_domain::{PlanNodeAssignmentState, TaskSplitAssignment},
+        connector_domain::SplitUpdateSource,
         split_assignment::{
             AssignmentTarget, TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
         },
@@ -35,7 +35,6 @@ use novarocks_attempt::{
     start::PayloadRef,
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_execution_types::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
 };
@@ -115,22 +114,21 @@ impl Desk {
     pub(super) fn begin(
         &self,
         index: usize,
-        node: i32,
+        request: &Arc<SplitUpdateSource>,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-        let target = &self.targets[index];
-        let assignment = PlanNodeAssignmentState::default()
-            .assign(node, vec![], true, Arc::new(TerminalOnlyEncoder))
-            .unwrap();
-        let request = TaskSplitAssignment::new(target.task_key, assignment);
-        self.desk.begin(execution(), target, &request)
+        self.desk.begin(execution(), &self.targets[index], request)
+    }
+
+    pub(super) fn seal(&self, index: usize, node: i32) -> Arc<SplitUpdateSource> {
+        crate::fixtures::splits::seal(self.tasks[index], node)
     }
 
     pub(super) fn bind(&mut self, index: usize, reference: PayloadRef) -> SplitDeliveryRef {
         let SplitEvent::Update(update) = self.events.try_recv().unwrap() else {
             panic!("expected one update");
         };
-        let (task, assignment, fact) = update.bind(reference);
-        assert_eq!(task, self.tasks[index]);
+        let (source, fact) = update.bind(reference);
+        assert_eq!(source.task(), self.tasks[index]);
         let ExecutorFact::PumpTaskUpdate {
             pump: PUMP,
             delivery,
@@ -146,11 +144,11 @@ impl Desk {
         else {
             panic!("expected an assignment for this pump");
         };
-        assert_eq!(target, task);
+        assert_eq!(target, source.task());
         assert_eq!(payload, reference);
-        assert_eq!(node, assignment.node());
-        assert_eq!(offer, assignment.offer());
-        assert_eq!(queued_bytes, assignment.payload().encoded_len());
+        assert_eq!(node, source.node());
+        assert_eq!(offer, source.offer());
+        assert_eq!(queued_bytes, source.encoded_len());
         delivery
     }
 
@@ -234,53 +232,5 @@ impl Drop for Source {
         if let Some(sender) = self.release.take() {
             let _ = sender.send(());
         }
-    }
-}
-
-struct TerminalOnlyEncoder;
-
-impl ConnectorReadWireEncoder for TerminalOnlyEncoder {
-    fn owner(&self) -> &str {
-        "split-delivery-test"
-    }
-
-    fn encode_relation_payload(
-        &self,
-        _relation: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
-    ) -> Result<
-        novarocks_connector_types::ConnectorReadRelationPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("split delivery tests never encode a relation")
-    }
-
-    fn encode_column_payload(
-        &self,
-        _column: &novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
-    ) -> Result<
-        novarocks_connector_types::ConnectorEncodedPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("split delivery tests never encode a column")
-    }
-
-    fn encode_transaction_payload(
-        &self,
-        _transaction: &novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
-    ) -> Result<
-        novarocks_connector_types::ConnectorEncodedPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("split delivery tests never encode a transaction")
-    }
-
-    fn encode_split_payload(
-        &self,
-        _split: &novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
-    ) -> Result<
-        novarocks_connector_types::ConnectorReadSplitPayload,
-        novarocks_connector_types::ConnectorCodecError,
-    > {
-        unreachable!("split delivery tests never enumerate a split")
     }
 }
