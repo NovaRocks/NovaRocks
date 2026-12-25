@@ -92,6 +92,31 @@ pub fn prefixed_connector_failure_detail(
     origin.prefixed_public_detail()
 }
 
+/// The complete text of an optimizer that used up its own time limit. Error
+/// conversion shortens it or puts a general text in its place, and keeps the
+/// cause.
+pub fn optimizer_timeout_message(
+    error: &crate::session_error::QueryServiceError,
+) -> Option<String> {
+    use novarocks_scalar_types::CompileControlError;
+
+    let selected = error.execution_failure()?.fact();
+    if selected.reason() != novarocks_failure_types::sql_reason::OPTIMIZER_TIMEOUT {
+        return None;
+    }
+    let compiler = match error.compile_control_error() {
+        Some(CompileControlError::Source(cause)) => Some(cause),
+        _ => None,
+    };
+    let cause = error
+        .failure_cause()
+        .cloned()
+        .into_iter()
+        .chain(compiler)
+        .find(|cause| cause.failure_fact() == selected)?;
+    std::error::Error::source(&cause).map(ToString::to_string)
+}
+
 /// Project the publication verdict from the original terminal for a specific
 /// data mutation. The statement tag is selected at admission, not from SQL text.
 pub fn data_mutation_publication_effect(

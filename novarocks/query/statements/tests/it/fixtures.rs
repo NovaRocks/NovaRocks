@@ -39,7 +39,13 @@ use novarocks_sql::compiler::{
 use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 use std::sync::Arc;
 pub(super) fn table_free_sql(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    let control = SqlCompileControl::unbounded();
+    table_free_sql_with(sql, SqlCompileControl::unbounded())
+}
+
+pub(super) fn table_free_sql_with(
+    sql: &str,
+    control: SqlCompileControl,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     let functions = novarocks_functions::testkit::installed_bundles(&[
         &novarocks_collection_functions::CollectionFunctions,
     ]);

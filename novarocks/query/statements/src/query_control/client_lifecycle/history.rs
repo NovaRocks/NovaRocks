@@ -23,6 +23,7 @@ use super::{
     ClientQueryHistoryStatus, ClientQueryObservation, ClientQueryState, ClientQueryText,
     ClientQueryTime, LiveQuery, ObservationTimes, StatementDetailStage, StatementExecutionSnapshot,
 };
+use crate::optimizer_rules::OptimizerRuleSummary;
 use novarocks_workload_control::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -71,6 +72,7 @@ pub(super) struct HistoricalQuery {
     core: StatementExecutionSnapshot,
     compact_stage: Option<StatementDetailStage>,
     execution: Option<Arc<StatementExecutionInfo>>,
+    rules: Vec<OptimizerRuleSummary>,
 }
 
 impl HistoricalQuery {
@@ -91,7 +93,12 @@ impl HistoricalQuery {
         )
     }
 
-    pub(super) fn detail(&self, columns: ClientQueryColumns, pruned: bool) -> ClientQueryDetail {
+    pub(super) fn detail(
+        &self,
+        columns: ClientQueryColumns,
+        pruned: bool,
+        rule_limit: usize,
+    ) -> ClientQueryDetail {
         let (execution, attempts, storage_unavailable) = match &self.execution {
             Some(execution) => execution.detail_observation(pruned),
             None => (self.core.clone(), Box::default(), false),
@@ -109,6 +116,11 @@ impl HistoricalQuery {
                 .is_none()
                 .then(|| self.compact_stage.clone())
                 .flatten(),
+            optimizer_rules: if pruned {
+                Vec::new()
+            } else {
+                self.rules.iter().take(rule_limit).cloned().collect()
+            },
             pruned: self.pruned || pruned,
             storage_unavailable: self.storage_unavailable
                 || storage_unavailable
@@ -169,6 +181,10 @@ impl RecentClientQueries {
             prune_check: None,
             maintenance_wake: tokio::sync::watch::channel(None).0,
         }
+    }
+
+    pub(super) fn reported_rule_stats_limit(&self) -> usize {
+        self.config.unwrap_or_default().reported_rule_stats_limit
     }
 
     pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {
@@ -264,6 +280,7 @@ impl RecentClientQueries {
                 if execution.history_detail_finalized_with_stage(now) {
                     let execution = row.compact_execution();
                     row.message = None;
+                    row.rules = Vec::new();
                     row.pruned = true;
                     release.push(HistoryRelease::Details {
                         _execution: execution,
@@ -283,10 +300,11 @@ impl RecentClientQueries {
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
         execution: Arc<StatementExecutionInfo>,
+        rules: Vec<OptimizerRuleSummary>,
     ) -> Vec<HistoryRelease> {
         let mut release = Vec::new();
         if self.config.is_some() {
-            self.retain_observation(live, error, time, &execution, &mut release);
+            self.retain_observation(live, error, time, &execution, rules, &mut release);
         }
         release.extend(self.evict_expired(time.monotonic));
         release
@@ -298,6 +316,7 @@ impl RecentClientQueries {
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
         execution: &Arc<StatementExecutionInfo>,
+        rules: Vec<OptimizerRuleSummary>,
         release: &mut Vec<HistoryRelease>,
     ) {
         let (history_execution, activity_backing) = execution.retain_history();
@@ -348,6 +367,7 @@ impl RecentClientQueries {
             core,
             compact_stage,
             execution: history_execution,
+            rules,
         };
         assert!(
             self.rows.insert(id, row).is_none(),

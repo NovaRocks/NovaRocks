@@ -3056,6 +3056,39 @@ mod maintenance_failure_cause_tests {
     }
 
     #[test]
+    fn optimizer_timeout_keeps_its_complete_text_on_every_statement_path() {
+        use crate::dml::error::DmlExecutionError;
+        use crate::mv::command::mv_application_command_error;
+        use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError;
+        use novarocks_query::execution_error::optimizer_timeout_message;
+        use novarocks_sql::compiler::SqlCompileError;
+
+        let (cause, text) = crate::fixtures::facts::optimizer_timeout();
+        let compile = || SqlCompileError::CompilationSource(cause.clone());
+        let query =
+            routed_compiler_failure(CoordinatorQueryCompilerError::from_compile(compile()), "");
+        let dml = DmlExecutionError::from_compile(compile()).into_dml_error(None);
+        let refresh = mv_application_command_error(PreparationError::from(compile()).0);
+        for (path, routed) in [
+            ("query", query),
+            ("dml", dml_result::<()>(Err(dml)).unwrap_err()),
+            ("refresh", product_command_error(refresh)),
+        ] {
+            let service = routed_execution_service_error(routed);
+            assert_eq!(
+                service.execution_failure().unwrap().fact(),
+                cause.failure_fact(),
+                "{path}"
+            );
+            assert_eq!(
+                optimizer_timeout_message(&service).as_deref(),
+                Some(text.as_str()),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn command_projection_and_late_fallback_keep_original_source_and_publication() {
         let mutation = novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
             novarocks_connector_types::ConnectorError::compile_interruption(

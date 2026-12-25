@@ -20,8 +20,10 @@
 //! statement lock adds the typed error and serializes effects with delivery.
 
 use crate::api::{PublicationFacts, StatementExternalEffectDisposition as Effect};
+use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
+use novarocks_sql::compiler::SqlRuleStatisticsObserver;
 use novarocks_workload_control::{
     CancellationReason, CancellationView, PlanningTimeLimit, StatementPlace,
     WorkCancellationRequestOutcome, WorkCancellationRequester,
@@ -119,6 +121,8 @@ pub struct StatementDecision {
     pub(crate) place: Arc<StatementPlace>,
     state: Mutex<State>,
     changed: Notify,
+    rules: StatementRuleSummaries,
+    rule_totals: Arc<OptimizerRuleTotals>,
 }
 
 pub struct CommandReturn(Arc<StatementDecision>);
@@ -135,6 +139,7 @@ impl StatementDecision {
         cancellation: &GovernedStatementCancellation,
         fixed_timeout_ms: Option<u64>,
         timeout: Duration,
+        rule_totals: Arc<OptimizerRuleTotals>,
     ) -> Arc<Self> {
         Arc::new(Self {
             query_id,
@@ -147,7 +152,22 @@ impl StatementDecision {
             place: Arc::default(),
             state: Mutex::default(),
             changed: Notify::new(),
+            rules: StatementRuleSummaries::default(),
+            rule_totals,
         })
+    }
+
+    /// Planning reports here what each optimizer rule and step cost.
+    pub fn rule_statistics_observer(self: &Arc<Self>) -> Arc<SqlRuleStatisticsObserver> {
+        let statement = Arc::clone(self);
+        Arc::new(move |statistics| {
+            statement.rules.merge(statistics);
+            statement.rule_totals.merge(statistics);
+        })
+    }
+
+    pub(crate) fn rule_summaries(&self) -> Vec<OptimizerRuleSummary> {
+        self.rules.snapshot()
     }
 
     pub fn query_id(&self) -> &Arc<str> {

@@ -200,6 +200,7 @@ enum Code {
     PageTransportTimeout,
     NoNodesAvailable,
     RemoteTaskError,
+    OptimizerTimeout,
     ServerShuttingDown,
     ServerStartingUp,
     RemoteHostGone,
@@ -317,6 +318,7 @@ impl Code {
             RemoteTaskError => (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR"),
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
+            OptimizerTimeout => (65556, "OPTIMIZER_TIMEOUT", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
             CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
             InsufficientResources => (
@@ -717,6 +719,18 @@ fn service_error(
             );
         }
     }
+    if let Some(message) = novarocks_query::execution_error::optimizer_timeout_message(error) {
+        return project_message(
+            query_id,
+            Code::OptimizerTimeout,
+            PublicMessage::Borrowed(&message),
+            None,
+            StatementExternalEffectDisposition::combine(
+                error.external_effect_disposition(),
+                effect,
+            ),
+        );
+    }
     let code = if let Some(input) = error.execution_failure() {
         execution_code(input)
     } else if let Some(user) = error.user_error() {
@@ -1005,6 +1019,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
         JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
         PATH_EVALUATION_ERROR,
     };
+    use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
@@ -1022,6 +1037,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
             return Code::IcebergFilesystemError;
         }
         (FailureClass::Dependency, ICEBERG_COMMIT_ERROR) => return Code::IcebergCommitError,
+        (FailureClass::Unexpected, OPTIMIZER_TIMEOUT) => return Code::OptimizerTimeout,
         _ => {}
     }
     let descriptor = input.descriptor().descriptor;

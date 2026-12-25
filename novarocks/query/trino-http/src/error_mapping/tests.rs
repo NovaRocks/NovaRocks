@@ -106,6 +106,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("REMOTE_TASK_ERROR", 65542, "INTERNAL_ERROR"),
     ("SERVER_SHUTTING_DOWN", 65545, "INTERNAL_ERROR"),
     ("SERVER_STARTING_UP", 65548, "INTERNAL_ERROR"),
+    ("OPTIMIZER_TIMEOUT", 65556, "INTERNAL_ERROR"),
     ("REMOTE_HOST_GONE", 65558, "INTERNAL_ERROR"),
     ("CATALOG_NOT_AVAILABLE", 65565, "INTERNAL_ERROR"),
     (
@@ -577,6 +578,52 @@ fn cancellations_preserve_the_original_requester_category() {
             expected,
         );
     }
+}
+
+#[test]
+fn optimizer_timeout_publishes_its_complete_text_with_the_effect() {
+    use novarocks_failure_types::{
+        FailureProjection, SharedFailureCause, sql_reason::OPTIMIZER_TIMEOUT,
+    };
+
+    #[derive(Debug)]
+    struct Timeout(String);
+    impl std::fmt::Display for Timeout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+    impl std::error::Error for Timeout {}
+    impl FailureProjection for Timeout {
+        fn failure_fact(&self) -> FailureFact {
+            FailureFact::new(FailureClass::Unexpected, OPTIMIZER_TIMEOUT)
+        }
+    }
+
+    // Longer than the 512 bytes that an ordinary failure detail keeps.
+    let text = format!(
+        "The optimizer exhausted the time limit of 180000 ms: Top rules: {{\n\t\t{}: 9 ms}}",
+        "R".repeat(600)
+    );
+    let service =
+        QueryServiceError::from_failure_cause(SharedFailureCause::new(Timeout(text.clone())));
+    let wire = |error| {
+        query_error(TrinoErrorSource::Service {
+            error,
+            sql: "SELECT 1",
+        })
+    };
+    let error = wire(&service);
+    assert_wire(&error, "OPTIMIZER_TIMEOUT");
+    assert_eq!(error.message, text);
+
+    let committed =
+        wire(&service.clone().attach_external_effect_disposition(
+            StatementExternalEffectDisposition::KnownCommitted,
+        ));
+    assert_wire(&committed, "OPTIMIZER_TIMEOUT");
+    assert!(committed.message.starts_with(&text));
+    assert!(committed.message.contains("do_not_retry=true"));
 }
 
 #[test]

@@ -61,6 +61,7 @@ pub struct QueryApplicationControl {
     query_ids: crate::client_query_id::ClientQueryIdGenerator,
     #[cfg(novarocks_dev_controls)]
     client_statement_observer: std::sync::OnceLock<ClientStatementRegistrationObserver>,
+    rule_totals: Arc<crate::optimizer_rules::OptimizerRuleTotals>,
     state: Mutex<QueryControlState>,
 }
 
@@ -278,6 +279,7 @@ impl QueryApplicationControl {
             }),
             termination_timeout: novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT,
             query_ids: crate::client_query_id::ClientQueryIdGenerator::new(process),
+            rule_totals: Arc::default(),
             #[cfg(novarocks_dev_controls)]
             client_statement_observer: std::sync::OnceLock::new(),
         }
@@ -780,6 +782,7 @@ impl QueryControlPort for QueryApplicationControl {
             &cancellation,
             timeout_ms,
             self.termination_timeout,
+            Arc::clone(&self.rule_totals),
         );
         let registration =
             GovernedStatementRegistration::new(decision.clone(), entry.claimed_client_query);
