@@ -47,3 +47,61 @@ fn an_unready_channel_reports_a_lost_backend_only_with_evidence() {
 fn a_status_with_no_cause_reports_no_chain() {
     assert!(transport_error_chain(&tonic::Status::resource_exhausted("full")).is_empty());
 }
+
+#[test]
+fn only_a_lost_final_read_counts_as_unanswered() {
+    for code in [
+        tonic::Code::Unavailable,
+        tonic::Code::DeadlineExceeded,
+        tonic::Code::Cancelled,
+        tonic::Code::Unknown,
+    ] {
+        assert!(matches!(
+            classify_final_read_status("read", &tonic::Status::new(code, "same detail")),
+            FinalReadError::Unanswered(detail) if detail.contains("same detail")
+        ));
+    }
+    for code in [
+        tonic::Code::InvalidArgument,
+        tonic::Code::NotFound,
+        tonic::Code::PermissionDenied,
+        tonic::Code::ResourceExhausted,
+        tonic::Code::FailedPrecondition,
+        tonic::Code::OutOfRange,
+        tonic::Code::Unimplemented,
+        tonic::Code::Internal,
+        tonic::Code::DataLoss,
+        tonic::Code::Unauthenticated,
+    ] {
+        assert!(matches!(
+            classify_final_read_status("read", &tonic::Status::new(code, "same detail")),
+            FinalReadError::Refused(detail) if detail.contains("same detail")
+        ));
+    }
+}
+
+#[test]
+fn only_a_fatal_connection_failure_refuses_a_final_read() {
+    assert!(matches!(
+        FinalReadError::from(ChannelAcquisitionError::fatal("wrong key")),
+        FinalReadError::Refused(detail) if detail.contains("wrong key")
+    ));
+    assert!(matches!(
+        FinalReadError::from(ChannelAcquisitionError::retryable_network("reset")),
+        FinalReadError::Unanswered(detail) if detail.contains("reset")
+    ));
+}
+
+#[test]
+fn an_unsealed_node_record_is_not_an_answer() {
+    assert!(matches!(
+        classify_node_outcome(OperationOutcome::OperationTimedOut),
+        Err(FinalReadError::Unanswered(_))
+    ));
+    for outcome in [OperationOutcome::Gone, OperationOutcome::ResourceExhausted] {
+        assert!(matches!(
+            classify_node_outcome(outcome),
+            Ok(FinalNodeExecutionInfoRead::Unavailable(original)) if original == outcome
+        ));
+    }
+}

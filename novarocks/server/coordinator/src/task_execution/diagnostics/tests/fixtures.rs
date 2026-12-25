@@ -54,14 +54,15 @@ impl TaskResultTransport for TaskTransport {
         &self,
         _: NodeExecutionRef,
         _: tokio::time::Instant,
-    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
+    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         panic!("this Task-only fixture has no runtime filter contribution")
     }
 
     fn final_task_info(
         &self,
         requested: FinalTaskInfoKey,
-    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         let returned = self.0.unwrap_or(requested.identity());
         Box::pin(async move { Ok(FinalTaskInfoRead::Available(info(returned))) })
     }

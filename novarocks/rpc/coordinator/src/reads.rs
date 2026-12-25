@@ -17,7 +17,7 @@
 
 //! Single RPC reads from a frozen Worker process. These futures do not
 //! decide which observations are due, replay a request or advance a cursor.
-use crate::transport::Client;
+use crate::transport::{ChannelAcquisitionError, Client};
 use novarocks_execution_types::{
     DomainVersion, FetchTaskDynamicFilters, FinalTaskInfo, FinalTaskInfoKey, OperationOutcome,
     QueryId, TaskIdentity, TaskOperationId,
@@ -192,14 +192,65 @@ impl TaskRuntimeFilterFeedback {
     }
 }
 
-#[derive(Debug)]
-pub enum FinalTaskReadError {
-    Unavailable(String),
-    Failed(String),
+/// Why one read of a frozen final record produced no answer.
+///
+/// The record never changes, so asking again is only useful if the request
+/// was not answered. Whether to ask again is the caller's decision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FinalReadError {
+    /// No answer arrived. Another attempt addresses the same record.
+    Unanswered(String),
+    /// Another attempt would end the same way.
+    Refused(String),
 }
-impl From<String> for FinalTaskReadError {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
+
+impl fmt::Display for FinalReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unanswered(detail) | Self::Refused(detail) => formatter.write_str(detail),
+        }
+    }
+}
+
+impl From<ChannelAcquisitionError> for FinalReadError {
+    fn from(error: ChannelAcquisitionError) -> Self {
+        match error {
+            ChannelAcquisitionError::Fatal(detail) => Self::Refused(detail),
+            other => Self::Unanswered(other.to_string()),
+        }
+    }
+}
+
+/// Codes that report a lost read, not a verdict on the request.
+fn read_was_lost(code: tonic::Code) -> bool {
+    matches!(
+        code,
+        tonic::Code::Unavailable
+            | tonic::Code::DeadlineExceeded
+            | tonic::Code::Cancelled
+            | tonic::Code::Unknown
+    )
+}
+
+fn classify_final_read_status(method: &str, status: &tonic::Status) -> FinalReadError {
+    let detail = format!("{method} rpc failed: {status}");
+    if read_was_lost(status.code()) {
+        FinalReadError::Unanswered(detail)
+    } else {
+        FinalReadError::Refused(detail)
+    }
+}
+
+/// The Worker holds this read until the record is sealed, and reports a wait
+/// that ended first as a timeout. Every other outcome is its real answer.
+fn classify_node_outcome(
+    outcome: OperationOutcome,
+) -> Result<FinalNodeExecutionInfoRead, FinalReadError> {
+    match outcome {
+        OperationOutcome::OperationTimedOut => Err(FinalReadError::Unanswered(
+            "the node execution record was not sealed in time".into(),
+        )),
+        outcome => Ok(FinalNodeExecutionInfoRead::Unavailable(outcome)),
     }
 }
 
@@ -251,28 +302,28 @@ impl Client {
         &self,
         node_execution: NodeExecutionRef,
         deadline: Instant,
-    ) -> Result<FinalNodeExecutionInfoRead, String> {
+    ) -> Result<FinalNodeExecutionInfoRead, FinalReadError> {
         if !self.matches_backend(node_execution.worker_process_id()) {
-            return Err("node execution request addresses another process".into());
+            return Err(FinalReadError::Refused(
+                "node execution request addresses another process".into(),
+            ));
         }
         use novarocks_rpc_codec::operation::{
             FinalNodeExecutionRead, decode_final_node_execution_info,
             encode_final_node_execution_read,
         };
         let method = RpcMethod::GetFinalNodeExecutionInfo;
-        // This is the single read for the entire node execution. Do not
-        // retry or extend the diagnostic window after a late handshake.
-        let (call, acquired) = self
-            .ready_call(method, deadline)
-            .await
-            .map_err(|err| err.to_string())?;
+        // One attempt, bounded by the caller from connection to reply. Every
+        // Task of the node execution shares this record.
+        let (call, acquired) = self.ready_call(method, deadline).await?;
         let mut grpc = self.grpc_for_submission(call, &acquired, method, deadline, || {});
         let limit = self.method_message_limits(method).1;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let max_wait =
-            novarocks_execution_types::MaxWait::new(remaining).map_err(|err| err.to_string())?;
-        let response_max_bytes =
-            std::num::NonZeroU64::new(limit as u64).ok_or("zero node execution reply limit")?;
+        // Acquisition can use up the attempt's last millisecond.
+        let max_wait = novarocks_execution_types::MaxWait::new(remaining)
+            .map_err(|err| FinalReadError::Unanswered(err.to_string()))?;
+        let response_max_bytes = std::num::NonZeroU64::new(limit as u64)
+            .ok_or_else(|| FinalReadError::Refused("zero node execution reply limit".into()))?;
         let request = encode_final_node_execution_read(FinalNodeExecutionRead {
             node_execution,
             max_wait,
@@ -287,67 +338,55 @@ impl Client {
             ),
         )
         .await
-        .map_err(|_| "final node execution read expired")?
-        .map_err(|err| format!("get_final_node_execution_info RPC failed: {err}"))?
+        .map_err(|_| FinalReadError::Unanswered("final node execution read expired".into()))?
+        .map_err(|err| classify_final_read_status("get_final_node_execution_info", &err))?
         .into_inner();
         match decode_final_node_execution_info(
             &response,
             node_execution,
             FieldPath::root("final_node_execution_info"),
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| FinalReadError::Refused(e.to_string()))?
         {
             Ok(info) => Ok(FinalNodeExecutionInfoRead::Available(info)),
-            Err(outcome) => Ok(FinalNodeExecutionInfoRead::Unavailable(outcome)),
+            Err(outcome) => classify_node_outcome(outcome),
         }
     }
     pub async fn final_task_info(
         &self,
         key: FinalTaskInfoKey,
         address: &str,
-        expires_at: Instant,
-        deadline: std::time::Duration,
-    ) -> Result<FinalTaskInfoRead, FinalTaskReadError> {
+        deadline: Instant,
+    ) -> Result<FinalTaskInfoRead, FinalReadError> {
         let identity = key.identity();
         if !self.matches_backend(identity.worker_process_id()) {
-            return Err(FinalTaskReadError::Failed(
+            return Err(FinalReadError::Refused(
                 "task info request addresses another process".into(),
             ));
         }
         let request = encode_get_final_task_info(key);
         let mut grpc = tokio::time::timeout_at(
-            expires_at,
-            self.grpc_for_short_read(RpcMethod::GetFinalTaskInfo, expires_at),
+            deadline,
+            self.grpc_for_short_read(RpcMethod::GetFinalTaskInfo, deadline),
         )
         .await
         .map_err(|_| {
-            format!(
-                "{address}: final info read for task {identity} could not acquire a \
-                         channel within {deadline:?}"
-            )
-        })?
-        .map_err(|error| error.to_string())?;
-        let reply = tokio::time::timeout_at(expires_at, grpc.get_final_task_info(request))
+            FinalReadError::Unanswered(format!(
+                "{address}: final info read for task {identity} could not acquire a channel in time"
+            ))
+        })??;
+        let response = tokio::time::timeout_at(deadline, grpc.get_final_task_info(request))
             .await
             .map_err(|_| {
-                format!(
-                    "{address}: final info read for task {identity} did not answer within \
-                         {deadline:?}"
-                )
-            })?;
-
-        let response = reply
-            .map_err(|error| {
-                let detail = format!("get_final_task_info rpc failed: {error}");
-                match error.code() {
-                    tonic::Code::Unavailable => FinalTaskReadError::Unavailable(detail),
-                    _ => FinalTaskReadError::Failed(detail),
-                }
+                FinalReadError::Unanswered(format!(
+                    "{address}: final info read for task {identity} did not answer in time"
+                ))
             })?
+            .map_err(|error| classify_final_read_status("get_final_task_info", &error))?
             .into_inner();
-        let result = response
-            .result
-            .ok_or_else(|| format!("{address}: final info response carries no result"))?;
+        let result = response.result.ok_or_else(|| {
+            FinalReadError::Refused(format!("{address}: final info response carries no result"))
+        })?;
         match result {
             novarocks_proto::novarocks::get_final_task_info_response::Result::Info(info) => {
                 decode_final_task_info(key, &info, FieldPath::root("final_task_info"))
@@ -360,7 +399,7 @@ impl Client {
                 .map(FinalTaskInfoRead::Unavailable)
                 .map_err(|error| format!("{address}: {error}")),
         }
-        .map_err(FinalTaskReadError::Failed)
+        .map_err(FinalReadError::Refused)
     }
 }
 /// What a `tonic::Status` is hiding, which its own `Display` never prints.

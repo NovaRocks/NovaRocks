@@ -34,9 +34,10 @@ use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use super::data_runtime::CoordinatorDataRuntime;
 use super::transport::Client;
 pub use novarocks_coordinator_rpc::reads::{
-    DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalTaskInfoRead,
+    DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalReadError,
+    FinalTaskInfoRead,
 };
-use novarocks_coordinator_rpc::reads::{FinalTaskReadError, RootFailureKind, RootReadFailure};
+use novarocks_coordinator_rpc::reads::{RootFailureKind, RootReadFailure};
 use novarocks_execution_types::{
     DomainVersion, FinalTaskInfoKey, NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
@@ -73,19 +74,22 @@ impl TaskReadGrace {
     }
 }
 
+/// Each call is one attempt, bounded by the caller's deadline from connection
+/// to reply. The caller decides whether an unanswered read is asked again.
 pub trait TaskResultTransport: Send + Sync + 'static {
     fn final_node_execution_info(
         &self,
         node_execution: NodeExecutionRef,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>>;
+    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>>;
     /// Reads one stopped task's bounded final info without blocking a turn.
     /// The caller keeps this future in its original local owner while pending;
     /// a read result is not a Task lifecycle or resource-exit receipt.
     fn final_task_info(
         &self,
         key: FinalTaskInfoKey,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>>;
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>>;
 }
 
 /// The RPC implementation over one frozen backend process set.
@@ -211,12 +215,16 @@ impl TaskResultTransport for RpcTaskResultTransport {
         &self,
         node_execution: NodeExecutionRef,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
+    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         Box::pin(async move {
             let client = self
                 .clients
                 .get(&node_execution.worker_process_id())
-                .ok_or("final node execution read is outside the frozen roster")?;
+                .ok_or_else(|| {
+                    FinalReadError::Refused(
+                        "final node execution read is outside the frozen roster".into(),
+                    )
+                })?;
 
             client
                 .final_node_execution_info(node_execution, deadline)
@@ -227,34 +235,39 @@ impl TaskResultTransport for RpcTaskResultTransport {
     fn final_task_info(
         &self,
         key: FinalTaskInfoKey,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         #[cfg(novarocks_dev_controls)]
         if let Ok((client, _)) = self.client_of(key.identity())
             && let Some(control) = client.control_rpc()
             && let Some((replay, dial_held)) = control.replay_for(key.identity())
         {
             return Box::pin(async move {
-                self.client_of(replay.identity())?
-                    .0
-                    .retire_short_probe_channel()?;
+                self.client_of(replay.identity())
+                    .and_then(|(client, _)| client.retire_short_probe_channel())
+                    .map_err(FinalReadError::Refused)?;
                 // Independent pool jobs can start in either order. Start the
                 // other read only once the replay's cold dial is actually held.
-                let mut replay_read = self.read_final_info(replay);
+                let mut replay_read = self.read_final_info(replay, deadline);
                 tokio::select! {
                     _ = dial_held => {}
                     early = &mut replay_read => {
                         early?;
-                        return Err("statistics replay completed before its cold dial was held".into());
+                        return Err(FinalReadError::Refused(
+                            "statistics replay completed before its cold dial was held".into(),
+                        ));
                     }
                 }
-                let (held, actual) = tokio::join!(replay_read, self.read_final_info(key));
+                let (held, actual) = tokio::join!(replay_read, self.read_final_info(key, deadline));
                 if !matches!(held?, FinalTaskInfoRead::Available(_)) {
-                    return Err("retained statistics were unavailable on replay".into());
+                    return Err(FinalReadError::Refused(
+                        "retained statistics were unavailable on replay".into(),
+                    ));
                 }
                 actual
             });
         }
-        self.read_final_info(key)
+        self.read_final_info(key, deadline)
     }
 }
 
@@ -262,41 +275,20 @@ impl RpcTaskResultTransport {
     fn read_final_info(
         &self,
         key: FinalTaskInfoKey,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         Box::pin(async move {
             let identity = key.identity();
-            let (client, address) = self.client_of(identity)?;
-            // Final info is a projection of a retained record, answered
-            // immediately, so this bound only covers a backend that stopped
-            // answering. It has to be bounded for the same reason as the poll
-            // above, and more sharply: this read runs inside the attempt's drain,
-            // whose whole point is not to hold a client-visible completion.
-            let deadline = self.grace.deadline_for(std::time::Duration::ZERO);
-            let expires_at = tokio::time::Instant::now() + deadline;
-            let mut retry = true;
-
-            // Only the FE can authorize the original one retry on Unavailable.
-            loop {
-                match client
-                    .final_task_info(key, &address, expires_at, deadline)
-                    .await
-                {
-                    Ok(answer) => {
-                        #[cfg(novarocks_dev_controls)]
-                        if matches!(answer, FinalTaskInfoRead::Available(_))
-                            && let Some(control) = client.control_rpc()
-                        {
-                            control.remember_statistics(key);
-                            control.read(identity, "statistics", 1);
-                        }
-                        return Ok(answer);
-                    }
-                    Err(FinalTaskReadError::Unavailable(_)) if retry => retry = false,
-                    Err(
-                        FinalTaskReadError::Unavailable(error) | FinalTaskReadError::Failed(error),
-                    ) => return Err(error),
-                }
+            let (client, address) = self.client_of(identity).map_err(FinalReadError::Refused)?;
+            let answer = client.final_task_info(key, &address, deadline).await?;
+            #[cfg(novarocks_dev_controls)]
+            if matches!(answer, FinalTaskInfoRead::Available(_))
+                && let Some(control) = client.control_rpc()
+            {
+                control.remember_statistics(key);
+                control.read(identity, "statistics", 1);
             }
+            Ok(answer)
         })
     }
 }

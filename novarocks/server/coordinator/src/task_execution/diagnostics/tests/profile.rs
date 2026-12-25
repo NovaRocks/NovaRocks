@@ -53,14 +53,15 @@ impl TaskResultTransport for HeldRead {
         &self,
         _: NodeExecutionRef,
         _: tokio::time::Instant,
-    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
+    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         panic!("no node information requested by the Task fixture")
     }
 
     fn final_task_info(
         &self,
         _: FinalTaskInfoKey,
-    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         let release = self.release.lock().unwrap().take().unwrap();
         Box::pin(async move {
             self.polled.notify_one();

@@ -141,6 +141,12 @@ pub(crate) struct ProfileDiagnosticObserver {
 }
 
 impl ProfileDiagnosticObserver {
+    #[cfg(test)]
+    pub(crate) fn channel() -> (watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>, Self) {
+        let (sender, snapshot) = watch::channel(None);
+        (sender, Self { snapshot })
+    }
+
     /// Observe the SAME immutable watch and its original snapshot Arc after
     /// the test releases its Ready/credential custody. This clones no data,
     /// publisher, Source, work, grant, budget owner or Ready authority.

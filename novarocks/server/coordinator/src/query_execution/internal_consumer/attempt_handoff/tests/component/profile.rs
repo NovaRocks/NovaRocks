@@ -20,7 +20,9 @@
 use crate::query_execution::internal_consumer::profile::{
     ReadyProfileComputation, profile_computation_consumer,
 };
-use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
+use crate::rpc::task_result_transport::{
+    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
+};
 use crate::task_execution::profile_diagnostics::{
     ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileTaskDiagnostic,
 };
@@ -63,17 +65,15 @@ impl TaskResultTransport for HeldOriginalFinalInfo {
         &self,
         _: novarocks_execution_types::NodeExecutionRef,
         _: tokio::time::Instant,
-    ) -> futures::future::BoxFuture<
-        '_,
-        Result<crate::rpc::task_result_transport::FinalNodeExecutionInfoRead, String>,
-    > {
+    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         panic!("this task-only fixture has no runtime filter contribution")
     }
 
     fn final_task_info(
         &self,
         key: novarocks_execution_types::FinalTaskInfoKey,
-    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         let requested = key.identity();
         assert!(
             self.probe

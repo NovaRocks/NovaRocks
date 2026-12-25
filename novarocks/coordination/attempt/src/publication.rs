@@ -21,7 +21,7 @@ pub(crate) mod protocol_cursor;
 
 pub use novarocks_coordination_types::RuntimeFilterDiagnostic;
 use novarocks_coordination_types::{AttemptComputationCut, SelectedTaskTermination};
-use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{NodeExecutionRef, OperationOutcome, TaskIdentity, TaskStatus};
 use novarocks_result_types::PerKind;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -54,6 +54,24 @@ pub struct ProtocolPublication {
     pub changes: Vec<ProtocolTaskChange>,
     pub selected_failure: Option<SelectedTaskTermination>,
     pub root_success_sealed: bool,
+}
+
+/// Whether the final record of one node execution can be read. Reported once
+/// per node execution that carries a runtime filter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NodeFact {
+    pub node: NodeExecutionRef,
+    pub info: NodeInfo,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NodeInfo {
+    /// The node execution closed and every counter it owed has arrived.
+    Readable,
+    /// Its observation was lost, or the cleanup deadline came first.
+    Unreadable,
+    /// No Task ever ran there, so there is no record to miss.
+    NeverEstablished,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -17,6 +17,8 @@
 
 //! Final information reads and profile assembly.
 
+#[cfg(test)]
+mod collector;
 mod sources;
 
 #[cfg(all(test, novarocks_dev_controls))]
@@ -36,7 +38,7 @@ use super::{
 use crate::{
     query_execution::logical_binding::{OriginalAttemptObservation, OriginalProfilePublication},
     rpc::task_result_transport::{
-        FinalNodeExecutionInfoRead, FinalTaskInfoRead, TaskResultTransport,
+        FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
     },
 };
 use novarocks_attempt::{
@@ -64,6 +66,9 @@ use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex},
 };
+
+/// How long one Task read may take if no observation window ends earlier.
+const TASK_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 struct TaskInformation {
     requested: TaskIdentity,
@@ -142,7 +147,11 @@ impl DiagnosticReads {
             .node_execution_report(node_execution, reference)
             .expect("registered diagnostic node");
         let deadline = self.deadline(deadline);
-        let timeout = || Err("node execution diagnostic deadline reached".to_owned());
+        let timeout = || {
+            Err(FinalReadError::Unanswered(
+                "node execution diagnostic deadline reached".into(),
+            ))
+        };
         let result = if deadline <= tokio::time::Instant::now() {
             timeout()
         } else {
@@ -162,7 +171,9 @@ impl DiagnosticReads {
             Ok(FinalNodeExecutionInfoRead::Unavailable(outcome)) => {
                 Err(DiagnosticReadFailure::Unavailable(outcome))
             }
-            Err(error) => Err(DiagnosticReadFailure::Failed(self.failure(effect, error))),
+            Err(error) => Err(DiagnosticReadFailure::Failed(
+                self.failure(effect, error.to_string()),
+            )),
         };
         ExecutorFact::NodeExecutionInfoFinished {
             request,
@@ -180,13 +191,27 @@ impl DiagnosticReads {
         deadline: Option<MonotonicInstant>,
     ) -> ExecutorFact {
         let key = FinalTaskInfoKey::new(task, stop_version);
-        let timeout = || Err("task diagnostic deadline reached".to_owned());
-        let result = match deadline.map(|end| self.deadline(end)) {
-            Some(end) if end <= tokio::time::Instant::now() => timeout(),
-            Some(end) => tokio::time::timeout_at(end, self.transport.final_task_info(key))
-                .await
-                .unwrap_or_else(|_| timeout()),
-            None => self.transport.final_task_info(key).await,
+        let timeout = || {
+            Err(FinalReadError::Unanswered(
+                "task diagnostic deadline reached".into(),
+            ))
+        };
+        let now = tokio::time::Instant::now();
+        let limit = now + TASK_READ_LIMIT;
+        let end = deadline.map_or(limit, |end| self.deadline(end).min(limit));
+        let result = if end <= now {
+            timeout()
+        } else {
+            tokio::time::timeout_at(end, async {
+                match self.transport.final_task_info(key, end).await {
+                    Err(FinalReadError::Unanswered(_)) => {
+                        self.transport.final_task_info(key, end).await
+                    }
+                    settled => settled,
+                }
+            })
+            .await
+            .unwrap_or_else(|_| timeout())
         };
         let result = match result {
             Ok(FinalTaskInfoRead::Available(info)) => {
@@ -214,7 +239,7 @@ impl DiagnosticReads {
             }
             Err(error) => {
                 tracing::warn!(%task, %error, "Final task info could not be read");
-                DiagnosticRead::Failed(self.failure(effect, error))
+                DiagnosticRead::Failed(self.failure(effect, error.to_string()))
             }
         };
         ExecutorFact::DiagnosticsFinished {

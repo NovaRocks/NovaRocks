@@ -89,7 +89,8 @@ async fn three_node_executions_start_short_reads_before_any_original_reply() {
             &self,
             _: NodeExecutionRef,
             _: tokio::time::Instant,
-        ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
+        ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>>
+        {
             Box::pin(async move {
                 self.0.wait().await;
                 Ok(FinalNodeExecutionInfoRead::Unavailable(
@@ -100,7 +101,8 @@ async fn three_node_executions_start_short_reads_before_any_original_reply() {
         fn final_task_info(
             &self,
             _: FinalTaskInfoKey,
-        ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+            _: tokio::time::Instant,
+        ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
             panic!("an RF request is never a Task read")
         }
     }
@@ -163,7 +165,7 @@ impl TaskResultTransport for NodeExecutionTransport {
         &self,
         original: NodeExecutionRef,
         _: tokio::time::Instant,
-    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
+    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         assert_eq!(original, self.original);
         self.requested
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -178,7 +180,8 @@ impl TaskResultTransport for NodeExecutionTransport {
     fn final_task_info(
         &self,
         _: FinalTaskInfoKey,
-    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         panic!("a node execution read must not use a Task address")
     }
 }

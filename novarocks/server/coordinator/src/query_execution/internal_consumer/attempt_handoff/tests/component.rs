@@ -16,7 +16,9 @@
 // under the License.
 
 // Included as a child of attempt_handoff; all product payloads stay concrete.
-use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
+use crate::rpc::task_result_transport::{
+    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
+};
 use novarocks_execution_types::OperationOutcome;
 
 struct UnavailableFinalInfo;
@@ -25,17 +27,15 @@ impl TaskResultTransport for UnavailableFinalInfo {
         &self,
         _: novarocks_execution_types::NodeExecutionRef,
         _: tokio::time::Instant,
-    ) -> futures::future::BoxFuture<
-        '_,
-        Result<crate::rpc::task_result_transport::FinalNodeExecutionInfoRead, String>,
-    > {
+    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         panic!("this task-only fixture has no runtime filter contribution")
     }
 
     fn final_task_info(
         &self,
         _: novarocks_execution_types::FinalTaskInfoKey,
-    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         Box::pin(async { Ok(FinalTaskInfoRead::Unavailable(OperationOutcome::Gone)) })
     }
 }
