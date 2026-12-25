@@ -102,6 +102,60 @@ impl RowWork<'_> {
     }
 }
 
+/// A decoded, row-scoped public value. Consumers cannot retain the host or
+/// read the execution clock independently of the operation that needs it.
+pub struct RowQDigest<'row, 'control> {
+    digest: crate::public_qdigest::PublicQDigest,
+    work: &'row RowWork<'control>,
+}
+
+impl<'control> RowWork<'control> {
+    fn qdigest_operation<T>(
+        &self,
+        operation: impl FnOnce(&dyn crate::KernelEvaluationControl) -> Result<T, KernelFailure>,
+    ) -> Result<T, RowFailure> {
+        self.checkpoints.borrow_mut().flush()?;
+        let control = self.checkpoints.borrow().control();
+        match operation(control) {
+            Err(error)
+                if matches!(
+                    error.failure_fact().reason(),
+                    kernel_reason::INVALID_QDIGEST | kernel_reason::INVALID_QDIGEST_QUANTILE
+                ) =>
+            {
+                self.checkpoints.borrow_mut().flush()?;
+                Err(RowFailure::data(error))
+            }
+            Err(error) => Err(RowFailure::Call(
+                self.checkpoints.borrow_mut().refuse(error),
+            )),
+            Ok(value) => Ok(value),
+        }
+    }
+
+    pub fn read_qdigest(&self, bytes: &[u8]) -> Result<RowQDigest<'_, 'control>, RowFailure> {
+        let host = self
+            .host
+            .cloned()
+            .ok_or_else(|| crate::kernel_control::invalid("QDigest requires an allocation host"))?;
+        let digest = self.qdigest_operation(|control| {
+            crate::public_qdigest::PublicQDigest::from_bytes(bytes, host, control)
+        })?;
+        Ok(RowQDigest { digest, work: self })
+    }
+}
+
+impl RowQDigest<'_, '_> {
+    pub fn value_at(&self, quantile: f64) -> Result<i64, RowFailure> {
+        self.work
+            .qdigest_operation(|control| self.digest.value_at(quantile, control))
+    }
+    pub fn quantile_at(&self, value: i64) -> Result<Option<f64>, RowFailure> {
+        self.work
+            .qdigest_operation(|control| self.digest.quantile_at(value, control))
+    }
+}
+
 pub enum RowResult<T> {
     Value(T),
     Null,
@@ -216,6 +270,9 @@ pub trait RowFunction: Send + Sync + 'static {
     type Output: RowOutput + runtime::Output;
     type State: Send + Sync + 'static;
 
+    /// Request an accounted allocator for private, row-local scratch state
+    /// even when the output itself has fixed width.
+    const REQUIRES_SCRATCH_HOST: bool = false;
     const ARRAY_PREFLIGHT: ArrayPreflight = ArrayPreflight::None;
 
     /// Use a preflight only for results whose original layout needs it.

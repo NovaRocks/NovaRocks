@@ -392,6 +392,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
     fn requires_opaque_allocation_host(&self) -> bool {
         self.operations.is_some()
             || F::Inputs::JSON
+            || F::REQUIRES_SCRATCH_HOST
             || F::Output::REQUIRES_HOST
             || self.instance_inline_allocation_bytes() != 0
     }

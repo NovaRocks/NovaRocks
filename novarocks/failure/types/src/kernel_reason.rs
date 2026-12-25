@@ -57,6 +57,13 @@ pub const TEMPORAL_INTERNAL: FailureReason =
 /// A public HyperLogLog payload failed decoding or has incompatible precision.
 pub const INVALID_HYPER_LOG_LOG: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(64).unwrap());
+/// A public QDigest payload, merge or rank failed in an evaluated row.
+/// Preserve the Trino internal error code, even under TRY.
+pub const INVALID_QDIGEST: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(65).unwrap());
+/// A QDigest rank was outside [0, 1], including NaN.
+pub const INVALID_QDIGEST_QUANTILE: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(66).unwrap());
 
 pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(54).unwrap());
