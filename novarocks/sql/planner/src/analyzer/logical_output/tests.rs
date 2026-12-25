@@ -834,16 +834,20 @@ fn m07_window_value_domains_follow_all_actual_value_suppliers() {
             super::super::analyze(sql_catalog![Window], &query(sql), &Catalog, "db").unwrap_err();
         assert_eq!(
             error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::TypeMismatch
+            crate::analyze_error::AnalyzeErrorKind::UnknownFunction
         );
     }
     // The offset is a control operand, not a supplier of the result value.
     assert_eq!(
         output_domains(
             sql_catalog![Window],
-            "select lead(j,2) over (order by 1),lag(h,2) over (order by 1) from t"
+            "select lead(j,2) over (order by 1),lag(h,2) over (order by 1),nth_value(j,2) over () from t"
         ),
-        vec![Some(SqlType::Json), Some(SqlType::Percentile)]
+        vec![
+            Some(SqlType::Json),
+            Some(SqlType::Percentile),
+            Some(SqlType::Json)
+        ]
     );
 }
 
