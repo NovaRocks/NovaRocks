@@ -18,7 +18,6 @@
 //! Carrier-free root read boundary. Every decoded reply retains the complete
 //! pre-admitted window; logical ACK and timeouts do not free it.
 
-use super::QueryExecutionError;
 use novarocks_execution_types::{
     TaskIdentity,
     root_result::{

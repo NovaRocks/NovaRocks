@@ -2131,7 +2131,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         drops: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
     }
-    impl BoundedRootReadPort for OriginalReadPort {
+    impl crate::api::BoundedRootReadPort for OriginalReadPort {
         fn read(
             &self,
             _: novarocks_execution_types::root_result::RootResultRead,

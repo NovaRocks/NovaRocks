@@ -42,3 +42,8 @@ fn an_unready_channel_reports_a_lost_backend_only_with_evidence() {
     let unready = root_unready_failure(&Error::other("connection closed"));
     assert!(matches!(unready.kind, RootFailureKind::TransportRefused) && unready.retryable);
 }
+
+#[test]
+fn a_status_with_no_cause_reports_no_chain() {
+    assert!(transport_error_chain(&tonic::Status::resource_exhausted("full")).is_empty());
+}

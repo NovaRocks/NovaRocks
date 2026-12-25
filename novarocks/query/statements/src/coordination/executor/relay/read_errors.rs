@@ -64,7 +64,7 @@ impl ReadErrors {
             RetryVerdict::GiveUp => {
                 if let Some(streak) = self.window.streak() {
                     tracing::warn!(
-                        execution_id = %self.root.query_execution_id(),
+                        execution_id = self.execution_id(),
                         stage = self.root.stage_id().get(),
                         task = self.root.task_id().get(),
                         backend = %self.root.worker_process_id(),
@@ -86,7 +86,7 @@ impl ReadErrors {
         };
         tracing::info!(
             "{COORDINATOR_ROOT_READ_RECOVERED} execution_id={} stage={} task={} backend={} sequence={} failures={} elapsed_ms={}",
-            self.root.query_execution_id(),
+            self.execution_id(),
             self.root.stage_id().get(),
             self.root.task_id().get(),
             self.root.worker_process_id(),
@@ -96,6 +96,16 @@ impl ReadErrors {
                 .saturating_duration_since(streak.first_at)
                 .as_millis(),
         );
+    }
+
+    fn execution_id(&self) -> String {
+        let execution = self.root.query_execution_id();
+        format!(
+            "{}:{}:{}",
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get()
+        )
     }
 
     fn now(&self) -> MonotonicInstant {

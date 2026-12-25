@@ -38,6 +38,7 @@ use super::*;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
+use novarocks_execution_types::failure::FailureProjection as _;
 use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultRead};
 use novarocks_query::api::{BoundedRootReadPort, RetainedRootReply};
 use novarocks_query::execution_error::QueryFailureReason;

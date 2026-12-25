@@ -60,6 +60,8 @@ pub(crate) struct Probe {
     >,
     pub(crate) statement_until: std::sync::OnceLock<std::time::Instant>,
     pub(crate) detached: tokio::sync::Notify,
+    /// The writer applied the reader's report that it consumed End.
+    pub(crate) end_consumed: tokio::sync::Notify,
     pub(crate) ack_joined: std::sync::OnceLock<()>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,

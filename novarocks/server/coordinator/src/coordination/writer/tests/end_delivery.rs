@@ -122,10 +122,7 @@ async fn root_success_and_end_deliver_once_in_either_order() {
         case.launch();
         tokio::time::timeout(WAIT, async {
             if end_first {
-                // The peer counts End as consumed only from the reader's own ack.
-                while rig.peer.single_root_result_progress() != (true, 1) {
-                    tokio::task::yield_now().await;
-                }
+                case.slot().slot.probe.end_consumed.notified().await;
                 rig.peer.publish_single_root_terminal(None).unwrap();
             } else {
                 loop {

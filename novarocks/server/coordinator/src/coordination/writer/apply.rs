@@ -76,7 +76,20 @@ impl Writer {
                 self.output.applied.push(reply);
                 #[cfg(test)]
                 self.slot.probe.stop_at(Fault::BeforeStatement);
-                self.logical_input(input)
+                #[cfg(test)]
+                let end_consumed = matches!(
+                    input,
+                    LogicalInput::Relay {
+                        request: novarocks_logical_execution::input::RelayRequest::EndConsumed { .. },
+                        ..
+                    }
+                );
+                self.logical_input(input)?;
+                #[cfg(test)]
+                if end_consumed {
+                    self.slot.probe.end_consumed.notify_one();
+                }
+                Ok(())
             }
             Message::Registry(input, reply) => {
                 self.output.registry = Some((reply, None));
@@ -94,7 +107,12 @@ impl Writer {
             Message::Result(action, result) => {
                 self.jobs.statement.get_mut(&action).unwrap().reported = true;
                 #[cfg(test)]
-                let end_slot = matches!(result, ActionResult::Consumer(ConsumerFact::EndSlotReady));
+                let end_slot = matches!(
+                    result,
+                    ActionResult::Consumer(
+                        novarocks_logical_execution::input::ConsumerFact::EndSlotReady
+                    )
+                );
                 self.logical_input(LogicalInput::ActionResult { action, result })?;
                 #[cfg(test)]
                 if end_slot {

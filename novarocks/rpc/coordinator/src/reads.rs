@@ -635,13 +635,4 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_status_with_no_cause_reports_no_chain() {
-        assert!(transport_error_chain(&tonic::Status::resource_exhausted("full")).is_empty());
-    }
-}
-
-#[cfg(test)]
 mod tests;

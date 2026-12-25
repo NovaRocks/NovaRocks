@@ -17,7 +17,10 @@
 
 //! Original-port component tests; scripted runtime exit is not FA Source proof.
 use super::*;
-use crate::api::{BackendInstalledAttemptPort, RetainedRootReply, StatementBackendHealthFailure};
+use crate::api::{
+    BackendInstalledAttemptPort, BoundedRootReadPort, RetainedRootReply,
+    StatementBackendHealthFailure,
+};
 use crate::coordination::{LogicalExecutionRuntimeRegistry, RootRelayBinding, RootRelayFrontier};
 use novarocks_execution_types::root_result::{
     RootReadOutcome, RootReadResponse, RootResultRead, RootResultReply,
@@ -377,7 +380,7 @@ async fn original_ack_join_survives_cancelled_wait_while_original_resource_clean
         let mut wait = Box::pin(async { original.join.as_mut().unwrap().await });
         assert!(
             wait.as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
+                .poll(&mut Context::from_waker(std::task::Waker::noop()))
                 .is_pending()
         );
         // Cancel only this borrow, retaining the SAME Join and unique receipt.

@@ -42,7 +42,6 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{SafeDetail, WorkerProcessDescriptor, failure::FailureProjection};
 use novarocks_query::{
-    api::QueryExecutionError,
     coordination::RootResultFetchFailure,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };

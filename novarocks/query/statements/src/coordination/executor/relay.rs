@@ -35,7 +35,7 @@ use crate::{
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{
-    ResultPacketSequence,
+    ResultPacketSequence, TaskIdentity,
     failure::FailureProjection,
     root_result::{RootResultEnd, RootResultRead},
 };

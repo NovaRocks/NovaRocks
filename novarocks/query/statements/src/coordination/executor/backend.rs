@@ -47,7 +47,7 @@ use std::{
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, Weak},
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::Instant,
 };
 use tokio::sync::Mutex as AsyncMutex;
