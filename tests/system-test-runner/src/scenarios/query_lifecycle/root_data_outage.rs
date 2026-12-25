@@ -262,7 +262,7 @@ fn exercise(
             .join()
             .map_err(|_| anyhow::anyhow!("the outage thread panicked"))?;
         read.context("the client read failed across the Root Data outage")?;
-        Ok(rejected as u64)
+        Ok(rejected)
     })?;
     ensure!(
         rejected > 0,
