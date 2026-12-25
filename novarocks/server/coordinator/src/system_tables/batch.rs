@@ -20,8 +20,8 @@
 use super::construction::{array_layout, control_error, layout_error, validate_value};
 use super::source::{SystemTableRow, SystemValue};
 use arrow::array::{
-    ArrayRef, BooleanArray, FixedSizeBinaryArray, Int64Array, ListArray, StringArray,
-    StringViewArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    ArrayRef, BooleanArray, FixedSizeBinaryArray, Float64Array, Int64Array, ListArray, MapArray,
+    StringArray, StringViewArray, StructArray, TimestampMillisecondArray, TimestampNanosecondArray,
 };
 use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, TimeUnit};
@@ -132,6 +132,48 @@ fn strings<'a>(
     )
     .map_err(|error| SystemTableError::Internal(format!("build system-table UTF8: {error}")))
 }
+/// Fund the nested field that the declared type materializes again.
+fn nested_field(
+    field: &Field,
+    creation: &mut ValueSchemaCreation<'_, CompileControlError>,
+) -> Result<(), SystemTableError> {
+    request_arc::<Field>(creation)?;
+    request(creation, array_layout::<u8>(field.name().len())?)
+}
+fn offsets(
+    lengths: impl ExactSizeIterator<Item = usize>,
+    creation: &mut ValueSchemaCreation<'_, CompileControlError>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<OffsetBuffer<i32>, SystemTableError> {
+    let count = lengths.len().checked_add(1).ok_or_else(exhausted)?;
+    request(creation, array_layout::<i32>(count)?)?;
+    let mut offsets = exact_vec::<i32>(count)?;
+    offsets.push(0);
+    let mut end = 0usize;
+    for length in lengths {
+        work.step().map_err(control_error)?;
+        end = end.checked_add(length).ok_or_else(exhausted)?;
+        offsets.push(i32::try_from(end).map_err(|_| {
+            SystemTableError::InvalidRequest("system table batch exceeds Arrow offset width".into())
+        })?);
+    }
+    Ok(OffsetBuffer::new(ScalarBuffer::from(offsets)))
+}
+fn doubles(
+    values: impl Iterator<Item = f64>,
+    count: usize,
+    nulls: Option<NullBuffer>,
+    creation: &mut ValueSchemaCreation<'_, CompileControlError>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Float64Array, SystemTableError> {
+    request(creation, array_layout::<f64>(count)?)?;
+    let mut payload = exact_vec::<f64>(count)?;
+    for value in values {
+        work.step().map_err(control_error)?;
+        payload.push(value);
+    }
+    Ok(Float64Array::new(ScalarBuffer::from(payload), nulls))
+}
 fn view_strings<'a>(
     values: impl Iterator<Item = Option<&'a str>>,
     creation: &mut ValueSchemaCreation<'_, CompileControlError>,
@@ -237,6 +279,9 @@ pub(crate) fn build_system_table_batch(
                         bytes = bytes.checked_add(value.len()).ok_or_else(exhausted)?;
                     }
                 }
+                SystemValue::Float64Map(entries) => {
+                    items = items.checked_add(entries.len()).ok_or_else(exhausted)?
+                }
                 _ => {}
             }
         }
@@ -247,9 +292,22 @@ pub(crate) fn build_system_table_batch(
         request(creation, array_layout::<u8>(declared.name.len())?)?;
         // FVT materialization constructs a new nested Field; fund that actual
         // child before calling the same author used for every declared type.
-        if let DataType::List(child) = ty {
-            request_arc::<Field>(creation)?;
-            request(creation, array_layout::<u8>(child.name().len())?)?;
+        match ty {
+            DataType::List(child) => nested_field(child, creation)?,
+            DataType::Map(entries, _) => {
+                nested_field(entries, creation)?;
+                if let DataType::Struct(fields) = entries.data_type() {
+                    request(
+                        creation,
+                        arc_layout(array_layout::<FieldRef>(fields.len())?)
+                            .map_err(layout_error)?,
+                    )?;
+                    for field in fields {
+                        nested_field(field, creation)?;
+                    }
+                }
+            }
+            _ => {}
         }
         let field = Arc::new(
             declared
@@ -353,25 +411,14 @@ pub(crate) fn build_system_table_batch(
                 ))
             }
             DataType::List(item) => {
-                i32::try_from(items).map_err(|_| {
-                    SystemTableError::InvalidRequest(
-                        "system table batch exceeds Arrow List offset width".into(),
-                    )
-                })?;
-                request(
+                let offsets = offsets(
+                    rows.iter().map(|row| match &row[column] {
+                        SystemValue::Utf8List(values) => values.len(),
+                        _ => 0,
+                    }),
                     creation,
-                    array_layout::<i32>(rows.len().checked_add(1).ok_or_else(exhausted)?)?,
+                    &mut work,
                 )?;
-                let mut offsets = exact_vec::<i32>(rows.len() + 1)?;
-                offsets.push(0);
-                let mut count = 0;
-                for row in rows {
-                    work.step().map_err(control_error)?;
-                    if let SystemValue::Utf8List(values) = &row[column] {
-                        count += values.len();
-                    }
-                    offsets.push(i32::try_from(count).expect("preflight List extent"));
-                }
                 let text = rows
                     .iter()
                     .flat_map(|row| match &row[column] {
@@ -389,15 +436,70 @@ pub(crate) fn build_system_table_batch(
                     unreachable!()
                 };
                 Arc::new(
-                    ListArray::try_new(
-                        child.clone(),
-                        OffsetBuffer::new(ScalarBuffer::from(offsets)),
-                        values,
-                        nulls,
-                    )
-                    .map_err(|error| {
+                    ListArray::try_new(child.clone(), offsets, values, nulls).map_err(|error| {
                         SystemTableError::Internal(format!("build system-table List: {error}"))
                     })?,
+                )
+            }
+            DataType::Float64 => Arc::new(doubles(
+                rows.iter().map(|row| match row[column] {
+                    SystemValue::Float64(value) => value,
+                    _ => 0.0,
+                }),
+                rows.len(),
+                nulls,
+                creation,
+                &mut work,
+            )?),
+            DataType::Map(_, _) => {
+                let offsets = offsets(
+                    rows.iter().map(|row| match &row[column] {
+                        SystemValue::Float64Map(entries) => entries.len(),
+                        _ => 0,
+                    }),
+                    creation,
+                    &mut work,
+                )?;
+                let DataType::Map(entries, ordered) = field.data_type() else {
+                    unreachable!()
+                };
+                let DataType::Struct(children) = entries.data_type() else {
+                    return Err(SystemTableError::Internal(
+                        "system-table Map entries are not a Struct".into(),
+                    ));
+                };
+                let pairs = || {
+                    rows.iter().flat_map(|row| match &row[column] {
+                        SystemValue::Float64Map(entries) => entries.as_slice(),
+                        _ => &[],
+                    })
+                };
+                node(entries.data_type(), false, creation, &mut work)?;
+                node(&DataType::Float64, false, creation, &mut work)?;
+                let keys = doubles(
+                    pairs().map(|entry| entry.0),
+                    items,
+                    None,
+                    creation,
+                    &mut work,
+                )?;
+                node(&DataType::Float64, false, creation, &mut work)?;
+                let values = doubles(
+                    pairs().map(|entry| entry.1),
+                    items,
+                    None,
+                    creation,
+                    &mut work,
+                )?;
+                let failure = |error: arrow::error::ArrowError| {
+                    SystemTableError::Internal(format!("build system-table Map: {error}"))
+                };
+                let columns: Vec<ArrayRef> = vec![Arc::new(keys), Arc::new(values)];
+                let pairs =
+                    StructArray::try_new(children.clone(), columns, None).map_err(failure)?;
+                Arc::new(
+                    MapArray::try_new(entries.clone(), offsets, pairs, nulls, *ordered)
+                        .map_err(failure)?,
                 )
             }
             _ => {

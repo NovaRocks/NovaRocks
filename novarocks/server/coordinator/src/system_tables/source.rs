@@ -41,10 +41,13 @@ pub(crate) enum SystemValue {
     Null,
     Utf8(String),
     Int64(i64),
+    Float64(f64),
     Boolean(bool),
     TimestampMillis(i64),
     ZonedTimestamp([u8; 14]),
     Utf8List(Vec<String>),
+    /// The entries of a `map(double, double)`, whose keys are distinct.
+    Float64Map(Vec<(f64, f64)>),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum SystemValueRef<'a> {
@@ -52,10 +55,12 @@ pub(crate) enum SystemValueRef<'a> {
     Utf8(&'a str),
     FormattedText(&'a (dyn std::fmt::Display + Sync)),
     Int64(i64),
+    Float64(f64),
     Boolean(bool),
     TimestampMillis(i64),
     ZonedTimestamp([u8; 14]),
     Utf8List(&'a [String]),
+    Float64Map(&'a [(f64, f64)]),
 }
 impl<'a> From<Option<&'a str>> for SystemValueRef<'a> {
     fn from(value: Option<&'a str>) -> Self {
@@ -71,10 +76,12 @@ impl SystemValue {
             Self::Null => SystemValueRef::Null,
             Self::Utf8(value) => SystemValueRef::Utf8(value),
             Self::Int64(value) => SystemValueRef::Int64(*value),
+            Self::Float64(value) => SystemValueRef::Float64(*value),
             Self::Boolean(value) => SystemValueRef::Boolean(*value),
             Self::TimestampMillis(value) => SystemValueRef::TimestampMillis(*value),
             Self::ZonedTimestamp(value) => SystemValueRef::ZonedTimestamp(*value),
             Self::Utf8List(value) => SystemValueRef::Utf8List(value),
+            Self::Float64Map(entries) => SystemValueRef::Float64Map(entries),
         }
     }
 }

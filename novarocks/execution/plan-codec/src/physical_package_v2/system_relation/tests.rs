@@ -158,6 +158,39 @@ fn typed_multi_batch_roundtrip_and_empty_snapshot() {
     assert!(batches(&roundtrip(&empty)).is_empty());
 }
 #[test]
+fn doubles_and_double_maps_keep_nan_and_null() {
+    let mut maps = arrow::array::builder::MapBuilder::new(
+        Some(arrow::array::builder::MapFieldNames {
+            entry: "entries".into(),
+            key: "key".into(),
+            value: "value".into(),
+        }),
+        arrow::array::builder::Float64Builder::new(),
+        arrow::array::builder::Float64Builder::new(),
+    );
+    for (key, value) in [(0.0, Some(f64::NAN)), (0.5, None), (0.99, Some(9935.9))] {
+        maps.keys().append_value(key);
+        maps.values().append_option(value);
+    }
+    maps.append(true).unwrap();
+    maps.append(false).unwrap();
+    maps.append(true).unwrap();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Float64Array::from(vec![Some(f64::NAN), None, Some(-0.0)])),
+        Arc::new(maps.finish()),
+    ];
+    let fields: Arc<[FieldRef]> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Arc::new(Field::new(format!("c{i}"), c.data_type().clone(), true)))
+        .collect::<Vec<_>>()
+        .into();
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields.to_vec())), columns).unwrap();
+    let original = package(fields, Arc::from([batch]));
+    // Arrow compares the bits of a double, so an equal batch keeps NaN and -0.0.
+    assert_eq!(batches(&roundtrip(&original)), batches(&original));
+}
+#[test]
 fn data_is_not_subject_to_constant_or_total_wire_quotas() {
     for (rows, width) in [
         (4097, 1),
