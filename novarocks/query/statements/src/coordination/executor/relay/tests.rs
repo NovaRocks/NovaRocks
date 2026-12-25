@@ -311,12 +311,6 @@ impl BoundedRootReadPort for Port {
             })
         })
     }
-    fn seal(
-        &self,
-        _: novarocks_execution_types::root_lifetime::RootReadSealed,
-    ) -> Result<(), QueryExecutionError> {
-        Ok(())
-    }
 }
 struct Source {
     state: Arc<Mutex<State>>,

@@ -19,7 +19,7 @@
 //! No Ready source, M author, Work, Scope, Source or HostRegistry is retained.
 
 use super::*;
-use crate::fixtures::recipe::ReadCloseGate;
+use crate::fixtures::recipe::HoldGate;
 use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
 use crate::task_execution::activation::release::ResourceExit;
 use crate::task_execution::send::job::HeaderPause;
@@ -53,7 +53,7 @@ pub(crate) struct OriginalInstallRow {
     released: AtomicBool,
     changed: tokio::sync::Notify,
     actual_exit: Mutex<Option<ResourceExit>>,
-    original_disposal_gate: Mutex<Option<Weak<ReadCloseGate>>>,
+    original_disposal_gate: Mutex<Option<Weak<HoldGate>>>,
     establish_target: Mutex<Option<NodeExecutionRef>>,
     establish_handoff: Mutex<Option<Arc<HeaderPause>>>,
 }
@@ -132,7 +132,7 @@ impl OriginalInstallRow {
     pub(crate) fn original_establish_handoff(&self) -> Option<Arc<HeaderPause>> {
         self.establish_handoff.lock().unwrap().clone()
     }
-    pub(crate) fn hold_original_disposal(&self, original: &Arc<ReadCloseGate>) {
+    pub(crate) fn hold_original_disposal(&self, original: &Arc<HoldGate>) {
         assert!(!self.released.load(Ordering::Acquire));
         assert!(
             self.original_disposal_gate
@@ -142,7 +142,7 @@ impl OriginalInstallRow {
                 .is_none()
         );
     }
-    pub(super) fn original_disposal_gate(&self) -> Option<Weak<ReadCloseGate>> {
+    pub(super) fn original_disposal_gate(&self) -> Option<Weak<HoldGate>> {
         self.original_disposal_gate.lock().unwrap().clone()
     }
     pub(crate) fn release(&self) {

@@ -30,9 +30,6 @@ impl LogicalExecutionCore {
                     BackendAction::Activate(*activation)
                 }
                 BackendEffect::RunAttempt { activation } => BackendAction::Run(*activation),
-                BackendEffect::SealRootRead { activation, .. } => {
-                    BackendAction::SealRead(*activation)
-                }
                 BackendEffect::FinishResources { activation }
                 | BackendEffect::AbandonResources { activation } => {
                     BackendAction::Resources(*activation)

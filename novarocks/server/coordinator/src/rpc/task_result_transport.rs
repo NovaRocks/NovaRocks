@@ -331,7 +331,6 @@ pub(crate) struct RpcBoundedRootReadPort {
     original_read_observation:
         std::sync::Mutex<Option<std::sync::Weak<OriginalRootReadObservation>>>,
     transport: Arc<RpcTaskResultTransport>,
-    sealed: std::sync::atomic::AtomicBool,
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -344,7 +343,6 @@ impl RpcBoundedRootReadPort {
             #[cfg(all(test, novarocks_dev_controls))]
             original_read_observation: std::sync::Mutex::new(None),
             transport,
-            sealed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(novarocks_dev_controls)]
             root_observer: None,
             #[cfg(novarocks_dev_controls)]
@@ -412,7 +410,6 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
             observer.observe_first_root_read(&request);
         }
         let root = request.root_task();
-        let sealed = self.sealed.load(std::sync::atomic::Ordering::Acquire);
         let route = self
             .transport
             .client_of(root)
@@ -422,13 +419,6 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
         let observation = self.original_read_observation.lock().unwrap().clone();
         let original = async move {
             let site = ExecutionFailureSite::RootRead { root };
-            if sealed {
-                return Err(RootResultFetchFailure::fatal(root_failure_input(
-                    QueryFailureReason::ResultProtocol,
-                    site,
-                    "root reads are sealed",
-                )));
-            }
             let (client, address) = route.map_err(|error| {
                 tracing::warn!(task = %root, error = %error, "Root read has no frozen route");
                 RootResultFetchFailure::fatal(root_failure_input(
@@ -479,15 +469,6 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
             result
         };
         Box::pin(original)
-    }
-
-    fn seal(
-        &self,
-        _sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-    ) -> Result<(), QueryExecutionError> {
-        self.sealed
-            .store(true, std::sync::atomic::Ordering::Release);
-        Ok(())
     }
 }
 

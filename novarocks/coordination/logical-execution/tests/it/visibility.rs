@@ -731,6 +731,31 @@ fn committed_success_before_end_reply_survives_residual_backend_run_failure() {
 }
 
 #[test]
+fn a_relay_failure_after_the_promised_success_still_closes_the_nodes() {
+    let mut f = stream_at_end_slot();
+    let relay = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
+    let enqueue = f.end_slot_ready();
+    f.hand_off_end(enqueue);
+    assert!(!f.began_closing(), "the reader has not reached End yet");
+    f.ack(
+        relay.action,
+        ActionResult::Relay(RelayFact::Failed {
+            activation: activation(1),
+            all_deliveries_settled: true,
+            failure: FailureReport {
+                error: delivery_failure(),
+                original_attempt_failure: None,
+            },
+        }),
+    );
+    assert!(f.began_closing());
+    assert_eq!(
+        f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
+    );
+}
+
+#[test]
 fn backend_run_failure_before_success_seal_prevents_end_authorization() {
     let mut f = Fixture::new(LogicalOutputMode::ResultStream);
     f.begin();

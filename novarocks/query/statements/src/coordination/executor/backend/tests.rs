@@ -2097,8 +2097,8 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
     }
 }
 
-#[path = "tests/read_seal.rs"]
-mod read_seal;
+#[path = "tests/root_ack.rs"]
+mod root_ack;
 
 #[test]
 fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_task_location() {
@@ -2142,12 +2142,6 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         > {
             self.reads.fetch_add(1, Ordering::SeqCst);
             panic!("return-custody test must not issue Root IO");
-        }
-        fn seal(
-            &self,
-            _: novarocks_execution_types::root_lifetime::RootReadSealed,
-        ) -> Result<(), QueryExecutionError> {
-            panic!("return-custody test must not fabricate read close");
         }
     }
     impl Drop for OriginalReadPort {

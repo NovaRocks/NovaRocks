@@ -199,12 +199,9 @@ impl RelayExecutor {
                 let owner = Arc::clone(self);
                 ExecutorStep::Wait(Box::pin(async move {
                     match owner.run(activation).await {
-                        Ok(Some(end)) => RelayFact::EndRelayed {
+                        Ok(Some((root, end))) => RelayFact::EndRelayed {
                             activation,
-                            root: owner
-                                .backend
-                                .retained_read_root(activation)
-                                .expect("same original completed relay root"),
+                            root,
                             end,
                         },
                         Ok(None) => RelayFact::Stopped {
@@ -241,7 +238,10 @@ impl RelayExecutor {
     async fn run(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> Result<Option<RootResultEnd>, novarocks_logical_execution::input::FailureReport> {
+    ) -> Result<
+        Option<(TaskIdentity, RootResultEnd)>,
+        novarocks_logical_execution::input::FailureReport,
+    > {
         if activation != self.consumer.activation {
             return Err(report(protocol("relay start has another activation")));
         }
@@ -387,7 +387,7 @@ impl RelayExecutor {
                 .expect("original relay record retained")
                 .cut = Some(cut);
         }
-        Ok(Some(end))
+        Ok(Some((root, end)))
     }
     async fn pump_data(
         state: &Mutex<State>,

@@ -28,7 +28,7 @@ use novarocks_connector_api::connector::{self as spi, read_stack as read};
 
 #[derive(Default)]
 pub(crate) struct OriginalSplitObservation {
-    pub(crate) call: Arc<ReadCloseGate>,
+    pub(crate) call: Arc<HoldGate>,
     pub(crate) closes: AtomicUsize,
     pub(crate) drops: AtomicUsize,
 }

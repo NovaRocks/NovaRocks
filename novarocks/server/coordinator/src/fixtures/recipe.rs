@@ -124,7 +124,8 @@ pub(crate) struct RecipeObservation {
     pub(crate) activation: Mutex<Option<novarocks_coordination_types::AttemptActivationIdentity>>,
     pub(crate) root_port:
         Mutex<Option<Arc<crate::rpc::task_result_transport::RpcBoundedRootReadPort>>>,
-    pub(crate) read_close_gate: Mutex<Option<Arc<ReadCloseGate>>>,
+    /// Holds the release of the attempt's own materials.
+    pub(crate) disposal_gate: Mutex<Option<Arc<HoldGate>>>,
     released: AtomicBool,
     changed: tokio::sync::Notify,
     configured: tokio::sync::Notify,
@@ -170,14 +171,15 @@ impl OriginalHandoffBindingGate {
     }
 }
 
+/// Blocks the caller of `wait` until the test releases it.
 #[derive(Default)]
-pub(crate) struct ReadCloseGate {
+pub(crate) struct HoldGate {
     entered: AtomicBool,
     calls: std::sync::atomic::AtomicUsize,
     released: Mutex<bool>,
     changed: std::sync::Condvar,
 }
-impl ReadCloseGate {
+impl HoldGate {
     pub(crate) fn entered(&self) -> bool {
         self.entered.load(Ordering::Acquire)
     }
@@ -188,8 +190,8 @@ impl ReadCloseGate {
         *self.released.lock().unwrap() = true;
         self.changed.notify_all();
     }
-    pub(crate) fn release_guard(self: &Arc<Self>) -> ReadCloseRelease {
-        ReadCloseRelease(self.clone())
+    pub(crate) fn release_guard(self: &Arc<Self>) -> HoldRelease {
+        HoldRelease(self.clone())
     }
     pub(crate) fn wait(&self) {
         self.calls.fetch_add(1, Ordering::AcqRel);
@@ -200,44 +202,10 @@ impl ReadCloseGate {
         }
     }
 }
-pub(crate) struct ReadCloseRelease(Arc<ReadCloseGate>);
-impl Drop for ReadCloseRelease {
+pub(crate) struct HoldRelease(Arc<HoldGate>);
+impl Drop for HoldRelease {
     fn drop(&mut self) {
         self.0.release();
-    }
-}
-struct GatedRootRead {
-    original: Arc<crate::rpc::task_result_transport::RpcBoundedRootReadPort>,
-    gate: Arc<ReadCloseGate>,
-}
-impl novarocks_query::api::BoundedRootReadPort for GatedRootRead {
-    fn read(
-        &self,
-        request: novarocks_execution_types::root_result::RootResultRead,
-        guard: ResultWindowAlias,
-    ) -> novarocks_query::api::LogicalFuture<
-        'static,
-        Result<
-            novarocks_query::api::RetainedRootReply,
-            novarocks_query::coordination::RootResultFetchFailure,
-        >,
-    > {
-        self.original.read(request, guard)
-    }
-    fn seal(
-        &self,
-        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-    ) -> Result<(), novarocks_query::api::QueryExecutionError> {
-        // Keep the original seal call pending, while letting independently
-        // scheduled consumer and pump work run on the fixture's Tokio runtime.
-        if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
-            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
-        }) {
-            tokio::task::block_in_place(|| self.gate.wait());
-        } else {
-            self.gate.wait();
-        }
-        self.original.seal(sealed)
     }
 }
 impl RecipeObservation {
@@ -1069,18 +1037,14 @@ impl DormantAttemptOwner for RecipeDormant {
                 .slot
                 .probe
                 .stop_at(crate::coordination::supervision::probe::Fault::ActivateJob);
-            let relay_port: Arc<dyn novarocks_query::api::BoundedRootReadPort> =
-                match self.observation.read_close_gate.lock().unwrap().clone() {
-                    Some(gate) => Arc::new(GatedRootRead {
-                        original: root_port,
-                        gate,
-                    }),
-                    None => root_port,
-                };
+            let held = self.observation.disposal_gate.lock().unwrap().clone();
+            if let Some(gate) = held {
+                binding.slot.release.lock().await.disposal_gate = Some(Arc::downgrade(&gate));
+            }
             Ok(ActivatedAttempt::relayed_rows(
                 activation,
                 RootRelayBinding {
-                    port: relay_port,
+                    port: root_port,
                     frontier: RootRelayFrontier::new(
                         actual.root(),
                         RootProfileId::V1,

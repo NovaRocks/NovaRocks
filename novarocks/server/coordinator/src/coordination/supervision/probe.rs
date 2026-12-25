@@ -29,7 +29,6 @@ pub(crate) enum Fault {
     HeaderRegistered,
     ReleaseRegistered,
     BeforeRelease,
-    Seal,
     BeforeStatement,
     BeforeEnd,
     AfterEnd,

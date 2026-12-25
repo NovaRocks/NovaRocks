@@ -21,9 +21,9 @@
 //! Read/Client/Scalar carrier and class assertions remain separate QA tests.
 use crate::fixtures::drive_until;
 use crate::fixtures::recipe::{
-    ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
-    PreparedOriginalRecipeProcess, ReadCloseGate, RecipeRoot, count_description,
-    install_writer_recipe, prepare_original_recipe_process_with_budgets,
+    ActualLogicalCase, HoldGate, OriginalRecipeContext, OriginalRecipeOperands,
+    PreparedOriginalRecipeProcess, RecipeRoot, count_description, install_writer_recipe,
+    prepare_original_recipe_process_with_budgets,
 };
 use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffClaimPort, attempt_handoff_mailbox,
@@ -269,13 +269,13 @@ async fn run(domain_error: bool, streamed: bool) {
     // Shared installation transferred the SAME first owner through its own
     // original contract; stabilize returned pieces before any new assertion.
     c.logical = Some(logical);
-    let gate = Arc::new(ReadCloseGate::default());
-    let _release_read = gate.release_guard();
+    let gate = Arc::new(HoldGate::default());
+    let _release_disposal = gate.release_guard();
     *c.logical
         .as_ref()
         .unwrap()
         .probe
-        .read_close_gate
+        .disposal_gate
         .lock()
         .unwrap() = Some(gate.clone());
     let logical = c.logical.as_ref().unwrap();
@@ -298,7 +298,7 @@ async fn run(domain_error: bool, streamed: bool) {
     if ready_result.is_none() {
         let exited = futures::poll!(Box::pin(installed.exit.wait())).is_ready();
         eprintln!(
-            "original Ready wait expired: consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, read_close_entered={}, read_close_calls={}, actual_ap_exit={}, positions={:?}",
+            "original Ready wait expired: consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, release_entered={}, release_calls={}, actual_ap_exit={}, positions={:?}",
             *signals.plan.lock().unwrap(),
             *signals.ready.lock().unwrap(),
             signals.accepted.load(Ordering::SeqCst),

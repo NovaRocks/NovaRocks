@@ -21,7 +21,7 @@ mod distributed;
 mod header_dispatch;
 use super::*;
 use crate::fixtures::recipe::{
-    OriginalRecipeProcessPolicy, PreparedOriginalRecipeProcess, ReadCloseGate,
+    HoldGate, OriginalRecipeProcessPolicy, PreparedOriginalRecipeProcess,
     prepare_original_recipe_process_with_policy,
 };
 use crate::query::statement_computation::StatementStageAdmission;
@@ -573,7 +573,7 @@ async fn run_original(scenario: Scenario) {
     original.peers[0]
         .close_original_stopped_roster_on_abort()
         .unwrap();
-    let held_originals = Arc::new(ReadCloseGate::default());
+    let held_originals = Arc::new(HoldGate::default());
     let _release_on_unwind = held_originals.release_guard();
     if cancel_after_handoff {
         assert_eq!(first.node_executions.len(), 1);

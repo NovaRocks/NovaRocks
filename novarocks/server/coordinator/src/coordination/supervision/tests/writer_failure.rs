@@ -87,7 +87,7 @@ async fn takeover_joins_the_original_ack_and_releases_materials_even_before_rele
         rig.finish(c, false).await;
         assert!(slot.exit.wait().await.is_ok());
         if fault == Fault::RootAckClaimed {
-            // Seal and Abort can race the last RPC. Its actual join, including
+            // Abort can race the last RPC. Its actual join, including
             // a failed read, must still settle the original backend slot once.
             assert!(rig.peer.single_root_result_progress().0);
             assert_eq!(slot.probe.ack_joined.get(), Some(&()));

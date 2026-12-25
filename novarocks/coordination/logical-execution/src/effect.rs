@@ -51,12 +51,6 @@ pub enum BackendEffect {
     RunAttempt {
         activation: AttemptActivationIdentity,
     },
-    /// Mechanical local admission close authorized by the original Core facts.
-    /// This is neither a Worker close nor an ACK/consumer/Source exit receipt.
-    SealRootRead {
-        activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-    },
     FinishResources {
         activation: AttemptActivationIdentity,
     },
@@ -237,8 +231,7 @@ impl LogicalEffect {
             }
             LogicalEffectBody::AttemptPort(_)
             | LogicalEffectBody::Backend(
-                BackendEffect::SealRootRead { .. }
-                | BackendEffect::FinishResources { .. }
+                BackendEffect::FinishResources { .. }
                 | BackendEffect::AbandonResources { .. }
                 | BackendEffect::RecordTerminalCut { .. }
                 | BackendEffect::RecordComputationReady { .. }

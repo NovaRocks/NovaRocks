@@ -61,8 +61,8 @@ impl BackendOriginals {
 
 #[derive(Default)]
 pub(crate) struct ReleaseInputs {
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) disposal_gate: Option<std::sync::Weak<crate::fixtures::recipe::ReadCloseGate>>,
+    #[cfg(test)]
+    pub(crate) disposal_gate: Option<std::sync::Weak<crate::fixtures::recipe::HoldGate>>,
     pub(crate) split: Option<Arc<SplitPump>>,
     pub(crate) originals: BackendOriginals,
 }
@@ -100,7 +100,7 @@ impl ReleaseInputs {
             }
         }
         drop(inputs.split.take());
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(test)]
         if let Some(gate) = inputs.disposal_gate.take().and_then(|gate| gate.upgrade()) {
             tokio::task::block_in_place(|| gate.wait());
         }

@@ -169,19 +169,15 @@ impl Fixture {
         self.result(action, result);
         self.exit(action)
     }
-    pub fn acknowledge_original_read_close(&mut self, activation: AttemptActivationIdentity) {
-        let close = self.take(|body| matches!(body, LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: held, .. }) if *held == activation));
-        let LogicalEffectBody::Backend(BackendEffect::SealRootRead { sealed, .. }) = close.body
-        else {
-            unreachable!()
-        };
-        assert_eq!(sealed.task().query_execution_id(), activation.execution());
-        // A public Core action result, never a real port callback or host exit.
-        self.ack(close.action, ActionResult::Backend(BackendFact::Applied));
-    }
     pub fn begin(&mut self) {
         self.begin_pending();
         self.port(AttemptToLogicalBody::HeadersReady);
+    }
+    pub fn began_closing(&self) -> bool {
+        self.effects.iter().any(|effect| {
+            matches!(&effect.body, LogicalEffectBody::AttemptPort(message)
+                if matches!(message.body, LogicalToAttemptBody::BeginConvergence { .. }))
+        })
     }
     pub fn all_closed(&mut self) {
         self.port(AttemptToLogicalBody::ConvergenceProgress {

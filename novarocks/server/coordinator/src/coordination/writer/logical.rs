@@ -107,10 +107,6 @@ impl Writer {
         let sender = self.inbox.sender.clone();
         match effect.body {
             Effect::Backend(body) => {
-                #[cfg(test)]
-                if matches!(body, BackendEffect::SealRootRead { .. }) {
-                    self.slot.probe.stop_at(Fault::Seal);
-                }
                 let activation = matches!(body, BackendEffect::ActivateAttempt { .. });
                 match self.executors.backend.start(body.clone()) {
                     ExecutorStep::Done(mut fact) => {
