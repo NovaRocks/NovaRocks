@@ -205,7 +205,7 @@ fn already_expired_work_receives_no_fresh_window() {
     assert!(absolute <= Instant::now());
 }
 fn ack_failure() -> crate::coordination::RootResultFetchFailure {
-    crate::coordination::RootResultFetchFailure::from_input(ExecutionFailureInput::new(
+    crate::coordination::RootResultFetchFailure::fatal(ExecutionFailureInput::new(
         QueryFailureReason::ResultProtocol.failure_fact(),
         SafeDetail::truncating("original final ACK refusal"),
         ExecutionFailureSite::Coordinator,
@@ -2097,8 +2097,8 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
     }
 }
 
-#[path = "tests/read_seal.rs"]
-mod read_seal;
+#[path = "tests/root_ack.rs"]
+mod root_ack;
 
 #[test]
 fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_task_location() {
@@ -2131,7 +2131,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         drops: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
     }
-    impl BoundedRootReadPort for OriginalReadPort {
+    impl crate::api::BoundedRootReadPort for OriginalReadPort {
         fn read(
             &self,
             _: novarocks_execution_types::root_result::RootResultRead,
@@ -2142,12 +2142,6 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         > {
             self.reads.fetch_add(1, Ordering::SeqCst);
             panic!("return-custody test must not issue Root IO");
-        }
-        fn seal(
-            &self,
-            _: novarocks_execution_types::root_lifetime::RootReadSealed,
-        ) -> Result<(), QueryExecutionError> {
-            panic!("return-custody test must not fabricate read close");
         }
     }
     impl Drop for OriginalReadPort {
@@ -2339,6 +2333,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         .unwrap(),
         window: window.retain_alias(),
         max_wait: Duration::from_millis(1),
+        error_window: Duration::from_secs(60),
     };
     let calls = Arc::new(AtomicUsize::new(0));
     let owner_drops = Arc::new(AtomicUsize::new(0));

@@ -47,6 +47,7 @@ async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
         .unwrap(),
         window: original.window.retain_alias(),
         max_wait: healthy.max_wait,
+        error_window: healthy.error_window,
     };
     let healthy_accepted = validate_binding(&scope, &consumer, activation(1), &healthy).is_ok();
     let only_carrier_differs = healthy.frontier.root() == mismatched.frontier.root()

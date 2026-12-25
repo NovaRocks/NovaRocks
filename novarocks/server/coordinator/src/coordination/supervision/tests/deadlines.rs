@@ -18,12 +18,12 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn shutdown_waits_for_the_original_read_seal_after_a_writer_failure() {
+async fn shutdown_waits_for_the_original_resource_release_after_a_writer_failure() {
     let mut rig = Rig::new().await;
     let mut c = rig.start(None).await;
-    let gate = Arc::new(crate::fixtures::recipe::ReadCloseGate::default());
+    let gate = Arc::new(crate::fixtures::recipe::HoldGate::default());
     let _release = gate.release_guard();
-    *c.logical.probe.read_close_gate.lock().unwrap() = Some(gate.clone());
+    *c.logical.probe.disposal_gate.lock().unwrap() = Some(gate.clone());
     rig.worker(&c);
     let slot = c.slot().slot.clone();
     slot.probe.statement_until.set(Instant::now()).unwrap();
@@ -38,7 +38,7 @@ async fn shutdown_waits_for_the_original_read_seal_after_a_writer_failure() {
         supervision.clone(),
     )
     .await;
-    let _ = c.outcome(&[Fault::Seal]).await;
+    let _ = c.outcome(&[Fault::BeforeRelease]).await;
     tokio::time::timeout(WAIT, async {
         while !gate.entered() {
             tokio::task::yield_now().await;

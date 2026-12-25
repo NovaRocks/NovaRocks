@@ -1186,7 +1186,7 @@
 | `query.remote-task.guaranteed-splits-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.max-callback-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.max-consecutive-error-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query.remote-task.max-error-duration` | `config.properties` | coordinator | supported |  | novarocks-server-application | Error window for remote task operations, status subscriptions and separate remote cleanup |
+| `query.remote-task.max-error-duration` | `config.properties` | coordinator | supported |  | novarocks-server-application | Error window for remote task operations, status subscriptions, Root result reads and separate remote cleanup |
 | `query.remote-task.max-request-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.min-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.remote-task.request-size-headroom` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |

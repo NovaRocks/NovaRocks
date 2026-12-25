@@ -189,7 +189,7 @@ struct ActualStatisticsRun {
     >,
     publication_future:
         Option<crate::statistics::attempt_executor::publication_fixture::PublicationFuture>,
-    publication_cleanup_gate: Option<Arc<crate::fixtures::recipe::ReadCloseGate>>,
+    publication_cleanup_gate: Option<Arc<crate::fixtures::recipe::HoldGate>>,
     session_publication_close_future: Option<crate::statistics::attempt_executor::publication_fixture::session_close::SessionPublicationCloseFuture>,
     installed: Option<Arc<crate::task_execution::activation::ActivationSlot>>,
     cpu_owner: InternalResultCpuOwner,

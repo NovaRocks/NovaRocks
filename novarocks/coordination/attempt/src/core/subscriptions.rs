@@ -94,13 +94,6 @@ impl Subscriptions {
         }
     }
 
-    pub(super) fn take_failure(
-        &mut self,
-        node: NodeExecutionRef,
-    ) -> Option<NodeExecutionObservationFailure> {
-        self.rows.get_mut(&node)?.controller.take_failure()
-    }
-
     fn update<R>(
         &mut self,
         now: MonotonicInstant,

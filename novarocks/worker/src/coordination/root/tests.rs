@@ -331,11 +331,11 @@ async fn a_long_poll_records_its_arrival_and_foreign_identities_record_nothing()
     let foreign = read_for(foreign_process, Some(1), 0, Duration::from_millis(1));
     assert!(matches!(
         begin(&control, &foreign),
-        Err(WorkerRootReadError::ForeignProcess)
+        Err(WorkerRootReadError::ForeignProcess(actual)) if actual == node().worker_process_id()
     ));
     assert!(matches!(
         control.begin_task_root_read(task_operation_id(), seconds(200), &foreign),
-        Err(WorkerRootReadError::ForeignProcess)
+        Err(WorkerRootReadError::ForeignProcess(actual)) if actual == node().worker_process_id()
     ));
     assert!(matches!(
         control.begin_root_read(
@@ -344,7 +344,8 @@ async fn a_long_poll_records_its_arrival_and_foreign_identities_record_nothing()
             seconds(200),
             &read(Some(1), 0),
         ),
-        Err(WorkerRootReadError::UnknownNodeExecution)
+        Err(WorkerRootReadError::UnknownNodeExecution(actual))
+            if actual == node().worker_process_id()
     ));
     assert_eq!(last_access(&fixture), seconds(5));
     // The adapter's arrival wins over the time this lookup ran.

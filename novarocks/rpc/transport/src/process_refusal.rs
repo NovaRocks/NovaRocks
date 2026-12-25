@@ -18,21 +18,20 @@
 use novarocks_proto::novarocks as proto;
 use prost::Message;
 
-/// Trailers-only refusal of a status subscription addressed to another Worker.
-/// The details are the existing WorkerProcessId protobuf for the actual responder.
-pub fn status_subscription_foreign_process(
-    actual: novarocks_cluster_types::WorkerProcessId,
-) -> tonic::Status {
+/// Trailers-only refusal of a call whose execution is not in this process.
+/// The details are the existing WorkerProcessId protobuf for the actual
+/// responder, so the caller can tell a replaced process from the original one.
+pub fn process_refusal(actual: novarocks_cluster_types::WorkerProcessId) -> tonic::Status {
     let actual = novarocks_rpc_codec::membership::WorkerProcessId::from_domain(actual);
     tonic::Status::with_details(
         tonic::Code::FailedPrecondition,
-        "status subscription targets another Worker process",
+        "the addressed execution is not in this Worker process",
         actual.as_proto().encode_to_vec().into(),
     )
 }
 
-/// Read the authenticated responder carried by this method's opening refusal.
-pub fn status_subscription_refusing_process(
+/// Read the authenticated responder carried by such a refusal.
+pub fn refusing_process(
     status: &tonic::Status,
 ) -> Option<novarocks_cluster_types::WorkerProcessId> {
     if status.code() != tonic::Code::FailedPrecondition {

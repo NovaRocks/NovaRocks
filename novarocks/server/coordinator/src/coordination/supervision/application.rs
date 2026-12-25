@@ -18,7 +18,6 @@
 //! Recover the original query owners without reissuing business work.
 
 use super::*;
-use novarocks_execution_types::root_lifetime::RootReadConvergence;
 use novarocks_logical_execution::{
     effect::{BackendEffect, GovernanceEffect},
     input::{BackendFact, GovernanceFact},
@@ -61,7 +60,7 @@ async fn govern(owners: &LogicalExecutors, effect: GovernanceEffect) -> Result {
 }
 
 /// The control side closes nodes and continues collecting actual joins while
-/// this data job waits for activation, a blocked read seal or resource release.
+/// this data job waits for activation or resource release.
 pub(super) async fn recover(
     owners: LogicalExecutors,
     cut: MonotonicInstant,
@@ -72,20 +71,6 @@ pub(super) async fn recover(
     backend.close_registry_ingress_after_owner_failure().await?;
     backend.adopt_pending_activation_for_cleanup().await?;
     let inventory = backend.cleanup_inventory()?;
-    if let Some(row) = inventory.active
-        && let Some(root) = row.read_root
-        && !row.read_sealed
-    {
-        let mut read = RootReadConvergence::new(root);
-        applied(
-            backend
-                .execute(BackendEffect::SealRootRead {
-                    activation: row.activation,
-                    sealed: read.seal_terminated(),
-                })
-                .await,
-        )?;
-    }
     let mut positive = remote
         .await
         .map_err(|_| infrastructure("node cleanup did not report"))?;

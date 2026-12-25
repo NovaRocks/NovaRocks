@@ -187,6 +187,7 @@ marker_registry! {
     PREPARED_FAILURE_EXIT_RELEASED => ("NOVAROCKS_PREPARED_FAILURE_EXIT_RELEASED", Task, FaultInjection, ["backend", "execution_id", "reason", "stage", "task", "token"]),
     ROOT_READ_DECISION => ("NOVAROCKS_ROOT_READ_DECISION", Task, Observation(RootAcknowledgement), ["accepted_consumed","backend","consumed","end_sequence","execution_id","outcome","queued_bytes","stage","task","wanted","watermark_bytes"]),
     COORDINATOR_ROOT_DELIVERED => ("NOVAROCKS_COORDINATOR_ROOT_DELIVERED", Coordinator, Unconditional, ["backend","client_query_id","execution_id","sequence","stage","task"]),
+    COORDINATOR_ROOT_READ_RECOVERED => ("NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED", Coordinator, Unconditional, ["backend","elapsed_ms","execution_id","failures","sequence","stage","task"]),
     ROOT_QUEUE_PROGRESS => ("NOVAROCKS_ROOT_QUEUE_PROGRESS", Task, Observation(RootAcknowledgement), ["execution_id","backend","stage","task","event","sequence","accepted_consumed","at_ns","queued_bytes","watermark_bytes"]),
     ROOT_ACK_ACCEPTED => ("NOVAROCKS_ROOT_ACK_ACCEPTED", Task, Observation(RootAcknowledgement), ["accepted_consumed", "attempt", "requested", "root"]),
     ROOT_OUTPUT_COMPLETED => ("NOVAROCKS_ROOT_OUTPUT_COMPLETED", Task, Observation(TaskProtocol), ["accounted", "backend", "consumed", "end_sequence", "execution_id", "limit", "produced", "query_generation", "queued", "stage", "task"]),

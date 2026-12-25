@@ -19,7 +19,7 @@
 //! The connector is a finite session, not a Worker or catalog implementation.
 
 use super::*;
-use crate::fixtures::recipe::ReadCloseGate;
+use crate::fixtures::recipe::HoldGate;
 use crate::statistics::attempt_executor::publication_fixture::OriginalStatisticsPublication;
 use novarocks_connector_api::connector::{
     AsyncStatisticsCollectionSession, ConnectorRequestContext, ExternalMutationEffect,
@@ -114,15 +114,13 @@ impl AsyncStatisticsCollectionSession for ArtifactSession {
     }
 }
 
-pub(super) fn hold_cleanup(
-    run: &mut ActualStatisticsRun,
-) -> crate::fixtures::recipe::ReadCloseRelease {
-    let gate = Arc::new(ReadCloseGate::default());
+pub(super) fn hold_cleanup(run: &mut ActualStatisticsRun) -> crate::fixtures::recipe::HoldRelease {
+    let gate = Arc::new(HoldGate::default());
     *run.logical
         .as_ref()
         .unwrap()
         .probe
-        .read_close_gate
+        .disposal_gate
         .lock()
         .unwrap() = Some(gate.clone());
     run.publication_cleanup_gate = Some(gate.clone());
@@ -143,7 +141,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
         None,
     )
     .await
-    .expect("original distributed read close reached its actual callback");
+    .expect("the original resource release reached its gate");
     assert_eq!(gate.calls(), 1);
     assert!(!run.installed.as_ref().unwrap().exit.confirmed());
     assert!(

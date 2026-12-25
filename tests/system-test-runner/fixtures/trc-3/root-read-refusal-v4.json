@@ -1,7 +1,7 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "topology": "1FE+3BE",
-  "scope": "Same seven original authenticated Native Root request/refusal cases and exact originating fact. Follow-up uses the unchanged SUM(generate_series) SQL through Trino and an independent declared BIGINT total=5050 oracle; historical MySQL row-wire SHA is retired.",
+  "scope": "Same seven original authenticated Native Root request/refusal cases. A read for another process is refused with a gRPC status that names the answering process. Follow-up uses the unchanged SUM(generate_series) SQL through Trino and an independent declared BIGINT total=5050 oracle; historical MySQL row-wire SHA is retired.",
   "path": "/novarocks.WorkerService/FetchRootResult",
   "cases": [
     {
@@ -9,8 +9,8 @@
       "profile": "current",
       "kind": "client_rows_true",
       "wanted_sequence": 1,
-      "grpc_status": 0,
-      "response_contract": "typed-identity-refusal"
+      "grpc_status": 9,
+      "response_contract": "answering-process-status"
     },
     {
       "name": "absent-profile",
@@ -64,14 +64,5 @@
   "health": {
     "sql": "SELECT SUM(sequential_number) AS total FROM TABLE(sequence(1, 100))",
     "expected_value": 5050
-  },
-  "identity_refusal": {
-    "class": "Data",
-    "domain": 10,
-    "reason": 43,
-    "evidence": "Originating",
-    "safe_detail": "root read was refused by its owning channel",
-    "ack_receipt": false,
-    "resource_facts": false
   }
 }

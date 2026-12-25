@@ -353,6 +353,7 @@ Common table expression binding, sharing, and consumer execution
 - `sql-case:cte/cte_multicast_evaluated_once`
 - `sql-case:cte/cte_multicast_retained_self_join`
 - `sql-case:cte/cte_recursive`
+- `sql-case:cte/cte_unused_reference_dist`
 
 **System primary**
 
@@ -1440,6 +1441,7 @@ Plan inspection and general optimizer decisions visible in the plan
 - `sql-case:optimizer/disable_join_commutativity`
 - `sql-case:optimizer/explain_analyze_actuals`
 - `sql-case:optimizer/explain_logical`
+- `sql-case:optimizer/join_projection_reordering_dist`
 - `sql-case:optimizer/join_reordering_dist`
 - `sql-case:optimizer/union_distinct_to_aggregate`
 - `sql-case:optimizer/window_ordering_reuses_child_sort`
@@ -1652,6 +1654,7 @@ Query recovery or explicit failure after execution participants exit
 - `system-scenario:execution-failure/node-execution-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
+- `system-scenario:result-delivery/root-data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/root_data_outage.rs)
 - `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 - `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
@@ -1674,6 +1677,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:result-delivery/one-byte-continuation-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
 - `system-scenario:result-delivery/producer-exit-node-execution-retention` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
 - `system-scenario:result-delivery/producer-wait-query-deadline-separation` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
+- `system-scenario:result-delivery/root-data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/root_data_outage.rs)
 - `system-scenario:result-delivery/root-read-profile-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery.rs)
 - `system-scenario:result-delivery/root-reply-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/root-reply-prefix-only-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)

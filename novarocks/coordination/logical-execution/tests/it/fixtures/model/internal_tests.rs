@@ -79,16 +79,7 @@ fn seeded_verification_codec_proof_waits_original_end_finished_and_seal_before_r
             f.core.facts().conclusion(),
             Some(LogicalConclusion::ComputationReady)
         );
-        // ComputationReady is accepted before the mechanical read-close reply.
-        let close = f.take(|b| {
-            matches!(
-                b,
-                LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-            )
-        });
-        assert!(!f.effects.iter().any(|e| matches!(&e.body,
-            LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
-        f.ack(close.action, ActionResult::Backend(BackendFact::Applied));
+        assert!(f.began_closing());
         let cut = accepted.cut();
         f.send(LogicalInput::Cancelled(
             novarocks_logical_execution::cancel::LogicalCancellationReason::DeadlineExceeded,

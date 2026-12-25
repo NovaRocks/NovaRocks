@@ -196,7 +196,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
         None,
     )
     .await
-    .expect("original distributed read close entered");
+    .expect("the original resource release reached its gate");
     assert_eq!(gate.calls(), 1);
     assert!(!run.installed.as_ref().unwrap().exit.confirmed());
 

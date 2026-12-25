@@ -21,7 +21,7 @@ mod distributed;
 mod header_dispatch;
 use super::*;
 use crate::fixtures::recipe::{
-    OriginalRecipeProcessPolicy, PreparedOriginalRecipeProcess, ReadCloseGate,
+    HoldGate, OriginalRecipeProcessPolicy, PreparedOriginalRecipeProcess,
     prepare_original_recipe_process_with_policy,
 };
 use crate::query::statement_computation::StatementStageAdmission;
@@ -356,8 +356,13 @@ async fn run_original(scenario: Scenario) {
         })
         .collect::<Vec<_>>();
     let topology = OriginalPeers::new(distributed, descriptors.clone(), catalog_manifest);
+    // The relay asks again until this window has passed, in real time.
+    let error_window = match scenario {
+        Scenario::Disconnect => Duration::from_secs(1),
+        Scenario::Cancel | Scenario::Distributed => Duration::from_secs(5),
+    };
     let config = LogicalExecutionSupervisorConfig::new(
-        std::time::Duration::from_secs(5),
+        error_window,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     )
@@ -568,7 +573,7 @@ async fn run_original(scenario: Scenario) {
     original.peers[0]
         .close_original_stopped_roster_on_abort()
         .unwrap();
-    let held_originals = Arc::new(ReadCloseGate::default());
+    let held_originals = Arc::new(HoldGate::default());
     let _release_on_unwind = held_originals.release_guard();
     if cancel_after_handoff {
         assert_eq!(first.node_executions.len(), 1);

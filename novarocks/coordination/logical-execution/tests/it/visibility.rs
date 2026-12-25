@@ -92,31 +92,70 @@ fn first_visibility_waits_the_original_schema_receipt_and_reserved_position() {
     assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::Relay(RelayEffect::Reply{token:t,response:RelayResponse::VisibilityGranted,..})if *t==token)));
 }
 #[test]
-fn original_end_and_success_seal_precede_slot_then_success_precedes_enqueue() {
+fn success_follows_the_handoff_of_the_end_that_the_sealed_root_reserved() {
     let mut f = stream_at_end_slot();
     assert!(!f.core.facts().attempt().remote_tracking_ended);
     assert_eq!(f.core.facts().conclusion(), None);
-    let slot = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    f.result(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
+    let enqueue = f.end_slot_ready();
+    // A free client position only permits delivery.
+    assert_eq!(f.core.facts().conclusion(), None);
+    f.hand_off_end(enqueue);
     assert_eq!(
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
-    assert!(f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-    )));
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::ClientDisconnected,
     ));
+    assert_eq!(
+        f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
+    );
+}
+#[test]
+fn a_failure_or_cancellation_after_the_ready_position_withholds_the_end() {
+    for cancelled in [false, true] {
+        let mut f = stream_at_end_slot();
+        let enqueue = f.end_slot_ready();
+        if cancelled {
+            f.send(LogicalInput::Cancelled(
+                novarocks_logical_execution::cancel::LogicalCancellationReason::ClientDisconnected,
+            ));
+        } else {
+            finish_with_original_failure(&mut f);
+        }
+        assert!(!f.core.end_deliverable(activation(1)));
+        let cause = f.core.facts().failure().cloned();
+        assert!(cause.is_some());
+        f.ack(enqueue, ActionResult::Consumer(ConsumerFact::EndWithheld));
+        let ended = if cancelled {
+            LogicalConclusion::Cancelled
+        } else {
+            LogicalConclusion::Failed
+        };
+        assert_eq!(f.core.facts().conclusion(), Some(ended));
+        assert_eq!(f.core.facts().failure(), cause.as_ref());
+        assert!(f.core.facts().supervision_failure().is_none());
+    }
+}
+#[test]
+fn an_end_handoff_must_name_the_pending_delivery_exactly_once() {
+    use novarocks_logical_execution::CoreFault;
+    struct Discard;
+    impl EffectSink for Discard {
+        fn emit(&mut self, _: LogicalEffect) {}
+    }
+    let mut f = stream_at_end_slot();
+    let run = f.run.unwrap();
+    let enqueue = f.end_slot_ready();
+    let hand_off = |f: &mut Fixture, action| {
+        f.core
+            .handle(f.now, LogicalInput::EndHandedOff { action }, &mut Discard)
+    };
+    assert_eq!(hand_off(&mut f, run), Err(CoreFault::UnexpectedInput));
+    assert_eq!(f.core.facts().conclusion(), None);
+    assert_eq!(hand_off(&mut f, enqueue), Ok(()));
+    assert_eq!(hand_off(&mut f, enqueue), Err(CoreFault::UnexpectedInput));
     assert_eq!(
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
@@ -442,16 +481,8 @@ fn authoritative_failure_after_root_facts_beats_late_end_slot_readiness() {
 #[test]
 fn committed_end_success_cannot_be_revoked_by_late_original_task_failure() {
     let mut f = stream_at_end_slot();
-    let slot = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    f.ack(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
+    let enqueue = f.end_slot_ready();
+    f.hand_off_end(enqueue);
     finish_with_original_failure(&mut f);
     assert_eq!(
         f.core.facts().conclusion(),
@@ -459,49 +490,33 @@ fn committed_end_success_cannot_be_revoked_by_late_original_task_failure() {
     );
     assert!(f.core.facts().failure().is_none());
     assert!(f.core.facts().attempt().accepted_failure.is_none());
-    assert_eq!(
-        f.effects
-            .iter()
-            .filter(|e| matches!(
-                e.body,
-                LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-            ))
-            .count(),
-        1
-    );
+    assert!(!f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+    )));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Consumer(ConsumerEffect::PublishFailure(_))
     )));
 }
 
-#[test]
-fn end_writer_failure_remains_supervision_health_after_committed_success() {
-    let mut f = stream_at_end_slot();
-    let slot = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    f.ack(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
-    let enqueue = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-        )
-    });
-    let error = novarocks_coordination_types::QueryExecutionError::from_execution(
+fn delivery_failure() -> novarocks_coordination_types::QueryExecutionError {
+    novarocks_coordination_types::QueryExecutionError::from_execution(
         novarocks_coordination_types::ExecutionFailureInput::from_selected_task(
             &selected_original_failure(),
         )
         .unwrap(),
-    );
+    )
+}
+
+#[test]
+fn a_failed_end_receipt_remains_supervision_health_after_the_handoff() {
+    let mut f = stream_at_end_slot();
+    let enqueue = f.end_slot_ready();
+    f.hand_off_end(enqueue);
+    let error = delivery_failure();
     f.result(
-        enqueue.action,
+        enqueue,
         ActionResult::Consumer(ConsumerFact::Failed(error.clone())),
     );
     assert_eq!(
@@ -515,6 +530,20 @@ fn end_writer_failure_remains_supervision_health_after_committed_success() {
         LogicalEffectBody::SupervisionFailed(original) if original == &error
     )));
     assert!(!f.core.facts().protocol_join_ready());
+}
+
+#[test]
+fn an_end_refused_before_the_handoff_fails_the_query() {
+    let mut f = stream_at_end_slot();
+    let enqueue = f.end_slot_ready();
+    let error = delivery_failure();
+    f.ack(
+        enqueue,
+        ActionResult::Consumer(ConsumerFact::Failed(error.clone())),
+    );
+    assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
+    assert_eq!(f.core.facts().failure(), Some(&error));
+    assert!(f.core.facts().supervision_failure().is_none());
 }
 
 #[test]
@@ -609,16 +638,8 @@ fn coalesced_root_versions_may_skip_live_states_but_old_observations_do_not_regr
         delivered_through: None,
     });
     f.seal();
-    let slot = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    f.ack(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
+    let enqueue = f.end_slot_ready();
+    f.hand_off_end(enqueue);
     assert_eq!(
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
@@ -679,22 +700,8 @@ fn original_backend_run_panic() -> FailureReport {
 #[test]
 fn committed_success_before_end_reply_survives_residual_backend_run_failure() {
     let mut f = stream_at_end_slot();
-    let slot = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    f.ack(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
-    let enqueue = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-        )
-    });
+    let enqueue = f.end_slot_ready();
+    f.hand_off_end(enqueue);
     let failure = original_backend_run_panic();
     let run = f.run.take().unwrap();
     f.result(
@@ -715,15 +722,37 @@ fn committed_success_before_end_reply_survives_residual_backend_run_failure() {
     // The original End result has not been consumed, and no actual Backend
     // action-exit fact was supplied. Neither can reauthor the accepted result.
     assert!(!f.core.facts().protocol_join_ready());
-    f.result(
-        enqueue.action,
-        ActionResult::Consumer(ConsumerFact::EndSettled),
-    );
+    f.result(enqueue, ActionResult::Consumer(ConsumerFact::EndSettled));
     assert_eq!(
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
     assert!(f.core.facts().failure().is_none());
+}
+
+#[test]
+fn a_relay_failure_after_the_promised_success_still_closes_the_nodes() {
+    let mut f = stream_at_end_slot();
+    let relay = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
+    let enqueue = f.end_slot_ready();
+    f.hand_off_end(enqueue);
+    assert!(!f.began_closing(), "the reader has not reached End yet");
+    f.ack(
+        relay.action,
+        ActionResult::Relay(RelayFact::Failed {
+            activation: activation(1),
+            all_deliveries_settled: true,
+            failure: FailureReport {
+                error: delivery_failure(),
+                original_attempt_failure: None,
+            },
+        }),
+    );
+    assert!(f.began_closing());
+    assert_eq!(
+        f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
+    );
 }
 
 #[test]

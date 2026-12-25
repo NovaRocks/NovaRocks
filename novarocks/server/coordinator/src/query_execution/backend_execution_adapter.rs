@@ -1551,11 +1551,22 @@ impl ProductionManifestAttemptProjection {
                 {
                     original_root_port = Arc::downgrade(&port);
                 }
+                let error_window = self
+                    .logical_binding
+                    .writer_binding()
+                    .filter(|bound| bound.activation == activation_identity)
+                    .ok_or_else(|| {
+                        projection_message("original writer has no matching activation")
+                    })?
+                    .slot
+                    .request
+                    .max_error_duration;
                 RootRelayBinding {
                     port,
                     frontier,
                     window: window.clone(),
                     max_wait: Duration::from_millis(250),
+                    error_window,
                 }
             }
         };

@@ -482,16 +482,18 @@ impl WorkerTaskControl {
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
         let task = request.root_task();
         if task.worker_process_id() != self.front.backend {
-            return Err(WorkerRootReadError::ForeignProcess);
+            return Err(WorkerRootReadError::ForeignProcess(self.front.backend));
         }
         if task.verify_node_execution(node).is_err() {
             return Err(WorkerRootReadError::WrongOwner);
         }
-        let route = self
-            .front
-            .routes
-            .get(node)
-            .ok_or(WorkerRootReadError::UnknownNodeExecution)?;
+        let route =
+            self.front
+                .routes
+                .get(node)
+                .ok_or(WorkerRootReadError::UnknownNodeExecution(
+                    self.front.backend,
+                ))?;
         self.root_on(route, request)
     }
     /// The caller has matched the process and the node execution. Any answer
@@ -523,13 +525,11 @@ impl WorkerTaskControl {
         request: &RootResultRead,
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
         if request.root_task().worker_process_id() != self.front.backend {
-            return Err(WorkerRootReadError::ForeignProcess);
+            return Err(WorkerRootReadError::ForeignProcess(self.front.backend));
         }
-        let route = self
-            .front
-            .routes
-            .task(request.root_task())
-            .ok_or(WorkerRootReadError::UnknownNodeExecution)?;
+        let route = self.front.routes.task(request.root_task()).ok_or(
+            WorkerRootReadError::UnknownNodeExecution(self.front.backend),
+        )?;
         self.root_on(route, request)
     }
     pub fn begin_status_subscription(

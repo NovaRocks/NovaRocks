@@ -122,14 +122,6 @@ impl CoveredSubscription {
         }
     }
 
-    /// A terminal decision takes custody of this cause, so later successful
-    /// observations cannot retire its original host projection.
-    pub(crate) fn take_failure(&mut self) -> Option<Loss> {
-        match self.status {
-            SubscriptionStatus::Exhausted(_) | SubscriptionStatus::Fatal(_) => self.last_failure(),
-            _ => self.retry.take_last(),
-        }
-    }
     pub fn activate(&mut self) {
         self.enabled = true;
     }

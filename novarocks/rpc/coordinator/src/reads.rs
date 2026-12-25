@@ -28,6 +28,7 @@ use novarocks_rpc_codec::operation::{
 };
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::status::decode_final_task_info;
+use novarocks_rpc_transport::process_refusal::refusing_process;
 use std::{fmt, sync::Arc};
 use tokio::time::Instant;
 
@@ -402,13 +403,29 @@ pub enum RootFailureKind {
     TransportRefused,
     ResultProtocol,
 }
+/// One Root read that produced no reply, classified where it was observed.
 #[derive(Debug)]
 pub struct RootReadFailure {
     pub kind: RootFailureKind,
+    /// Whether asking for the same segment again may still succeed.
+    pub retryable: bool,
     pub detail: &'static str,
 }
-fn root_failure(kind: RootFailureKind, detail: &'static str) -> RootReadFailure {
-    RootReadFailure { kind, detail }
+impl RootReadFailure {
+    const fn fatal(kind: RootFailureKind, detail: &'static str) -> Self {
+        Self {
+            kind,
+            retryable: false,
+            detail,
+        }
+    }
+    const fn transient(kind: RootFailureKind, detail: &'static str) -> Self {
+        Self {
+            kind,
+            retryable: true,
+            detail,
+        }
+    }
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -421,13 +438,25 @@ fn classify_fetch_root_result_rpc_status(
 ) -> RootReadFailure {
     // Private transport diagnostics are not a credential-redaction contract.
     tracing::warn!(task = %root, error = %error, chain = %transport_error_chain(&error), "Root result RPC failed");
+    // The responder is authenticated, so its own answer precedes any guess
+    // from the status code. Either way the original execution is gone.
+    if let Some(responder) = refusing_process(&error) {
+        return RootReadFailure::fatal(
+            RootFailureKind::BackendLost,
+            if responder == root.worker_process_id() {
+                "the original node execution is no longer on its backend"
+            } else {
+                "the original backend process was replaced"
+            },
+        );
+    }
     let mut source = std::error::Error::source(&error);
     for _ in 0..16 {
         let Some(current) = source else {
             break;
         };
         if current.is::<super::root_result_codec::RootWireProtocolError>() {
-            return root_failure(
+            return RootReadFailure::fatal(
                 RootFailureKind::ResultProtocol,
                 "root response violates its wire contract",
             );
@@ -435,14 +464,25 @@ fn classify_fetch_root_result_rpc_status(
         source = current.source();
     }
     if super::transport::is_observed_connection_loss(&error) {
-        return root_failure(
+        return RootReadFailure::transient(
             RootFailureKind::BackendLost,
             "the original backend connection was lost",
         );
     }
-    let reason = match error.code() {
-        tonic::Code::DeadlineExceeded => RootFailureKind::TransportDeadline,
-        tonic::Code::ResourceExhausted => RootFailureKind::TransportCapacity,
+    let detail = "the root result transport did not complete the read";
+    match error.code() {
+        tonic::Code::DeadlineExceeded => {
+            RootReadFailure::transient(RootFailureKind::TransportDeadline, detail)
+        }
+        // The same codes a status subscription recovers from.
+        tonic::Code::Unavailable | tonic::Code::Cancelled | tonic::Code::Unknown => {
+            RootReadFailure::transient(RootFailureKind::TransportRefused, detail)
+        }
+        // Mostly a size limit, which another read meets again. A busy Worker
+        // answers with a deferral instead.
+        tonic::Code::ResourceExhausted => {
+            RootReadFailure::fatal(RootFailureKind::TransportCapacity, detail)
+        }
         // Application-owned admission/refusal travels in the closed response
         // sum. These codes therefore report a broken request, framing, codec
         // or service contract, whether authored locally or by this endpoint.
@@ -453,13 +493,46 @@ fn classify_fetch_root_result_rpc_status(
         | tonic::Code::OutOfRange
         | tonic::Code::DataLoss
         | tonic::Code::Unimplemented
-        | tonic::Code::NotFound => RootFailureKind::ResultProtocol,
-        _ => RootFailureKind::TransportRefused,
-    };
-    root_failure(
-        reason,
-        "the root result transport did not complete the read",
-    )
+        | tonic::Code::NotFound => RootReadFailure::fatal(RootFailureKind::ResultProtocol, detail),
+        // Authentication and authorization do not heal by asking again.
+        _ => RootReadFailure::fatal(RootFailureKind::TransportRefused, detail),
+    }
+}
+
+fn root_channel_failure(error: &super::transport::ChannelAcquisitionError) -> RootReadFailure {
+    if error.observed_connection_loss() {
+        return RootReadFailure::transient(
+            RootFailureKind::BackendLost,
+            "the original backend connection was lost",
+        );
+    }
+    match error {
+        super::transport::ChannelAcquisitionError::Fatal(_) => RootReadFailure::fatal(
+            RootFailureKind::ResultProtocol,
+            "root read channel binding violates its contract",
+        ),
+        super::transport::ChannelAcquisitionError::LocalInternal(_)
+        | super::transport::ChannelAcquisitionError::RetryableNetwork(_) => {
+            RootReadFailure::transient(
+                RootFailureKind::TransportRefused,
+                "root read channel acquisition was refused",
+            )
+        }
+    }
+}
+
+fn root_unready_failure(error: &(dyn std::error::Error + 'static)) -> RootReadFailure {
+    if super::transport::is_observed_connection_loss(error) {
+        RootReadFailure::transient(
+            RootFailureKind::BackendLost,
+            "the original backend connection was lost",
+        )
+    } else {
+        RootReadFailure::transient(
+            RootFailureKind::TransportRefused,
+            "root read channel was not ready",
+        )
+    }
 }
 
 impl Client {
@@ -471,57 +544,55 @@ impl Client {
     ) -> Result<novarocks_execution_types::root_result::RootReadResponse, RootReadFailure> {
         let root = request.root_task();
         if !self.matches_backend(root.worker_process_id()) {
-            return Err(root_failure(
+            return Err(RootReadFailure::fatal(
                 RootFailureKind::ResultProtocol,
                 "root read addresses another process",
             ));
         }
         let wire = novarocks_rpc_codec::root_result::transport::encode_read(request);
         if Instant::now() >= expires_at {
-            return Err(root_failure(
+            return Err(RootReadFailure::transient(
                 RootFailureKind::TransportDeadline,
                 "root read expired before channel selection",
             ));
         }
         let (mut grpc, acquired) = tokio::time::timeout_at(
-            expires_at,self.root_result_grpc_with_channel_identity(),
-        ).await.map_err(|_| root_failure(
-            RootFailureKind::TransportDeadline,"root read channel acquisition exceeded its transport window"
-        ))?.map_err(|error| {
+            expires_at,
+            self.root_result_grpc_with_channel_identity(),
+        )
+        .await
+        .map_err(|_| {
+            RootReadFailure::transient(
+                RootFailureKind::TransportDeadline,
+                "root read channel acquisition exceeded its transport window",
+            )
+        })?
+        .map_err(|error| {
             tracing::warn!(task = %root, address = %address, error = %error, "Root read channel acquisition failed");
-            if error.observed_connection_loss() {
-                root_failure(RootFailureKind::BackendLost, "the original backend connection was lost")
-            } else if matches!(error, super::transport::ChannelAcquisitionError::Fatal(_)) {
-                root_failure(RootFailureKind::ResultProtocol,"root read channel binding violates its contract")
-            } else {
-                root_failure(RootFailureKind::TransportRefused,"root read channel acquisition was refused")
-            }
+            root_channel_failure(&error)
         })?;
+        // A silently dropped connection only ever times out. Keeping it would
+        // send later reads into the same hole, so the next use of this
+        // position dials again. Other reads on this connection are unaffected.
+        let expired = |detail| {
+            self.invalidate_channel_if_current(RpcMethod::FetchRootResult, &acquired);
+            RootReadFailure::transient(RootFailureKind::TransportDeadline, detail)
+        };
         // Cancelling a read only releases its HTTP/2 stream. Other roots
         // can still hold this multiplexed connection and its peer charge.
         let response = tokio::time::timeout_at(expires_at, async {
             grpc.ready().await.map_err(|error| {
                 tracing::warn!(task = %root, error = %error, "Root read channel was not ready");
-                if super::transport::is_observed_connection_loss(error.as_ref()) {
+                let failure = root_unready_failure(error.as_ref());
+                if matches!(failure.kind, RootFailureKind::BackendLost) {
                     self.invalidate_channel_if_current(RpcMethod::FetchRootResult, &acquired);
-                    root_failure(
-                        RootFailureKind::BackendLost,
-                        "the original backend connection was lost",
-                    )
-                } else {
-                    root_failure(
-                        RootFailureKind::TransportRefused,
-                        "root read channel was not ready",
-                    )
                 }
+                failure
             })?;
             // timeout_at polls a ready future first, even after a scheduler
             // pause. Do not submit a late read after the original window.
             if Instant::now() >= expires_at {
-                return Err(root_failure(
-                    RootFailureKind::TransportDeadline,
-                    "root read expired before submission",
-                ));
+                return Err(expired("root read expired before submission"));
             }
             let mut wire = tonic::Request::new(wire);
             wire.extensions_mut().insert(tonic::GrpcMethod::new(
@@ -535,19 +606,16 @@ impl Client {
                 .await
                 .map(tonic::Response::into_inner)
                 .map_err(|status| {
-                    if super::transport::is_observed_connection_loss(&status) {
+                    let replaced = refusing_process(&status)
+                        .is_some_and(|actual| actual != root.worker_process_id());
+                    if replaced || super::transport::is_observed_connection_loss(&status) {
                         self.invalidate_channel_if_current(RpcMethod::FetchRootResult, &acquired);
                     }
                     classify_fetch_root_result_rpc_status(status, root)
                 })
         })
         .await
-        .map_err(|_| {
-            root_failure(
-                RootFailureKind::TransportDeadline,
-                "root read exceeded its transport window",
-            )
-        })??;
+        .map_err(|_| expired("root read exceeded its transport window"))??;
         let response = novarocks_rpc_codec::root_result::transport::decode_response(
             response,
             request,
@@ -556,7 +624,7 @@ impl Client {
         )
         .map_err(|error| {
             tracing::warn!(task = %root, error = %error, "Invalid root response");
-            root_failure(
+            RootReadFailure::fatal(
                 RootFailureKind::ResultProtocol,
                 "root response violates its contract",
             )
@@ -567,10 +635,4 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_status_with_no_cause_reports_no_chain() {
-        assert!(transport_error_chain(&tonic::Status::resource_exhausted("full")).is_empty());
-    }
-}
+mod tests;

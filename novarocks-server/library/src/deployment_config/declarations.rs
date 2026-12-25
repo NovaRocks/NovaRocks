@@ -589,7 +589,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
     Server, "query.remote-task.max-error-duration", Fe, Supported(Duration), Trino("1m"),
-        "Error window for remote task operations, status subscriptions and separate remote cleanup";
+        "Error window for remote task operations, status subscriptions, Root result reads and separate remote cleanup";
     Server, "task.client.timeout", Be, Supported(Duration), Trino("2m"),
         "Time without a live subscription or valid access before local abandonment";
     Server, "task.info.max-age", Be, Supported(Duration), Trino("5m"),
