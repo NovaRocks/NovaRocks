@@ -938,7 +938,7 @@ impl PreparedUnitRecording {
     }
 }
 
-/// Delivers every encoded frame to the receiver port and counts the rows sent.
+/// Delivers every encoded frame to the receive endpoint and counts the rows sent.
 pub(crate) struct LoopbackTransmitter {
     unit: Arc<crate::runtime::task::io::exchange::test_support::UnitLoopback>,
     rows: Mutex<

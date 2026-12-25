@@ -607,7 +607,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<L
     )
 }
 
-/// Delivers every encoded frame to the receiver port, as the data plane
+/// Delivers every encoded frame to the receive endpoint, as the data plane
 /// does after its wire hop, and records the rows each frame carried between
 /// each sender and destination instance.
 struct RecordingTransmitter {

@@ -988,7 +988,7 @@ fn run_writer(
 }
 
 /// Run one finish over every writer relation chunk, each re-slotted to
-/// the finish's own receiver port as the exchange delivers it.
+/// the finish's own receive endpoint as the exchange delivers it.
 fn run_finish_typed(
     factory: &TableFinishOperatorFactory,
     relation: &crate::exec::chunk::ChunkSchemaRef,
