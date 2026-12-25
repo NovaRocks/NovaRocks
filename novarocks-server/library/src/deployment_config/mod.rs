@@ -32,6 +32,7 @@ mod impact;
 mod plugins;
 mod report;
 mod resource;
+mod resource_groups;
 pub(crate) use resource::protection_request;
 mod role_directory;
 mod value;

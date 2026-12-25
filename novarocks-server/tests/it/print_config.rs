@@ -166,7 +166,59 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
         );
         assert!(!diagnostic.contains(SECRET));
     }
-    std::fs::write(config, original).unwrap();
+    std::fs::write(
+        pair.fe_config.path().join("mapping.json"),
+        r#"{"rules":[{"pattern":"(.+)"},{"pattern":"private["}]}"#,
+    )
+    .unwrap();
+    const MAPPING: &str = "http-server.authentication.insecure.user-mapping.file";
+    std::fs::write(&config, format!("{original}{MAPPING}=etc/mapping.json\n")).unwrap();
+    let rejected = run(&["--print-config", "--format", "json"]);
+    let startup = run(&[]);
+    assert!(!rejected.status.success() && !startup.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stdout).contains("private"));
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let diagnostic = &rejected["diagnostics"][0];
+    assert_eq!(diagnostic["key"], MAPPING);
+    assert_eq!(diagnostic["content"]["path"], "rules[1].pattern");
+    assert_eq!(diagnostic["recovery"], "Correct rules[1].pattern");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(message.contains(diagnostic["content"]["reason"].as_str().unwrap()));
+    assert!(String::from_utf8_lossy(&startup.stderr).contains(message));
+    let required_changes = rejected["roles"][0]["required_changes"].as_array();
+    assert!(required_changes.is_none_or(|changes| {
+        !changes
+            .iter()
+            .any(|change| change["action"] == "delete-key")
+    }));
+    std::fs::write(&config, &original).unwrap();
+
+    std::fs::write(
+        pair.fe_config.path().join("groups.json"),
+        r#"{"rootGroups":[{"name":"a","hardConcurrencyLimit":1}],"selectors":[{"group":"b"}]}"#,
+    )
+    .unwrap();
+    let groups = pair.fe_config.path().join("resource-groups.properties");
+    std::fs::write(
+        &groups,
+        "resource-groups.configuration-manager=file\nresource-groups.config-file=etc/groups.json\n",
+    )
+    .unwrap();
+    let rejected = run(&["--print-config", "--format", "json"]);
+    let startup = run(&[]);
+    assert!(!rejected.status.success() && !startup.status.success());
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let diagnostic = &rejected["diagnostics"][0];
+    assert_eq!(diagnostic["file"], "resource-groups.properties");
+    assert_eq!(diagnostic["key"], "resource-groups.config-file");
+    assert_eq!(diagnostic["line"], 2);
+    assert_eq!(diagnostic["content"]["path"], "selectors[0].group");
+    assert!(!rejected.to_string().contains("delete-key"));
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(String::from_utf8_lossy(&startup.stderr).contains(message));
+    assert!(!pair.runtime.path().join("data").exists());
+    assert!(!pair.runtime.path().join("logs").exists());
+    std::fs::remove_file(groups).unwrap();
 
     pair.release_fe();
     let mut process = spawn_novarocks("fe", pair.fe_config.path());

@@ -4500,6 +4500,7 @@ dependencies = [
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
+ "novarocks-file-resource-groups",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-http-access",

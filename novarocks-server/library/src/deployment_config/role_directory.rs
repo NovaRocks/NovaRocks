@@ -223,6 +223,11 @@ impl RolePath {
         }
     }
 
+    /// The path for a message, unless it comes from a sensitive reference.
+    pub(super) fn public_path(&self) -> Option<PathBuf> {
+        (!self.sensitive).then(|| self.path.clone())
+    }
+
     pub(crate) fn read_optional(
         &self,
         input: &RoleDirectory,
@@ -650,15 +655,17 @@ impl RoleDirectory {
         source: Source,
         raw: RawProperty,
     ) -> Result<RoleValue, Diagnostic> {
-        self.resolve(
-            key,
-            RoleEntry {
-                source,
-                raw,
-                metadata: None,
-            },
-            false,
-        )
+        self.resolve(key, plugin_entry(source, raw), false)
+    }
+
+    /// Read a plugin property that Trino consumes before resolving references.
+    pub(super) fn resolve_plugin_literal(
+        &mut self,
+        key: &str,
+        source: Source,
+        raw: RawProperty,
+    ) -> Result<RoleValue, Diagnostic> {
+        self.resolve(key, plugin_entry(source, raw), true)
     }
 
     fn resolve(
@@ -1146,6 +1153,14 @@ fn diagnostic(
         basis,
         content: None,
         defaulted_coordinator: false,
+    }
+}
+
+fn plugin_entry(source: Source, raw: RawProperty) -> RoleEntry {
+    RoleEntry {
+        source,
+        raw,
+        metadata: None,
     }
 }
 
