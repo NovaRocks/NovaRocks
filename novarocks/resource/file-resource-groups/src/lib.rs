@@ -21,6 +21,7 @@
 //! and their variables. It reads no files and holds no running groups. A file
 //! that Trino 484 accepts has the same meaning here or is refused.
 
+// Design: ADR-0393 (docs/adr/ADR-0393-interpret-resource-group-files-as-trino-does.md)
 mod fields;
 mod groups;
 mod selectors;

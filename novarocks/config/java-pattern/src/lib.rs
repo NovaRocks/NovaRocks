@@ -21,6 +21,7 @@
 //! the subset whose match result and used captures are the same in Rust, and
 //! rejects everything else when the configuration is loaded.
 
+// Design: ADR-0392 (docs/adr/ADR-0392-match-java-patterns-within-a-checked-subset.md)
 mod compiler;
 mod replacement;
 
