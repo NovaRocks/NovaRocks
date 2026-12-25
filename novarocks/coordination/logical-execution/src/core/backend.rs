@@ -120,7 +120,7 @@ impl LogicalExecutionCore {
             (BackendAction::RetirePreparation, BackendFact::Applied) => {
                 self.preparation_retired = true
             }
-            (BackendAction::RecordCut | BackendAction::RecordSuccess, BackendFact::Applied) => {}
+            (BackendAction::RecordCut, BackendFact::Applied) => {}
             (kind, BackendFact::Failed { execution, failure }) => match kind {
                 BackendAction::Run(activation) => {
                     if activation.execution() != execution {
@@ -153,7 +153,6 @@ impl LogicalExecutionCore {
                 }
                 BackendAction::RecordReady(_)
                 | BackendAction::RecordCut
-                | BackendAction::RecordSuccess
                 | BackendAction::RetirePreparation => {
                     self.report_supervision_failure(failure.error)
                 }

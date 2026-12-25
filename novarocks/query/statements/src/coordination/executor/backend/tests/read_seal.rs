@@ -208,7 +208,6 @@ impl Fixture {
                     MonotonicInstant::ORIGIN,
                     MonotonicInstant::from_origin(Duration::from_secs(1)),
                 )),
-                streamed_success: false,
                 computation_ready: None,
                 run_started: false,
                 resources_exited: false,
@@ -700,7 +699,6 @@ async fn writer_records_run_ready_and_seal_without_calling_installed_ports() {
             cut,
             remote_deadline: deadline,
         },
-        BackendEffect::RecordStreamingSuccess { activation },
         BackendEffect::RecordComputationReady {
             cut: AttemptComputationCut {
                 activation,

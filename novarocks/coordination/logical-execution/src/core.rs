@@ -134,7 +134,6 @@ enum BackendAction {
     SealRead(AttemptActivationIdentity),
     Resources(AttemptActivationIdentity),
     RecordCut,
-    RecordSuccess,
     RecordReady(AttemptActivationIdentity),
     RetirePreparation,
 }
@@ -314,6 +313,7 @@ impl LogicalExecutionCore {
             }
             LogicalInput::AttemptPort(message) => self.apply_attempt(*message)?,
             LogicalInput::ActionResult { action, result } => self.apply_result(action, result)?,
+            LogicalInput::EndHandedOff { action } => self.end_handed_off(action)?,
             LogicalInput::ActionExited { action } => self.apply_exit(action)?,
             LogicalInput::Relay {
                 source,
@@ -419,9 +419,7 @@ impl LogicalExecutionCore {
                 .pop_front()
                 .expect("checked nonempty ordered effect intents");
             let failed_business = self.supervision_failure.is_some()
-                && effect.work_kind() == crate::effect::LogicalWorkKind::Business
-                // The original committed success still owes its End handoff.
-                && !matches!(effect.body, LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. }));
+                && effect.work_kind() == crate::effect::LogicalWorkKind::Business;
             if let Some(error) = self.supervision_failure.as_ref() {
                 Self::reject_unissued_permission(&mut effect.body, error);
             }
@@ -449,6 +447,14 @@ impl LogicalExecutionCore {
             }
             out.emit(LogicalEffect { action, body });
         }
+    }
+    /// Whether the writer may put End in the client queue now. It asks right
+    /// before delivering, after every other fact of the same batch.
+    pub fn end_deliverable(&self, activation: AttemptActivationIdentity) -> bool {
+        !self.business_closed()
+            && self.state.current_activation() == Some(activation)
+            && !self.scope_cancellation_requested
+            && !self.visibility.frozen(activation)
     }
     fn business_closed(&self) -> bool {
         self.state.conclusion().is_some() || self.supervision_failure.is_some()

@@ -22,6 +22,7 @@ mod activation;
 #[path = "../../fixtures/attempt.rs"]
 mod attempt;
 mod closure_cutoff;
+mod end_delivery;
 #[path = "../../fixtures/scripts.rs"]
 mod scripts;
 mod fixtures {

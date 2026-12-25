@@ -275,7 +275,7 @@ impl VisibilityState {
         Ok(true)
     }
 
-    /// Commit before emitting EnqueueEnd. Later End disposition is transport only.
+    /// Commit once the client queue holds End. Its later disposition is transport only.
     pub(crate) fn commit_end_slot(
         &mut self,
         activation: AttemptActivationIdentity,

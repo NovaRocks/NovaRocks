@@ -68,9 +68,6 @@ pub enum BackendEffect {
         cut: MonotonicInstant,
         remote_deadline: MonotonicInstant,
     },
-    RecordStreamingSuccess {
-        activation: AttemptActivationIdentity,
-    },
     RecordComputationReady {
         cut: AttemptComputationCut,
     },
@@ -244,7 +241,6 @@ impl LogicalEffect {
                 | BackendEffect::FinishResources { .. }
                 | BackendEffect::AbandonResources { .. }
                 | BackendEffect::RecordTerminalCut { .. }
-                | BackendEffect::RecordStreamingSuccess { .. }
                 | BackendEffect::RecordComputationReady { .. }
                 | BackendEffect::RetirePreparation,
             )

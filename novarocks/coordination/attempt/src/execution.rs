@@ -45,7 +45,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     sync::Arc,
-    time::Duration,
 };
 struct CoveredStatusStreamEvent {
     source_revision: Option<u64>,

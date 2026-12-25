@@ -191,6 +191,12 @@ impl Fixture {
         });
     }
     pub fn begin_pending(&mut self) {
+        if let Some(expose) = self.begin_unexposed() {
+            self.ack(expose, ActionResult::Consumer(ConsumerFact::OutputExposed));
+        }
+    }
+    /// Start the attempt and leave the statement's output handover pending.
+    pub fn begin_unexposed(&mut self) -> Option<LogicalActionId> {
         self.send(LogicalInput::Started);
         let register = self.take(|b| {
             matches!(
@@ -204,18 +210,16 @@ impl Fixture {
                 activation: activation(1),
             }),
         );
-        if let Some(i) = self.effects.iter().position(|e| {
-            matches!(
-                e.body,
-                LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
-            )
-        }) {
-            let expose = self.effects.remove(i);
-            self.ack(
-                expose.action,
-                ActionResult::Consumer(ConsumerFact::OutputExposed),
-            );
-        }
+        let expose = self
+            .effects
+            .iter()
+            .position(|e| {
+                matches!(
+                    e.body,
+                    LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
+                )
+            })
+            .map(|i| self.effects.remove(i).action);
         let activate = self.take(|b| {
             matches!(
                 b,
@@ -238,6 +242,36 @@ impl Fixture {
             })
             .action,
         );
+        expose
+    }
+    /// Reserve the client position and return the End delivery the core asks for.
+    pub fn end_slot_ready(&mut self) -> LogicalActionId {
+        let slot = self.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
+            )
+        });
+        self.ack(
+            slot.action,
+            ActionResult::Consumer(ConsumerFact::EndSlotReady),
+        );
+        self.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+            )
+        })
+        .action
+    }
+    /// Report that the client queue accepted End, as the writer does.
+    pub fn hand_off_end(&mut self, action: LogicalActionId) {
+        assert!(self.core.end_deliverable(activation(1)));
+        assert_ne!(
+            self.core.facts().conclusion(),
+            Some(LogicalConclusion::Succeeded)
+        );
+        self.send(LogicalInput::EndHandedOff { action });
     }
     pub fn port(&mut self, body: AttemptToLogicalBody) {
         self.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {

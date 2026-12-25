@@ -234,7 +234,6 @@ struct ActiveOriginal {
     rows: Option<BackendRowsAttemptRuntime>,
     read: Option<OriginalRootRead>,
     terminal_cut: Option<(MonotonicInstant, MonotonicInstant)>,
-    streamed_success: bool,
     computation_ready: Option<crate::api::ComputationReadyToken>,
     run_started: bool,
     resources_exited: bool,
@@ -373,7 +372,6 @@ impl BackendExecutor {
                 read: rows.as_ref().map(OriginalRootRead::from_rows),
                 rows,
                 terminal_cut,
-                streamed_success: false,
                 computation_ready: None,
                 run_started: false,
                 resources_exited: false,
@@ -598,19 +596,6 @@ impl BackendExecutor {
                     Err(error) => failed(activation.execution(), error),
                 }
             }
-            BackendEffect::RecordStreamingSuccess { activation } => {
-                let mut storage = self.lock();
-                match storage.active_mut(activation) {
-                    Some(active) => {
-                        active.streamed_success = true;
-                        BackendFact::Applied
-                    }
-                    None => failed(
-                        activation.execution(),
-                        protocol("streaming success has no original active owner"),
-                    ),
-                }
-            }
             BackendEffect::RecordComputationReady { cut } => {
                 let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
                 {
@@ -672,7 +657,6 @@ impl BackendExecutor {
             BackendEffect::FinishResources { activation } => (activation.execution(), 17),
             BackendEffect::AbandonResources { activation } => (activation.execution(), 18),
             BackendEffect::RecordTerminalCut { activation, .. } => (activation.execution(), 20),
-            BackendEffect::RecordStreamingSuccess { activation } => (activation.execution(), 21),
             BackendEffect::RetirePreparation => (self.registration.initial_execution(), 22),
             BackendEffect::RecordComputationReady { cut } => (cut.activation.execution(), 23),
         };
@@ -702,8 +686,7 @@ impl BackendExecutor {
                 }
                 immediate @ (BackendEffect::RunAttempt { .. }
                 | BackendEffect::RecordComputationReady { .. }
-                | BackendEffect::RecordTerminalCut { .. }
-                | BackendEffect::RecordStreamingSuccess { .. }) => self.apply(immediate),
+                | BackendEffect::RecordTerminalCut { .. }) => self.apply(immediate),
                 BackendEffect::RetirePreparation => {
                     let mut body = self.body.lock().await;
                     let Some(session) = body.session.as_mut() else {
@@ -866,7 +849,6 @@ impl BackendExecutor {
                 read: rows.as_ref().map(OriginalRootRead::from_rows),
                 rows,
                 terminal_cut,
-                streamed_success: false,
                 computation_ready: None,
                 run_started: false,
                 resources_exited: false,

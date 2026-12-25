@@ -93,7 +93,14 @@ impl Writer {
             }
             Message::Result(action, result) => {
                 self.jobs.statement.get_mut(&action).unwrap().reported = true;
-                self.logical_input(LogicalInput::ActionResult { action, result })
+                #[cfg(test)]
+                let end_slot = matches!(result, ActionResult::Consumer(ConsumerFact::EndSlotReady));
+                self.logical_input(LogicalInput::ActionResult { action, result })?;
+                #[cfg(test)]
+                if end_slot {
+                    self.follow(Step::EndSlotReady)?;
+                }
+                Ok(())
             }
             Message::Send(report) => {
                 if let Some(at) = report.at {

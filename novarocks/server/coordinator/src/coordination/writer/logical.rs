@@ -24,7 +24,9 @@ use novarocks_execution_types::{
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
 use novarocks_logical_execution::{
-    effect::{BackendEffect, LogicalEffectBody as Effect, LogicalWorkKind, RelayEffect},
+    effect::{
+        BackendEffect, ConsumerEffect, LogicalEffectBody as Effect, LogicalWorkKind, RelayEffect,
+    },
     input::{ActionResult, BackendFact, ConsumerFact, FailureReport, RelayFact},
 };
 use novarocks_query::{api::ComputationReadyToken, coordination::executor::ExecutorStep};
@@ -70,6 +72,14 @@ pub(super) fn missing(kind: StatementJob, activation: AttemptActivationIdentity)
 }
 
 impl Writer {
+    #[cfg(test)]
+    pub(super) fn follow(&mut self, step: Step) -> Result {
+        for input in self.slot.probe.followers(step) {
+            self.logical_input(input)?;
+        }
+        Ok(())
+    }
+
     fn completed(&mut self, action: LogicalActionId, result: ActionResult) -> Result {
         self.logical_input(LogicalInput::ActionResult { action, result })?;
         self.logical_input(LogicalInput::ActionExited { action })
@@ -166,14 +176,23 @@ impl Writer {
                 }
             }
             Effect::Consumer(body) => {
+                let end = match body {
+                    ConsumerEffect::EnqueueEnd { activation } => Some(activation),
+                    _ => None,
+                };
                 #[cfg(test)]
-                let end = matches!(
-                    body,
-                    novarocks_logical_execution::effect::ConsumerEffect::EnqueueEnd { .. }
-                );
-                #[cfg(test)]
-                if end {
+                if end.is_some() {
                     self.slot.probe.stop_at(Fault::BeforeEnd);
+                }
+                if let Some(activation) = end
+                    && !self
+                        .logical
+                        .as_ref()
+                        .expect("statement effects have their core")
+                        .end_deliverable(activation)
+                {
+                    return self
+                        .completed(action, ActionResult::Consumer(ConsumerFact::EndWithheld));
                 }
                 match self.executors.consumer.start(body) {
                     ExecutorStep::Done(fact) => {
@@ -184,7 +203,7 @@ impl Writer {
                         let slot = self.slot.clone();
                         self.waiting(action, StatementJob::Consumer, closing, async move {
                             #[cfg(test)]
-                            if end {
+                            if end.is_some() {
                                 slot.probe.stop_at(Fault::EndJob);
                             }
                             sender.emit(Message::Result(
@@ -193,8 +212,15 @@ impl Writer {
                             ));
                         });
                         #[cfg(test)]
-                        if end {
+                        if end.is_some() {
                             self.slot.probe.stop_at(Fault::AfterEnd);
+                        }
+                        // The client queue took End inside `start`. Only this
+                        // step separates that from the recorded success.
+                        if end.is_some() {
+                            self.logical_input(LogicalInput::EndHandedOff { action })?;
+                            #[cfg(test)]
+                            self.follow(Step::EndHandedOff)?;
                         }
                     }
                 }
