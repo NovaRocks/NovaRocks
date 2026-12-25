@@ -1,5 +1,5 @@
 ---
-id: ADR-0396
+id: ADR-0399
 title: "Report planner estimates and rule costs in Trino's form"
 domain: [sql-compiler]
 status: active

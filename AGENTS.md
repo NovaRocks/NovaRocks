@@ -1699,7 +1699,7 @@ the guide differ.
   `EXPLAIN ANALYZE VERBOSE` adds `Reorder joins cost` to inner joins chosen by cost.
   `compiler/rule_statistics.rs` records what each rule and step costs, for `optimizerRulesSummaries`
   and `system.runtime.optimizer_rule_stats`.
-  See [ADR-0396](docs/adr/ADR-0396-report-planner-estimates-and-rule-costs-in-trino-form.md).
+  See [ADR-0399](docs/adr/ADR-0399-report-planner-estimates-and-rule-costs-in-trino-form.md).
   `SET SESSION disable_optimizer_rules = 'RuleA,RuleB'`
   bisects optimizer rules at session level;
   see `novarocks/sql/planner/src/optimizer/options.rs`. Use the `tests/sql/correctness/optimizer/` suite
