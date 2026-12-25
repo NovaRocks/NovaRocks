@@ -15,73 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise both boundaries of the failure window and its private backoff state.
+//! The subscription supplies its own seed to the shared window rule.
 use super::*;
-use NodeExecutionObservationFailure as Loss;
-const EOF: Loss = Loss::Transport("eof");
-const TIMEOUT: Loss = Loss::Transport("opening_timeout");
+const EOF: NodeExecutionObservationFailure = NodeExecutionObservationFailure::Transport("eof");
 fn generation(n: u64) -> NonZeroU64 {
     NonZeroU64::new(n).unwrap()
 }
 fn at(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
 }
-fn budget(ms: u64) -> CoveredRetryBudget {
-    CoveredRetryBudget::new(Duration::from_millis(ms), IdSeed::new(100, 1), 77)
-}
 
 #[test]
-fn recovery_clears_the_entire_streak_and_restarts_backoff() {
-    let mut b = budget(60000);
-    for i in 1..=5 {
-        assert!(b.failed(generation(i), at(i * 1000), TIMEOUT).is_some());
-    }
-    assert_eq!(b.streak.as_ref().unwrap().first_at, at(1000));
-    b.recovered();
-    assert!(b.streak.is_none());
-    let until = b.failed(generation(6), at(70000), EOF).unwrap();
-    assert!((at(70080)..=at(70120)).contains(&until));
-    assert_eq!(b.streak.as_ref().unwrap().first_at, at(70000));
-    assert_eq!(b.last(), Some(EOF));
-    assert_eq!(b.failures(), 1);
-}
-
-#[test]
-fn a_short_window_still_requires_three_failures() {
-    let mut b = budget(1);
-    assert!(b.failed(generation(1), at(0), EOF).is_some());
-    assert!(b.failed(generation(2), at(5000), TIMEOUT).is_some());
-    assert!(b.failed(generation(3), at(10000), EOF).is_none());
-    assert_eq!(b.last(), Some(EOF));
-    assert_eq!(b.failures(), 3);
-}
-
-#[test]
-fn elapsed_time_is_checked_only_when_another_failure_arrives() {
-    let mut b = budget(60000);
-    for n in 1..=40 {
-        assert!(b.failed(generation(n), at(n * 1000), EOF).is_some());
-    }
-    assert!(b.failed(generation(41), at(60999), TIMEOUT).is_some());
-    assert_eq!(b.last(), Some(TIMEOUT));
-    assert!(b.failed(generation(42), at(61000), EOF).is_none());
-    assert_eq!(b.last(), Some(EOF));
-}
-#[test]
-fn deterministic_exponential_backoff_includes_the_original_twenty_percent_jitter() {
-    let mut left = budget(20);
-    let mut right = budget(20);
-    for value in 1..=12 {
-        let generation = generation(value);
-        let result = left.failed(generation, at(50), EOF);
-        assert_eq!(result, right.failed(generation, at(50), EOF));
-        let Some(until) = result else {
-            panic!("unexhausted budget");
-        };
-        let delay = until.saturating_duration_since(at(50)).as_millis();
-        let base = (100_u128 << (value - 1).min(4)).min(1000);
-        assert!((base * 80 / 100..=base * 120 / 100).contains(&delay));
-    }
+fn backoff_is_a_fixed_function_of_the_original_seed_and_generation() {
     // Frozen inputs select the exact original 80/100/120 percent endpoints.
     // Selection happened offline; every test transition uses the public seed
     // and the original retry owner, without setting its private failure count.
