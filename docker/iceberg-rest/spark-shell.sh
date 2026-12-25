@@ -31,5 +31,8 @@ spark_fixture_open_input "$1"
 "${compose[@]}" exec -T spark /bin/bash -ec '
     executable="${SPARK_SHELL_BIN:-$(command -v spark-shell || true)}"
     executable="${executable:-/opt/spark/bin/spark-shell}"
+    # Iceberg reads delete files on four threads per core and its S3 client pools
+    # 50 connections, so a large host times out waiting for one.
+    export ICEBERG_WORKER_DELETE_NUM_THREADS=16
     printf ":quit\n" | "$executable" --properties-file "$1/spark-defaults.conf" -i "$1/query.scala"
 ' spark-client "$spark_fixture_tmp"
