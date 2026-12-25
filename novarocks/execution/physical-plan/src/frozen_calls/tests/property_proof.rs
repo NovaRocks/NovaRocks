@@ -56,7 +56,6 @@ fn safe(
 ) -> Result<bool, FrozenCallError> {
     let proof = calls.property_proof(
         &fixture.fragment,
-        &PlanLimits::FROZEN,
         SOURCE_INVOICE,
         PROJECTION_LIMITS,
         control,
@@ -280,7 +279,6 @@ fn occurrence_property_proof_sparse_node_index_refuses_foreign_snapshot_and_miss
     let proof = calls
         .property_proof(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             &control,
@@ -314,7 +312,6 @@ fn occurrence_property_proof_bounds_source_before_index_and_rechecks_call_corres
     assert!(matches!(
         detached.property_proof(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             &ProofControl::default()
@@ -328,14 +325,13 @@ fn occurrence_property_proof_bounds_source_before_index_and_rechecks_call_corres
     missing.fragment = parts.into();
     let calls = missing.fragment.calls();
     assert!(
-        matches!(calls.property_proof(&missing.fragment, &PlanLimits::FROZEN, SOURCE_INVOICE, PROJECTION_LIMITS, &ProofControl::default()), Err(FrozenCallError::MissingSite(site)) if site == omitted)
+        matches!(calls.property_proof(&missing.fragment, SOURCE_INVOICE, PROJECTION_LIMITS, &ProofControl::default()), Err(FrozenCallError::MissingSite(site)) if site == omitted)
     );
     prefixes(
         |control| {
             calls
                 .property_proof(
                     &missing.fragment,
-                    &PlanLimits::FROZEN,
                     SOURCE_INVOICE,
                     PROJECTION_LIMITS,
                     control,
@@ -356,7 +352,6 @@ fn occurrence_property_proof_bounds_source_before_index_and_rechecks_call_corres
     assert!(matches!(
         changed.fragment.calls().property_proof(
             &changed.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             &ProofControl::default()
@@ -403,7 +398,6 @@ fn input_derived_property_proof_observes_its_node_index_in_the_original_scope() 
     let proof = calls
         .property_proof_with_admission_in(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             None,
             &mut |facts| {
                 snapshots.push(*facts);
@@ -438,7 +432,6 @@ fn input_derived_property_proof_observes_its_node_index_in_the_original_scope() 
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let result = calls.property_proof_with_admission_in(
         &fixture.fragment,
-        &PlanLimits::FROZEN,
         None,
         &mut |facts| {
             if facts.allocation_request_bytes_upper_bound
@@ -467,7 +460,6 @@ fn occurrence_property_proof_exact_projection_envelopes_and_overflow_are_checked
     let measured = calls
         .property_proof(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             &ProofControl::default(),
@@ -482,13 +474,7 @@ fn occurrence_property_proof_exact_projection_envelopes_and_overflow_are_checked
     prefixes(
         |control| {
             calls
-                .property_proof(
-                    &fixture.fragment,
-                    &PlanLimits::FROZEN,
-                    SOURCE_INVOICE,
-                    exact,
-                    control,
-                )
+                .property_proof(&fixture.fragment, SOURCE_INVOICE, exact, control)
                 .map(|_| ())
         },
         true,
@@ -510,13 +496,7 @@ fn occurrence_property_proof_exact_projection_envelopes_and_overflow_are_checked
         prefixes(
             |control| {
                 calls
-                    .property_proof(
-                        &fixture.fragment,
-                        &PlanLimits::FROZEN,
-                        SOURCE_INVOICE,
-                        under,
-                        control,
-                    )
+                    .property_proof(&fixture.fragment, SOURCE_INVOICE, under, control)
                     .map(|_| ())
             },
             false,
@@ -524,7 +504,6 @@ fn occurrence_property_proof_exact_projection_envelopes_and_overflow_are_checked
         assert!(matches!(
             calls.property_proof(
                 &fixture.fragment,
-                &PlanLimits::FROZEN,
                 SOURCE_INVOICE,
                 under,
                 &ProofControl::default()
@@ -537,13 +516,7 @@ fn occurrence_property_proof_exact_projection_envelopes_and_overflow_are_checked
     prefixes(
         |control| {
             calls
-                .property_proof(
-                    &fixture.fragment,
-                    &PlanLimits::FROZEN,
-                    floor - 1,
-                    exact,
-                    control,
-                )
+                .property_proof(&fixture.fragment, floor - 1, exact, control)
                 .map(|_| ())
         },
         false,
@@ -595,7 +568,6 @@ fn occurrence_property_proof_broadcast_error_retains_original_first_site() {
         |control| {
             let proof = calls.property_proof(
                 &fixture.fragment,
-                &PlanLimits::FROZEN,
                 SOURCE_INVOICE,
                 PROJECTION_LIMITS,
                 control,
@@ -610,7 +582,6 @@ fn occurrence_property_proof_broadcast_error_retains_original_first_site() {
     let proof = calls
         .property_proof(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             &control,
@@ -675,7 +646,6 @@ fn occurrence_property_proof_global_broadcast_fault_follows_visit_order_not_node
     let run = |control: &ProofControl| {
         let proof = calls.property_proof(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             control,
@@ -723,7 +693,6 @@ fn borrowed_proof_run(
     let result = if complete {
         crate::validation::validate_fragment_output_properties_in(
             &fixture.fragment,
-            PlanLimits::FROZEN,
             source,
             PROJECTION_LIMITS,
             admit,
@@ -733,7 +702,6 @@ fn borrowed_proof_run(
         calls
             .property_proof_in(
                 &fixture.fragment,
-                &PlanLimits::FROZEN,
                 source,
                 PROJECTION_LIMITS,
                 admit,
@@ -886,7 +854,6 @@ fn borrowed_property_source_and_complete_formulas_keep_actual_admission_exact_re
         let plain = if complete {
             crate::validation::validate_fragment_output_properties_observed(
                 &fixture.fragment,
-                PlanLimits::FROZEN,
                 SOURCE_INVOICE,
                 PROJECTION_LIMITS,
                 &ProofControl::default(),
@@ -896,7 +863,6 @@ fn borrowed_property_source_and_complete_formulas_keep_actual_admission_exact_re
             calls
                 .property_proof(
                     &fixture.fragment,
-                    &PlanLimits::FROZEN,
                     SOURCE_INVOICE,
                     PROJECTION_LIMITS,
                     &ProofControl::default(),
@@ -1041,7 +1007,6 @@ fn borrowed_property_empty_calls_and_foreign_source_still_use_original_owners() 
     let proof = calls
         .property_proof_in(
             &fixture.fragment,
-            &PlanLimits::FROZEN,
             SOURCE_INVOICE,
             PROJECTION_LIMITS,
             &mut |facts| borrowed_gate(facts, [usize::MAX; 3]),
@@ -1247,7 +1212,6 @@ fn source_floor_real_many_ports_observe_quantum_before_index_projection() {
             .calls()
             .property_proof(
                 &fixture.fragment,
-                &PlanLimits::FROZEN,
                 SOURCE_INVOICE,
                 PROJECTION_LIMITS,
                 control,
@@ -1293,13 +1257,7 @@ fn source_floor_real_unitless_nodes_finish_before_projection_envelope_refusal() 
         fixture
             .fragment
             .calls()
-            .property_proof(
-                &fixture.fragment,
-                &PlanLimits::FROZEN,
-                SOURCE_INVOICE,
-                projection,
-                control,
-            )
+            .property_proof(&fixture.fragment, SOURCE_INVOICE, projection, control)
             .map(|_| ())
     };
     let control = ProofControl::default();
@@ -1338,7 +1296,6 @@ fn known_header_refusal_precedes_late_control_for_plain_and_borrowed_proof() {
     }
     let fixture = floor_source(320, 0);
     let source = 0;
-    let limits = PlanLimits::FROZEN;
     for borrowed in [false, true] {
         for cause in [
             CompileControlError::Cancelled,
@@ -1356,7 +1313,6 @@ fn known_header_refusal_precedes_late_control_for_plain_and_borrowed_proof() {
                 let result = calls
                     .property_proof_in(
                         &fixture.fragment,
-                        &limits,
                         source,
                         PROJECTION_LIMITS,
                         &mut |_| Ok(()),
@@ -1366,13 +1322,7 @@ fn known_header_refusal_precedes_late_control_for_plain_and_borrowed_proof() {
                 finish_frozen_calls(work, result)
             } else {
                 calls
-                    .property_proof(
-                        &fixture.fragment,
-                        &limits,
-                        source,
-                        PROJECTION_LIMITS,
-                        &control,
-                    )
+                    .property_proof(&fixture.fragment, source, PROJECTION_LIMITS, &control)
                     .map(|_| ())
             };
             assert!(matches!(result, Err(FrozenCallError::TooManyItems)));

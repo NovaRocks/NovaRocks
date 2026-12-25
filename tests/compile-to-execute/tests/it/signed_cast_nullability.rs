@@ -70,8 +70,7 @@ fn source_packages(
     source: &SqlAuthoredPhysicalPlan,
 ) -> BTreeMap<novarocks_physical_plan::FragmentId, Arc<novarocks_physical_plan::FragmentPackage>> {
     use novarocks_physical_plan::{
-        FragmentPackageAdmission, PlanLimits, PropertyProofProjectionLimits,
-        extract_fragment_packages,
+        FragmentPackageAdmission, PropertyProofProjectionLimits, extract_fragment_packages,
     };
     let admissions = source
         .plan()
@@ -81,7 +80,6 @@ fn source_packages(
             (
                 id,
                 FragmentPackageAdmission {
-                    plan_limits: PlanLimits::FROZEN,
                     source_retained_bytes: 64 << 20,
                     property_projection_limits: PropertyProofProjectionLimits {
                         max_request_bytes: 16 << 20,

@@ -40,8 +40,7 @@ use {
         AggregateBinding, AggregateCall, AggregateCallId, AggregateGrouping, AggregatePhase,
         BoundTableFunction, Distribution, FragmentId, FragmentSink, FrozenCallError,
         FrozenFragmentCalls, FrozenPhysicalCall, NodeId, NodeKind, OutputPort, PhysicalNode,
-        PhysicalProperties, PipelineDopDomain, PlanLimits, RowMultiplicity, TableFunctionOutput,
-        ValueOrigin,
+        PhysicalProperties, PipelineDopDomain, RowMultiplicity, TableFunctionOutput, ValueOrigin,
     },
 };
 
@@ -164,7 +163,6 @@ fn finish(builder: FragmentBuilder, root: NodeId) -> Fragment {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control::default(),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )

@@ -69,7 +69,6 @@ fn package_property_projection_requires_each_explicit_ceiling_and_original_sourc
     let base = package_admission();
     let facts = validate_fragment_output_properties_observed(
         &input.fragment,
-        base.plan_limits,
         base.source_retained_bytes,
         base.property_projection_limits,
         &ReplicaControl::default(),

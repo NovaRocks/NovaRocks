@@ -19,11 +19,10 @@ use super::*;
 
 fn borrowed(
     source: FragmentStructureInput,
-    limits: PlanLimits,
     control: &Control,
 ) -> Result<Fragment, FragmentStructureError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-    let result = Fragment::try_from_structure_in(source, limits, &mut work);
+    let result = Fragment::try_from_structure_in(source, &mut work);
     if matches!(&result, Err(FragmentStructureError::Control(_))) {
         return result;
     }
@@ -38,9 +37,9 @@ fn borrowed_original_sparse_structure_preserves_all_fields_and_only_caller_phase
     let source = input(2, &mut fixture_constants);
     let expected = source.clone();
     let plain = Control::default();
-    let original = construct(source.clone(), PlanLimits::FROZEN, &plain).unwrap();
+    let original = construct(source.clone(), &plain).unwrap();
     let caller = Control::default();
-    let decoded = borrowed(source, PlanLimits::FROZEN, &caller).unwrap();
+    let decoded = borrowed(source, &caller).unwrap();
     assert_eq!(decoded.id(), FragmentId::new(u32::MAX));
     assert_eq!(decoded.root(), NodeId::new(u32::MAX));
     assert_eq!(decoded.values(), &expected.values);
@@ -70,7 +69,6 @@ fn borrowed_structure_actual_success_and_original_rejections_preserve_every_cont
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     for case in 0..5 {
         let mut source = input(if case == 4 { 320 } else { 2 }, &mut fixture_constants);
-        let limits = PlanLimits::FROZEN;
         match case {
             1 => source.values.get_mut(&ValueId::new(0)).unwrap().id = ValueId::new(9),
             2 => source.nodes.get_mut(&NodeId::new(0)).unwrap().id = NodeId::new(9),
@@ -78,7 +76,7 @@ fn borrowed_structure_actual_success_and_original_rejections_preserve_every_cont
             _ => {}
         }
         let baseline = Control::default();
-        let result = borrowed(source.clone(), limits, &baseline);
+        let result = borrowed(source.clone(), &baseline);
         assert_eq!(result.is_ok(), matches!(case, 0 | 4));
         if let Err(error) = &result {
             assert!(matches!(error, FragmentStructureError::Structure(_)));
@@ -98,7 +96,7 @@ fn borrowed_structure_actual_success_and_original_rejections_preserve_every_cont
                     ..Control::default()
                 };
                 assert!(
-                    matches!(borrowed(source.clone(), limits, &caller), Err(FragmentStructureError::Control(actual)) if actual == cause)
+                    matches!(borrowed(source.clone(), &caller), Err(FragmentStructureError::Control(actual)) if actual == cause)
                 );
                 assert_eq!(*caller.trace.lock().unwrap(), trace[..=stop]);
             }

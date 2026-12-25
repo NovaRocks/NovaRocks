@@ -478,7 +478,6 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 64 * 1024 * 1024,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 16 * 1024 * 1024,

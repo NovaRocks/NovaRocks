@@ -58,7 +58,6 @@ impl PureCompileControl for FinalControl {
 }
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: SOURCE,
         property_projection_limits: PROJECTION,
     }
@@ -92,7 +91,6 @@ fn derive(input: &FragmentPackageInput) {
     derive_fragment_output_properties_observed(
         &input.fragment,
         &input.cuts,
-        PlanLimits::FROZEN,
         SOURCE,
         PROJECTION,
         &Control::default(),
@@ -203,13 +201,7 @@ fn owned_finalization_repairs_filter_project_repeat_keeps_source_calls_dop_and_f
     let old_proof = source
         .fragment
         .calls()
-        .property_proof(
-            &source.fragment,
-            &PlanLimits::FROZEN,
-            SOURCE,
-            PROJECTION,
-            &control,
-        )
+        .property_proof(&source.fragment, SOURCE, PROJECTION, &control)
         .unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     assert_eq!(
@@ -219,13 +211,7 @@ fn owned_finalization_repairs_filter_project_repeat_keeps_source_calls_dop_and_f
     work.finish().unwrap();
     let fresh = package
         .calls()
-        .property_proof(
-            package.fragment(),
-            &PlanLimits::FROZEN,
-            SOURCE,
-            PROJECTION,
-            &control,
-        )
+        .property_proof(package.fragment(), SOURCE, PROJECTION, &control)
         .unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     fresh

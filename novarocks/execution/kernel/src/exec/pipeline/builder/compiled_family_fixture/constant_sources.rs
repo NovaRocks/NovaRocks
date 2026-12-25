@@ -397,14 +397,13 @@ impl FragmentBuilder {
         root: p::NodeId,
         sink: p::FragmentSink,
         dop: p::PipelineDopDomain,
-        limits: p::PlanLimits,
         control: &dyn PureCompileControl,
         placement: p::StagePlacementPolicy,
     ) -> Result<Fragment, p::FragmentStructureError> {
         Ok(Fragment {
             physical: self
                 .physical
-                .finish_structure(root, sink, dop, limits, control, placement)?,
+                .finish_structure(root, sink, dop, control, placement)?,
             constants: self.sources.snapshot(),
         })
     }

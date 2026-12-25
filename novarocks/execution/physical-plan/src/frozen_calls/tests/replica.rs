@@ -481,7 +481,6 @@ fn table_source(
             table,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control::default(),
             StagePlacementPolicy::Singleton,
         )

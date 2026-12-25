@@ -286,7 +286,6 @@ fn nested_owner_control_failures_keep_the_original_semantics_codec_category() {
 // ceilings. These are test inputs, not a production default or MEM grant.
 fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
     novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

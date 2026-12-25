@@ -1774,7 +1774,6 @@ fn compiled_values(
             writes: BTreeMap::new(),
             layouts: Default::default(),
         },
-        novarocks_physical_plan::PlanLimits::FROZEN,
         &Control,
     )
     .expect("checked package");

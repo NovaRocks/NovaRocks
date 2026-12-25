@@ -109,7 +109,5 @@ mod tests {
                 expected.max_wire_depth
             ]
         );
-        let receiver = novarocks_plan_codec::physical_package_v2::PackageDecodeLimits::FROZEN;
-        assert_eq!(carrier.plan_limits(), receiver.plan_limits);
     }
 }

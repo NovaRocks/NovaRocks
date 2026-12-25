@@ -1832,14 +1832,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let transferred = requests.remove(&fragment_id).unwrap_or_default();
                 let authored = self.seal_node_units(&mut builder, &parameters, transferred)?;
                 builder.set_input_completion(self.input_completion);
-                let fragment = builder.finish_structure(
-                    root,
-                    sink,
-                    dop_domain,
-                    novarocks_physical_plan::PlanLimits::FROZEN,
-                    self.control,
-                    placement,
-                )?;
+                let fragment =
+                    builder.finish_structure(root, sink, dop_domain, self.control, placement)?;
                 let fragment =
                     fragment.with_call_requests_observed(authored.relations, self.control)?;
                 node_effects.insert(fragment_id, authored.effects);

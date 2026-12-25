@@ -19,7 +19,6 @@
 
 use crate::physical_package_v2::PackageDecodeLimits;
 use crate::resource_preflight_v2::{DecodeProjectionLimits, PROST_RECURSION_LIMIT};
-use novarocks_physical_plan as p;
 
 impl PackageDecodeLimits {
     pub const FROZEN: Self = Self {
@@ -35,7 +34,6 @@ impl PackageDecodeLimits {
             max_initialization_bytes: usize::MAX,
             max_wire_depth: PROST_RECURSION_LIMIT,
         },
-        plan_limits: p::PlanLimits::FROZEN,
     };
 }
 

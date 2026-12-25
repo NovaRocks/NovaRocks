@@ -453,7 +453,6 @@ fn relation_fixture_with_result_constraint(
                 max: 1,
                 requires_power_of_two: false,
             },
-            p::PlanLimits::FROZEN,
             &control,
             p::StagePlacementPolicy::Singleton,
         )

@@ -638,7 +638,6 @@ fn observed_visitor_rejects_changed_roots_before_exposing_bindings_and_finishes_
     let validate = |control: &TraceControl| {
         validate_fragment_output_properties_observed(
             &changed,
-            PlanLimits::FROZEN,
             4 * 1024 * 1024,
             PropertyProofProjectionLimits {
                 max_request_bytes: 1024 * 1024,

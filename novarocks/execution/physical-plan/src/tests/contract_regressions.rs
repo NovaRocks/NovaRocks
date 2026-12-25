@@ -1032,7 +1032,6 @@ fn writer_statistics_validation_keeps_each_original_control_and_ordinary_failure
             )?;
             let result = crate::validation::validate_fragment_construction_after_admission_in(
                 source,
-                PlanLimits::FROZEN,
                 &mut novarocks_scalar_types::ControlResourceCounter::default(),
                 &mut |_| Ok(()),
                 &mut work,

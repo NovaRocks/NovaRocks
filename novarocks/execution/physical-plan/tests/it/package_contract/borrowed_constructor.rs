@@ -77,19 +77,14 @@ fn borrowed_complete_package_keeps_source_and_leaves_success_tail_to_decode_call
 fn input_derived_package_keeps_original_unit_and_parameter_membership() {
     let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let input = parameter_input(1, &mut constants);
-    let limits = package_admission().plan_limits;
-    let original = FragmentPackage::try_new_input_derived(input.clone(), limits, &Control).unwrap();
+    let original = FragmentPackage::try_new_input_derived(input.clone(), &Control).unwrap();
     let node = input.fragment.root();
 
     let control = BorrowedControl::new(None);
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let package = FragmentPackage::try_new_input_derived_in(
-        input.clone(),
-        limits,
-        &mut |_| Ok(()),
-        &mut work,
-    )
-    .unwrap();
+    let package =
+        FragmentPackage::try_new_input_derived_in(input.clone(), &mut |_| Ok(()), &mut work)
+            .unwrap();
     assert_no_constant_package_equal(&package, &original);
     assert!(Arc::ptr_eq(
         input.fragment.nodes()[&node].expressions.as_ref().unwrap(),
@@ -104,7 +99,7 @@ fn input_derived_package_keeps_original_unit_and_parameter_membership() {
     missing.parameters = SemanticParameters::try_new([]).unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     assert!(matches!(
-        FragmentPackage::try_new_input_derived_in(missing, limits, &mut |_| Ok(()), &mut work,),
+        FragmentPackage::try_new_input_derived_in(missing, &mut |_| Ok(()), &mut work,),
         Err(FragmentPackageError::Parameter(
             SemanticParameterError::MissingId(_)
         ))

@@ -154,10 +154,9 @@ fn input(
 }
 fn construct(
     input: FragmentStructureInput,
-    limits: PlanLimits,
     control: &Control,
 ) -> Result<Fragment, FragmentStructureError> {
-    Fragment::try_from_structure_observed(input, limits, control)
+    Fragment::try_from_structure_observed(input, control)
 }
 #[test]
 fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields() {
@@ -165,7 +164,7 @@ fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let source = input(2, &mut fixture_constants);
     let expected = source.clone();
-    let result = construct(source, PlanLimits::FROZEN, &Control::default()).unwrap();
+    let result = construct(source, &Control::default()).unwrap();
     assert_eq!(result.id(), FragmentId::new(u32::MAX));
     assert_eq!(result.root(), NodeId::new(u32::MAX));
     assert_eq!(result.values(), &expected.values);
@@ -206,8 +205,7 @@ fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields
 fn receiving_structure_rejects_key_drift_and_checks_graph_and_dop() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let exact = PlanLimits::FROZEN;
-    construct(input(2, &mut fixture_constants), exact, &Control::default()).unwrap();
+    construct(input(2, &mut fixture_constants), &Control::default()).unwrap();
     for fault in 0..5 {
         let mut s = input(2, &mut fixture_constants);
         match fault {
@@ -223,7 +221,7 @@ fn receiving_structure_rejects_key_drift_and_checks_graph_and_dop() {
         }
         assert!(
             matches!(
-                construct(s, exact, &Control::default()),
+                construct(s, &Control::default()),
                 Err(FragmentStructureError::Structure(_))
             ),
             "fault {fault}"
@@ -232,10 +230,7 @@ fn receiving_structure_rejects_key_drift_and_checks_graph_and_dop() {
 }
 fn prefixes(source: &FragmentStructureInput, success: bool, wide: bool) {
     let c = Control::default();
-    assert_eq!(
-        construct(source.clone(), PlanLimits::FROZEN, &c).is_ok(),
-        success
-    );
+    assert_eq!(construct(source.clone(), &c).is_ok(), success);
     let events = c.trace.lock().unwrap().clone();
     assert!(!events.is_empty());
     if wide {
@@ -258,7 +253,7 @@ fn prefixes(source: &FragmentStructureInput, success: bool, wide: bool) {
                 stop: Some((at, cause.clone())),
             };
             assert!(
-                matches!(construct(owned,PlanLimits::FROZEN,&c),Err(FragmentStructureError::Control(actual))if actual==cause)
+                matches!(construct(owned,&c),Err(FragmentStructureError::Control(actual))if actual==cause)
             );
             assert_eq!(*c.trace.lock().unwrap(), events[..=at]);
         }

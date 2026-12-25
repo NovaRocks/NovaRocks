@@ -215,7 +215,7 @@ fn source(fields: usize) -> Fragment {
 }
 fn run(fragment: &Fragment, control: &Control) -> Result<(), CompileControlError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-    let mut errors = ValidationContext::with_limits(PlanLimits::FROZEN);
+    let mut errors = ValidationContext::new();
     validate_node_unit_in(
         fragment,
         &fragment.nodes()[&fragment.root()],

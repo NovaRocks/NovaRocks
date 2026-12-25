@@ -160,14 +160,12 @@ impl std::error::Error for FragmentPropertyError {}
 /// this API does not claim a complete first-allocation model or host MEM grant.
 pub fn validate_fragment_output_properties_observed(
     fragment: &Fragment,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_observed_with_admission(
         fragment,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         control,
     )
@@ -175,14 +173,12 @@ pub fn validate_fragment_output_properties_observed(
 
 pub(crate) fn validate_fragment_output_properties_observed_with_admission(
     fragment: &Fragment,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     let mut work =
         CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
-    let result =
-        validate_fragment_output_properties_core(fragment, limits, admission, None, &mut work);
+    let result = validate_fragment_output_properties_core(fragment, admission, None, &mut work);
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
         return result;
     }
@@ -195,7 +191,6 @@ pub(crate) fn validate_fragment_output_properties_observed_with_admission(
 /// still requires its original resource author; this is only a scope port.
 pub fn validate_fragment_output_properties_in(
     fragment: &Fragment,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     admit: &mut dyn FnMut(
@@ -205,7 +200,6 @@ pub fn validate_fragment_output_properties_in(
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_with_admission_in(
         fragment,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         admit,
         work,
@@ -214,17 +208,15 @@ pub fn validate_fragment_output_properties_in(
 
 pub(crate) fn validate_fragment_output_properties_with_admission_in(
     fragment: &Fragment,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     admit: &mut PropertyResourceAdmission<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
-    validate_fragment_output_properties_core(fragment, limits, admission, Some(admit), work)
+    validate_fragment_output_properties_core(fragment, admission, Some(admit), work)
 }
 
 fn validate_fragment_output_properties_core(
     fragment: &Fragment,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     mut admit: Option<&mut PropertyResourceAdmission<'_>>,
     work: &mut CompileCheckpoints<'_>,
@@ -236,7 +228,6 @@ fn validate_fragment_output_properties_core(
             let mut contribution = novarocks_scalar_types::ControlOwnedResourceFacts::default();
             let proof = fragment.calls().property_proof_with_admission_in(
                 fragment,
-                &limits,
                 admission,
                 &mut |next| {
                     contribution = *next;
@@ -247,24 +238,20 @@ fn validate_fragment_output_properties_core(
             resources.merge(contribution)?;
             proof
         } else {
-            fragment.calls().property_proof_observed(
-                fragment,
-                &limits,
-                admission,
-                work.control(),
-            )?
+            fragment
+                .calls()
+                .property_proof_observed(fragment, admission, work.control())?
         };
         work.flush()?;
         let structure = if let Some(parent) = admit.as_deref_mut() {
             super::validate_fragment_construction_after_admission_in(
                 fragment,
-                limits,
                 &mut resources,
                 parent,
                 work,
             )
         } else {
-            super::validate_fragment_construction_after_admission(fragment, limits)
+            super::validate_fragment_construction_after_admission(fragment)
                 .map_err(FragmentPropertyError::Structure)
         };
         if matches!(&structure, Err(FragmentPropertyError::Control(_))) {
@@ -275,7 +262,7 @@ fn validate_fragment_output_properties_core(
         structure?;
         proof.require_declared_broadcast_equivalence(work)?;
         let facts = proof.facts();
-        let mut errors = ValidationContext::with_limits(limits);
+        let mut errors = ValidationContext::new();
         let _completion =
             visit_property_graph(fragment, &mut resources, &mut admit, work, |event, work| {
                 match event {
@@ -964,7 +951,6 @@ pub(crate) fn validate_node_output_properties(
 pub fn derive_fragment_output_properties_observed(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -978,7 +964,6 @@ pub fn derive_fragment_output_properties_observed(
     derive_fragment_output_properties_observed_with_admission(
         fragment,
         cuts,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         control,
     )
@@ -987,7 +972,6 @@ pub fn derive_fragment_output_properties_observed(
 pub(crate) fn derive_fragment_output_properties_observed_with_admission(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
@@ -999,8 +983,7 @@ pub(crate) fn derive_fragment_output_properties_observed_with_admission(
 > {
     let mut work =
         CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
-    let result =
-        derive_fragment_output_properties_core(fragment, cuts, limits, admission, None, &mut work);
+    let result = derive_fragment_output_properties_core(fragment, cuts, admission, None, &mut work);
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
         return result;
     }
@@ -1014,7 +997,6 @@ pub(crate) fn derive_fragment_output_properties_observed_with_admission(
 pub fn derive_fragment_output_properties_in(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     admit: &mut PropertyResourceAdmission<'_>,
@@ -1029,7 +1011,6 @@ pub fn derive_fragment_output_properties_in(
     derive_fragment_output_properties_core(
         fragment,
         cuts,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         Some(admit),
         work,
@@ -1039,7 +1020,6 @@ pub fn derive_fragment_output_properties_in(
 fn derive_fragment_output_properties_core(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     mut admit: Option<&mut PropertyResourceAdmission<'_>>,
     work: &mut CompileCheckpoints<'_>,
@@ -1057,7 +1037,6 @@ fn derive_fragment_output_properties_core(
             let mut contribution = novarocks_scalar_types::ControlOwnedResourceFacts::default();
             let proof = fragment.calls().property_proof_with_admission_in(
                 fragment,
-                &limits,
                 admission,
                 &mut |next| {
                     contribution = *next;
@@ -1068,24 +1047,20 @@ fn derive_fragment_output_properties_core(
             resources.merge(contribution)?;
             proof
         } else {
-            fragment.calls().property_proof_observed(
-                fragment,
-                &limits,
-                admission,
-                work.control(),
-            )?
+            fragment
+                .calls()
+                .property_proof_observed(fragment, admission, work.control())?
         };
         work.flush()?;
         let structure = if let Some(parent) = admit.as_deref_mut() {
             super::validate_fragment_construction_after_admission_in(
                 fragment,
-                limits,
                 &mut resources,
                 parent,
                 work,
             )
         } else {
-            super::validate_fragment_construction_after_admission(fragment, limits)
+            super::validate_fragment_construction_after_admission(fragment)
                 .map_err(FragmentPropertyError::Structure)
         };
         if let Err(FragmentPropertyError::Control(cause)) = &structure {
@@ -1095,7 +1070,7 @@ fn derive_fragment_output_properties_core(
         work.flush()?;
         structure?;
         let mut candidates = BTreeMap::new();
-        let mut errors = ValidationContext::with_limits(limits);
+        let mut errors = ValidationContext::new();
         let completion = visit_property_graph(
             fragment,
             &mut resources,
@@ -1225,7 +1200,6 @@ fn derive_fragment_output_properties_core(
 pub fn derive_replica_sensitive_output_properties_observed(
     fragment: &Fragment,
     node: NodeId,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -1242,20 +1216,19 @@ pub fn derive_replica_sensitive_output_properties_observed(
         work.flush()?;
         let proof = fragment.calls().property_proof(
             fragment,
-            &limits,
             source_retained_bytes,
             projection_limits,
             control,
         )?;
         work.flush()?;
-        let structure = super::validate_fragment_construction_after_admission(fragment, limits);
+        let structure = super::validate_fragment_construction_after_admission(fragment);
         work.step()?;
         work.flush()?;
         structure.map_err(FragmentPropertyError::Structure)?;
         let found = fragment.nodes().get(&node);
         work.step()?;
         let Some(node) = found else {
-            let mut errors = ValidationContext::with_limits(limits);
+            let mut errors = ValidationContext::new();
             errors.push(ValidationError::new(
                 "fragment.property_derivation.node",
                 "property derivation references an absent node",

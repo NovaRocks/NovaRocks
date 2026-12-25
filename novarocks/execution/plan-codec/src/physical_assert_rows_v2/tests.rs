@@ -490,7 +490,6 @@ fn original_fragment_constructor_remains_the_semantic_owner_after_receiving() {
                         max: 1,
                         requires_power_of_two: false,
                     },
-                    p::PlanLimits::FROZEN,
                     &control,
                     novarocks_physical_plan::StagePlacementPolicy::Singleton,
                 )
@@ -531,7 +530,6 @@ fn original_fragment_constructor_remains_the_semantic_owner_after_receiving() {
                         max: 1,
                         requires_power_of_two: false
                     },
-                    p::PlanLimits::FROZEN,
                     &control,
                     novarocks_physical_plan::StagePlacementPolicy::Singleton
                 )

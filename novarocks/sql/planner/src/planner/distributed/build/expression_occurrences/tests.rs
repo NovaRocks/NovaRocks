@@ -31,9 +31,8 @@ use novarocks_functions::FunctionKind;
 use novarocks_functions::FunctionResultType;
 use novarocks_functions::FunctionValueType;
 use novarocks_physical_plan::{
-    ConstantPools, FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, PlanLimits,
-    ValueOrigin, WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
-    WindowSpec,
+    ConstantPools, FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, ValueOrigin,
+    WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
 };
 use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, ExpressionInvocation, ExpressionUseId,
@@ -586,7 +585,6 @@ fn occurrence_window_optional_frame_offsets_are_eager_topology_not_scalar_lifecy
                     max: 1,
                     requires_power_of_two: false,
                 },
-                PlanLimits::FROZEN,
                 &Control::default(),
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )

@@ -71,7 +71,6 @@ impl FragmentBuilder {
         root: NodeId,
         sink: FragmentSink,
         dop_domain: PipelineDopDomain,
-        limits: crate::PlanLimits,
         control: &dyn PureCompileControl,
         stage_placement: crate::StagePlacementPolicy,
     ) -> Result<Fragment, FragmentStructureError> {
@@ -83,7 +82,7 @@ impl FragmentBuilder {
             let source = Fragment::from(parts);
             // Validate the original types before constructing the filter array.
             work.flush()?;
-            let mut errors = crate::validation::ValidationContext::for_construction(limits);
+            let mut errors = crate::validation::ValidationContext::for_construction();
             crate::resource::validate_fragment_types(&source, &mut errors);
             work.step()?;
             work.flush()?;
@@ -111,7 +110,7 @@ impl FragmentBuilder {
             parts.runtime_filters = references.into_boxed_slice();
             work.flush()?;
             let fragment = Fragment::from(parts);
-            let validation = validate_fragment_construction_after_admission(&fragment, limits);
+            let validation = validate_fragment_construction_after_admission(&fragment);
             work.step()?;
             validation?;
             Ok(fragment)

@@ -65,14 +65,12 @@ pub fn properties() -> PhysicalProperties {
 pub fn finish(
     builder: FragmentBuilder,
     root: u32,
-    limits: PlanLimits,
     control: &Control,
 ) -> Result<Fragment, FragmentStructureError> {
     builder.finish_structure(
         NodeId::new(root),
         FragmentSink::Noop,
         dop(),
-        limits,
         control,
         crate::StagePlacementPolicy::Singleton,
     )

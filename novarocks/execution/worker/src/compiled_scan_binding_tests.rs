@@ -1129,7 +1129,6 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: source_bytes,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: source_bytes,

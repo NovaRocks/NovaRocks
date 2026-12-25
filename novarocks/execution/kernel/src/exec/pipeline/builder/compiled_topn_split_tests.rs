@@ -50,8 +50,8 @@ use novarocks_physical_plan::{
     FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, HashDefinition,
     HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering, PartitionCountDomain,
     PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalPlan,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
-    ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId, ValueOrigin,
+    PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId, ValueOrigin,
     extract_fragment_packages,
 };
 use novarocks_scalar_types::EvaluationDemand;
@@ -568,7 +568,6 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Physic
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

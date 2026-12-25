@@ -228,7 +228,6 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         }]),
     };
     let admission = FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

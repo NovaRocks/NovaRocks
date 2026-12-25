@@ -1132,7 +1132,6 @@ fn lawful_original_checked_package_cuts_project_without_fake_topology() {
     let admitted = p::FragmentPackage::try_new(
         original_input,
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: 128 * B,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * B,

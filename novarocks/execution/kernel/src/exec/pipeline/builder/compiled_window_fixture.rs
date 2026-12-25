@@ -49,9 +49,9 @@ use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, ConstantPoolId, ConstantPools, ConstantReference,
     FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
     FragmentSink, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, NullOrdering,
-    PhysicalCallSite, PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, SortDirection, SortExpr, SortMode, StaticFunctionArgument,
-    ValueOrigin, WindowCallSpec, WindowSpec,
+    PhysicalCallSite, PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits, ResultField,
+    ResultPort, SortDirection, SortExpr, SortMode, StaticFunctionArgument, ValueOrigin,
+    WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompilePhase, DecimalOverflowPolicy,
@@ -774,7 +774,6 @@ pub(super) fn package_typed(
                 max: max_dop,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &FixtureControl,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -1061,7 +1060,6 @@ pub(super) fn package_typed(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

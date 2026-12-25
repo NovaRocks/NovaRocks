@@ -1059,8 +1059,7 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
         },
         runtime_filters: Box::new([]),
     };
-    let fragment =
-        p::Fragment::try_from_structure_observed(input, p::PlanLimits::FROZEN, &control).unwrap();
+    let fragment = p::Fragment::try_from_structure_observed(input, &control).unwrap();
     assert_eq!(fragment.root(), node);
     assert_eq!(
         fragment

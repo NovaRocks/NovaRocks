@@ -49,8 +49,8 @@ use {
     novarocks_expression_types::{ExprKind, RootOrdinal, RootScope},
     novarocks_physical_plan::{
         BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Distribution, ExprId,
-        FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, PlanLimits,
-        TableFunctionOutput, ValueOrigin,
+        FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, TableFunctionOutput,
+        ValueOrigin,
     },
 };
 
@@ -342,7 +342,6 @@ impl Fixture {
                     max: 1,
                     requires_power_of_two: false,
                 },
-                PlanLimits::FROZEN,
                 &Control::default(),
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )

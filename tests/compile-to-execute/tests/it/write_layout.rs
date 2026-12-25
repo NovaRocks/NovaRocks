@@ -247,7 +247,6 @@ fn sender_package() -> FragmentPackage {
             layouts: BTreeMap::from([(root, layout)]),
         },
         FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
             source_retained_bytes: 1 << 20,
             property_projection_limits: PropertyProofProjectionLimits {
                 max_request_bytes: 1 << 20,

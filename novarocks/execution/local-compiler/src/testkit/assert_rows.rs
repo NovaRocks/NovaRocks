@@ -25,8 +25,8 @@ use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanLimits,
-    PlanVersionId, ResultField, ResultPort, RowCountAssertion, RowCountAssertionSpec, ValueOrigin,
+    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanVersionId,
+    ResultField, ResultPort, RowCountAssertion, RowCountAssertionSpec, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -245,7 +245,6 @@ pub fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::e
             },
             requires_power_of_two: false,
         },
-        PlanLimits::FROZEN,
         &Control,
         novarocks_physical_plan::StagePlacementPolicy::Singleton,
     )?;

@@ -31,10 +31,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_types::ConnectorWriteRecipeDraft;
-#[cfg(test)]
-use novarocks_physical_plan::FragmentPackageAdmission;
 use novarocks_physical_plan::{
-    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, PlanLimits, WriteTargetOrdinal,
+    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, WriteTargetOrdinal,
     map_fragment_packages_input_derived,
 };
 #[cfg(test)]
@@ -56,26 +54,20 @@ use crate::query_execution::package_reads::author_frozen_reads;
 
 /// Host-owned configuration of the compiled package carrier.
 ///
-/// Structural ceilings and the immutable generated receiver model are supplied
+/// The immutable generated receiver model and its wire ceilings are supplied
 /// by the one startup composition.
 #[derive(Clone)]
 pub struct CompiledPackageCarrier {
-    plan_limits: PlanLimits,
-
     receiver_model: Arc<FragmentDecodeResourceModel>,
     receiver_limits: DecodeProjectionLimits,
 }
 
 impl CompiledPackageCarrier {
     pub fn new(
-        plan_limits: PlanLimits,
-
         receiver_model: Arc<FragmentDecodeResourceModel>,
         receiver_limits: DecodeProjectionLimits,
     ) -> Self {
         Self {
-            plan_limits,
-
             receiver_model,
             receiver_limits,
         }
@@ -91,24 +83,18 @@ impl CompiledPackageCarrier {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(admission: FragmentPackageAdmission) -> Self {
+    pub(crate) fn for_test() -> Self {
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         Self::new(
-            admission.plan_limits,
             Arc::new(FragmentDecodeResourceModel::try_new(&control).expect("test package model")),
             PackageDecodeLimits::FROZEN.wire,
         )
-    }
-
-    pub const fn plan_limits(&self) -> PlanLimits {
-        self.plan_limits
     }
 }
 
 impl fmt::Debug for CompiledPackageCarrier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompiledPackageCarrier")
-            .field("plan_limits", &self.plan_limits)
             .field("receiver_limits", &self.receiver_limits)
             .finish_non_exhaustive()
     }
@@ -215,23 +201,15 @@ pub(crate) fn freeze_fragment_packages(
     candidate: &CompletedPhysicalPlanCandidate,
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    admission: &FragmentPackageAdmission,
-
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, Vec<u8>>, PackageFreezeError> {
     let carrier = CompiledPackageCarrier::new(
-        admission.plan_limits,
         Arc::new(FragmentDecodeResourceModel::try_new(control)?),
         PackageDecodeLimits::FROZEN.wire,
     );
-    map_checked_packages(
-        candidate,
-        encodings,
-        writes,
-        admission.plan_limits,
-        control,
-        |package| encode_checked_package(&package, &carrier, control),
-    )
+    map_checked_packages(candidate, encodings, writes, control, |package| {
+        encode_checked_package(&package, &carrier, control)
+    })
     .map(|(packages, _)| packages)
 }
 
@@ -243,11 +221,9 @@ pub(crate) fn extract_checked_packages(
     candidate: &CompletedPhysicalPlanCandidate,
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    plan_limits: PlanLimits,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, PackageFreezeError> {
-    map_checked_packages(candidate, encodings, writes, plan_limits, control, Ok)
-        .map(|(packages, _)| packages)
+    map_checked_packages(candidate, encodings, writes, control, Ok).map(|(packages, _)| packages)
 }
 
 struct PackageProjectionError<E>(E);
@@ -272,7 +248,6 @@ pub(crate) fn map_checked_packages<T, E: From<PackageFreezeError>>(
     candidate: &CompletedPhysicalPlanCandidate,
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    plan_limits: PlanLimits,
     control: &dyn PureCompileControl,
     mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
 ) -> Result<
@@ -284,7 +259,7 @@ pub(crate) fn map_checked_packages<T, E: From<PackageFreezeError>>(
 > {
     let plan = candidate.plan();
     let scans = author_frozen_reads(plan, encodings, control)?;
-    map_fragment_packages_input_derived(plan, &scans, writes, plan_limits, control, |package| {
+    map_fragment_packages_input_derived(plan, &scans, writes, control, |package| {
         project(package).map_err(PackageProjectionError)
     })
     .map_err(|error| error.0)

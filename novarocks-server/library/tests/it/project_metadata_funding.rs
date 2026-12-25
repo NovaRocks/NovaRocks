@@ -254,7 +254,6 @@ fn source(
             layouts: Default::default(),
         },
         FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
             source_retained_bytes: 64 << 20,
             property_projection_limits: PropertyProofProjectionLimits {
                 max_request_bytes: 16 << 20,

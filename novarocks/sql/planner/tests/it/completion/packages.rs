@@ -18,8 +18,7 @@
 //! Inspect checked packages and call bindings produced from table-free statements.
 
 use novarocks_physical_plan::{
-    FragmentPackageAdmission, NodeKind, PlanLimits, PropertyProofProjectionLimits,
-    extract_fragment_packages,
+    FragmentPackageAdmission, NodeKind, PropertyProofProjectionLimits, extract_fragment_packages,
 };
 use novarocks_sql::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl, SqlCompileIntent};
 use novarocks_sql::testkit::completion::request;
@@ -55,7 +54,6 @@ fn connector_free_statement_publishes_checked_packages_through_extraction() {
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 2 << 30,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 512 << 20,

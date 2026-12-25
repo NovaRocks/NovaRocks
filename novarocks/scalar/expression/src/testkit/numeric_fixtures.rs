@@ -104,7 +104,6 @@ impl CompiledFixture {
 }
 
 fn unit_draft() -> BoundExprSetBuilder {
-    // Match the original frozen source PlanLimits::FROZEN expression depth.
     BoundExprSetBuilder::new()
 }
 fn named_single_port(unit: &BoundExprSet, names: &[&str]) -> ScopeLayout {

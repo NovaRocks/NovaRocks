@@ -55,13 +55,12 @@ pub struct FragmentPackageInput {
 }
 
 /// Explicit host-authored admission for this exact coexisting source.
-/// PlanLimits are structural counts; the independent property ceilings admit
-/// its occurrence projection. This is not a complete validator scratch model
-/// or a MEM grant. Source bytes cover structural backing. System-relation batch data is
-/// separately reported by SystemRelationResourceFacts to its original owner.
+/// The independent property ceilings admit its occurrence projection. This is
+/// not a complete validator scratch model or a MEM grant. Source bytes cover
+/// structural backing. System-relation batch data is separately reported by
+/// SystemRelationResourceFacts to its original owner.
 #[derive(Clone, Copy, Debug)]
 pub struct FragmentPackageAdmission {
-    pub plan_limits: crate::PlanLimits,
     pub source_retained_bytes: usize,
     pub property_projection_limits: crate::PropertyProofProjectionLimits,
 }
@@ -82,14 +81,12 @@ type PackageResourceAdmission<'a> = dyn FnMut(&novarocks_scalar_types::ControlOw
 
 #[derive(Clone, Copy)]
 struct PackageValidationProfile {
-    plan_limits: crate::PlanLimits,
     property_admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
 }
 
 impl From<FragmentPackageAdmission> for PackageValidationProfile {
     fn from(admission: FragmentPackageAdmission) -> Self {
         Self {
-            plan_limits: admission.plan_limits,
             property_admission: Some((
                 admission.source_retained_bytes,
                 admission.property_projection_limits,
@@ -99,9 +96,8 @@ impl From<FragmentPackageAdmission> for PackageValidationProfile {
 }
 
 impl PackageValidationProfile {
-    fn input_derived(plan_limits: crate::PlanLimits) -> Self {
+    fn input_derived() -> Self {
         Self {
-            plan_limits,
             property_admission: None,
         }
     }
@@ -140,14 +136,9 @@ impl FragmentPackage {
     /// The pure planning caller retains the original backing.
     pub fn try_new_input_derived(
         input: FragmentPackageInput,
-        limits: crate::PlanLimits,
         control: &dyn PureCompileControl,
     ) -> Result<Self, FragmentPackageError> {
-        Self::try_new_observed(
-            input,
-            PackageValidationProfile::input_derived(limits),
-            control,
-        )
+        Self::try_new_observed(input, PackageValidationProfile::input_derived(), control)
     }
 
     fn try_new_observed(
@@ -181,13 +172,12 @@ impl FragmentPackage {
     /// Check the retained input in its caller's original scope.
     pub fn try_new_input_derived_in(
         input: FragmentPackageInput,
-        limits: crate::PlanLimits,
         admit: &mut PackageResourceAdmission<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentPackageError> {
         Self::try_new_core(
             input,
-            PackageValidationProfile::input_derived(limits),
+            PackageValidationProfile::input_derived(),
             PackageValidation::Caller { admit, work },
         )
     }
@@ -202,7 +192,6 @@ impl FragmentPackage {
             PackageValidation::Plain(control) => {
                 crate::validation::validate_fragment_output_properties_observed_with_admission(
                     &input.fragment,
-                    profile.plan_limits,
                     profile.property_admission,
                     *control,
                 )
@@ -214,7 +203,6 @@ impl FragmentPackage {
                 let mut child = novarocks_scalar_types::ControlOwnedResourceFacts::default();
                 crate::validation::validate_fragment_output_properties_with_admission_in(
                     &input.fragment,
-                    profile.plan_limits,
                     profile.property_admission,
                     &mut |next| {
                         child = *next;
@@ -268,11 +256,7 @@ impl FragmentPackage {
                 let mut resource_work =
                     CompileCheckpoints::try_new(*control, CompilePhase::Validate)
                         .map_err(FragmentPackageError::Control)?;
-                let result = crate::validation::validate_package(
-                    &input,
-                    profile.plan_limits,
-                    &mut resource_work,
-                );
+                let result = crate::validation::validate_package(&input, &mut resource_work);
                 if matches!(result, Err(FragmentPackageError::Control(_))) {
                     return result.map(|_| Self(input, None));
                 }
@@ -282,13 +266,7 @@ impl FragmentPackage {
                 result?;
             }
             PackageValidation::Caller { admit, work, .. } => {
-                crate::validation::validate_package_in(
-                    &input,
-                    profile.plan_limits,
-                    &mut resources,
-                    *admit,
-                    work,
-                )?
+                crate::validation::validate_package_in(&input, &mut resources, *admit, work)?
             }
         }
         let closure = match &mut observation {
@@ -381,14 +359,9 @@ impl FragmentPackage {
     /// package using the original structural limits.
     pub fn try_new_with_input_derived_properties(
         input: FragmentPackageInput,
-        limits: crate::PlanLimits,
         control: &dyn PureCompileControl,
     ) -> Result<Self, FragmentPackageError> {
-        Self::try_new_derived(
-            input,
-            PackageValidationProfile::input_derived(limits),
-            control,
-        )
+        Self::try_new_derived(input, PackageValidationProfile::input_derived(), control)
     }
 
     fn try_new_derived(
@@ -404,7 +377,6 @@ impl FragmentPackage {
                 crate::validation::derive_fragment_output_properties_observed_with_admission(
                     &input.fragment,
                     &input.cuts,
-                    profile.plan_limits,
                     profile.property_admission,
                     control,
                 )
@@ -798,10 +770,9 @@ pub fn extract_fragment_packages_input_derived(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    limits: crate::PlanLimits,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
-    map_fragment_packages_input_derived(plan, scans, writes, limits, control, Ok)
+    map_fragment_packages_input_derived(plan, scans, writes, control, Ok)
         .map(|(packages, _)| packages)
 }
 
@@ -811,14 +782,13 @@ pub fn map_fragment_packages_input_derived<T, E: From<FragmentPackageExtractionE
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    limits: crate::PlanLimits,
     control: &dyn PureCompileControl,
     project: impl FnMut(FragmentPackage) -> Result<T, E>,
 ) -> Result<(BTreeMap<FragmentId, T>, Vec<crate::RuntimeFilterBinding>), E> {
     control
         .checkpoint(CompilePhase::Validate, 0)
         .map_err(FragmentPackageExtractionError::Control)?;
-    let profile = PackageValidationProfile::input_derived(limits);
+    let profile = PackageValidationProfile::input_derived();
     extract_fragment_packages_observed(plan, scans, writes, |_| Some(profile), control, project)
 }
 

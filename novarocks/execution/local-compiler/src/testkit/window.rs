@@ -41,8 +41,8 @@ use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, ConstantPoolId, ConstantPools, ConstantReference,
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, NullOrdering, PhysicalCallSite,
-    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, SortDirection, SortExpr,
-    SortMode, StaticFunctionArgument, ValueOrigin, WindowCallSpec, WindowSpec,
+    PipelineDopDomain, PlanVersionId, ResultField, ResultPort, SortDirection, SortExpr, SortMode,
+    StaticFunctionArgument, ValueOrigin, WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionEffects,
@@ -484,7 +484,6 @@ pub fn package(
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )

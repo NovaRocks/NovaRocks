@@ -973,9 +973,7 @@ impl CoordinatorExecutionConfig {
             function_catalog,
             CoordinatorLogicalExecutionRuntimeConfig::for_test(),
             constant_policy,
-            crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
             Arc::new(
                 crate::query_execution::required_constant_eval::test_required_constant_interpreter(
                 ),

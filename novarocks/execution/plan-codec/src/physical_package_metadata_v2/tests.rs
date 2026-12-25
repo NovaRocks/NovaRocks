@@ -70,7 +70,6 @@ fn limits() -> PackageMetadataProjectionLimits {
 }
 fn admission() -> p::FragmentPackageAdmission {
     p::FragmentPackageAdmission {
-        plan_limits: p::PlanLimits::FROZEN,
         source_retained_bytes: SOURCE,
         property_projection_limits: p::PropertyProofProjectionLimits {
             max_request_bytes: SOURCE,
@@ -119,7 +118,6 @@ fn package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &control,
     )
     .unwrap()

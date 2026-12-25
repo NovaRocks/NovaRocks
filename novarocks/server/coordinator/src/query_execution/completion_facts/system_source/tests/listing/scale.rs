@@ -21,7 +21,6 @@
 use super::completion::{NoExternalScans, request};
 use super::*;
 use arrow::array::{Array, StringViewArray};
-use novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE;
 use novarocks_query::preparation::{FinalPlanCompletionDriver, ReadAccessSink};
 
 use novarocks_sql::compiler::*;
@@ -79,13 +78,10 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
         &completed,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        PACKAGE_ADMISSION_FIXTURE.plan_limits,
         &control,
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-        PACKAGE_ADMISSION_FIXTURE,
-    );
+    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
     let mut producers = 0;
     for package in packages.values() {
         let Some(source_batches) = package

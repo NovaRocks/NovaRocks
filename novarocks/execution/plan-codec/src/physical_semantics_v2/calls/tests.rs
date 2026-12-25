@@ -460,7 +460,6 @@ fn relation_fixture(count: usize, id: u32) -> RelationFixture {
             window,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &TestControl::default(),
             StagePlacementPolicy::Singleton,
         )
@@ -686,7 +685,6 @@ fn special_fixture_with_rows(input_rows: usize) -> RelationFixture {
             table,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &TestControl::default(),
             StagePlacementPolicy::Singleton,
         )

@@ -240,7 +240,6 @@ fn dynamic_relations(count: usize, environment: &[SemanticParameterRef]) -> Frag
             node,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control::default(),
             StagePlacementPolicy::Singleton,
         )

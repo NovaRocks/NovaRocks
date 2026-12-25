@@ -107,7 +107,6 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct PackageDecodeLimits {
     pub wire: DecodeProjectionLimits,
-    pub plan_limits: p::PlanLimits,
 }
 
 #[derive(Debug)]
@@ -659,8 +658,6 @@ fn decode_fragment_package_factory_core<
     funding: &mut Option<&mut dyn crate::physical_type_v2::PackageTypeFundingScope<H>>,
     constant_records: Option<&mut ConstantRecordObserver<'_>>,
 ) -> Result<p::FragmentPackage, ProjectionFailure<PackageDecodeError, H>> {
-    let plan_limits = limits.plan_limits;
-
     // L0: generated-layout byte admission, then the original Prost verdict.
     let prepared = prepare_package_wire_in(raw, model, limits.wire, &mut |_| Ok(()), work)?;
     let usage = prepared.projection().usage;
@@ -1477,7 +1474,6 @@ fn decode_fragment_package_factory_core<
             input_completion: envelope.input_completion,
             runtime_filters: envelope.runtime_filters,
         },
-        plan_limits,
         work,
     )?;
     let fragment = if let Some(creator) = creation.as_deref_mut() {
@@ -1514,7 +1510,6 @@ fn decode_fragment_package_factory_core<
             writes,
             layouts,
         },
-        plan_limits,
         &mut |facts| {
             let requested = facts.allocation_request_bytes_upper_bound;
             if let Some(creator) = creation.as_deref_mut()

@@ -78,13 +78,7 @@ fn structure_stage_keeps_actual_nested_loop_placement_before_effect_proof() {
         NestLoopJoinDistribution::Singleton,
         NestLoopJoinDistribution::BroadcastRight,
     ] {
-        finish(
-            make(mode, 0),
-            u32::MAX,
-            PlanLimits::FROZEN,
-            &Control::default(),
-        )
-        .unwrap();
+        finish(make(mode, 0), u32::MAX, &Control::default()).unwrap();
         make(mode, 0)
             .finish_fixture_definition(
                 NodeId::new(u32::MAX),
@@ -137,7 +131,7 @@ fn project_builder() -> FragmentBuilder {
 }
 fn reject_both(make: impl Fn() -> FragmentBuilder, root: u32) {
     assert!(matches!(
-        finish(make(), root, PlanLimits::FROZEN, &Control::default()),
+        finish(make(), root, &Control::default()),
         Err(FragmentStructureError::Structure(_))
     ));
     assert!(
@@ -181,13 +175,7 @@ fn compare_prefixes(
 #[test]
 fn structure_stage_preserves_sparse_zero_max_and_original_one_empty_row() {
     for id in [0, u32::MAX] {
-        let fragment = finish(
-            empty_builder(id),
-            id,
-            PlanLimits::FROZEN,
-            &Control::default(),
-        )
-        .unwrap();
+        let fragment = finish(empty_builder(id), id, &Control::default()).unwrap();
         assert_eq!(fragment.id().get(), u32::MAX);
         assert_eq!(fragment.root().get(), id);
         assert_eq!(fragment.nodes().len(), 1);
@@ -212,7 +200,7 @@ fn structure_stage_defers_property_derivation_but_definition_and_package_still_r
             .distribution = Distribution::RoundRobin;
         builder
     };
-    let fragment = finish(make(), u32::MAX, PlanLimits::FROZEN, &Control::default()).unwrap();
+    let fragment = finish(make(), u32::MAX, &Control::default()).unwrap();
     assert_eq!(
         fragment.nodes()[&fragment.root()]
             .output_properties
@@ -314,11 +302,7 @@ fn structure_stage_keeps_property_keys_requirements_and_replica_shape() {
 
 #[test]
 fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_filter_quantum() {
-    compare_prefixes(
-        |control| finish(function_builder(), 0, PlanLimits::FROZEN, control),
-        true,
-        true,
-    );
+    compare_prefixes(|control| finish(function_builder(), 0, control), true, true);
     compare_prefixes(
         |control| {
             let mut builder = function_builder();
@@ -328,7 +312,7 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
                 .unwrap()
                 .output
                 .columns = Box::from([ValueId::new(u32::MAX)]);
-            finish(builder, 0, PlanLimits::FROZEN, control)
+            finish(builder, 0, control)
         },
         false,
         true,
@@ -340,7 +324,7 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
                 .attach_runtime_filter(RuntimeFilterId::new(id))
                 .unwrap();
         }
-        finish(builder, u32::MAX, PlanLimits::FROZEN, control)
+        finish(builder, u32::MAX, control)
     };
     let good = Control::default();
     let fragment = wide(&good).unwrap();

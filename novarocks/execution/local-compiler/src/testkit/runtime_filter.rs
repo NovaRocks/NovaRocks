@@ -79,15 +79,8 @@ impl FixtureFinish for FragmentBuilder {
         placement: StagePlacementPolicy,
     ) -> Fragment {
         seal_fixture_units(&mut self);
-        self.finish_structure(
-            root,
-            sink,
-            dop,
-            PlanLimits::FROZEN,
-            &FixtureControl,
-            placement,
-        )
-        .unwrap()
+        self.finish_structure(root, sink, dop, &FixtureControl, placement)
+            .unwrap()
     }
 }
 

@@ -701,7 +701,6 @@ fn checked_package_large_metadata_projects_and_reassembles_original_constructor(
     let result = p::FragmentPackage::try_new(
         input,
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * 1024 * 1024,

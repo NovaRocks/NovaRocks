@@ -467,7 +467,6 @@ fn package(read: FrozenConnectorRead) -> Result<bytes::Bytes> {
             writes: BTreeMap::new(),
             layouts: Default::default(),
         },
-        PlanLimits::FROZEN,
         &Control,
     )?;
     let encoded =

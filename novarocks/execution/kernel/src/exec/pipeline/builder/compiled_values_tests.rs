@@ -32,7 +32,7 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentCuts, FragmentId, FragmentPackage,
     FragmentPackageAdmission, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueOrigin,
+    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -328,7 +328,6 @@ fn package_with_parameters(
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 64 * 1024 * 1024,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 16 * 1024 * 1024,

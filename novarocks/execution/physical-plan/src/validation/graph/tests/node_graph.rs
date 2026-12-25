@@ -313,13 +313,8 @@ fn package_input(fragment: Fragment) -> FragmentPackageInput {
     }
 }
 fn property(input: &FragmentPackageInput, control: &Control) -> Result<bool, CompileControlError> {
-    match validate_fragment_output_properties_observed(
-        &input.fragment,
-        PlanLimits::FROZEN,
-        SOURCE,
-        PROJECTION,
-        control,
-    ) {
+    match validate_fragment_output_properties_observed(&input.fragment, SOURCE, PROJECTION, control)
+    {
         Ok(_) => Ok(true),
         Err(FragmentPropertyError::Control(cause)) => Err(cause),
         Err(FragmentPropertyError::Structure(_)) => Ok(false),
@@ -335,7 +330,6 @@ fn node_graph_public_frozen_property_and_package_use_same_checked_snapshot() {
     let package = FragmentPackage::try_new(
         input,
         FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: PROJECTION,
         },
@@ -346,7 +340,6 @@ fn node_graph_public_frozen_property_and_package_use_same_checked_snapshot() {
     assert!(
         validate_fragment_output_properties_observed(
             package.fragment(),
-            PlanLimits::FROZEN,
             SOURCE,
             PROJECTION,
             &Control::default(),

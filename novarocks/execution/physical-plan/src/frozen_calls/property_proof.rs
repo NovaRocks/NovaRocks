@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::validation::ValidationContext;
-use crate::{ExprId, ExprKind, ExprNode, PhysicalNode, PlanLimits, ValueDef, ValueId};
+use crate::{ExprId, ExprKind, ExprNode, PhysicalNode, ValueDef, ValueId};
 use std::alloc::Layout;
 
 /// Explicit projection ceilings supplied by the complete property caller.
@@ -391,14 +391,12 @@ impl FrozenFragmentCalls {
     pub(crate) fn property_proof<'a>(
         &'a self,
         fragment: &'a Fragment,
-        limits: &PlanLimits,
         source_retained_bytes: usize,
         projection_limits: PropertyProofProjectionLimits,
         control: &dyn PureCompileControl,
     ) -> Result<OccurrencePropertyProof<'a>, FrozenCallError> {
         self.property_proof_observed(
             fragment,
-            limits,
             Some((source_retained_bytes, projection_limits)),
             control,
         )
@@ -407,12 +405,11 @@ impl FrozenFragmentCalls {
     pub(crate) fn property_proof_observed<'a>(
         &'a self,
         fragment: &'a Fragment,
-        limits: &PlanLimits,
         admission: Option<(usize, PropertyProofProjectionLimits)>,
         control: &dyn PureCompileControl,
     ) -> Result<OccurrencePropertyProof<'a>, FrozenCallError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-        let result = self.property_proof_core(fragment, limits, admission, None, &mut work);
+        let result = self.property_proof_core(fragment, admission, None, &mut work);
         finish_frozen_calls(work, result)
     }
 
@@ -422,7 +419,6 @@ impl FrozenFragmentCalls {
     pub(crate) fn property_proof_in<'a>(
         &'a self,
         fragment: &'a Fragment,
-        limits: &PlanLimits,
         source_retained_bytes: usize,
         projection_limits: PropertyProofProjectionLimits,
         admit: &mut dyn FnMut(
@@ -432,7 +428,6 @@ impl FrozenFragmentCalls {
     ) -> Result<OccurrencePropertyProof<'a>, FrozenCallError> {
         self.property_proof_with_admission_in(
             fragment,
-            limits,
             Some((source_retained_bytes, projection_limits)),
             admit,
             work,
@@ -442,18 +437,16 @@ impl FrozenFragmentCalls {
     pub(crate) fn property_proof_with_admission_in<'a>(
         &'a self,
         fragment: &'a Fragment,
-        limits: &PlanLimits,
         admission: Option<(usize, PropertyProofProjectionLimits)>,
         admit: &mut ResourceAdmission<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<OccurrencePropertyProof<'a>, FrozenCallError> {
-        self.property_proof_core(fragment, limits, admission, Some(admit), work)
+        self.property_proof_core(fragment, admission, Some(admit), work)
     }
 
     fn property_proof_core<'a>(
         &'a self,
         fragment: &'a Fragment,
-        limits: &PlanLimits,
         admission: Option<(usize, PropertyProofProjectionLimits)>,
         mut admit: Option<&mut ResourceAdmission<'_>>,
         work: &mut CompileCheckpoints<'_>,
@@ -522,7 +515,7 @@ impl FrozenFragmentCalls {
                 }
             }
             work.flush()?;
-            let mut errors = ValidationContext::with_limits(*limits);
+            let mut errors = ValidationContext::new();
             work.flush()?;
             crate::resource::validate_fragment_types(fragment, &mut errors);
             work.step()?;

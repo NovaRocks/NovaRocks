@@ -241,7 +241,6 @@ pub(super) fn result_package(
             max: max_dop,
             requires_power_of_two: false,
         },
-        PlanLimits::FROZEN,
         &Control,
         StagePlacementPolicy::Singleton,
     )?;

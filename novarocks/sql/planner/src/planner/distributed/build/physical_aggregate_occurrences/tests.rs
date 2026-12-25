@@ -53,8 +53,8 @@ use {
         AggregateBinding, AggregateCallId, AggregateGrouping, AggregatePhase, ConstantPoolId,
         ConstantPools, ConstantReference, Distribution, ExprId, FragmentId, FragmentSink, NodeId,
         NodeKind, NullOrdering, OrderedComparisonAlgorithm, OutputPort, PhysicalProperties,
-        PipelineDopDomain, PlanLimits, RowMultiplicity, SortDirection, SortExpr, TopNPhase,
-        TopNReduction, ValueId, ValueOrigin,
+        PipelineDopDomain, RowMultiplicity, SortDirection, SortExpr, TopNPhase, TopNReduction,
+        ValueId, ValueOrigin,
     },
 };
 
@@ -124,7 +124,6 @@ fn finish(b: FragmentBuilder, root: NodeId) -> Fragment {
             max: 1,
             requires_power_of_two: false,
         },
-        PlanLimits::FROZEN,
         &Control::default(),
         novarocks_physical_plan::StagePlacementPolicy::Singleton,
     )

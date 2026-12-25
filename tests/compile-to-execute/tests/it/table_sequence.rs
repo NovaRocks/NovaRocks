@@ -37,8 +37,8 @@ use novarocks_memory::LocalMemoryManager;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
-    ResultPort, ResultValueDomain, StagePlacementPolicy, ValueOrigin,
+    PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    ResultValueDomain, StagePlacementPolicy, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
@@ -167,7 +167,6 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 1 << 20,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 1 << 20,

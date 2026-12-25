@@ -376,7 +376,6 @@ fn fixture(
             target,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control::default(),
             StagePlacementPolicy::Singleton,
         )
@@ -432,7 +431,6 @@ fn derive(
     derive_replica_sensitive_output_properties_observed(
         &fixture.fragment,
         node,
-        PlanLimits::FROZEN,
         source,
         PROJECTION,
         control,
@@ -441,7 +439,6 @@ fn derive(
 fn validate(fixture: &Fixture) -> Result<PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_observed(
         &fixture.fragment,
-        PlanLimits::FROZEN,
         SOURCE,
         PROJECTION,
         &DeriveControl::default(),

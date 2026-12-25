@@ -219,12 +219,7 @@ fn caller_observed_complete_plan_waits_keep_the_original_three_control_causes() 
         let mut work = CompileCheckpoints::try_new(&owner, CompilePhase::Validate).unwrap();
         // Enter the complete-plan core with the caller's existing scope, not
         // the graph convenience API or the plain validation adapter.
-        let error = crate::validation::validate_plan_with_limits_in(
-            &fixture.plan,
-            PlanLimits::FROZEN,
-            &mut work,
-        )
-        .unwrap_err();
+        let error = crate::validation::validate_plan_in(&fixture.plan, &mut work).unwrap_err();
         assert!(matches!(
             &error,
             PlanConstructionError::Constants(ConstantReferenceError::Control(original))

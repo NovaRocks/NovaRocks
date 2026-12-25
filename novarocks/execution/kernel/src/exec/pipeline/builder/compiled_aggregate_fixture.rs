@@ -54,8 +54,8 @@ use novarocks_physical_plan::{
     HashPartitionScheme, NodeId, NodeKind, OutputPort, PartitionCountDomain,
     PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalCallBinding,
     PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain,
-    PlanLimits, PropertyProofProjectionLimits, RowMultiplicity, StaticFunctionArgument, ValueId,
-    ValueOrigin, extract_fragment_packages,
+    PropertyProofProjectionLimits, RowMultiplicity, StaticFunctionArgument, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -565,7 +565,6 @@ pub(crate) fn finish(
             root,
             sink,
             dop(max_dop),
-            PlanLimits::FROZEN,
             &FixtureControl,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -804,7 +803,6 @@ fn freeze(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

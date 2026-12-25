@@ -487,7 +487,6 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();
@@ -581,7 +580,6 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * 1024 * 1024,
@@ -713,7 +711,6 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();
@@ -765,7 +762,6 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: REQUEST_BYTES,
@@ -882,7 +878,6 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();
@@ -924,7 +919,6 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: REQUEST_BYTES,
@@ -2382,7 +2376,6 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap()
@@ -2411,7 +2404,6 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: REQUEST_BYTES,
