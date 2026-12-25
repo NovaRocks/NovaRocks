@@ -542,7 +542,18 @@ fn occurrence_window_optional_frame_offsets_are_eager_topology_not_scalar_lifecy
         });
         let frame = offset.map(|offset| WindowFrame {
             units: WindowFrameUnits::Rows,
-            start: WindowBound::Preceding(offset),
+            start: WindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count({
+                let unit = builder.unit(owner).unwrap();
+                let id = unit
+                    .add(None, ty(DataType::Int64, false), ExprKind::Constant(offset))
+                    .unwrap();
+                unit.root(
+                    id,
+                    EvaluationDemand::Value,
+                    novarocks_expression_types::RootScope::Port(0),
+                )
+                .unwrap()
+            })),
             end: WindowBound::CurrentRow,
             exclusion: WindowFrameExclusion::NoOthers,
         });
@@ -576,6 +587,20 @@ fn occurrence_window_optional_frame_offsets_are_eager_topology_not_scalar_lifecy
                 }),
             )
             .unwrap();
+        if with_frame {
+            let control = Control::default();
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            let ports = builder.node_ports(owner).unwrap();
+            let draft = builder.take_unit_builder(owner).unwrap();
+            let sealed = draft.seal(ports, &mut work).unwrap();
+            let unit = sealed
+                .finish(std::collections::BTreeMap::new(), &mut work)
+                .unwrap();
+            work.finish().unwrap();
+            builder
+                .install_unit(owner, std::sync::Arc::new(unit))
+                .unwrap();
+        }
         let fragment = builder
             .finish_structure(
                 owner,
@@ -589,12 +614,7 @@ fn occurrence_window_optional_frame_offsets_are_eager_topology_not_scalar_lifecy
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )
             .unwrap();
-        assert!(
-            fragment
-                .nodes()
-                .values()
-                .all(|node| node.expressions.is_none())
-        );
+        assert_eq!(fragment.nodes()[&owner].expressions.is_some(), with_frame);
         let run =
             |control: &Control| author_physical_occurrences_observed(&fragment, &catalog, control);
         let authored = run(&Control::default()).unwrap();

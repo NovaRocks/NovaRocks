@@ -436,7 +436,10 @@ pub(in crate::planner::distributed::build) fn window_fixture(
         }],
         window_frame: Some(WindowFrame {
             frame_type: WindowFrameType::Rows,
-            start: WindowBound::Preceding(2),
+            exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+            start: WindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(
+                novarocks_sql_parser::ast::AstBox::new(integer(2)),
+            )),
             end: WindowBound::CurrentRow,
         }),
         result_type: result.data_type().clone(),
@@ -650,13 +653,16 @@ fn window_journal_orders_only_logical_and_function_order_channels_with_original_
             ));
         }
         let Some(ContractWindowFrame {
-            start: ContractWindowBound::Preceding(offset),
+            start:
+                ContractWindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(root)),
             ..
         }) = frame
         else {
             panic!("frame offset")
         };
-        assert!(receipt.arguments().iter().all(|id| !matches!(receipt.definitions().definition(*id).unwrap().kind, ContractExprKind::Constant(reference) if reference == *offset)));
+        let offset_def = receipt.definitions().root_definition(*root).unwrap();
+        assert!(!receipt.arguments().contains(&offset_def.id));
+        assert!(matches!(offset_def.kind, ContractExprKind::Constant(_)));
         let node = unit_node;
         let NodeKind::Window(spec) = &node.kind else {
             unreachable!()

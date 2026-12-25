@@ -3691,7 +3691,21 @@ fn qualify_inner_shadowing_column_refs(
                     outer_scope,
                 ))
                 .into(),
-                window_frame,
+                window_frame: window_frame.as_ref().map(|frame| {
+                    frame
+                        .try_map(|e| {
+                            Ok::<_, std::convert::Infallible>(
+                                novarocks_sql_parser::ast::AstBox::new(
+                                    qualify_inner_shadowing_column_refs(
+                                        (**e).clone(),
+                                        inner_scope,
+                                        outer_scope,
+                                    ),
+                                ),
+                            )
+                        })
+                        .unwrap_or_else(|e| match e {})
+                }),
                 ignore_nulls,
             },
         },
@@ -5103,7 +5117,17 @@ fn replace_placeholder_in_expr(
                         nulls_first: item.nulls_first,
                     })
                     .collect(),
-                window_frame: window_frame.clone(),
+                window_frame: window_frame.as_ref().map(|frame| {
+                    frame
+                        .try_map(|e| {
+                            Ok::<_, std::convert::Infallible>(
+                                novarocks_sql_parser::ast::AstBox::new(
+                                    replace_placeholder_in_expr(e, placeholder_id, replacement),
+                                ),
+                            )
+                        })
+                        .unwrap_or_else(|e| match e {})
+                }),
                 ignore_nulls: *ignore_nulls,
             },
         },

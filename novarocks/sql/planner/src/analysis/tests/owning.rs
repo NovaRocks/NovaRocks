@@ -205,7 +205,12 @@ fn wrap(slot: usize, child: TypedExpr) -> TypedExpr {
                 aggregate_binding: None,
                 window_frame: Some(WindowFrame {
                     frame_type: WindowFrameType::Rows,
-                    start: WindowBound::Preceding(2),
+                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+                    start: WindowBound::Preceding(
+                        novarocks_scalar_types::WindowFrameOffset::Count(
+                            novarocks_sql_parser::ast::AstBox::new(marker()),
+                        ),
+                    ),
                     end: WindowBound::CurrentRow,
                 }),
                 ignore_nulls: true,
@@ -385,8 +390,8 @@ fn child(slot: usize, node: &TypedExpr) -> &TypedExpr {
             },
             23..=26,
         ) => {
-            assert_eq!(frame.start, WindowBound::Preceding(2));
-            assert_eq!(frame.end, WindowBound::CurrentRow);
+            assert!(matches!(frame.start, WindowBound::Preceding(_)));
+            assert!(matches!(frame.end, WindowBound::CurrentRow));
             for sort in function_order_by.iter().chain(order_by.iter()) {
                 assert!(!sort.asc && sort.nulls_first);
             }

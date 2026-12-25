@@ -456,6 +456,7 @@ fn window_preserves_exact_function_order_and_frame() {
                 partition_by: Vec::new(),
                 order_by: vec![sort_item(&input, false, true)],
                 window_frame: Some(crate::analysis::WindowFrame {
+                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
                     frame_type: crate::analysis::WindowFrameType::Rows,
                     start: crate::analysis::WindowBound::UnboundedPreceding,
                     end: crate::analysis::WindowBound::CurrentRow,

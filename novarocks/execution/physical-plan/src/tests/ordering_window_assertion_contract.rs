@@ -55,6 +55,7 @@ enum WindowFixtureLayout {
 enum FrameInput {
     Key,
     Distance(i64),
+    NullableDistance,
     Unsigned,
     Boolean,
 }
@@ -99,7 +100,12 @@ fn finish_window(
         )
     });
     let frame = build_frame(&mut |input| {
+        let nullable = matches!(input, FrameInput::NullableDistance);
         let (data_type, kind) = match input {
+            FrameInput::NullableDistance => (
+                DataType::Int64,
+                fixture_constants.i64(1, &ty(DataType::Int64, true)),
+            ),
             FrameInput::Key => (DataType::Int64, ExprKind::input(order)),
             FrameInput::Distance(value) => (
                 DataType::Int64,
@@ -114,7 +120,7 @@ fn finish_window(
                 fixture_constants.boolean(true, &ty(DataType::Boolean, false)),
             ),
         };
-        let definition = builder.define(node, ty(data_type, false), kind).unwrap();
+        let definition = builder.define(node, ty(data_type, nullable), kind).unwrap();
         builder.root_definition(
             node,
             definition,
@@ -425,13 +431,15 @@ fn window_offset_units_and_root_types_must_agree() {
         finish_window(range_frame, no_order),
         "RANGE window frame with an offset requires exactly one order key"
     ));
-    assert!(contains_error(
-        finish_window(
-            |root| count_frame(root, WindowFrameUnits::Rows, FrameInput::Unsigned),
-            exact
-        ),
-        "window frame distance requires a BIGINT root"
-    ));
+    for invalid in [FrameInput::Unsigned, FrameInput::NullableDistance] {
+        assert!(contains_error(
+            finish_window(
+                |root| count_frame(root, WindowFrameUnits::Rows, invalid),
+                exact
+            ),
+            "window frame distance requires a non-null BIGINT root"
+        ));
+    }
     assert!(contains_error(
         finish_window(
             |root| count_frame(root, WindowFrameUnits::Range, FrameInput::Key),

@@ -588,12 +588,14 @@ fn scalar_complexity(arena: Option<&ScalarArena>, expr: ScalarId) -> f64 {
         ScalarNode::WindowCall {
             args,
             partition_by,
+            window_frame,
             order_by,
             ..
         } => {
             4.0 + args
                 .iter()
                 .chain(partition_by.iter())
+                .chain(window_frame.iter().flat_map(|frame| frame.inputs()))
                 .map(|arg| scalar_complexity(Some(arena), *arg))
                 .sum::<f64>()
                 + order_by.len() as f64

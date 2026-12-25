@@ -1000,7 +1000,7 @@ fn window_occurrences_count_over_keeps_single_signature_state_format_and_complet
 }
 
 #[test]
-fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_channels() {
+fn window_occurrences_frame_root_offsets_are_ordered_children_not_function_channels() {
     let catalog = test_metadata![Window].clone();
     let integer = ty(DataType::Int64, false);
     let pool = ConstantPool::try_new(
@@ -1014,18 +1014,33 @@ fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_chann
     .unwrap();
     let mut pools = ConstantPools::empty();
     pools.insert(ConstantPoolId::new(0), pool).unwrap();
-    for bad_zero in [false, true] {
+    for zero_start in [false, true] {
         let (mut builder, leaf, owner) = empty();
         let references = [
             ConstantReference {
                 pool: ConstantPoolId::new(0),
-                ordinal: if bad_zero { 3 } else { 1 },
+                ordinal: if zero_start { 3 } else { 1 },
             },
             ConstantReference {
                 pool: ConstantPoolId::new(0),
                 ordinal: 2,
             },
         ];
+        let references = references.map(|reference| {
+            let definition = builder
+                .add_expression(
+                    owner,
+                    ty(DataType::Int64, false),
+                    ExprKind::Constant(reference),
+                )
+                .unwrap();
+            novarocks_scalar_types::WindowFrameOffset::Count(root(
+                &mut builder,
+                owner,
+                definition,
+                RootScope::Port(0),
+            ))
+        });
         let frame = WindowFrame {
             units: WindowFrameUnits::Rows,
             start: WindowBound::Preceding(references[0]),
@@ -1046,10 +1061,7 @@ fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_chann
         let fragment = finish(builder, owner, &pools);
         let occurrences = uses(&fragment, &catalog);
         let (node, source) = window_source(&fragment, site);
-        assert!(
-            node.expressions.is_none(),
-            "static frame constants do not create scalar uses"
-        );
+        assert_eq!(node.expressions.as_ref().unwrap().roots().len(), 2);
         assert_eq!(
             source.frame.as_ref().unwrap().start,
             WindowBound::Preceding(references[0])
@@ -1059,13 +1071,7 @@ fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_chann
             WindowBound::Preceding(references[1])
         );
         let result = request(source, &fragment, &pools, &Control::default());
-        if bad_zero {
-            assert!(matches!(
-                result,
-                Err(PhysicalWindowRequestError::Argument(_))
-            ));
-            request_prefixes(source, &fragment, &pools, false);
-        } else {
+        {
             let req = result.unwrap();
             assert_eq!(req.request().logical_argument_count, 0);
             assert!(req.request().arguments.is_empty());
@@ -1073,26 +1079,17 @@ fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_chann
             let frame = window_contract(&prepared).options().frame().unwrap();
             assert_eq!(
                 frame.start,
-                novarocks_scalar_types::WindowBound::Preceding(2)
+                novarocks_scalar_types::WindowBound::Preceding(())
             );
-            assert_eq!(frame.end, novarocks_scalar_types::WindowBound::Preceding(1));
-            // The original checked references, rather than a scalar flow,
-            // preserve static start/end order. A different actual call source
-            // cannot supply the original occurrence's preparation facts.
+            assert_eq!(
+                frame.end,
+                novarocks_scalar_types::WindowBound::Preceding(())
+            );
+            // Same-direction distances can cross, producing a legal empty frame.
             let mut reversed = source.clone();
             reversed.frame.as_mut().unwrap().start = WindowBound::Preceding(references[1]);
             reversed.frame.as_mut().unwrap().end = WindowBound::Preceding(references[0]);
-            assert!(matches!(
-                request(&reversed, &fragment, &pools, &Control::default()),
-                Err(PhysicalWindowRequestError::Function(
-                    super::super::expression_occurrences::ExpressionOccurrenceError::Function(
-                        novarocks_functions::FunctionSpecializationFailure::Kernel(
-                            novarocks_functions::KernelFailure::InvalidProgram(ref diagnostic)
-                        )
-                    )
-                )) if diagnostic.message() == "window frame start follows its end"
-            ));
-            request_prefixes(&reversed, &fragment, &pools, false);
+            request_prefixes(&reversed, &fragment, &pools, true);
             // This distinct source has a lawful static frame. Preparation may
             // succeed for it, but it is not the original call's source loan.
             let mut changed = source.clone();
@@ -1219,7 +1216,6 @@ fn window_occurrences_foreign_source_missing_ordered_effects_environment_and_pro
     let catalog = test_metadata![Window].clone();
     let (mut builder, leaf, owner) = empty();
     // Missing runtime child facts apply to the original LEAD argument root.
-    // A checked static frame offset has no expression use to remove.
     let argument_type = ty(DataType::Int64, false);
     let argument = literal(&mut builder, owner, argument_type.clone(), checked::i64(1));
     let site = window(

@@ -24,6 +24,8 @@
 
 #![allow(dead_code)]
 
+#[cfg(test)]
+use novarocks_physical_plan::{WindowBound as ContractWindowBound, WindowFrameUnits};
 mod constant_emission;
 mod grouped_topn;
 mod neutral_requests;
@@ -91,9 +93,8 @@ use {
         RuntimeFilterProducer, RuntimeFilterProducerTarget, SetOperationKind, SortDirection,
         SortExpr, SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
         ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
-        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowBound as ContractWindowBound, WindowCallSpec,
-        WindowFrame as ContractWindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
-        WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
+        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowCallSpec, WindowFrame as ContractWindowFrame,
+        WindowSpec, WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
         WriterRelationFieldRole, WriterRelationSchema, WriterStatisticsTarget, WriterTarget,
         WriterTargetField,
     },
@@ -9592,7 +9593,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         let frame = window
             .window_frame
             .as_ref()
-            .map(|frame| self.lower_window_frame(frame))
+            .map(|frame| self.lower_window_frame(owner, frame, visible))
             .transpose()?;
         self.work.flush()?;
         let source_arguments = selection_arguments.into_boxed_slice();
@@ -9624,80 +9625,20 @@ impl<'a> ContractLoweringVisitor<'a> {
 
     fn lower_window_frame(
         &mut self,
+        owner: NodeId,
         frame: &crate::analysis::WindowFrame,
+        visible: &BTreeMap<ColumnId, ValueId>,
     ) -> Result<ContractWindowFrame, ContractLoweringError> {
-        let units = match frame.frame_type {
-            crate::analysis::WindowFrameType::Rows => WindowFrameUnits::Rows,
-            crate::analysis::WindowFrameType::Range => WindowFrameUnits::Range,
-        };
-        if units == WindowFrameUnits::Range
-            && (matches!(
-                frame.start,
-                crate::analysis::WindowBound::Preceding(_)
-                    | crate::analysis::WindowBound::Following(_)
-            ) || matches!(
-                frame.end,
-                crate::analysis::WindowBound::Preceding(_)
-                    | crate::analysis::WindowBound::Following(_)
-            ))
-        {
-            return Err(ContractLoweringError::InvalidWindow {
-                detail: "RANGE offsets require typed order-key arithmetic unavailable in contract revision 1"
-                    .to_string(),
-            });
-        }
+        let projected = frame.try_map(|input| {
+            self.work.step()?;
+            let expr = self.lower_expression(owner, input, visible)?;
+            self.root_definition(owner, expr, EvaluationDemand::Value, RootScope::Port(0))
+        })?;
         Ok(ContractWindowFrame {
-            units,
-            start: self.lower_window_bound(&frame.start)?,
-            end: self.lower_window_bound(&frame.end)?,
-            exclusion: WindowFrameExclusion::NoOthers,
-        })
-    }
-
-    fn lower_window_bound(
-        &mut self,
-        bound: &crate::analysis::WindowBound,
-    ) -> Result<ContractWindowBound, ContractLoweringError> {
-        let offset = |visitor: &mut Self, value: i64| {
-            if value < 0 {
-                return Err(ContractLoweringError::InvalidWindow {
-                    detail: "window frame offset is negative".to_string(),
-                });
-            }
-            if value == 0 {
-                return Ok(None);
-            }
-            // A frame offset is a non-negative count, already checked above.
-            // It is stated as Int64 because that is what the contract's own
-            // window bound reads and what the wire carries; an unsigned
-            // literal would say the same number in a type neither accepts.
-            let ty = ValueType::new(DataType::Int64, false);
-            visitor.work.flush()?;
-            let constant = crate::constant::admit_syntax_constant(
-                &LiteralValue::Int(value),
-                &ty,
-                visitor.constant_policy,
-                visitor.control,
-            )?;
-            visitor.work.flush()?;
-            visitor.register_constant_source(&constant, &ty).map(Some)
-        };
-        Ok(match bound {
-            crate::analysis::WindowBound::UnboundedPreceding => {
-                ContractWindowBound::UnboundedPreceding
-            }
-            crate::analysis::WindowBound::Preceding(value) => match offset(self, *value)? {
-                Some(expression) => ContractWindowBound::Preceding(expression),
-                None => ContractWindowBound::CurrentRow,
-            },
-            crate::analysis::WindowBound::CurrentRow => ContractWindowBound::CurrentRow,
-            crate::analysis::WindowBound::Following(value) => match offset(self, *value)? {
-                Some(expression) => ContractWindowBound::Following(expression),
-                None => ContractWindowBound::CurrentRow,
-            },
-            crate::analysis::WindowBound::UnboundedFollowing => {
-                ContractWindowBound::UnboundedFollowing
-            }
+            units: projected.frame_type,
+            start: projected.start,
+            end: projected.end,
+            exclusion: projected.exclusion,
         })
     }
 
@@ -11643,7 +11584,7 @@ fn same_window_signature(
             .iter()
             .zip(&right.partition_by)
             .all(|(left, right)| {
-                identity_column_ref(left) == identity_column_ref(right)
+                identity_column_ref(left).is_some_and(|id| Some(id) == identity_column_ref(right))
                     && expression_type(left) == expression_type(right)
             })
         && left.order_by.len() == right.order_by.len()
@@ -11652,7 +11593,8 @@ fn same_window_signature(
             .iter()
             .zip(&right.order_by)
             .all(|(left, right)| {
-                identity_column_ref(&left.expr) == identity_column_ref(&right.expr)
+                identity_column_ref(&left.expr)
+                    .is_some_and(|id| Some(id) == identity_column_ref(&right.expr))
                     && expression_type(&left.expr) == expression_type(&right.expr)
                     && left.asc == right.asc
                     && left.nulls_first == right.nulls_first

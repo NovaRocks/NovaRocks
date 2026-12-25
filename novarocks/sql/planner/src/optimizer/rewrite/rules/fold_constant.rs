@@ -337,6 +337,9 @@ where
                     changed |= self.fold_sort_keys(&mut spec.function_order_by)?;
                     changed |= self.fold_slots(&mut spec.partition_by)?;
                     changed |= self.fold_sort_keys(&mut spec.order_by)?;
+                    for root in spec.window_frame.iter_mut().flat_map(|frame|frame.inputs_mut()) {
+                        changed |= self.fold_slot(root)?;
+                    }
                 }
                 changed
             }
@@ -637,9 +640,13 @@ pub(super) fn rewrite_children(
             args,
             function_order_by,
             partition_by,
+            window_frame,
             order_by,
             ..
         } => {
+            for root in window_frame.iter_mut().flat_map(|frame| frame.inputs_mut()) {
+                *root = rewrite(*root)?;
+            }
             for arg in args.iter_mut() {
                 *arg = rewrite(*arg)?;
             }

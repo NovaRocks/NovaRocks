@@ -370,6 +370,7 @@ impl ScalarEffectQuery<'_> {
                 function_order_by,
                 partition_by,
                 order_by,
+                window_frame,
                 ..
             } => {
                 let own = ScalarEffects::primitive(ExpressionEffects {
@@ -383,6 +384,7 @@ impl ScalarEffectQuery<'_> {
                     function_order_by,
                     partition_by,
                     order_by,
+                    window_frame.as_ref(),
                 ))?)
             }
             ExprKind::IsNull { expr: input, .. }

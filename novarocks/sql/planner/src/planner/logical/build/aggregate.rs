@@ -840,7 +840,12 @@ fn rewrite_expr_children_with<E>(
                 })
                 .collect::<Result<Vec<_>, E>>()?)
             .into(),
-            window_frame: window_frame.clone(),
+            window_frame: window_frame
+                .as_ref()
+                .map(|frame| {
+                    frame.try_map(|e| rewrite_child(e).map(novarocks_sql_parser::ast::AstBox::new))
+                })
+                .transpose()?,
             ignore_nulls: *ignore_nulls,
         },
         ExprKind::Lambda { params, body } => ExprKind::Lambda {
@@ -1020,6 +1025,7 @@ pub(super) fn collect_aggregates(
             function_order_by,
             partition_by,
             order_by,
+            window_frame,
             ..
         } => {
             for input in crate::analysis::window_group_inputs(
@@ -1027,6 +1033,7 @@ pub(super) fn collect_aggregates(
                 function_order_by,
                 partition_by,
                 order_by,
+                window_frame.as_ref(),
             ) {
                 collect_aggregates(input, out, factory, control)?;
             }

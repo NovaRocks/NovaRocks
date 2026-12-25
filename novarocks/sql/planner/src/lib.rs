@@ -95,7 +95,8 @@ mod common_tests {
         };
         assert_eq!(lambda.slot_id, 3);
 
-        let frame = WindowFrame {
+        let frame: WindowFrame = WindowFrame {
+            exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
             frame_type: WindowFrameType::Rows,
             start: WindowBound::UnboundedPreceding,
             end: WindowBound::CurrentRow,

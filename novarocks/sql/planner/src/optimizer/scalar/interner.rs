@@ -150,25 +150,52 @@ impl<'a> Fields<'a, '_, '_> {
             crate::binding::observed::BindingField::ValueType(value) => self.value_type(value),
         })
     }
-    fn bound(&mut self, bound: &WindowBound) -> Result<(), InternerError> {
+    fn bound(&mut self, bound: &WindowBound<ScalarId>) -> Result<(), InternerError> {
         match bound {
             WindowBound::UnboundedPreceding => self.number(0),
             WindowBound::Preceding(offset) => {
                 self.number(1)?;
-                self.number(*offset as u128)
+                match offset {
+                    novarocks_scalar_types::WindowFrameOffset::Count(value) => {
+                        self.number(0)?;
+                        self.id(*value)
+                    }
+                    novarocks_scalar_types::WindowFrameOffset::Range {
+                        boundary,
+                        comparison_key,
+                    } => {
+                        self.number(1)?;
+                        self.id(*boundary)?;
+                        self.id(*comparison_key)
+                    }
+                }
             }
             WindowBound::CurrentRow => self.number(2),
             WindowBound::Following(offset) => {
                 self.number(3)?;
-                self.number(*offset as u128)
+                match offset {
+                    novarocks_scalar_types::WindowFrameOffset::Count(value) => {
+                        self.number(0)?;
+                        self.id(*value)
+                    }
+                    novarocks_scalar_types::WindowFrameOffset::Range {
+                        boundary,
+                        comparison_key,
+                    } => {
+                        self.number(1)?;
+                        self.id(*boundary)?;
+                        self.id(*comparison_key)
+                    }
+                }
             }
             WindowBound::UnboundedFollowing => self.number(4),
         }
     }
-    fn frame(&mut self, frame: Option<&WindowFrame>) -> Result<(), InternerError> {
+    fn frame(&mut self, frame: Option<&WindowFrame<ScalarId>>) -> Result<(), InternerError> {
         self.boolean(frame.is_some())?;
         if let Some(frame) = frame {
             self.number(frame.frame_type as u128)?;
+            self.number(frame.exclusion as u128)?;
             self.bound(&frame.start)?;
             self.bound(&frame.end)?;
         }

@@ -723,7 +723,12 @@ fn all_variants_round_trip_and_dedup() {
                 order_by: (vec![sort(col(11, DataType::Int64), true, false)]).into(),
                 window_frame: Some(WindowFrame {
                     frame_type: WindowFrameType::Rows,
-                    start: WindowBound::Preceding(1),
+                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+                    start: WindowBound::Preceding(
+                        novarocks_scalar_types::WindowFrameOffset::Count(
+                            novarocks_sql_parser::ast::AstBox::new(lit_int(1)),
+                        ),
+                    ),
                     end: WindowBound::CurrentRow,
                 }),
                 ignore_nulls: true,

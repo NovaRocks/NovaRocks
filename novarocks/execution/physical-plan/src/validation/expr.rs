@@ -54,14 +54,15 @@ pub(crate) fn validate_window_frame(
         match (frame.units, offset) {
             (WindowFrameUnits::Rows | WindowFrameUnits::Groups, WindowFrameOffset::Count(root)) => {
                 if !root_type(root).is_some_and(|ty| {
-                    matches!(
-                        ty.value_type().kind(),
-                        ValueKind::Scalar(arrow_schema::DataType::Int64)
-                    )
+                    !ty.nullable()
+                        && matches!(
+                            ty.value_type().kind(),
+                            ValueKind::Scalar(arrow_schema::DataType::Int64)
+                        )
                 }) {
                     errors.push(ValidationError::new(
                         path,
-                        "window frame distance requires a BIGINT root",
+                        "window frame distance requires a non-null BIGINT root",
                     ));
                 }
             }
