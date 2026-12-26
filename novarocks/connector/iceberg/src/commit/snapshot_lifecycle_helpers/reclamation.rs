@@ -18,463 +18,387 @@
 //! Foreground reclamation after one exact Applied expiration. This executor
 //! never publishes metadata, changes a journal verdict, or queues detached work.
 
-#[cfg(test)]
-mod io_oracles;
-mod known_length;
 mod reachability;
 #[cfg(test)]
-mod round_oracles;
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition};
 
 use super::retention::{RetentionPlan, require_gc};
-use crate::access_binding::IcebergReadBinding;
+use crate::catalog::object_deletion::{
+    ObjectDeletion, delete_batch_size, original_storage_failure,
+};
 use crate::catalog::transaction::{CommitProof, MetadataPredecessorObservation};
-use crate::catalog::{
-    CatalogCommitBase, CatalogMetadataLoad, CatalogMetadataValidator, CatalogTableName,
-};
+use crate::catalog::{CatalogCommitBase, CatalogMetadataLoad, CatalogTableName};
 use crate::iceberg::io::FileIO;
-use crate::iceberg::spec::{
-    DataContentType, DataFileFormat, FormatVersion, ManifestFile, ManifestList, ManifestStatus,
-    Snapshot, TableMetadata,
-};
+use crate::iceberg::spec::{FormatVersion, TableMetadata};
 use crate::metadata_context::IcebergMetadataContext;
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+pub(crate) use reachability::FormatHint;
+use reachability::{ExpiredFiles, FileRoots, ReadJobs, ReadProgress};
 
 const MARKER: &str = "novarocks.connector.maintenance.v2";
 
-// This clock only measures freshness; it never grants or extends an I/O budget.
-trait ReclamationClock: Send + Sync {
-    fn now(&self) -> Instant;
+#[derive(Clone, Copy, Debug)]
+enum Category {
+    Content,
+    Manifest,
+    ManifestList,
+    Statistics,
 }
-struct MonotonicClock;
-impl ReclamationClock for MonotonicClock {
-    fn now(&self) -> Instant {
-        Instant::now()
+
+#[derive(Clone, Default, Debug)]
+pub(crate) struct FileCounts {
+    content: usize,
+    manifests: usize,
+    manifest_lists: usize,
+    statistics: usize,
+}
+impl FileCounts {
+    fn add(&mut self, category: Category, count: usize) {
+        *match category {
+            Category::Content => &mut self.content,
+            Category::Manifest => &mut self.manifests,
+            Category::ManifestList => &mut self.manifest_lists,
+            Category::Statistics => &mut self.statistics,
+        } += count;
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.content + self.manifests + self.manifest_lists + self.statistics
     }
 }
 
-// Production always resolves the original request-bound FileIO/access. The
-// private adapter also permits actual controlled object services in unit tests.
-trait ReclamationStorage: Send + Sync {
-    fn file_io(&self, location: &str, binding: IcebergReadBinding) -> FileIO;
-    fn delete_access(
-        &self,
-        location: &str,
-        binding: &IcebergReadBinding,
-    ) -> Result<(crate::opendal::Operator, String), ConnectorError>;
-}
-struct AuthorizedStorage;
-impl ReclamationStorage for AuthorizedStorage {
-    fn file_io(&self, location: &str, binding: IcebergReadBinding) -> FileIO {
-        crate::fs_io::build_file_io_for_location(location, binding)
-    }
-    fn delete_access(
-        &self,
-        location: &str,
-        binding: &IcebergReadBinding,
-    ) -> Result<(crate::opendal::Operator, String), ConnectorError> {
-        let access =
-            crate::fs_io::resolve_access_for_location(location, binding).map_err(unavailable)?;
-        Ok((
-            access.operator(),
-            access.single_relative_path().map_err(corrupt)?.to_owned(),
-        ))
-    }
-}
-
-struct ReclamationPorts<'a> {
-    catalog: &'a dyn crate::catalog::NovaRocksCatalog,
-    planning_binding: &'a IcebergReadBinding,
-    clock: &'a dyn ReclamationClock,
-    storage: &'a dyn ReclamationStorage,
-}
-
-#[derive(Clone, Default)]
-struct Reachability {
-    paths: BTreeSet<String>,
-    data: BTreeSet<String>,
-    dv: BTreeMap<String, BTreeSet<String>>,
-    puffin: BTreeSet<String>,
-    lengths: BTreeMap<String, u64>,
-    conflicting_lengths: bool,
-}
-impl Reachability {
-    fn extend(&mut self, other: &Self) {
-        self.paths.extend(other.paths.iter().cloned());
-        self.data.extend(other.data.iter().cloned());
-        self.puffin.extend(other.puffin.iter().cloned());
-        self.conflicting_lengths |= other.conflicting_lengths;
-        for (path, length) in &other.lengths {
-            if self
-                .lengths
-                .insert(path.clone(), *length)
-                .is_some_and(|previous| previous != *length)
-            {
-                self.conflicting_lengths = true;
-            }
-        }
-        for (path, targets) in &other.dv {
-            self.dv
-                .entry(path.clone())
-                .or_default()
-                .extend(targets.iter().cloned());
-        }
-    }
-}
-/// Both interpretations come from the same complete physical decode. Deleted
-/// entries remain collection candidates but cannot protect live content.
-#[derive(Clone, Default)]
-struct SnapshotFiles {
-    live: Reachability,
-    candidates: Reachability,
-}
-impl SnapshotFiles {
-    fn extend(&mut self, other: &Self) {
-        self.live.extend(&other.live);
-        self.candidates.extend(&other.candidates);
-    }
-    fn structure(&mut self, path: &str, length: Option<u64>) {
-        for facts in [&mut self.live, &mut self.candidates] {
-            facts.paths.insert(path.to_owned());
-            if let Some(length) = length {
-                facts.lengths.insert(path.to_owned(), length);
-            }
-        }
-    }
-}
-#[derive(Default)]
-struct ScanCache {
-    roots: BTreeMap<(i64, String), SnapshotFiles>,
-    lists: HashMap<String, (FormatVersion, Vec<ManifestFile>)>,
-    manifests: HashMap<String, (ManifestFile, SnapshotFiles)>,
-    puffin: HashMap<String, BTreeSet<String>>,
-    puffin_reads: usize,
-    catalog_reads: usize,
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReclamationReport {
+    candidates: FileCounts,
+    pub(crate) deleted: FileCounts,
+    pub(crate) failed: FileCounts,
+    unprocessed: usize,
+    delete_calls: usize,
     list_reads: usize,
     manifest_reads: usize,
+    live_manifests_skipped: usize,
+    elapsed: Duration,
+    lost_refs: Vec<String>,
+    failure: Option<ConnectorError>,
+    phase: &'static str,
+    first_failure_at: Option<FailureLocation>,
+    #[cfg(test)]
+    read_deadline: Option<Instant>,
+    #[cfg(test)]
+    delete_deadline: Option<Instant>,
 }
-impl ScanCache {
-    async fn snapshot(
+
+#[derive(Clone, Copy, Debug)]
+struct FailureLocation {
+    phase: &'static str,
+    category: Option<Category>,
+    batch: Option<usize>,
+}
+impl ReclamationReport {
+    fn fail_at(
         &mut self,
-        snapshot: &Snapshot,
-        version: FormatVersion,
-        io: &FileIO,
-    ) -> Result<SnapshotFiles, ConnectorError> {
-        self.root(
-            snapshot.snapshot_id(),
-            snapshot.manifest_list(),
-            version,
-            io,
-        )
-        .await
+        phase: &'static str,
+        category: Option<Category>,
+        batch: Option<usize>,
+        error: ConnectorError,
+    ) {
+        if self.failure.is_none() {
+            self.first_failure_at = Some(FailureLocation {
+                phase,
+                category,
+                batch,
+            });
+            self.failure = Some(error);
+        }
     }
-    async fn root(
-        &mut self,
-        id: i64,
-        list_path: &str,
-        version: FormatVersion,
-        io: &FileIO,
-    ) -> Result<SnapshotFiles, ConnectorError> {
-        let key = (id, list_path.to_owned());
-        if let Some(complete) = self.roots.get(&key) {
-            return Ok(complete.clone());
-        }
-        let descriptors = match self.lists.get(list_path) {
-            Some((original_version, descriptors)) => {
-                if *original_version != version {
-                    return Err(corrupt(
-                        "Immutable manifest-list path has contradictory format versions",
-                    ));
-                }
-                descriptors.clone()
-            }
-            None => {
-                let bytes = io
-                    .new_input(list_path)
-                    .map_err(iceberg_error)?
-                    .read()
-                    .await
-                    .map_err(iceberg_error)?;
-                let list =
-                    ManifestList::parse_with_version(&bytes, version).map_err(iceberg_error)?;
-                self.list_reads += 1;
-                let descriptors = list.entries().to_vec();
-                self.lists
-                    .insert(list_path.to_owned(), (version, descriptors.clone()));
-                descriptors
-            }
-        };
-        let mut result = SnapshotFiles::default();
-        result.structure(list_path, None);
-        for descriptor in descriptors {
-            let facts = match self.manifests.get(&descriptor.manifest_path) {
-                Some((original, facts)) => {
-                    // No HEAD/stat is needed for immutable read caches. Inline
-                    // list facts must nevertheless agree for the same path.
-                    if original != &descriptor {
-                        return Err(corrupt(
-                            "Immutable manifest path has contradictory inline descriptors",
-                        ));
-                    }
-                    facts.clone()
-                }
-                None => {
-                    let manifest = crate::manifest::load_manifest(&descriptor, io)
-                        .await
-                        .map_err(iceberg_error)?;
-                    self.manifest_reads += 1;
-                    let mut facts = SnapshotFiles::default();
-                    facts.structure(
-                        &descriptor.manifest_path,
-                        Some(
-                            u64::try_from(descriptor.manifest_length)
-                                .map_err(|_| corrupt("Manifest inline length is negative"))?,
-                        ),
-                    );
-                    for entry in manifest.entries() {
-                        let mut file_facts = Reachability::default();
-                        let file = entry.data_file();
-                        let path = file.file_path().to_owned();
-                        file_facts.paths.insert(path.clone());
-                        let length = file.file_size_in_bytes();
-                        if file_facts
-                            .lengths
-                            .insert(path.clone(), length)
-                            .is_some_and(|previous| previous != length)
-                        {
-                            return Err(corrupt(
-                                "Immutable file path has contradictory inline lengths",
-                            ));
-                        }
-                        if file.content_type() == DataContentType::Data {
-                            file_facts.data.insert(path.clone());
-                        }
-                        if file.file_format() == DataFileFormat::Puffin {
-                            file_facts.puffin.insert(path.clone());
-                            // Unknown or partially specified DV associations do
-                            // not grant permission to delete the whole object.
-                            let identity = crate::commit::model::EntryIdentity::try_from(file)
-                                .map_err(iceberg_error)?;
-                            let crate::commit::model::EntryIdentity::DeletionVector {
-                                referenced_data_file,
-                                ..
-                            } = identity
-                            else {
-                                return Err(corrupt(
-                                    "Unrecognized Puffin manifest entry cannot authorize reclamation",
-                                ));
-                            };
-                            file_facts
-                                .dv
-                                .entry(path)
-                                .or_default()
-                                .insert(referenced_data_file);
-                        }
-                        facts.candidates.extend(&file_facts);
-                        if entry.status != ManifestStatus::Deleted {
-                            facts.live.extend(&file_facts);
-                        }
-                    }
-                    if facts.live.conflicting_lengths || facts.candidates.conflicting_lengths {
-                        return Err(corrupt(
-                            "Immutable manifest entries have contradictory inline lengths",
-                        ));
-                    }
-                    self.manifests.insert(
-                        descriptor.manifest_path.clone(),
-                        (descriptor.clone(), facts.clone()),
-                    );
-                    facts
-                }
-            };
-            result.extend(&facts);
-        }
-        // Root coverage is published only after the entire scan succeeds.
-        if result.live.conflicting_lengths || result.candidates.conflicting_lengths {
-            return Err(corrupt(
-                "Immutable snapshot paths have contradictory inline lengths",
-            ));
-        }
-        self.roots.insert(key, result.clone());
-        Ok(result)
+
+    fn pending(&self) -> usize {
+        self.candidates.total() - self.deleted.total() - self.failed.total()
     }
-    async fn puffin_associations(
-        &mut self,
-        paths: &BTreeSet<String>,
-        lengths: &BTreeMap<String, u64>,
-        io: &FileIO,
-    ) -> Result<BTreeMap<String, BTreeSet<String>>, ConnectorError> {
-        let mut result = BTreeMap::new();
-        for path in paths {
-            if !self.puffin.contains_key(path) {
-                let reader = crate::iceberg::puffin::PuffinReader::new(known_length::bind(
-                    io.new_input(path).map_err(iceberg_error)?,
-                    *lengths
-                        .get(path)
-                        .ok_or_else(|| corrupt("Puffin has no immutable inline length"))?,
-                ))
-                .await
-                .map_err(iceberg_error)?;
-                let metadata = reader.file_metadata().await.map_err(iceberg_error)?;
-                let mut references = BTreeSet::new();
-                for blob in metadata.blobs() {
-                    match blob.blob_type() {
-                        crate::iceberg::puffin::DELETION_VECTOR_V1 => {
-                            let target = blob
-                                .properties()
-                                .get("referenced-data-file")
-                                .filter(|value| !value.is_empty())
-                                .ok_or_else(|| {
-                                    corrupt("Puffin DV has no complete data-file association")
-                                })?;
-                            references.insert(target.clone());
-                        }
-                        crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1 => {}
-                        _ => {
-                            return Err(corrupt(
-                                "Unknown Puffin blob type prevents whole-object reclamation",
-                            ));
-                        }
-                    }
-                }
-                self.puffin_reads += 1;
-                self.puffin.insert(path.clone(), references);
-            }
-            result.insert(path.clone(), self.puffin[path].clone());
-        }
-        Ok(result)
-    }
-    async fn metadata(
-        &mut self,
-        metadata: &TableMetadata,
-        io: &FileIO,
-    ) -> Result<Reachability, ConnectorError> {
-        let mut result = Reachability::default();
-        for snapshot in metadata.snapshots() {
-            result.extend(
-                &self
-                    .snapshot(snapshot.as_ref(), metadata.format_version(), io)
-                    .await?
-                    .live,
-            );
-        }
-        for file in metadata.statistics_iter() {
-            result.puffin.insert(file.statistics_path.clone());
-            result.lengths.insert(
-                file.statistics_path.clone(),
-                u64::try_from(file.file_size_in_bytes)
-                    .map_err(|_| corrupt("Statistics inline length is negative"))?,
-            );
-            result.paths.insert(file.statistics_path.clone());
-        }
-        for file in metadata.partition_statistics_iter() {
-            result.paths.insert(file.statistics_path.clone());
-        }
-        if result.conflicting_lengths {
-            return Err(corrupt(
-                "Complete metadata paths have contradictory inline lengths",
-            ));
-        }
-        Ok(result)
+
+    pub(crate) fn diagnostic_failure(&self) -> Option<ConnectorError> {
+        self.failure.as_ref().map(|failure| failure.clone().map_message(|message| format!(
+            "{message}; stage={}, category={:?}, batch={:?}; reclamation candidates={}, deleted={}, failed={}, pending={}, unprocessed={}, list_reads={}, manifest_reads={}; lost_refs=[{}]",
+            self.first_failure_at.map_or("reclamation", |at| at.phase),
+            self.first_failure_at.and_then(|at| at.category),
+            self.first_failure_at.and_then(|at| at.batch),
+            self.candidates.total(), self.deleted.total(), self.failed.total(), self.pending(), self.unprocessed,
+            self.list_reads, self.manifest_reads, self.lost_refs.join("; ")
+        )))
     }
 }
 
-struct FreshView {
-    base: CatalogCommitBase,
-    validator: Option<CatalogMetadataValidator>,
-    requested: Instant,
-}
-async fn refresh(
-    catalog: &dyn crate::catalog::NovaRocksCatalog,
-    clock: &dyn ReclamationClock,
-    target: &CatalogTableName,
-    binding: &IcebergReadBinding,
-    view: &mut Option<FreshView>,
-    uuid: uuid::Uuid,
-    cache: &mut ScanCache,
-    io: &FileIO,
-    protected: &mut Reachability,
-) -> Result<(), ConnectorError> {
-    let requested = clock.now();
-    cache.catalog_reads += 1;
-    let validator = view.as_ref().and_then(|view| view.validator.as_ref());
-    let loaded = catalog
-        .load_complete_metadata_for_read(target.clone(), binding.clone(), validator)
-        .await?;
-    // The successful HTTP/owner response itself must leave a usable window.
-    // Slow root scanning is different: cache complete facts, then revalidate.
-    if refresh_due(requested, clock.now(), catalog.evidence_policy().freshness) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::DeadlineExceeded,
-            "freshness_exhausted: complete metadata response exceeded the reclamation freshness window; no deletion authorized",
-        ));
+pub(crate) async fn reclaim(
+    owner: &IcebergMetadataContext,
+    target: CatalogTableName,
+    retention: &RetentionPlan,
+    marker: &str,
+    proof: &CommitProof,
+    original: &ConnectorRequestContext,
+) -> ReclamationReport {
+    let started = Instant::now();
+    let mut report = ReclamationReport::default();
+    if let Err(error) = reclaim_round(
+        owner,
+        target,
+        retention,
+        marker,
+        proof,
+        original,
+        &mut report,
+    )
+    .await
+    {
+        report.fail_at(report.phase, None, None, error);
     }
-    // A failed authorization/root scan must leave the previous qualification
-    // unchanged. Only a matching 304 needs the retained baseline copied here.
-    let mut candidate = match &loaded {
-        CatalogMetadataLoad::NotModified => view.as_ref().map(|previous| FreshView {
-            base: CatalogCommitBase {
-                metadata: previous.base.metadata.clone(),
-                metadata_location: previous.base.metadata_location.clone(),
-            },
-            validator: previous.validator.clone(),
-            requested: previous.requested,
-        }),
-        CatalogMetadataLoad::Complete { .. } => None,
+    report.elapsed = started.elapsed();
+    tracing::info!(
+        list_reads = report.list_reads, manifest_reads = report.manifest_reads,
+        live_manifests_skipped = report.live_manifests_skipped,
+        candidates = ?report.candidates, deleted = ?report.deleted, failed = ?report.failed,
+        pending = report.pending(), unprocessed = report.unprocessed,
+        delete_calls = report.delete_calls, elapsed_ms = report.elapsed.as_millis(),
+        lost_refs = ?report.lost_refs, failure = ?report.failure, first_failure_at = ?report.first_failure_at,
+        "Iceberg expiration reclamation exited"
+    );
+    report
+}
+
+async fn reclaim_round(
+    owner: &IcebergMetadataContext,
+    target: CatalogTableName,
+    retention: &RetentionPlan,
+    marker: &str,
+    proof: &CommitProof,
+    original: &ConnectorRequestContext,
+    report: &mut ReclamationReport,
+) -> Result<(), ConnectorError> {
+    report.phase = "current metadata";
+    if proof.effect != novarocks_connector_api::connector::ExternalMutationEffect::Applied {
+        return Err(corrupt("Reclamation requires exact Applied publication"));
+    }
+    let context = original.clone().after_external_effect();
+    context.check_active()?;
+    let binding = owner
+        .resources()
+        .planning_binding()
+        .for_request(context.clone());
+    let catalog = owner.novarocks_catalog();
+    #[cfg(test)]
+    {
+        report.read_deadline = Some(context.deadline());
+    }
+    let loaded = catalog
+        .load_complete_metadata_for_read(target, binding.clone(), None)
+        .await?;
+    let CatalogMetadataLoad::Complete { base, .. } = loaded else {
+        return Err(corrupt("Unexpected conditional metadata response"));
     };
-    accept_complete_load(&mut candidate, loaded, requested)?;
-    let current = candidate.as_ref().expect("complete metadata candidate");
-    if current.base.metadata.uuid() != uuid {
+    let uuid = proof
+        .table_uuid
+        .as_deref()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .ok_or_else(|| corrupt("Applied expiration proof has no exact table UUID"))?;
+    if base.metadata.uuid() != uuid {
         return Err(corrupt("Reclamation table UUID changed"));
     }
-    require_gc(&current.base.metadata).map_err(iceberg_error)?;
-    let roots = cache.metadata(&current.base.metadata, io).await?;
-    protected.extend(&roots);
-    *view = candidate;
+    require_gc(&base.metadata).map_err(iceberg_error)?;
+    let io = crate::fs_io::build_file_io_for_location(base.metadata.location(), binding.clone());
+    report.phase = "predecessor audit";
+    let (lost, diagnostics) =
+        audit_predecessor(&base, marker, proof, &retention.removed_refs, &io).await?;
+    report.lost_refs = diagnostics;
+    let mut live = FileRoots::from_metadata(&base.metadata);
+    live.snapshots.extend(lost.snapshots);
+    live.statistics.extend(lost.statistics);
+    report.phase = "reachability";
+    let jobs = ReadJobs::new(
+        owner.resources().catalog_runtime(),
+        owner.scan_manifest_jobs(),
+        &context,
+        &io,
+    );
+    let mut progress = ReadProgress::default();
+    let result = jobs
+        .expired_files(
+            live,
+            retention.removed_snapshots.iter().map(|s| {
+                (
+                    s.snapshot_id(),
+                    s.manifest_list().to_owned(),
+                    retention.format_version,
+                )
+            }),
+            retention
+                .removed_statistics
+                .iter()
+                .map(|(path, hint)| (path.clone(), *hint)),
+            &mut progress,
+        )
+        .await;
+    report.list_reads = progress.list_reads;
+    report.manifest_reads = progress.manifest_reads;
+    report.live_manifests_skipped = progress.live_manifests_skipped;
+    report.unprocessed = progress.unprocessed;
+    if let Some((stage, error)) = progress.first_failure {
+        report.fail_at(stage, None, None, error);
+    }
+    let files = result?;
+    let admission = catalog.listing_admission();
+    let deletion = ObjectDeletion {
+        context: &context,
+        binding: &binding,
+        admission: &admission,
+    };
+    report.phase = "deletion";
+    delete_files(&deletion, files, report).await?;
+    if !report.lost_refs.is_empty() {
+        report.fail_at(
+            "lost refs",
+            None,
+            None,
+            corrupt(format!(
+                "Expiration Applied with unexpectedly lost refs (files protected): {}",
+                report.lost_refs.join("; ")
+            )),
+        );
+    }
     Ok(())
 }
 
-fn accept_complete_load(
-    view: &mut Option<FreshView>,
-    loaded: CatalogMetadataLoad,
-    requested: Instant,
+async fn delete_files(
+    deletion: &ObjectDeletion<'_>,
+    files: ExpiredFiles,
+    report: &mut ReclamationReport,
 ) -> Result<(), ConnectorError> {
-    match loaded {
-        CatalogMetadataLoad::Complete { base, validator } => {
-            *view = Some(FreshView {
-                base: *base,
-                validator,
-                requested,
-            })
+    let categories = [
+        (Category::Content, files.content),
+        (Category::Manifest, files.manifests),
+        (Category::ManifestList, files.manifest_lists),
+        (Category::Statistics, files.statistics),
+    ];
+    for (category, paths) in &categories {
+        report.candidates.add(*category, paths.len());
+    }
+    let context = deletion.context;
+    context.check_active()?;
+    let mut publication = None;
+    for (category, paths) in categories {
+        if paths.is_empty() {
+            continue;
         }
-        CatalogMetadataLoad::NotModified => {
-            let previous = view
-                .as_mut()
-                .filter(|view| view.validator.is_some())
-                .ok_or_else(|| corrupt("304 has no matching complete reclamation view"))?;
-            previous.requested = requested;
+        let grouped = deletion.binding.group_by_access(paths);
+        for (_, error) in grouped.unresolved {
+            report.failed.add(category, 1);
+            report.fail_at("grouping", Some(category), None, error);
+        }
+        for group in grouped.groups {
+            context.check_active()?;
+            let access = match crate::fs_io::resolve_request_access_for_locations(
+                &group,
+                deletion.binding,
+                context,
+            )
+            .await
+            {
+                Ok(access) => access,
+                Err(error) => {
+                    context.check_active()?;
+                    report.failed.add(category, group.len());
+                    report.fail_at("binding", Some(category), None, error);
+                    continue;
+                }
+            };
+            let batch_size = delete_batch_size(&access);
+            let operator = access.operator();
+            let paths = access.handle().operator_relative_paths();
+            for (batch, originals) in paths.chunks(batch_size).zip(group.chunks(batch_size)) {
+                context.check_active()?;
+                let operation = match &publication {
+                    Some(operation) => operation,
+                    None => publication.insert(context.open_publication()?),
+                };
+                let ordinal = report.delete_calls + 1;
+                #[cfg(test)]
+                {
+                    report.delete_deadline = Some(context.deadline());
+                }
+                deletion
+                    .send(
+                        operation,
+                        &originals[0],
+                        || context.check_active(),
+                        async { delete_batch(&operator, batch).await.map_err(object_error) },
+                        |result| {
+                            report.delete_calls = ordinal;
+                            match result {
+                                Ok(()) => {
+                                    report.deleted.add(category, batch.len());
+                                    operation.observe(
+                                        Some(LakePublicationDisposition::KnownCommitted),
+                                        true,
+                                        false,
+                                    );
+                                }
+                                Err(error) => {
+                                    report.failed.add(category, batch.len());
+                                    report.fail_at(
+                                        "deletion",
+                                        Some(category),
+                                        Some(ordinal),
+                                        error,
+                                    );
+                                    operation.observe(
+                                        Some(LakePublicationDisposition::CommitUnknown),
+                                        false,
+                                        false,
+                                    );
+                                }
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await
+                    .inspect_err(|error| {
+                        report.fail_at("deletion", Some(category), Some(ordinal), error.clone());
+                    })?;
+            }
         }
     }
     Ok(())
 }
 
-/// Locate marker introduction through actual metadata predecessors, never the
-/// planning baseline. Once complete, callers keep these facts through future
-/// metadata-log truncation and only refresh current authorization/roots.
+async fn delete_batch(
+    operator: &crate::opendal::Operator,
+    paths: &[&str],
+) -> crate::opendal::Result<()> {
+    if let [path] = paths {
+        return operator.delete(path).await;
+    }
+    let mut deleter = operator.deleter().await?;
+    for path in paths {
+        deleter.delete(*path).await?;
+    }
+    deleter.close().await
+}
+
+/// Locate the introduction of the marker by following actual metadata
+/// predecessors. Carry the lost roots into the one shared reachability pass.
 async fn audit_predecessor(
-    view: &FreshView,
+    base: &CatalogCommitBase,
     expected_marker: &str,
     proof: &CommitProof,
     requested_removals: &BTreeSet<String>,
     io: &FileIO,
-    cache: &mut ScanCache,
-) -> Result<(Reachability, Vec<String>), ConnectorError> {
-    let uuid = view.base.metadata.uuid();
-    let mut current = AuditCursor::from_metadata(&view.base.metadata);
-    let mut location = view.base.metadata_location.clone();
+) -> Result<(FileRoots, Vec<String>), ConnectorError> {
+    let uuid = base.metadata.uuid();
+    let mut current = AuditCursor::from_metadata(&base.metadata);
+    let mut location = base.metadata_location.clone();
     let mut seen = BTreeSet::new();
     loop {
         if !seen.insert(location.clone()) {
@@ -523,7 +447,7 @@ async fn audit_predecessor(
         if current.marker.as_deref() == Some(expected_marker)
             && before.cursor.marker.as_deref() != Some(expected_marker)
         {
-            let mut protection = Reachability::default();
+            let mut protection = FileRoots::default();
             let mut lost = Vec::new();
             for (name, reference) in &before.cursor.refs {
                 if !current.refs.contains_key(name) && !requested_removals.contains(name) {
@@ -531,14 +455,11 @@ async fn audit_predecessor(
                         .snapshots
                         .get(&reference.snapshot_id)
                         .ok_or_else(|| predecessor("lost ref points to an unavailable snapshot"))?;
-                    protection.extend(
-                        &cache
-                            .root(reference.snapshot_id, list, before.cursor.version, io)
-                            .await?
-                            .live,
-                    );
+                    protection
+                        .snapshots
+                        .insert(reference.snapshot_id, (list.clone(), before.cursor.version));
                     if let Some(paths) = before.statistics.get(&reference.snapshot_id) {
-                        protection.paths.extend(paths.iter().cloned());
+                        protection.statistics.extend(paths.iter().cloned());
                     }
                     lost.push(format!(
                         "{name}: snapshot={}, manifest-list={list}",
@@ -779,403 +700,6 @@ fn read_last_log<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_any(Visitor)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ExactObject {
-    version: Option<String>,
-    etag: Option<String>,
-    size: u64,
-    mtime_ms: i64,
-}
-impl ExactObject {
-    fn from(metadata: &crate::opendal::Metadata, versioned: bool) -> Result<Self, ConnectorError> {
-        let mtime_ms = metadata
-            .last_modified()
-            .map(|value| value.into_inner().as_millisecond())
-            .ok_or_else(|| corrupt("Reclamation object has no reliable modification time"))?;
-        Ok(Self {
-            version: if versioned {
-                metadata.version().map(str::to_owned)
-            } else {
-                None
-            },
-            etag: metadata.etag().map(str::to_owned),
-            size: metadata.content_length(),
-            mtime_ms,
-        })
-    }
-}
-fn protect_half_references(candidates: &Reachability, live: &mut Reachability) {
-    let live_dv = live.dv.clone();
-    for (puffin, data) in candidates.dv.iter().chain(live_dv.iter()) {
-        if data.iter().any(|path| live.data.contains(path)) {
-            live.paths.insert(puffin.clone());
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ReclamationReport {
-    pub candidates: usize,
-    pub protected: usize,
-    pub deleted: usize,
-    pub already_absent: usize,
-    pub failed: usize,
-    pub pending: usize,
-    pub delete_requests: usize,
-    pub catalog_reads: usize,
-    pub list_reads: usize,
-    pub manifest_reads: usize,
-    pub puffin_reads: usize,
-    pub roots: usize,
-    pub audit_complete: bool,
-    pub lost_refs: Vec<String>,
-    pub failure: Option<ConnectorError>,
-}
-impl ReclamationReport {
-    pub(crate) fn diagnostic_failure(&self) -> Option<ConnectorError> {
-        self.failure.as_ref().map(|failure| ConnectorError::new(failure.kind(), format!("{}; reclamation candidates={}, protected={}, deleted={}, already_absent={}, failed={}, pending={}, catalog_reads={}, list_reads={}, manifest_reads={}, puffin_reads={}; lost_refs=[{}]", failure, self.candidates, self.protected, self.deleted, self.already_absent, self.failed, self.pending, self.catalog_reads, self.list_reads, self.manifest_reads, self.puffin_reads, self.lost_refs.join("; "))))
-    }
-}
-pub(crate) async fn reclaim(
-    owner: &IcebergMetadataContext,
-    target: CatalogTableName,
-    retention: &RetentionPlan,
-    marker: &str,
-    proof: &CommitProof,
-    original: &ConnectorRequestContext,
-) -> ReclamationReport {
-    let mut report = ReclamationReport::default();
-    let mut cache = ScanCache::default();
-    report.failure = reclaim_round(
-        owner,
-        target,
-        retention,
-        marker,
-        proof,
-        original,
-        &mut cache,
-        &mut report,
-    )
-    .await
-    .err();
-    report.catalog_reads = cache.catalog_reads;
-    report.list_reads = cache.list_reads;
-    report.manifest_reads = cache.manifest_reads;
-    report.puffin_reads = cache.puffin_reads;
-    report.roots = cache.roots.len();
-    tracing::info!(
-        catalog_reads = report.catalog_reads,
-        list_reads = report.list_reads,
-        manifest_reads = report.manifest_reads,
-        puffin_reads = report.puffin_reads,
-        roots = report.roots,
-        candidates = report.candidates,
-        protected = report.protected,
-        deleted = report.deleted,
-        already_absent = report.already_absent,
-        failed = report.failed,
-        pending = report.pending,
-        audit_complete = report.audit_complete,
-        stopped = report.failure.is_some(),
-        "Iceberg expiration reclamation exited"
-    );
-    report
-}
-async fn reclaim_round(
-    owner: &IcebergMetadataContext,
-    target: CatalogTableName,
-    retention: &RetentionPlan,
-    marker: &str,
-    proof: &CommitProof,
-    original: &ConnectorRequestContext,
-    cache: &mut ScanCache,
-    report: &mut ReclamationReport,
-) -> Result<(), ConnectorError> {
-    reclaim_round_using(
-        &ReclamationPorts {
-            catalog: owner.novarocks_catalog().as_ref(),
-            planning_binding: owner.resources().planning_binding(),
-            clock: &MonotonicClock,
-            storage: &AuthorizedStorage,
-        },
-        target,
-        retention,
-        marker,
-        proof,
-        original,
-        cache,
-        report,
-    )
-    .await
-}
-async fn reclaim_round_using(
-    ports: &ReclamationPorts<'_>,
-    target: CatalogTableName,
-    retention: &RetentionPlan,
-    marker: &str,
-    proof: &CommitProof,
-    original: &ConnectorRequestContext,
-    cache: &mut ScanCache,
-    report: &mut ReclamationReport,
-) -> Result<(), ConnectorError> {
-    let catalog = ports.catalog;
-    let planning_binding = ports.planning_binding;
-    let clock = ports.clock;
-    let storage = ports.storage;
-    if proof.effect != novarocks_connector_api::connector::ExternalMutationEffect::Applied {
-        return Err(corrupt("Reclamation requires exact Applied publication"));
-    }
-    let policy = catalog.evidence_policy();
-    let grant = policy.begin_reclamation()?;
-    // Reclamation gets its own deadline, while statement stop prevents new GC
-    // work. An already-issued object request is always joined to actual exit.
-    let context = grant
-        .for_io(original)?
-        .with_additional_stop(original.stop().clone());
-    context.check_active()?;
-    let binding = planning_binding.for_request(context.clone());
-    let io = storage.file_io(&target_location_hint(proof, retention)?, binding.clone());
-    let uuid = proof
-        .table_uuid
-        .as_deref()
-        .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        .ok_or_else(|| corrupt("Applied expiration proof has no exact table UUID"))?;
-    let mut view = None;
-    let result = async {
-        let mut protected = Reachability::default();
-        refresh(
-            catalog,
-            clock,
-            &target,
-            &binding,
-            &mut view,
-            uuid,
-            cache,
-            &io,
-            &mut protected,
-        )
-        .await?;
-        let (lost_protection, lost) = audit_predecessor(
-            view.as_ref().unwrap(),
-            marker,
-            proof,
-            &retention.removed_refs,
-            &io,
-            cache,
-        )
-        .await?;
-        protected.extend(&lost_protection);
-        report.audit_complete = true;
-        report.lost_refs = lost.clone();
-        let mut candidates = Reachability::default();
-        for snapshot in &retention.removed_snapshots {
-            context.check_active()?;
-            candidates.extend(
-                &cache
-                    .snapshot(snapshot, retention.format_version, &io)
-                    .await?
-                    .candidates,
-            );
-        }
-        candidates
-            .paths
-            .extend(retention.removed_statistics_paths.iter().cloned());
-        candidates
-            .puffin
-            .extend(retention.removed_statistics_puffin.iter().cloned());
-        for (path, length) in &retention.removed_statistics_lengths {
-            if candidates
-                .lengths
-                .insert(path.clone(), *length)
-                .is_some_and(|previous| previous != *length)
-            {
-                candidates.conflicting_lengths = true;
-            }
-        }
-        report.candidates = candidates.paths.len();
-        report.pending = candidates.paths.len();
-        // Complete candidate footer facts include blobs absent from live manifests.
-        for (path, targets) in cache
-            .puffin_associations(&candidates.puffin, &candidates.lengths, &io)
-            .await?
-        {
-            candidates.dv.entry(path).or_default().extend(targets);
-        }
-        if candidates.conflicting_lengths {
-            return Err(corrupt("Candidate paths have contradictory inline lengths"));
-        }
-        let mut pending = candidates.paths.clone();
-        report.candidates = pending.len();
-        report.pending = pending.len();
-        let admission = catalog.listing_admission();
-        // Coverage and protection are monotonic for this one bounded execution.
-        while !pending.is_empty() {
-            context.check_active()?;
-            protect_half_references(&candidates, &mut protected);
-            let before = pending.len();
-            pending.retain(|path| !protected.paths.contains(path));
-            report.protected += before - pending.len();
-            report.pending = pending.len();
-            if pending.is_empty() {
-                break;
-            }
-            if refresh_due(
-                view.as_ref().unwrap().requested,
-                clock.now(),
-                policy.freshness,
-            ) {
-                refresh(
-                    catalog,
-                    clock,
-                    &target,
-                    &binding,
-                    &mut view,
-                    uuid,
-                    cache,
-                    &io,
-                    &mut protected,
-                )
-                .await?;
-                continue;
-            }
-            let candidate = pending.first().unwrap().clone();
-            let (operator, path) = storage.delete_access(&candidate, &binding)?;
-            let versioned = operator.info().capability().delete_with_version;
-            let first = admission
-                .run_wait_for_exit(&context, async {
-                    context.check_active()?;
-                    operator.stat(&path).await.map_err(object_error)
-                })
-                .await;
-            let identity = match first {
-                Ok(metadata) => {
-                    if candidates
-                        .lengths
-                        .get(&candidate)
-                        .is_some_and(|length| *length != metadata.content_length())
-                    {
-                        return Err(corrupt(
-                            "Reclamation candidate length differs from immutable manifest facts",
-                        ));
-                    }
-                    ExactObject::from(&metadata, versioned)?
-                }
-                Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
-                    pending.remove(&candidate);
-                    report.already_absent += 1;
-                    report.pending = pending.len();
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let mut refresh_required = false;
-            let requested = view.as_ref().unwrap().requested;
-            admission
-                .run_wait_for_exit(&context, async {
-                    // A second exact stat enforces the existing ETag/size+mtime
-                    // contract. Versioned stores additionally delete the exact version.
-                    let current = operator.stat(&path).await.map_err(object_error)?;
-                    if ExactObject::from(&current, versioned)? != identity {
-                        return Err(corrupt("Reclamation candidate object was replaced"));
-                    }
-                    context.check_active()?;
-                    if refresh_due(requested, clock.now(), policy.freshness) {
-                        refresh_required = true;
-                        return Ok(());
-                    }
-                    report.delete_requests += 1;
-                    let result = match &identity.version {
-                        Some(version) => operator.delete_with(&path).version(version).await,
-                        None => operator.delete(&path).await,
-                    };
-                    // This runs before the actual-exit wrapper may return a typed
-                    // stop/deadline. An acknowledged delete remains a real fact.
-                    record_delete_result(
-                        report,
-                        result.as_ref().map(|_| ()).map_err(|error| error.kind()),
-                    );
-                    match result {
-                        Ok(()) => Ok(()),
-                        Err(error) if error.kind() == crate::opendal::ErrorKind::NotFound => Ok(()),
-                        Err(error) => Err(object_error(error)),
-                    }
-                })
-                .await?;
-            if refresh_required {
-                refresh(
-                    catalog,
-                    clock,
-                    &target,
-                    &binding,
-                    &mut view,
-                    uuid,
-                    cache,
-                    &io,
-                    &mut protected,
-                )
-                .await?;
-                continue;
-            }
-            pending.remove(&candidate);
-            report.pending = pending.len();
-        }
-        if !lost.is_empty() {
-            return Err(corrupt(format!(
-                "Expiration Applied with unexpectedly lost refs (files protected): {}",
-                lost.join("; ")
-            )));
-        }
-        Ok(())
-    }
-    .await;
-    result.map_err(|error: ConnectorError| {
-        if error.kind() == ConnectorErrorKind::DeadlineExceeded
-            && !error.message().contains("freshness_exhausted")
-            && view.as_ref().is_some_and(|current| refresh_due(current.requested, clock.now(), policy.freshness))
-        {
-            error.map_message(|message| format!("freshness_exhausted: pending reclamation could not requalify within its unchanged GC grant; {message}"))
-        } else {
-            error
-        }
-    })
-}
-fn record_delete_result(
-    report: &mut ReclamationReport,
-    result: std::result::Result<(), crate::opendal::ErrorKind>,
-) {
-    match result {
-        Ok(()) => {
-            report.deleted += 1;
-            report.pending = report.pending.saturating_sub(1);
-        }
-        Err(crate::opendal::ErrorKind::NotFound) => {
-            report.already_absent += 1;
-            report.pending = report.pending.saturating_sub(1);
-        }
-        Err(_) => report.failed += 1,
-    }
-}
-
-fn refresh_due(requested: Instant, now: Instant, freshness: std::time::Duration) -> bool {
-    now.saturating_duration_since(requested) > freshness
-}
-
-fn target_location_hint(
-    proof: &CommitProof,
-    retention: &RetentionPlan,
-) -> Result<String, ConnectorError> {
-    proof
-        .metadata_location
-        .as_deref()
-        .map(str::to_owned)
-        .or_else(|| {
-            retention
-                .removed_snapshots
-                .first()
-                .map(|s| s.manifest_list().to_owned())
-        })
-        .ok_or_else(|| predecessor("Applied response has no metadata location"))
-}
 fn predecessor(message: impl std::fmt::Display) -> ConnectorError {
     corrupt(format!(
         "predecessor_unavailable: {message}; expiration Applied, no files deleted"
@@ -1183,9 +707,6 @@ fn predecessor(message: impl std::fmt::Display) -> ConnectorError {
 }
 fn corrupt(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::CorruptData, message.into())
-}
-fn unavailable(message: impl Into<String>) -> ConnectorError {
-    ConnectorError::new(ConnectorErrorKind::Unavailable, message.into())
 }
 fn iceberg_error(error: crate::iceberg::Error) -> ConnectorError {
     use novarocks_connector_api::connector::ConnectorMutationFailureKind as Failure;
@@ -1224,6 +745,9 @@ fn predecessor_read_error(error: crate::iceberg::Error) -> ConnectorError {
     )
 }
 fn object_error(error: crate::opendal::Error) -> ConnectorError {
+    if let Some(original) = original_storage_failure(&error) {
+        return original;
+    }
     let kind = match error.kind() {
         crate::opendal::ErrorKind::NotFound => ConnectorErrorKind::NotFound,
         crate::opendal::ErrorKind::PermissionDenied => ConnectorErrorKind::PermissionDenied,
@@ -1232,6 +756,3 @@ fn object_error(error: crate::opendal::Error) -> ConnectorError {
     };
     ConnectorError::new(kind, error.to_string())
 }
-
-#[cfg(test)]
-mod tests;

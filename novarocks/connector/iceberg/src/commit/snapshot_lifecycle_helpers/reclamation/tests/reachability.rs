@@ -298,6 +298,35 @@ async fn object_comparison_tracks_the_backend_path_and_preserves_case_and_escape
 }
 
 #[tokio::test]
+async fn a_local_parent_directory_cannot_be_compared_without_resolving_symlinks() {
+    let parent = "file:///table/x/../part";
+    let mut graph = Graph::new(FormatVersion::V2);
+    graph.live.statistics.insert(parent.into());
+    graph
+        .statistics
+        .push(("/table/part".into(), FormatHint::MayBeData));
+    let error = graph
+        .run(2, &mut ReadProgress::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+
+    let mut graph = Graph::new(FormatVersion::V2);
+    graph.statistics = vec![
+        (parent.into(), FormatHint::MayBeData),
+        ("file:///table/other".into(), FormatHint::Puffin),
+    ];
+    let mut progress = ReadProgress::default();
+    let files = graph.run(2, &mut progress).await.unwrap();
+    assert_eq!(files.statistics, ["file:///table/other"]);
+    assert_eq!(progress.unprocessed, 1);
+    assert_eq!(
+        progress.first_failure.unwrap().1.kind(),
+        ConnectorErrorKind::InvalidRequest
+    );
+}
+
+#[tokio::test]
 async fn copies_in_rewritten_and_new_partition_specs_protect_the_original_paths() {
     let mut graph = Graph::new(FormatVersion::V2);
     let old = graph

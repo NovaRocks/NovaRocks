@@ -31,16 +31,30 @@ use crate::fs_io::IcebergFsAccess;
 pub(crate) const DELETE_BATCH_SIZE: usize = 1000;
 
 pub(crate) fn delete_batch_size(access: &IcebergFsAccess) -> usize {
-    if access.handle().scheme() != FsScheme::ObjectStore {
-        return 1;
+    effective_batch_size(
+        access.handle().scheme(),
+        access.operator().info().capability().delete_max_size,
+    )
+}
+
+fn effective_batch_size(scheme: FsScheme, limit: Option<usize>) -> usize {
+    if scheme == FsScheme::ObjectStore {
+        limit.unwrap_or(1).clamp(1, DELETE_BATCH_SIZE)
+    } else {
+        1
     }
-    access
-        .operator()
-        .info()
-        .capability()
-        .delete_max_size
-        .unwrap_or(1)
-        .clamp(1, DELETE_BATCH_SIZE)
+}
+
+#[test]
+fn object_deletion_honors_the_backend_limit_and_single_delete_only_handles() {
+    assert_eq!(
+        effective_batch_size(FsScheme::ObjectStore, Some(1200)),
+        1000
+    );
+    assert_eq!(effective_batch_size(FsScheme::ObjectStore, Some(27)), 27);
+    assert_eq!(effective_batch_size(FsScheme::ObjectStore, None), 1);
+    assert_eq!(effective_batch_size(FsScheme::Local, Some(40)), 1);
+    assert_eq!(effective_batch_size(FsScheme::Hdfs, None), 1);
 }
 
 pub(crate) struct ObjectDeletion<'a> {

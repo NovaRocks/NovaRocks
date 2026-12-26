@@ -539,7 +539,8 @@ impl MaintenanceEngine {
                 .is_some();
         let policy = RetryPolicy::from_properties(initial.table.metadata().properties())
             .map_err(iceberg_error)?;
-        let context = context.clone().with_earlier_deadline(
+        let original = context;
+        let context = original.clone().with_earlier_deadline(
             Instant::now()
                 .checked_add(policy.total_timeout())
                 .ok_or_else(|| invalid("Maintenance retry deadline overflows monotonic time"))?,
@@ -566,7 +567,7 @@ impl MaintenanceEngine {
         if plan.operation_kind() == novarocks_connector_api::connector::EXPIRE_TABLE_VERSIONS_KIND {
             return self
                 .execute_expire(
-                    plan, payload, context, &operation, &journal, policy, ident, marker,
+                    plan, payload, context, original, &operation, &journal, policy, ident, marker,
                 )
                 .await;
         }
@@ -665,6 +666,7 @@ impl MaintenanceEngine {
         plan: &ConnectorMetadataMaintenancePlan,
         payload: &IcebergMetadataMaintenancePlanPayloadV1,
         context: &ConnectorRequestContext,
+        original: &ConnectorRequestContext,
         operation: &IcebergCommitOperation,
         journal: &PublicationJournal<MaintenancePublication>,
         policy: RetryPolicy,
@@ -842,8 +844,8 @@ impl MaintenanceEngine {
             self.runtime
                 .control_state()
                 .invalidate_table_cache(&payload.namespace, &payload.table);
-            // Reclamation consumes only the exact Applied entry; it owns an
-            // independent finite grant and cannot alter the publication fact.
+            // The retry budget only covers publication. Reclaim under the
+            // original statement after the exact Applied entry is confirmed.
             if reclaims_files
                 && matches!(
                     outcome,
@@ -869,14 +871,13 @@ impl MaintenanceEngine {
                 let reclamation_owner = Arc::clone(&self.runtime);
                 let target =
                     CatalogTableName::new(payload.namespace.clone(), payload.table.clone());
-                let reclamation_context = context.clone();
                 let result = crate::commit::snapshot_lifecycle_helpers::reclamation::reclaim(
                     reclamation_owner.as_ref(),
                     target,
                     &retention,
                     &marker,
                     &proof,
-                    &reclamation_context,
+                    original,
                 )
                 .await;
                 record_reclamation_result(journal, entry, &report_slot, Ok(result));
@@ -1221,8 +1222,8 @@ fn public_outcome(
             let mut public = receipt.receipt;
             if let Some(report) = report {
                 let mut summary = public.summary();
-                summary.cleanup_succeeded = report.deleted as u64;
-                summary.cleanup_failed = report.failed as u64;
+                summary.cleanup_succeeded = report.deleted.total() as u64;
+                summary.cleanup_failed = report.failed.total() as u64;
                 match ConnectorMetadataMaintenanceReceipt::try_new(
                     public.descriptor().clone(),
                     public.incarnation(),

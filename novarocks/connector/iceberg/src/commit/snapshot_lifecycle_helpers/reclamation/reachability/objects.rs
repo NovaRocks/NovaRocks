@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::{FsLocation, FsScheme};
@@ -75,9 +75,17 @@ impl ObjectKey {
                 Ok(Self::Hdfs(authority, normalize_path(key)))
             }
             FsScheme::Local => {
-                // The FS chooses the parent as the single-file operator root.
-                // Resolve relative paths without a stat or a symlink walk.
-                let path = std::path::absolute(location.path().trim()).map_err(|_| invalid())?;
+                // The local operator canonicalizes its root. Folding ".." here
+                // would guess where a symlink points, and keeping it verbatim
+                // could hide a live alias.
+                let path = Path::new(location.path().trim());
+                if path.components().any(|part| part == Component::ParentDir) {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "Cannot compare a local Iceberg file through a parent directory without resolving symlinks",
+                    ));
+                }
+                let path = std::path::absolute(path).map_err(|_| invalid())?;
                 let name = path
                     .file_name()
                     .and_then(|name| name.to_str())
