@@ -304,6 +304,7 @@ fn typed_expr_semantically_eq_with(
         }
         (
             ExprKind::WindowCall {
+                key_sources: _,
                 name: left_name,
                 args: left_args,
                 distinct: left_distinct,
@@ -316,6 +317,7 @@ fn typed_expr_semantically_eq_with(
                 ignore_nulls: left_ignore_nulls,
             },
             ExprKind::WindowCall {
+                key_sources: _,
                 name: right_name,
                 args: right_args,
                 distinct: right_distinct,

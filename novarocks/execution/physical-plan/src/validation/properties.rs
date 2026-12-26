@@ -1509,14 +1509,9 @@ fn derive_node_output_properties_from(
                     required.is_some_and(|required| {
                         required.ordering.is_empty() && required.distribution == input.distribution
                     }) && input.distribution == actual.distribution
-                        && partition_values.map_or(
-                            // A partition key written as an expression has no
-                            // value to compare a layout against, so the only
-                            // layout that holds every partition whole is the
-                            // one stream.
-                            input.distribution == Distribution::Singleton,
-                            |keys| distribution_colocates_by(&input.distribution, &keys),
-                        )
+                        && partition_values.is_some_and(|keys| {
+                            distribution_colocates_by(&input.distribution, &keys)
+                        })
                 }
             };
             let multiplicity_valid = match mode {
@@ -1538,7 +1533,7 @@ fn derive_node_output_properties_from(
                     "sort mode lacks its exact input and output distribution contract",
                 ));
             }
-            if expected_ordering.unwrap_or_default() != actual.ordering.as_ref() {
+            if expected_ordering.as_deref() != Some(actual.ordering.as_ref()) {
                 errors.push(ValidationError::new(
                     path,
                     "sort output ordering differs from its exact partition and order keys",
@@ -2234,12 +2229,8 @@ fn validate_window_properties_from(
     } else {
         properties_satisfy(input, required)
             && input.distribution == actual.distribution
-            && partition_values.map_or(
-                // A partition written as an expression has no value to compare
-                // a layout against, so only the one stream holds it whole.
-                input.distribution == Distribution::Singleton,
-                |keys| distribution_colocates_by(&input.distribution, &keys),
-            )
+            && partition_values
+                .is_some_and(|keys| distribution_colocates_by(&input.distribution, &keys))
     };
     let single_copy = required.row_multiplicity == RowMultiplicity::SingleCopy
         && input.row_multiplicity == RowMultiplicity::SingleCopy
@@ -2250,14 +2241,8 @@ fn validate_window_properties_from(
             "window partition lacks its exact input and output distribution contract",
         ));
     }
-    // A window over expressions requires an ordering the plan cannot name, so
-    // there is nothing to compare its input against; the sort the planner put
-    // below it is carried as written.
-    if expected_ordering.as_deref().is_some_and(|expected| {
-        required.ordering.len() < expected.len()
-            || required.ordering[..expected.len()] != *expected
-            || input.ordering.len() < expected.len()
-            || input.ordering[..expected.len()] != *expected
+    if !expected_ordering.as_deref().is_some_and(|expected| {
+        required.ordering.starts_with(expected) && input.ordering.starts_with(expected)
     }) || *input != *actual
     {
         errors.push(ValidationError::new(

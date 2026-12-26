@@ -390,8 +390,7 @@ impl FragmentBuilder {
             return Err(BuildError::OrderingWithoutKeys(node));
         }
         let ordering = self
-            .draft_ordering_keys(node, partition_by, &order_by)
-            .unwrap_or_default()
+            .draft_ordering_keys(node, partition_by, &order_by)?
             .into_boxed_slice();
         let (output_properties, required) =
             self.passthrough_ordering_properties(node, input, &mode, ordering)?;
@@ -428,8 +427,7 @@ impl FragmentBuilder {
             return Err(BuildError::OrderingWithoutKeys(node));
         }
         let ordering = self
-            .draft_ordering_keys(node, &[], &order_by)
-            .unwrap_or_default()
+            .draft_ordering_keys(node, &[], &order_by)?
             .into_boxed_slice();
         let mode = if require_singleton {
             crate::SortMode::Global
@@ -1079,14 +1077,17 @@ impl FragmentBuilder {
         node: NodeId,
         partition: &[crate::SortExpr],
         order: &[crate::SortExpr],
-    ) -> Option<Vec<crate::OrderingKey>> {
+    ) -> Result<Vec<crate::OrderingKey>, BuildError> {
         partition
             .iter()
             .chain(order)
             .map(|item| {
-                let expression = self.require_owned_expression(node, item.expr).ok()?;
-                let value = expression.kind.input_value()?;
-                Some(crate::OrderingKey {
+                let expression = self.require_owned_expression(node, item.expr)?;
+                let value = expression
+                    .kind
+                    .input_value()
+                    .ok_or(BuildError::OrderingRequiresInput(node, item.expr))?;
+                Ok(crate::OrderingKey {
                     value,
                     direction: item.direction,
                     null_ordering: item.null_ordering,
@@ -1472,6 +1473,7 @@ pub enum BuildError {
     OrderingWithoutKeys(NodeId),
     /// A sort key reads a computation rather than a value, so no downstream
     /// operator could rely on the ordering it claims.
+    OrderingRequiresInput(NodeId, RootOrdinal),
     /// A global order was built over rows spread across more than one stream,
     /// where "the first N in order" has no single meaning.
     GlobalOrderOverManyStreams(NodeId),
@@ -1590,6 +1592,12 @@ impl fmt::Display for BuildError {
             Self::OrderingWithoutKeys(id) => {
                 write!(formatter, "ordering node {} has no sort key", id.get())
             }
+            Self::OrderingRequiresInput(node, root) => write!(
+                formatter,
+                "ordering node {} requires a direct input at root {}",
+                node.get(),
+                root.get()
+            ),
             Self::GlobalOrderOverManyStreams(id) => write!(
                 formatter,
                 "node {} requires one single-copy singleton input for a global order",

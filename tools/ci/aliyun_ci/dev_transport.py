@@ -317,7 +317,16 @@ class SSHGuest:
             return self.workbench.read_file(remote, self.directory)
         return self._run(['cat', '--', str(remote)])
 
+    def configure_registry(self):
+        # Run as the verified developer before the pinned preparation uses Cargo.
+        program = Path(__file__).with_name('instance') / 'dev_registry.py'
+        report = self._run(['/usr/bin/python3', '-I', '-c', program.read_text(), self.home,
+                            self.opening['cargo_registry'], self.opening['work_disk']['source']])
+        (self.directory / 'cargo-registry.json').write_bytes(report)
+
     def stage(self, request, archive, bundle_dir):
+        if 'disk_owner' in self.opening:
+            self.configure_registry()
         self.timeline.mark('transfer_start')
         destination = request['round_dir']
         # The bootstrap is copied as the unprivileged user; root consumes only a

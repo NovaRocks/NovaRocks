@@ -196,6 +196,9 @@ impl Aggregate {
             Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog) => {
                 ValueLogicalType::HyperLogLog
             }
+            Some(AggregateSemantics::TDigestAgg | AggregateSemantics::MergeTDigest) => {
+                ValueLogicalType::TDigest
+            }
             _ => ValueLogicalType::Physical,
         }
     }
@@ -205,6 +208,9 @@ impl Aggregate {
     fn operation(&self) -> &'static str {
         match (self.variant, self.name) {
             (AggregateVariant::QDigestMerge, _) => "merge_qdigest",
+            (_, "merge") if self.semantics == Some(AggregateSemantics::MergeTDigest) => {
+                "merge_tdigest"
+            }
             (AggregateVariant::TopN, "min") => "min_n",
             (AggregateVariant::TopN, "max") => "max_n",
             (_, "merge") if self.semantics == Some(AggregateSemantics::MergeHyperLogLog) => {

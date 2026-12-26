@@ -1,5 +1,5 @@
 ---
-id: ADR-0406
+id: ADR-0407
 title: "Authorize materialized view refreshes as the caller"
 domain: [frontend-mv, runtime-role, sql-compiler]
 status: active

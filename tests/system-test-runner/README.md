@@ -301,6 +301,7 @@ has a new process identity and can serve future placements.
 | range/短查询 | `iceberg/multi-file-range-reads`、`iceberg/short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
 | 同connector排队进展 | `catalog/connector-read-queued-progress` | held真实Parquet读、同connector waiting，释放后两个查询正确并退出 |
 | planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-connector-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
+| Iceberg 边发现边读取 | `connector/iceberg-progressive-discovery` | 私有 REST/MinIO 与 S3 代理按住一份清单，核对 BE 已读完另一份清单的数据文件；另核对动态过滤不读被排除的清单、清单丢失后不提交、取消后被按住的读取退出 |
 | warm异质delete | `connector/iceberg-delete-warm-concurrent` | 私有 Spark 现场生成 typed Java corpus；核对固定旧/latest snapshot、私有 DELETE、有限并发及真实退出 |
 | cold delete | `connector/iceberg-delete-applicability` | 私有 Spark 现场生成 corpus/anomaly，核对独立 Java 行袋、适用性、原始 manifest 与实际退出。旧手工规模矩阵退役 |
 | manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查八张表的边界行袋 |

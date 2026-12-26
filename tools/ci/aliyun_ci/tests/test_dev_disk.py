@@ -252,8 +252,11 @@ class DiskTests(unittest.TestCase):
             close_dev(self.cfg, self.ecs, self.oss, **self.opts)
         guest = Mock(storage={'layout': layout})
         guest._run.return_value = b''
+        self.cfg = validate_config(dict(self.value, cargo_registry='crates-io'))
         restored = resume_dev(self.cfg, self.ecs, self.oss, use_template_spot=True,
                               guest_factory=Mock(return_value=guest), **self.opts)
+        guest.configure_registry.assert_called_once_with()
+        self.assertEqual(self.opening()['cargo_registry'], 'aliyun')
         self.assertEqual(restored['previous_instance_id'], first['InstanceId'])
         self.assertEqual(restored['disk_id'], layout['disk_id'])
         self.assertEqual(self.ecs.instances[restored['instance_id']]['SpotStrategy'], 'SpotAsPriceGo')

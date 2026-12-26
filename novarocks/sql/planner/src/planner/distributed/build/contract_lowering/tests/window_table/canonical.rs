@@ -655,7 +655,7 @@ fn canonical_window_table_repeat_nullable_source_changes_selected_arguments_befo
     // they do not assert optimizer placement or lifecycle runtime preparation.
     let input = column(1, "k", DataType::Int64, false);
     let (mut plan, binding) = window_fixture(vec![reference(&input)], vec![]);
-    plan.children = vec![repeat(input, integer(9))];
+    plan.children = vec![ordered_window_input(repeat(input, integer(9)))];
     plan.output_columns[0].value_type = plan.output_columns[0]
         .value_type
         .with_nullable(true)

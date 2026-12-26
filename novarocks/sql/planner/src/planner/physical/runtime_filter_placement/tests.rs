@@ -1535,6 +1535,7 @@ fn column_id_vec_recurses_and_skips_unset() {
             ))),
         }),
         typed_expr(ExprKind::WindowCall {
+            key_sources: Default::default(),
             name: "row_number".to_string(),
             args: (vec![col_ref(9, "window_arg")]).into(),
             distinct: false,

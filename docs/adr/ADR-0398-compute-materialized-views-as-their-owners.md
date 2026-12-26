@@ -14,9 +14,9 @@ partially-supersedes:
     scope: "Replace the reserved refresh entry and the retained materialized view restriction in ruling 1. Preserve nested view checks, delegated grants and owner transfers."
     link: "ADR-0369-authorize-view-bodies-in-their-execution-context.md"
 partially-superseded-by:
-  - id: ADR-0406
+  - id: ADR-0407
     scope: "The refresh identity in ruling 1 and all of ruling 2. Preserve authorization on every analysis, creation, reads, transfers, private tables and rewrite checks."
-    link: "ADR-0406-authorize-materialized-view-refreshes-as-the-caller.md"
+    link: "ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md"
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-23 and 2026-12-24, materialized view owners, refresh identity and ownerless views"

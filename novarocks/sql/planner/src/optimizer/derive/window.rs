@@ -15,17 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Window operator. Output preserves child ordering. Global window signatures
-//! (empty PARTITION BY) require Gather. Partitioned signatures may use the
-//! common subset of column-ref PARTITION BY keys shared by all window exprs;
-//! disjoint keys or non-column partition expressions fall back to Gather.
-//! Required properties include both partition distribution and the physical
-//! ordering required by the first window signature.
+//! One window group consumes one ordered, colocated input.
 
-use crate::column_id::ColumnId;
-use crate::optimizer::operator::{ScalarWindowSpec, WindowOp};
+use crate::optimizer::operator::WindowOp;
 use crate::optimizer::property::{DistributionSpec, OrderingSpec, PhysicalPropertySet};
-use crate::optimizer::scalar::ScalarArena;
+use crate::optimizer::scalar::{ScalarArena, ScalarId};
 
 use super::{
     DeriveOutput, DeriveRequired, scalar_expr_to_column_id, window_ordering_from_scalar_keys,
@@ -53,7 +47,12 @@ impl DeriveRequired for WindowOp {
             .first()
             .map(|win| window_ordering_from_scalar_keys(scalars, &win.partition_by, &win.order_by))
             .unwrap_or(OrderingSpec::Any);
-        let distribution = common_window_partition_distribution(scalars, &self.window_exprs);
+        let distribution = self
+            .window_exprs
+            .first()
+            .map_or(DistributionSpec::Gather, |win| {
+                partition_distribution(scalars, &win.partition_by)
+            });
         vec![PhysicalPropertySet {
             distribution,
             ordering,
@@ -61,46 +60,25 @@ impl DeriveRequired for WindowOp {
     }
 }
 
-fn common_window_partition_distribution(
-    scalars: &ScalarArena,
-    window_exprs: &[ScalarWindowSpec],
-) -> DistributionSpec {
-    let Some(cols) = common_window_partition_cols(scalars, window_exprs) else {
-        return DistributionSpec::Gather;
-    };
-    DistributionSpec::shuffle_agg(cols)
-}
-
-fn common_window_partition_cols(
-    scalars: &ScalarArena,
-    window_exprs: &[ScalarWindowSpec],
-) -> Option<Vec<ColumnId>> {
-    let mut common: Option<Vec<_>> = None;
-    for win in window_exprs {
-        if win.partition_by.is_empty() {
-            return None;
+/// Distribution may use a subset of the complete ordering prefix.
+pub(super) fn partition_distribution(scalars: &ScalarArena, keys: &[ScalarId]) -> DistributionSpec {
+    let mut cols = Vec::new();
+    for &key in keys {
+        if scalars.data_type(key) == &arrow::datatypes::DataType::Null {
+            continue;
         }
-        let mut current = Vec::new();
-        for expr in &win.partition_by {
-            let column = scalar_expr_to_column_id(scalars, *expr)?;
-            if !current.contains(&column) {
-                current.push(column);
-            }
-        }
-        if current.is_empty() {
-            return None;
-        }
-        match &mut common {
-            None => common = Some(current),
-            Some(common_cols) => {
-                common_cols.retain(|column| current.contains(column));
-                if common_cols.is_empty() {
-                    return None;
-                }
-            }
+        let Some(column) = scalar_expr_to_column_id(scalars, key) else {
+            return DistributionSpec::Gather;
+        };
+        if !scalars.constant_outputs.contains(&column) && !cols.contains(&column) {
+            cols.push(column);
         }
     }
-    common
+    if cols.is_empty() {
+        DistributionSpec::Gather
+    } else {
+        DistributionSpec::shuffle_agg(cols)
+    }
 }
 
 #[cfg(test)]

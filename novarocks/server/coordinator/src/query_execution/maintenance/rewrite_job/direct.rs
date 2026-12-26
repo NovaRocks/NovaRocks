@@ -18,6 +18,7 @@
 //! Direct SQL borrows the same original Rewrite Domain and poll kernel.
 use super::*;
 use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::LocalResultProducer,
@@ -489,8 +490,10 @@ impl GovernedStatementResidual for DirectResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.original.poll_exit(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.original
+            .poll_exit(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }
 
@@ -640,7 +643,7 @@ mod tests {
         drop(permit);
         assert!(matches!(
             residual.poll_retirement(&mut cx),
-            Poll::Ready(Ok(()))
+            Poll::Ready(Ok(ResidualDisposition::Retired))
         ));
         drop(
             activity

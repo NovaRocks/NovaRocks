@@ -110,7 +110,7 @@ pub struct RowQDigest<'row, 'control> {
 }
 
 impl<'control> RowWork<'control> {
-    fn qdigest_operation<T>(
+    fn digest_operation<T>(
         &self,
         operation: impl FnOnce(&dyn crate::KernelEvaluationControl) -> Result<T, KernelFailure>,
     ) -> Result<T, RowFailure> {
@@ -120,7 +120,11 @@ impl<'control> RowWork<'control> {
             Err(error)
                 if matches!(
                     error.failure_fact().reason(),
-                    kernel_reason::INVALID_QDIGEST | kernel_reason::INVALID_QDIGEST_QUANTILE
+                    kernel_reason::INVALID_QDIGEST
+                        | kernel_reason::INVALID_QDIGEST_QUANTILE
+                        | kernel_reason::INVALID_TDIGEST
+                        | kernel_reason::INVALID_TDIGEST_QUANTILE
+                        | novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
                 ) =>
             {
                 self.checkpoints.borrow_mut().flush()?;
@@ -133,12 +137,64 @@ impl<'control> RowWork<'control> {
         }
     }
 
+    /// TDigest decodes on CAST. Only malformed input makes TRY_CAST null.
+    pub fn tdigest_prefix<'a>(
+        &self,
+        bytes: &'a [u8],
+        safe: bool,
+    ) -> Result<Option<&'a [u8]>, RowFailure> {
+        self.digest_operation(
+            |control| match crate::public_tdigest::PublicTDigest::canonical_bytes(bytes, control) {
+                Err(error)
+                    if safe && error.failure_fact().reason() == kernel_reason::INVALID_TDIGEST =>
+                {
+                    Ok(None)
+                }
+                result => result.map(Some),
+            },
+        )
+    }
+
+    fn read_tdigest(
+        &self,
+        bytes: &[u8],
+    ) -> Result<crate::public_tdigest::PublicTDigest, RowFailure> {
+        let host = self
+            .host
+            .cloned()
+            .ok_or_else(|| crate::kernel_control::invalid("TDigest requires an allocation host"))?;
+        self.digest_operation(|control| {
+            crate::public_tdigest::PublicTDigest::from_bytes(bytes, host, control)
+        })
+    }
+
+    pub fn tdigest_value_at(&self, bytes: &[u8], q: f64) -> Result<f64, RowFailure> {
+        let digest = self.read_tdigest(bytes)?;
+        self.digest_operation(|control| digest.value_at(q, control))
+    }
+
+    /// Validate and interpolate the complete row before exposing any results.
+    /// Both scratch buffers stay under the row's allocator and lifetime.
+    pub fn tdigest_values_at(
+        &self,
+        bytes: &[u8],
+        quantiles: impl ExactSizeIterator<Item = Result<f64, KernelFailure>>,
+        mut emit: impl FnMut(f64) -> Result<(), RowFailure>,
+    ) -> Result<(), RowFailure> {
+        let digest = self.read_tdigest(bytes)?;
+        let values = self.digest_operation(|control| digest.values_at_iter(quantiles, control))?;
+        for &value in values.as_slice() {
+            emit(value)?;
+        }
+        Ok(())
+    }
+
     pub fn read_qdigest(&self, bytes: &[u8]) -> Result<RowQDigest<'_, 'control>, RowFailure> {
         let host = self
             .host
             .cloned()
             .ok_or_else(|| crate::kernel_control::invalid("QDigest requires an allocation host"))?;
-        let digest = self.qdigest_operation(|control| {
+        let digest = self.digest_operation(|control| {
             crate::public_qdigest::PublicQDigest::from_bytes(bytes, host, control)
         })?;
         Ok(RowQDigest { digest, work: self })
@@ -148,11 +204,11 @@ impl<'control> RowWork<'control> {
 impl RowQDigest<'_, '_> {
     pub fn value_at(&self, quantile: f64) -> Result<i64, RowFailure> {
         self.work
-            .qdigest_operation(|control| self.digest.value_at(quantile, control))
+            .digest_operation(|control| self.digest.value_at(quantile, control))
     }
     pub fn quantile_at(&self, value: i64) -> Result<Option<f64>, RowFailure> {
         self.work
-            .qdigest_operation(|control| self.digest.quantile_at(value, control))
+            .digest_operation(|control| self.digest.quantile_at(value, control))
     }
 }
 
@@ -235,7 +291,8 @@ pub use values::{
 pub use bytes::{
     ByteRegion, ByteValue, ByteWriter, HyperLogLog, HyperLogLogWriter, JsonPathWriter, JsonWriter,
     QDigestBigint, QDigestBigintWriter, QDigestDouble, QDigestDoubleWriter, QDigestReal,
-    QDigestRealWriter, TextRegion, TextValue, TextWriter, Variant, VariantWriter,
+    QDigestRealWriter, TDigest, TDigestWriter, TextRegion, TextValue, TextWriter, Variant,
+    VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.

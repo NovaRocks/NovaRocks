@@ -43,3 +43,10 @@ PLAN FRAGMENT 1
           Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
         13:VALUES (1 rows)
             Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+
+-- query 2
+-- types	integer	bigint
+id	running_sum
+NULL	10
+1	30
+2	60

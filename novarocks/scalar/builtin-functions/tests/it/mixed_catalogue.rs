@@ -1608,6 +1608,7 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         SketchDomain::QDigestBigint,
         SketchDomain::QDigestReal,
         SketchDomain::QDigestDouble,
+        SketchDomain::TDigest,
     ] {
         purposes.extend([
             BinaryToSketch(domain),

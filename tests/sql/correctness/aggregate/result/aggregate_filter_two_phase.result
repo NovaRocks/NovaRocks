@@ -132,3 +132,16 @@ g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	den
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238
+
+-- query 43
+-- types	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))
+v1	v2	v3	v4
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
+
+-- query 44
+-- types	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))
+v1	v2	v3	v4
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]

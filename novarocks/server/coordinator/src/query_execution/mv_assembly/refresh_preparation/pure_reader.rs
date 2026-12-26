@@ -482,7 +482,7 @@ pub(crate) async fn analyze_visible_refresh_query(
 }
 
 // Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
-// Design: ADR-0406 (docs/adr/ADR-0406-authorize-materialized-view-refreshes-as-the-caller.md)
+// Design: ADR-0407 (docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)
 /// Start each analysis as the caller. Layout reanalysis follows the initial
 /// target check and does not need to load the public view again.
 pub(crate) async fn capture_visible_refresh_analysis(

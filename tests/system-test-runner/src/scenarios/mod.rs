@@ -29,6 +29,7 @@ mod iceberg_delete_warm;
 mod iceberg_large_read;
 mod iceberg_large_schema;
 mod iceberg_manifest_pruning;
+mod iceberg_progressive_discovery;
 mod iceberg_range_reads;
 #[cfg(unix)]
 mod independent_root_target;
@@ -42,6 +43,7 @@ mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
 mod observation_records;
+mod ordered_window;
 mod paimon;
 mod preparation_capacity;
 mod query_concurrency;
@@ -96,6 +98,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
+    scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
     scenarios.extend(control_rpc_progress::scenarios());
     scenarios.extend(memory_attribution::scenarios());
@@ -128,6 +131,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     ));
     scenarios.push(Box::new(
         iceberg_manifest_pruning::IcebergManifestPruning::default(),
+    ));
+    scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergProgressiveDiscovery::default(),
     ));
     scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),

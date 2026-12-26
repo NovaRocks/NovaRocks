@@ -309,7 +309,12 @@ fn only_the_missing_partition_incurs_an_additional_exchange() {
             .children
             .iter()
             .zip(w.child_props)
-            .filter_map(|(child, req)| ctx.winners[&(*child, req)].enforcer_cost_estimate.as_ref())
+            .flat_map(|(child, req)| {
+                ctx.winners[&(*child, req)]
+                    .enforcers
+                    .iter()
+                    .map(|step| &step.cost_estimate)
+            })
             .map(|c| c.network_cost)
             .sum();
         assert_eq!(extra, if reuse { 0. } else { 90. });

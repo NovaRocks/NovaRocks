@@ -46,15 +46,14 @@ use novarocks_sql_parser::{SYNTHETIC, ast, build};
 pub(crate) async fn prepare_iceberg_write_async(
     state: &DmlExecutionKernel,
     target: &ResolvedTableTarget,
-    resolved: &ResolvedTable,
-    insert_columns: &[String],
-    source: &Query,
+    resolved: ResolvedTable,
+    command: Arc<crate::dml::insert::command::InsertCommand>,
     target_ref: &str,
     execution: QueryExecutionContext,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
-) -> Result<PreparedIcebergWrite, String> {
+) -> Result<PreparedIcebergWrite, crate::dml::error::DmlExecutionError> {
     debug_assert_eq!(target.connector_name.as_str(), "iceberg");
     let context =
         crate::connector::context_for_planning_pin(&planning_pin, connector_context.clone())?;
@@ -79,16 +78,27 @@ pub(crate) async fn prepare_iceberg_write_async(
     let intent = ConnectorWriteIntent::Append;
     // The same closed SQL author admits the original connector input before
     // shaping any casts. This is pure work, never a joining metadata wrapper.
-    let (query, input) = build_iceberg_write_plan(
+    let (write_columns, input) = admit_iceberg_write_input(
         &write_lease,
         target_ref,
         intent,
         connector_context,
-        resolved,
-        insert_columns,
-        source,
+        &resolved,
         write_target.metadata(),
     )?;
+    let cpu = super::planning_cpu::WritePlanningCpu::new(state, &execution)?;
+    let query = cpu
+        .run("insert_source", move |_| {
+            let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
+            append_source_to_query_for_write(
+                &command.source,
+                &command.columns,
+                &source_columns,
+                &write_columns,
+            )
+            .map_err(crate::dml::error::DmlExecutionError::from)
+        })
+        .await?;
     let catalog_properties = write_lease.catalog_properties().cloned().ok_or_else(|| {
         "connector write lease has no immutable catalog runtime identity".to_string()
     })?;
@@ -199,7 +209,7 @@ fn finish_iceberg_prepared_write(
     let semantic_binding = FrozenIcebergWriteSemanticBinding {
         state: state.clone(),
         target: target.clone(),
-        query,
+        query: Arc::new(query),
         sql_write_input,
         table_bindings,
         execution,
@@ -296,7 +306,7 @@ impl PreparedIcebergWrite {
             &self.semantic_binding.state,
             Some(&self.semantic_binding.target.catalog),
             &self.semantic_binding.target.namespace,
-            &self.semantic_binding.query,
+            Arc::clone(&self.semantic_binding.query),
             self.semantic_binding.sql_write_input.clone(),
             Arc::clone(&self.semantic_binding.table_bindings),
             query_options,
@@ -322,7 +332,7 @@ impl PreparedIcebergWrite {
 struct FrozenIcebergWriteSemanticBinding {
     state: DmlExecutionKernel,
     target: ResolvedTableTarget,
-    query: Query,
+    query: Arc<Query>,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     execution: Option<QueryExecutionContext>,
@@ -344,6 +354,28 @@ pub(crate) fn build_iceberg_write_plan(
     source: &Query,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
 ) -> Result<(Query, ConnectorWriteInputRequest), String> {
+    let (write_columns, input) = admit_iceberg_write_input(
+        write_lease,
+        target_ref,
+        intent,
+        connector_context,
+        resolved,
+        metadata,
+    )?;
+    let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
+    let query =
+        append_source_to_query_for_write(source, insert_columns, &source_columns, &write_columns)?;
+    Ok((query, input))
+}
+
+fn admit_iceberg_write_input(
+    write_lease: &novarocks_connector_api::connector::ConnectorWrite,
+    target_ref: &str,
+    intent: ConnectorWriteIntent,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    resolved: &ResolvedTable,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
+) -> Result<(Vec<ColumnDef>, ConnectorWriteInputRequest), String> {
     let write_columns = insert_columns_from_connector_metadata(
         metadata,
         &write_defaults_by_name(&resolved.columns),
@@ -386,16 +418,10 @@ pub(crate) fn build_iceberg_write_plan(
             return Err(format!("Iceberg write admission denied: {error}"));
         }
     }
-    let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
-    let query =
-        append_source_to_query_for_write(source, insert_columns, &source_columns, &write_columns)?;
-    Ok((query, input))
+    Ok((write_columns, input))
 }
 
-/// A connector read schema can carry execution-only fields (for example
-/// row-lineage fields) alongside SQL target columns.  INSERT shaping is owned
-/// by the SQL write target contract, so retain only the columns that exist in
-/// that contract before assigning derived-query aliases.
+/// Only the SQL target columns are visible when shaping the source.
 fn sql_write_source_columns(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],

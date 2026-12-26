@@ -1252,7 +1252,12 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
         )
         | (N::Binary, DataType::Binary | DataType::LargeBinary | DataType::BinaryView)
         | (
-            N::HyperLogLog | N::QDigestBigint | N::QDigestReal | N::QDigestDouble | N::Opaque(_),
+            N::HyperLogLog
+            | N::QDigestBigint
+            | N::QDigestReal
+            | N::QDigestDouble
+            | N::TDigest
+            | N::Opaque(_),
             DataType::Binary,
         )
         | (N::Json | N::Variant | N::Number, DataType::LargeBinary)

@@ -35,7 +35,7 @@ if __name__ == '__main__':
     # The privileged helper passes its installed module, never the checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from aliyun_ci.instance import dev_build
+from aliyun_ci.instance import dev_build, dev_registry
 from aliyun_ci.instance.dev_snapshot_files import Selection, empty_disk
 from aliyun_ci.instance.dev_snapshot_inputs import CHECKOUT, git_size, inputs, prepare_git
 
@@ -400,6 +400,10 @@ def _replay(record, scratch):
     if plan['record_sha256'] != dev_build.digest(record):
         raise ValueError('staged source record does not match this replay')
     fields = record['compatibility']['fields']
+    cargo = Path(paths['cargo_home'])
+    dev_registry.install(cargo, fields['registry'])
+    if dev_registry.identify(dev_registry.account_config(cargo)) != fields['registry']:
+        raise ValueError('temporary Cargo home has a different registry')
     env = dev_build.environment(paths, record['jobs'], fields['build']['channel'])
     env.update(CARGO_NET_OFFLINE='true', TMPDIR=str(scratch / 'tmp'))
     Path(env['TMPDIR']).mkdir(mode=0o700, exist_ok=True)

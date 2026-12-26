@@ -45,19 +45,19 @@ class GuestTest(unittest.TestCase):
         settings = dict(channel='1.100.1', profile={'incremental': True}, command=dev_build.COMMAND)
         tools = dict(rust_version='1.100.1', rustc='rustc-verbose', cargo='cargo-verbose',
                      host='host', target='host', native={'linker': 'ld'})
-        binding = dev_build.compatibility(paths, tools, settings)
+        binding = dev_build.compatibility(paths, tools, settings, 'aliyun')
         managed = dict(kind='managed', sha='a', packages=['pkg@1'], compatibility=binding)
         manual = dict(kind='manual', sha='b', packages=['pkg@2'],
-                      compatibility=dev_build.compatibility(paths, tools, settings))
+                      compatibility=dev_build.compatibility(paths, tools, settings, 'aliyun'))
         self.assertEqual(manual['compatibility']['key'], managed['compatibility']['key'])
         self.assertNotEqual(binding['key'], dev_build.compatibility(
-            paths, dict(tools, native={'linker':'lld'}), settings)['key'])
+            paths, dict(tools, native={'linker':'lld'}), settings, 'aliyun')['key'])
         self.assertNotEqual(binding['key'], dev_build.compatibility(
-            dict(paths, target='alternate'), tools, settings)['key'])
+            dict(paths, target='alternate'), tools, settings, 'aliyun')['key'])
         self.assertNotEqual(binding['key'], dev_build.compatibility(
-            paths, tools, dict(settings, profile={'incremental':False}))['key'])
+            paths, tools, dict(settings, profile={'incremental':False}), 'aliyun')['key'])
         with self.assertRaises(ValueError):
-            dev_build.compatibility(paths, tools, dict(settings, channel='other'))
+            dev_build.compatibility(paths, tools, dict(settings, channel='other'), 'aliyun')
 
     def test_compiler_generation_retains_old_sessions_separately(self):
         paths = dev_build.layout(self.root, self.root / 'checkout')

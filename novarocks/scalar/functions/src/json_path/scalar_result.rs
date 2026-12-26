@@ -148,37 +148,24 @@ fn render_scalar<W: JsonWork>(
         checkpoints.finish()?;
         fixed.as_str()
     };
-    let (width, pad) = match target.value_type().kind() {
+    let (width, fixed_width) = match target.value_type().kind() {
         ValueKind::BoundedCharacter(character) => (
             character.length() as usize,
             character.kind() == CharacterKind::Char,
         ),
         _ => (usize::MAX, false),
     };
-    let mut bytes = 0;
-    let mut chars = 0;
-    for ch in text.chars().take(width) {
-        work.step()?;
-        bytes += ch.len_utf8();
-        chars += 1;
-    }
-    let padding = if pad { width - chars } else { 0 };
+    let (stored, _) =
+        crate::character_value::character_prefix(text, width, fixed_width, || work.step())?;
     let mut output = BufferWork::new(work);
-    let length = bytes
-        .checked_add(padding)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    output.reserve_output(length)?;
+    output.reserve_output(stored.len())?;
     let mut result = Vec::new();
     result
-        .try_reserve_exact(length)
+        .try_reserve_exact(stored.len())
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    for chunk in text.as_bytes()[..bytes].chunks(128) {
+    for chunk in stored.as_bytes().chunks(128) {
         output.step()?;
         result.extend_from_slice(chunk);
-    }
-    for _ in 0..padding {
-        output.step()?;
-        result.push(b' ');
     }
     output.finish(result).map_err(Into::into)
 }

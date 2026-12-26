@@ -617,6 +617,9 @@ const CONNECTOR_FILE_COUNTER_NAMES: &[&str] = &[
 ];
 const CONNECTOR_COUNTER_NAMES: &[&str] = &["ConnectorPageSourcesOpened", "ConnectorSplitsRead"];
 const COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES: &[&str] = &[
+    "ConnectorManifestsSelected",
+    "ConnectorManifestsPrunedByStaticPredicate",
+    "ConnectorManifestsPrunedByDynamicFilter",
     "ConnectorFilesConsidered",
     "ConnectorWholeFilesPruned",
     "ConnectorFilesExpanded",
@@ -762,6 +765,9 @@ mod tests {
         assert_eq!(
             super::COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES,
             [
+                "ConnectorManifestsSelected",
+                "ConnectorManifestsPrunedByStaticPredicate",
+                "ConnectorManifestsPrunedByDynamicFilter",
                 "ConnectorFilesConsidered",
                 "ConnectorWholeFilesPruned",
                 "ConnectorFilesExpanded",

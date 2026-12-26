@@ -23,12 +23,15 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic rows with duplicated scores in each partition.
 -- 3. Compute RANK over partition and filter with rk <= 2, then assert stable output order.
+-- query 1
 DROP TABLE IF EXISTS ${case_db}.t_topn_rank_partition_filter_tie_expand;
+-- query 2
 CREATE TABLE ${case_db}.t_topn_rank_partition_filter_tie_expand (
   id INT,
   grp INT,
   score INT
 ) WITH (format_version = 3);
+-- query 3
 INSERT INTO ${case_db}.t_topn_rank_partition_filter_tie_expand VALUES
   ROW(1, 1, 100),
   ROW(2, 1, 95),
@@ -38,6 +41,7 @@ INSERT INTO ${case_db}.t_topn_rank_partition_filter_tie_expand VALUES
   ROW(6, 2, 88),
   ROW(7, 2, 70),
   ROW(8, 2, 60);
+-- query 4
 SELECT id, grp, score, rk
 FROM (
   SELECT
@@ -49,3 +53,9 @@ FROM (
 ) t
 WHERE rk <= 2
 ORDER BY grp ASC, rk ASC, id ASC;
+
+-- query 5
+SELECT id, r FROM (
+    SELECT id, rank() OVER (PARTITION BY g ORDER BY x + 1) AS r
+    FROM (VALUES (1,1,2),(2,1,2),(3,1,NULL),(4,2,3),(5,2,NULL)) t(id,g,x)
+) t WHERE r <= 1 ORDER BY id;

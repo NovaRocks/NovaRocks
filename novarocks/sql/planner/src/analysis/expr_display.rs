@@ -659,12 +659,11 @@ fn sort(
         (false, true) => " asc",
         (false, false) => " desc",
     })?;
-    if item.nulls_first != item.asc {
-        out.append(match (uppercase, item.nulls_first) {
-            (true, true) => " NULLS FIRST",
-            (true, false) => " NULLS LAST",
-            (false, true) => " nulls first",
-            (false, false) => " nulls last",
+    if item.nulls_first {
+        out.append(if uppercase {
+            " NULLS FIRST"
+        } else {
+            " nulls first"
         })?;
     }
     Ok(())

@@ -35,8 +35,6 @@ use crate::optimizer::operator::*;
 use crate::optimizer::rule::{NewExpr, Rule, RuleType};
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
-#[cfg(test)]
-use crate::planner::payload::WindowExpr;
 
 pub(super) fn get_group_column_ids(memo: &Memo, group_id: GroupId) -> HashSet<ColumnId> {
     memo.groups
@@ -941,59 +939,6 @@ impl Rule for TopNToPhysical {
 // 9. WindowToPhysical
 // ---------------------------------------------------------------------------
 
-/// Split a LogicalWindow's expressions into groups sharing the same
-/// (partition_by, order_by, frame) signature. Preserves first-seen order.
-#[cfg(test)]
-#[allow(dead_code)]
-fn split_window_exprs_by_signature(exprs: &[WindowExpr]) -> Vec<Vec<WindowExpr>> {
-    let signature = |expr: &WindowExpr| {
-        format!(
-            "{:?}|{:?}|{:?}",
-            expr.partition_by
-                .iter()
-                .map(|item| format!("{:?}", item.kind))
-                .collect::<Vec<_>>(),
-            expr.order_by
-                .iter()
-                .map(|item| format!("{:?}:{}", item.expr.kind, item.asc))
-                .collect::<Vec<_>>(),
-            expr.window_frame,
-        )
-    };
-    let mut groups: Vec<(String, Vec<WindowExpr>)> = Vec::new();
-    for expr in exprs {
-        let key = signature(expr);
-        if let Some((_, group)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
-            group.push(expr.clone());
-        } else {
-            groups.push((key, vec![expr.clone()]));
-        }
-    }
-    groups.into_iter().map(|(_, group)| group).collect()
-}
-
-/// Derive sort items for a window's partition_by + order_by.
-/// Window sort ordering is: partition_by columns first (ASC, NULLS FIRST),
-/// then order_by columns with their own direction.
-#[cfg(test)]
-#[allow(dead_code)]
-fn sort_items_for_window(
-    win: &crate::planner::payload::WindowExpr,
-) -> Vec<crate::analysis::SortItem> {
-    let mut items = Vec::new();
-    for expr in &win.partition_by {
-        items.push(crate::analysis::SortItem {
-            expr: expr.clone(),
-            asc: true,
-            nulls_first: true,
-        });
-    }
-    for item in &win.order_by {
-        items.push(item.clone());
-    }
-    items
-}
-
 pub(crate) struct WindowToPhysical;
 
 impl Rule for WindowToPhysical {
@@ -1020,24 +965,12 @@ impl Rule for WindowToPhysical {
         if expr.children.len() != 1 {
             return Ok(vec![]);
         }
-        let child_group = expr.children[0];
-        Ok(
-            // Emit a single PhysicalWindow with all window expressions.
-            // The fragment builder groups expressions by (partition_by, order_by)
-            // signature internally and emits one Sort+Analytic node per group —
-            // all within the same fragment, without cross-group exchanges.
-            // Cascades-level splitting (one PhysicalWindow per signature group)
-            // would cause the CBO to insert distribution enforcers (HASH EXCHANGE)
-            // between window nodes when their partition key sets differ, which
-            // breaks pipelined analytic execution.
-            vec![NewExpr {
-                op: Operator::PhysicalWindow(WindowOp {
-                    window_exprs: op.window_exprs.clone(),
-                    output_columns: op.output_columns.clone(),
-                }),
-                children: vec![child_group],
-            }],
-        )
+        // Logical planning already grouped the calls. Search enforces the
+        // distribution and ordering for this group on its original child.
+        Ok(vec![NewExpr {
+            op: Operator::PhysicalWindow(op.clone()),
+            children: expr.children.clone(),
+        }])
     }
 }
 

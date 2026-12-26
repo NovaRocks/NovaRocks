@@ -58,3 +58,8 @@ NULL	NULL
 33.3333000000000000	3
 150.0000000000000000	2
 200.0000000000000000	1
+
+-- query 11
+-- types	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))
+v1	v2	v3	v4	v5	v6
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]	["m","p","a","n"]	["a","p","m","n"]

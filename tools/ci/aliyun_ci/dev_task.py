@@ -885,6 +885,7 @@ def resume_dev(config, ecs, oss, *, task, evidence_root=None, guest_factory=SSHG
     path = home + '/.novarocks-dev/build/checkout'
     with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep, oss=oss) as guest:
         volume = guest.storage['layout']
+        guest.configure_registry()
         # No user command, credential material or worktree file content is returned.
         script = r'''set -eu
 if ! test -e "$1" && ! test -L "$1"; then exit 0; fi

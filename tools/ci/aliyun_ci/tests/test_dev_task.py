@@ -267,6 +267,7 @@ class DevTests(unittest.TestCase):
         from .test_dev_disk import Compute
         self.cfg.data['work_disk'] = json.loads((Path(__file__).parents[1] /
             'config.dev.example.json').read_text())['work_disk']
+        self.cfg = validate_config(self.cfg.data)
         self.ecs = Compute(self.cfg)
 
         def mounted(cfg, ecs, opening, *args):

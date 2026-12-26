@@ -41,6 +41,7 @@ use novarocks_connector_api::connector::{
     ExternalMutationOutcome, MvStorageObservationPort,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::{
     api::{
         CatalogNamespacePropertyBinding, CatalogTablePropertyBinding, CommandContext, CommandError,
@@ -784,11 +785,12 @@ impl GovernedStatementResidual for Source {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }
-        self.poll_closed(cx).map(|()| Ok(()))
+        self.poll_closed(cx)
+            .map(|()| Ok(ResidualDisposition::Retired))
     }
 }
 fn select_recovery(
