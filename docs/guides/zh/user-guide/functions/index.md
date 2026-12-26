@@ -115,9 +115,9 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`cardinality`](collections.md#cardinality) | scalar | `HyperLogLog` | `bigint` |
-| [`cardinality`](collections.md#cardinality) | scalar | `setdigest` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `array(T)` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `map(K,V)` | `bigint` |
+| [`cardinality`](collections.md#cardinality) | scalar | `setdigest` | `bigint` |
 | [`cbrt`](math.md#cbrt) | scalar | `double` | `double` |
 | [`ceil`](math.md#ceil) | scalar | `bigint` | `bigint` |
 | [`ceil`](math.md#ceil) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
