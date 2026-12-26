@@ -22,13 +22,12 @@ use super::{
     logical::{infrastructure, missing},
     splits::SplitSupply,
 };
-use crate::task_execution::{
-    activation::release::ReleaseInputs, subscription::read_record::ReaderExit,
-};
+use crate::task_execution::activation::release::ReleaseInputs;
 use novarocks_attempt::{
     failure::{AttemptFailure, AttemptFailureSite, HostFailureKind, HostProjectedFailure},
     input::DynamicFilterRead,
 };
+use novarocks_coordination::subscription::read_record::ReaderExit;
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use std::num::NonZeroU64;

@@ -9,6 +9,9 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+novarocks-connector-api.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-attempt.workspace = true
 novarocks-coordination.workspace = true
 novarocks-coordination-runtime.workspace = true
 parking_lot.workspace = true
@@ -30,6 +33,7 @@ tracing.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+novarocks-coordination = { workspace = true, features = ["test-support"] }
 loom.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 axum.workspace = true

@@ -14,6 +14,14 @@ doctest = false
 test-support = []
 
 [dependencies]
+uuid = { workspace = true, features = ["v7"] }
+novarocks-connector-api.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-observation-markers.workspace = true
+novarocks-workload-control.workspace = true
+novarocks-result-types.workspace = true
+novarocks-attempt.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-coordination-runtime.workspace = true
 novarocks-process-stop.workspace = true
 futures.workspace = true
@@ -29,7 +37,6 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
-novarocks-observation-markers.workspace = true
 novarocks-rpc-codec.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 

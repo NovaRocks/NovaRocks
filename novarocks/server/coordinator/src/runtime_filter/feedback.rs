@@ -15,7 +15,7 @@ use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::attempt_initialization::DeferredScopeBinding;
-use crate::query_execution::split_assignment::ScanNodeKey;
+use novarocks_coordination::split::ScanNodeKey;
 
 use super::install_encoder::{
     CoordinatorRuntimeFilterFeedbackDeclaration, CoordinatorRuntimeFilterFeedbackPublisherSlot,
@@ -102,13 +102,7 @@ pub(crate) enum RuntimeFilterFeedbackAdmission {
     IgnoredForeignQuery,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum InitialSplitFeedbackWait {
-    Pending,
-    Ready,
-    IneligibleCycle,
-}
-
+use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 impl RuntimeFilterFeedbackState {
     pub(crate) fn new(
         execution_id: QueryExecutionId,

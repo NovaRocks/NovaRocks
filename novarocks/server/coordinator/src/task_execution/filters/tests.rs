@@ -22,7 +22,9 @@ mod fixtures;
 use super::*;
 use fixtures::{ADMIT, Fixture, PAYLOAD, PUMP, READ, REQUEST, exact};
 use novarocks_attempt::failure::AttemptFailure;
+use novarocks_attempt::input::{DynamicFilterRead, ExecutorFact};
 use novarocks_rpc_transport::ingress::IngressRejection;
+use std::num::NonZeroU64;
 
 #[tokio::test]
 async fn closing_feedback_preserves_the_original_read_result_and_fences_later_reads() {
@@ -133,7 +135,7 @@ async fn admission_only_consumes_the_read_selected_by_the_core() {
     );
     assert!(admitted.cause.is_none());
     assert!(!f.waiting());
-    assert!(f.filters.ready.lock().unwrap().is_none());
+    assert!(!f.filters.has_pending_read());
     f.finish().await;
 }
 

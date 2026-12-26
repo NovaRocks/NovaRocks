@@ -98,7 +98,14 @@ impl Scopes {
             Work::Blocking(job) => set.spawn_blocking(executor, key, job).is_ok(),
             Work::Send(send) => set.spawn(executor, key, send.run()).is_ok(),
             Work::Reader(reader) => set
-                .spawn(executor, key, reader.run(client.expect("reader client")))
+                .spawn(
+                    executor,
+                    key,
+                    novarocks_coordinator_rpc::subscription::reader::run(
+                        reader,
+                        (*client.expect("reader client")).clone(),
+                    ),
+                )
                 .is_ok(),
         };
         assert!(admitted, "the original scope must be open at launch");

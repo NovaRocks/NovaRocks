@@ -19,16 +19,21 @@
 
 use super::creation::tests as creation_tests;
 use super::error::TaskExecutionError;
-use super::graph::{
-    TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
-};
 use crate::query_execution::artifact::{FragmentId, TaskManifestBinding};
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
-use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use novarocks_attempt::{effect::OperationIntent, input::OperationReply};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_coordination::graph::StaticSinkTarget;
+use novarocks_coordination::graph::{
+    TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
+};
+use novarocks_coordination::{
+    activation::{AttemptActivationInputs, AttemptPlanPolicy},
+    header::CreationHeaderMaterialPreparation,
+};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, TaskId};
@@ -207,13 +212,13 @@ impl TaskPlanSource for FakePlans<'_> {
         &mut self,
         fragment_id: FragmentId,
         instance_index: usize,
-    ) -> Result<TaskPlanFacts, TaskExecutionError> {
+    ) -> Result<TaskPlanFacts, novarocks_coordination::creation::GraphError> {
         self.schedule
             .by_fragment
             .get(&fragment_id)
             .and_then(|placements| placements.get(instance_index))
             .ok_or_else(|| {
-                TaskExecutionError::Schedule(format!(
+                novarocks_coordination::creation::GraphError::Schedule(format!(
                     "fragment {fragment_id} has no instance {instance_index}"
                 ))
             })?;
@@ -506,7 +511,8 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
             novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
-        let intent = super::creation::CreateTaskIntent::new(envelope, task.identity, parts);
+        let intent =
+            novarocks_coordination::creation::CreateTaskIntent::new(envelope, task.identity, parts);
         assert_eq!(
             task.creation.size.request,
             novarocks_rpc_codec::operation::wire_size::batch_item(
@@ -546,7 +552,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployme
             .with_leaf_sink(multicast_sink(&edges, leaf_targets)),
     )
     .expect("multicast graph");
-    let statement_stages = graph.statement_stages();
+    let statement_stages = super::statement_plan::statement_stages(&graph);
     let leaf_stage = graph
         .tasks()
         .find(|task| task.fragment_id() == LEAF_FRAGMENT)
@@ -863,7 +869,8 @@ fn protocol_frozen_fragments(
 ) -> Result<BTreeMap<FragmentId, Arc<FragmentArtifact>>, TaskExecutionError> {
     let mut fragments = BTreeMap::new();
     for &fragment in schedule.by_fragment.keys() {
-        fragments.insert(fragment, plans.take_plan(fragment, 0)?.fragment);
+        plans.take_plan(fragment, 0)?;
+        fragments.insert(fragment, Arc::clone(&plans.frozen[&fragment]));
     }
     Ok(fragments)
 }
@@ -903,7 +910,9 @@ fn build_protocol_graph(
         fragments,
     )
     .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
-    let graph = build_task_graph_from_manifest(&manifest, plans, TransportBudget::DEFAULT);
+    let graph =
+        build_task_graph_from_manifest(manifest.graph_inputs(), plans, &super::creation::CREATION)
+            .map_err(TaskExecutionError::from);
     // The graph now owns only its original per-task fragment aliases. The
     // temporary fixture template must really retire before callers count them.
     drop(manifest);
@@ -1086,15 +1095,14 @@ fn a_union_node_counts_every_producer_of_every_edge_that_feeds_it() {
 
 #[test]
 fn original_manifest_and_passive_activation_form_one_attempt_projection() {
-    use super::manifest_projection::{
-        AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
-        ManifestAttemptInputs,
-    };
-    use super::sources::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource};
+    use super::manifest_projection::{AttemptManifestProjection, ManifestAttemptInputs};
     use novarocks_attempt::{
         AttemptCore, Core,
         ids::IdSeed,
         publication::{ProtocolMembership, ProtocolPublication},
+    };
+    use novarocks_coordination::header::{
+        NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource,
     };
     use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
     use novarocks_execution::task_execution::{
@@ -1109,7 +1117,8 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
         fn facts_for(
             &self,
             _node_execution: NodeExecutionRef,
-        ) -> Result<NodeExecutionCreationHeaderFacts, TaskExecutionError> {
+        ) -> Result<NodeExecutionCreationHeaderFacts, novarocks_coordination::creation::GraphError>
+        {
             Ok(NodeExecutionCreationHeaderFacts {
                 identity: novarocks_connector_types::testkit::statement_operation_identity(),
                 query_deadline: None,
@@ -1188,7 +1197,8 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
     let mut protocol_facts = prepared.publications.protocol_facts.take().unwrap();
     drop(manifest);
 
-    let mut creation_header_preparation = super::send::CreationHeaderMaterialPreparation::new();
+    let mut creation_header_preparation =
+        CreationHeaderMaterialPreparation::new(novarocks_coordinator_rpc::pricing::price_header);
     creation_header_preparation
         .freeze(
             &FakeCreationHeader,
@@ -1293,7 +1303,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
 
     <Core as AttemptCore>::new(
         projected.start,
-        crate::task_execution::manifest_projection::price_task,
+        novarocks_coordinator_rpc::pricing::price_task,
     )
     .expect("Core accepts the original wait caps and exact manifest projection");
 }
@@ -1370,7 +1380,7 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
             transport: {
                 let limits = novarocks_rpc_codec::TransportBudget::DEFAULT.message_limits();
                 let field = |control| {
-                    let method = crate::rpc::task_transport::wire::apply_method(control);
+                    let method = novarocks_coordinator_rpc::wire::apply_method(control);
                     novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
                         crate::rpc::transport::apply_response_limit(limits, method),
                     )

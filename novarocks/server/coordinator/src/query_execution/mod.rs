@@ -26,7 +26,7 @@ pub(crate) mod backend_execution_adapter;
 pub(crate) mod cohort_read;
 pub mod completion;
 pub(crate) mod completion_facts;
-pub(crate) mod connector_domain;
+
 pub(crate) mod connector_read_facts;
 pub mod contract;
 pub(crate) mod ddl_properties;

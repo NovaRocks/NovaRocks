@@ -17,12 +17,24 @@
 
 //! Coordinator services for distributed execution.
 
+pub mod activation;
+pub mod closing;
+pub mod creation;
 pub mod dispatch;
+pub mod graph;
+pub mod header;
+pub mod intent;
+pub mod manifest;
+pub mod members;
 mod plan_scheduling;
 mod schedule;
+pub mod send;
+pub mod subscription;
 pub mod topology;
 mod worker_topology;
 
 pub use plan_scheduling::*;
 pub use schedule::*;
 pub use worker_topology::*;
+pub mod filters;
+pub mod split;

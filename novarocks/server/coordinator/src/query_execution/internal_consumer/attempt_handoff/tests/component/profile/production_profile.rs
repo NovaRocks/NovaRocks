@@ -173,7 +173,7 @@ struct OriginalProfileRun {
     output: Option<crate::query_execution::internal_consumer::profile::ProfileComputationOutput>,
     receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
-    held_establish: Option<Arc<crate::task_execution::send::job::HeaderPause>>,
+    held_establish: Option<Arc<novarocks_coordination::send::job::HeaderPause>>,
 }
 struct RetainOriginalProfile(Option<Box<OriginalProfileRun>>);
 impl Drop for RetainOriginalProfile {

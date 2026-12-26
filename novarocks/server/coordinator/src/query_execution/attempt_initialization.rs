@@ -44,7 +44,7 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, QueryCredentialLeases,
 };
-use crate::query_execution::split_assignment::{ScanNodeKey, source::OwnedSource};
+use crate::query_execution::split_assignment::source::OwnedSource;
 use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, RoundSplitAssignmentPlan, RoundSplitSourceRecipe, SourceCloseJob,
     SourceClosing, assignment_targets,
@@ -55,6 +55,7 @@ use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
     ConnectorBlockingIoSupervisor,
 };
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 
@@ -462,12 +463,7 @@ pub(crate) trait AttemptScopePresence: Send + Sync {
     fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ScopePresence {
-    Present,
-    Empty,
-}
-
+use novarocks_coordination::split::supply::ScopePresence;
 pub(crate) struct DeferredScopeBinding {
     execution: QueryExecutionId,
     scan: ScanNodeKey,

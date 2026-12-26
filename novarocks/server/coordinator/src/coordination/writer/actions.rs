@@ -19,11 +19,12 @@
 
 use super::logical::infrastructure;
 use super::*;
-use crate::task_execution::send::{PreparedSendBatch, job::SendJob};
 use novarocks_attempt::{
     effect::{DispatchBatch, EffectBody as Effect, OperationIntent, Publication},
     input::WithdrawalOutcome,
 };
+use novarocks_coordination::send::PreparedSendBatch;
+use novarocks_coordination::send::job::SendJob;
 
 /// Runs a slow or foreign destructor away from the coordination thread.
 pub(super) fn dispose(
@@ -93,7 +94,7 @@ impl Writer {
             #[cfg(test)]
             let submitted = matches!(
                 report.outcome,
-                crate::task_execution::send::report::SendOutcome::Submitted
+                novarocks_coordination::send::report::SendOutcome::Submitted
             );
             #[cfg(test)]
             if submitted {

@@ -36,9 +36,9 @@ use std::collections::VecDeque;
 
 use novarocks_execution::task_execution::{
     AbortCause, AbortNodeExecution, CancelReason, CancelTask, CreateTaskReceipt,
-    CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, FetchTaskDynamicFilters,
-    NodeExecutionReceipt, NodeExecutionState, TaskDomainUpdate, TaskFinalCounters, TaskOutputFacts,
-    TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion, UpdateTask,
+    CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, NodeExecutionReceipt,
+    NodeExecutionState, TaskDomainUpdate, TaskFinalCounters, TaskOutputFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TaskStopVersion, UpdateTask,
 };
 use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_execution_types::{
@@ -2498,8 +2498,8 @@ impl Loopback {
         &self,
         runtime: &CoordinatorDataRuntime,
         node: NodeExecutionRef,
-    ) -> impl std::future::Future<Output = crate::task_execution::intent::OperationAcknowledgement> + use<>
-    {
+    ) -> impl std::future::Future<Output = novarocks_coordination::intent::OperationAcknowledgement>
+    + use<> {
         let client =
             Client::for_backend(self.descriptor(node.worker_process_id()), runtime.clone());
         let active = runtime.apply_send_port().enter().unwrap();
@@ -3023,7 +3023,10 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
 fn task_cancel_selects_the_control_method() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
-    assert_eq!(batch[0].method(), RpcMethod::ApplyTaskControlOperations);
+    assert_eq!(
+        novarocks_coordinator_rpc::wire::operation_method(&batch[0]),
+        RpcMethod::ApplyTaskControlOperations
+    );
 }
 
 #[test]
@@ -3744,21 +3747,6 @@ async fn a_process_mismatch_fails_the_attempt_without_sending() {
     message_limits::close(fixture).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_observation_read_is_refused_before_the_wire() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = wire_fixture(Loopback::start().await, backend);
-    let intent = OperationIntent::FetchTaskDynamicFilters(FetchTaskDynamicFilters::new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        identity(1, backend),
-        None,
-    ));
-    assert!(encode_apply_batch(&[intent], TransportBudget::DEFAULT).is_err());
-    assert!(fixture.loopback.peer.applied().is_empty());
-    assert_eq!(fixture.loopback.peer.control_requests(), 0);
-    message_limits::close(fixture).await;
-}
-
 #[test]
 fn the_transport_status_classification_is_exact() {
     for code in [
@@ -3773,7 +3761,7 @@ fn the_transport_status_classification_is_exact() {
     assert_eq!(
         classify_apply_status(&Status::new(tonic::Code::ResourceExhausted, "full")),
         OperationDispatchResult::IngressRejected(
-            crate::task_execution::operation::IngressRejection::UnclassifiedCapacity
+            novarocks_coordination_types::IngressRejection::UnclassifiedCapacity
         )
     );
     let mut body = Status::resource_exhausted("ignored detail");
@@ -3784,7 +3772,7 @@ fn the_transport_status_classification_is_exact() {
     assert_eq!(
         classify_apply_status(&body),
         OperationDispatchResult::IngressRejected(
-            crate::task_execution::operation::IngressRejection::BodyLimit
+            novarocks_coordination_types::IngressRejection::BodyLimit
         )
     );
     for code in [

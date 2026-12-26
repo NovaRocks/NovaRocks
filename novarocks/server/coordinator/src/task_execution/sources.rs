@@ -53,45 +53,12 @@ use crate::query_execution::artifact::{TaskManifestBinding, ValidatedSubmission}
 #[cfg(test)]
 use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 use crate::task_execution::error::TaskExecutionError;
-use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
+use novarocks_coordination::graph::{TaskPlanFacts, TaskPlanSource};
 
-/// The shared facts a creation header installs atomically.
-///
-/// All four are codec-owned content: the coordinator can size and pass them
-/// along, and cannot walk them. The credential never reaches a comparable or
-/// printable form at all.
-#[derive(Clone)]
-pub struct NodeExecutionCreationHeaderFacts {
-    pub identity: novarocks_connector_types::OperationIdentity,
-    pub query_deadline: Option<std::time::Instant>,
-    pub catalog_binding: Arc<dyn CodecOwnedContent>,
-    pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
-    pub query_options: Arc<dyn CodecOwnedContent>,
-    pub initial_credential: CredentialUpdate,
-}
-
-impl std::fmt::Debug for NodeExecutionCreationHeaderFacts {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("NodeExecutionCreationHeaderFacts")
-            .field("catalog_binding", &self.catalog_binding.fingerprint())
-            .field(
-                "initial_runtime_filter",
-                &self.initial_runtime_filter.fingerprint(),
-            )
-            .field("query_options", &self.query_options.fingerprint())
-            .field("initial_credential", &self.initial_credential)
-            .finish()
-    }
-}
-
-/// Where the creation header facts of one node execution come from.
-pub trait NodeExecutionCreationHeaderSource: Send {
-    fn facts_for(
-        &self,
-        node_execution: NodeExecutionRef,
-    ) -> Result<NodeExecutionCreationHeaderFacts, TaskExecutionError>;
-}
+use novarocks_coordination::{
+    creation::GraphError,
+    header::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource},
+};
 
 /// The sealed submissions of one attempt, indexed the way the graph asks.
 ///
@@ -169,11 +136,11 @@ impl TaskPlanSource for SubmissionTaskPlans {
         &mut self,
         fragment_id: FragmentId,
         instance_index: usize,
-    ) -> Result<TaskPlanFacts, TaskExecutionError> {
+    ) -> Result<TaskPlanFacts, novarocks_coordination::creation::GraphError> {
         self.plans
             .remove(&(fragment_id, instance_index))
             .ok_or_else(|| {
-                TaskExecutionError::Schedule(format!(
+                novarocks_coordination::creation::GraphError::Schedule(format!(
                     "fragment {fragment_id} instance {instance_index} has no submitted plan"
                 ))
             })
@@ -396,10 +363,10 @@ impl NodeExecutionCreationHeaderSource for AttemptCreationHeaderFacts {
     fn facts_for(
         &self,
         node_execution: NodeExecutionRef,
-    ) -> Result<NodeExecutionCreationHeaderFacts, TaskExecutionError> {
+    ) -> Result<NodeExecutionCreationHeaderFacts, GraphError> {
         let backend = node_execution.worker_process_id();
         let initial_runtime_filter = self.filters.get(&backend).cloned().ok_or_else(|| {
-            TaskExecutionError::Schedule(format!(
+            GraphError::Schedule(format!(
                 "backend {backend} hosts tasks but this attempt compiled no runtime filter \
                  contribution for it"
             ))
@@ -409,7 +376,7 @@ impl NodeExecutionCreationHeaderSource for AttemptCreationHeaderFacts {
             CatalogCreationHeaderFacts::Fixture(binding) => binding,
             CatalogCreationHeaderFacts::Managed(bindings) => {
                 bindings.get(&node_execution).ok_or_else(|| {
-                    TaskExecutionError::Schedule(format!(
+                    GraphError::Schedule(format!(
                         "NodeExecution {node_execution} has no frozen Task catalog assignment"
                     ))
                 })?

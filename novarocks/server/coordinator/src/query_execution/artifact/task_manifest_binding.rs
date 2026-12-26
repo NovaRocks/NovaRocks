@@ -29,7 +29,8 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_types::CatalogHandle;
 use novarocks_coordination::AttemptSchedule;
 use novarocks_coordination::PlanScanIdentity;
-use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+#[cfg(test)]
+use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::{QueryExecutionId, StageId};
 
@@ -38,33 +39,10 @@ use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 
 use super::{PreparedDistributedTemplate, RequestBoundTemplate};
 
-/// Exact process-local facts frozen with one backend in the dormant attempt.
-/// Header creation uses these facts without consulting live membership.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestBackend {
-    target: LiveWorkerTarget,
-    worker_index: usize,
-    process_id: WorkerProcessId,
-    endpoint: RuntimeEndpoint,
-}
-
-impl BoundManifestBackend {
-    pub(crate) const fn target(&self) -> &LiveWorkerTarget {
-        &self.target
-    }
-
-    pub(crate) const fn worker_index(&self) -> usize {
-        self.worker_index
-    }
-
-    pub(crate) const fn process_id(&self) -> WorkerProcessId {
-        self.process_id
-    }
-
-    pub(crate) const fn endpoint(&self) -> &RuntimeEndpoint {
-        &self.endpoint
-    }
-}
+use novarocks_coordination::manifest::{
+    BoundManifestBackend, BoundManifestEdge, BoundManifestNodeExecution,
+    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestTask,
+};
 
 /// An exact attempt Task's declared writer/target occurrence, read from the
 /// immutable template this manifest retained. It grants no deletion authority
@@ -96,147 +74,11 @@ impl BoundWriterCohort {
     }
 }
 
-/// One exact scheduled node execution and its complete frozen backend facts.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestNodeExecution {
-    node_execution: NodeExecutionRef,
-    backend: BoundManifestBackend,
-}
-
-impl BoundManifestNodeExecution {
-    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
-        self.node_execution
-    }
-
-    pub(crate) const fn backend(&self) -> &BoundManifestBackend {
-        &self.backend
-    }
-}
-
-/// Immutable binding for one exact application-scheduled Task.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestTask {
-    identity: TaskIdentity,
-    node_execution: NodeExecutionRef,
-    fragment_id: FragmentId,
-    instance_index: usize,
-    task_key: UniqueId,
-    catalog_handles: Arc<[CatalogHandle]>,
-    scans: Box<[PlanScanIdentity]>,
-}
-
-impl BoundManifestTask {
-    pub(crate) const fn identity(&self) -> TaskIdentity {
-        self.identity
-    }
-
-    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
-        self.node_execution
-    }
-
-    pub(crate) const fn fragment_id(&self) -> FragmentId {
-        self.fragment_id
-    }
-
-    pub(crate) const fn instance_index(&self) -> usize {
-        self.instance_index
-    }
-
-    pub(crate) const fn task_key(&self) -> UniqueId {
-        self.task_key
-    }
-
-    pub(crate) const fn catalog_handles(&self) -> &Arc<[CatalogHandle]> {
-        &self.catalog_handles
-    }
-
-    pub(crate) fn scans(&self) -> &[PlanScanIdentity] {
-        &self.scans
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestProducer {
-    task: TaskIdentity,
-    sender_ordinal: u32,
-}
-
-/// Frozen transport-neutral exchange distribution carried by the manifest.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BoundManifestPartitionKind {
-    Unpartitioned,
-    Random,
-    Hash,
-}
-
-impl BoundManifestPartitionKind {
-    const fn from_plan(kind: AttemptPartitionKind) -> Self {
-        match kind {
-            AttemptPartitionKind::Unpartitioned => Self::Unpartitioned,
-            AttemptPartitionKind::Random => Self::Random,
-            AttemptPartitionKind::Hash => Self::Hash,
-        }
-    }
-}
-
-impl BoundManifestProducer {
-    pub(crate) const fn task(&self) -> TaskIdentity {
-        self.task
-    }
-
-    pub(crate) const fn sender_ordinal(&self) -> u32 {
-        self.sender_ordinal
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestEdge {
-    edge_id: ExchangeEdgeId,
-    source_fragment_id: FragmentId,
-    target_fragment_id: FragmentId,
-    target_exchange_node_id: i32,
-    partition_kind: BoundManifestPartitionKind,
-    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
-    producers: Box<[BoundManifestProducer]>,
-    destinations: Box<[TaskIdentity]>,
-    sender_count: NonZeroU32,
-}
-
-impl BoundManifestEdge {
-    pub(crate) const fn edge_id(&self) -> ExchangeEdgeId {
-        self.edge_id
-    }
-
-    pub(crate) const fn source_fragment_id(&self) -> FragmentId {
-        self.source_fragment_id
-    }
-
-    pub(crate) const fn target_fragment_id(&self) -> FragmentId {
-        self.target_fragment_id
-    }
-
-    pub(crate) const fn target_exchange_node_id(&self) -> i32 {
-        self.target_exchange_node_id
-    }
-
-    pub(crate) const fn partition_kind(&self) -> BoundManifestPartitionKind {
-        self.partition_kind
-    }
-
-    pub(crate) const fn delivery(&self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
-        self.delivery
-    }
-
-    pub(crate) fn producers(&self) -> &[BoundManifestProducer] {
-        &self.producers
-    }
-
-    pub(crate) fn destinations(&self) -> &[TaskIdentity] {
-        &self.destinations
-    }
-
-    pub(crate) const fn sender_count(&self) -> NonZeroU32 {
-        self.sender_count
+const fn partition_kind(kind: AttemptPartitionKind) -> BoundManifestPartitionKind {
+    match kind {
+        AttemptPartitionKind::Unpartitioned => BoundManifestPartitionKind::Unpartitioned,
+        AttemptPartitionKind::Random => BoundManifestPartitionKind::Random,
+        AttemptPartitionKind::Hash => BoundManifestPartitionKind::Hash,
     }
 }
 
@@ -343,6 +185,16 @@ impl std::fmt::Debug for TaskManifestBinding {
 }
 
 impl TaskManifestBinding {
+    pub(crate) fn graph_inputs(&self) -> novarocks_coordination::manifest::Manifest<'_> {
+        novarocks_coordination::manifest::Manifest {
+            execution: self.execution(),
+            tasks: self.tasks(),
+            node_executions: self.node_executions(),
+            edges: self.edges(),
+            root: self.root(),
+        }
+    }
+
     /// Reentry uses the exact original placement without allocating a second
     /// graph or accepting execution/process identity as a substitute for it.
     pub(crate) fn validate_schedule(
@@ -822,7 +674,7 @@ impl TaskManifestBinding {
         Item = (
             novarocks_physical_plan::SummaryKind,
             TaskIdentity,
-            crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
+            novarocks_coordination::graph::StaticSinkTarget,
         ),
     > + '_ {
         bound_summary_sources(
@@ -959,7 +811,7 @@ fn bound_summary_sources<'a>(
     Item = (
         novarocks_physical_plan::SummaryKind,
         TaskIdentity,
-        crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
+        novarocks_coordination::graph::StaticSinkTarget,
     ),
 > + 'a {
     tasks.iter().flat_map(move |task| {
@@ -1099,7 +951,7 @@ impl PreparedManifestFacts {
                 .insert(
                     key,
                     PreparedEdgeFacts {
-                        partition_kind: BoundManifestPartitionKind::from_plan(edge.partition_kind),
+                        partition_kind: partition_kind(edge.partition_kind),
                         delivery: edge.delivery,
                     },
                 )

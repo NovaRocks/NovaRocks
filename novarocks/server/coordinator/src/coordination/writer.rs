@@ -46,8 +46,6 @@ use crate::{
             release::{Release, ReleaseReport},
         },
         diagnostics::collector::CollectorInput,
-        send::report::{SendFailures, SendState},
-        subscription::read_record::{ReadPermit, Reception, StreamKey},
     },
 };
 use novarocks_attempt::{
@@ -56,6 +54,9 @@ use novarocks_attempt::{
     failure::HostFailureRef,
     input::{AttemptInput, ExecutorFact},
 };
+use novarocks_coordination::send::report::SendFailures;
+use novarocks_coordination::send::report::SendState;
+use novarocks_coordination::subscription::read_record::{ReadPermit, Reception, StreamKey};
 use novarocks_coordination_runtime::JobExit;
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, ExecutionFailureInput, MonotonicClock,

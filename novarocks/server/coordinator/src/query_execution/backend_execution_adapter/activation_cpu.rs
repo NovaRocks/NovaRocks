@@ -55,7 +55,7 @@ pub(super) struct ActivationWork {
 pub(super) struct ComputedActivation {
     pub(super) task_prepared: TaskExecutionPreparedQuery,
     pub(super) inputs: ManifestAttemptInputs,
-    pub(super) prices: crate::task_execution::graph::CreationPrices,
+    pub(super) prices: novarocks_coordination::graph::CreationPrices,
     pub(super) creation_header_preparation: CreationHeaderMaterialPreparation,
 }
 
@@ -248,10 +248,12 @@ impl ActivationWork {
         }
         let mut inputs = ManifestAttemptInputs::freeze(manifest, &mut plans, self.transport)
             .map_err(|error| projection_message(error.to_string()))?;
-        inputs.statement_detail = self
-            .statement_detail_nodes
-            .and_then(|plan_nodes| inputs.graph.statement_detail_plan(&plan_nodes));
-        let mut creation_header_preparation = CreationHeaderMaterialPreparation::new();
+        inputs.statement_detail = self.statement_detail_nodes.and_then(|plan_nodes| {
+            crate::task_execution::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
+        });
+        let mut creation_header_preparation = CreationHeaderMaterialPreparation::new(
+            novarocks_coordinator_rpc::pricing::price_header,
+        );
         creation_header_preparation
             .freeze(
                 &creation_header,

@@ -32,21 +32,20 @@ use crate::{
         artifact::{ScheduleBoundDistributedQuery, TaskManifestBinding},
         attempt_initialization::AttemptReady,
         contract::ResolvedQueryOptions,
-        split_assignment::ScanNodeKey,
         split_assignment_round::RoundSplitAssignmentPlan,
     },
     rpc::data_runtime::CoordinatorDataRuntime,
-    runtime_filter::feedback::{InitialSplitFeedbackWait, RuntimeFilterFeedbackState},
+    runtime_filter::feedback::RuntimeFilterFeedbackState,
     task_execution::{
         creation::tests::{deployment_freezes_on_this_thread, pause_next_price},
-        manifest_projection::{
-            AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
-        },
+        manifest_projection::AttemptManifestProjection,
         tests::activation_manifest,
     },
 };
 use futures::FutureExt;
 use novarocks_attempt::ids::IdSeed;
+use novarocks_coordination::activation::{AttemptActivationInputs, AttemptPlanPolicy};
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptCompletionPolicy, AttemptLifecyclePolicy, MonotonicInstant,
 };
@@ -493,3 +492,4 @@ async fn cancellation_before_submission_and_dispatch_refusals_preserve_the_origi
         feedback.close();
     }
 }
+use novarocks_coordination::split::supply::InitialSplitFeedbackWait;

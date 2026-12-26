@@ -17,20 +17,20 @@
 
 //! Preparation and release of the original attempt materials.
 
+use novarocks_coordination::{
+    activation::{AttemptActivationInputs, AttemptPlanPolicy},
+    header::CreationHeaderMaterialPreparation,
+    members::Members,
+};
 pub(crate) mod release;
 
 use super::{
-    closing::ClosingRoster,
     diagnostics::collector::{Collector, CollectorInput, CollectorParts},
     filters::DynamicFilters,
-    manifest_projection::{
-        AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
-        PreparedManifestAttempt, price_task,
-    },
-    members::Members,
+    manifest_projection::{AttemptManifestProjection, PreparedManifestAttempt},
     profile_diagnostics::ProfileDiagnosticSnapshot,
     publish::Publications,
-    send::{CreationHeaderMaterialPreparation, FrozenSendRequests, SendPayloads, job::SendEnv},
+    send::SendEnv,
 };
 use crate::{
     coordination::writer::splits::SplitSupply,
@@ -47,6 +47,9 @@ use crate::{
 };
 use novarocks_attempt::{AttemptCore, Core, input::MembershipView, start::PayloadRef};
 use novarocks_coordination::WorkerProcessObservationService;
+use novarocks_coordination::closing::ClosingRoster;
+use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::send::SendPayloads;
 use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
 use novarocks_logical_execution::input::BackendFact;
@@ -71,7 +74,7 @@ pub(crate) struct ActivationRequest {
 /// one copy of a projection that the supervisor needs for release.
 pub(crate) struct ActivationSlot {
     #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) header: OnceLock<Arc<super::send::job::HeaderPause>>,
+    pub(crate) header: OnceLock<Arc<novarocks_coordination::send::job::HeaderPause>>,
     #[cfg(test)]
     pub(crate) probe: crate::coordination::supervision::probe::Probe,
     pub(crate) request: ActivationRequest,
@@ -302,11 +305,12 @@ impl Activation<'_> {
                 rollup: rollup_reader,
             }
         });
-        let core = Core::new(start, price_task).map_err(|error| {
-            projection_message(format!("attempt initialization failed: {error:?}"))
-        })?;
+        let core =
+            Core::new(start, novarocks_coordinator_rpc::pricing::price_task).map_err(|error| {
+                projection_message(format!("attempt initialization failed: {error:?}"))
+            })?;
         let filters = self.feedback.zip(dynamic).map(|(feedback, reference)| {
-            DynamicFilters::new(
+            super::filters::bind(
                 reference,
                 self.rpc,
                 feedback,
@@ -325,7 +329,7 @@ impl Activation<'_> {
         // Sources leave the plan only after everything that can fail.
         let split = tasks.map(|tasks| {
             let plan = self.split_plan.take().expect("nonempty assignment plan");
-            SplitSupply::prepare(
+            crate::coordination::writer::splits::prepare(
                 activation.execution(),
                 plan,
                 tasks,

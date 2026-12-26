@@ -28,7 +28,7 @@ use super::semantic_encoder;
 use crate::query_execution::attempt_runtime_filter_facts::{
     RuntimeFilterProducerWait, feedback_value_type_supported,
 };
-use crate::query_execution::split_assignment::ScanNodeKey;
+use novarocks_coordination::split::ScanNodeKey;
 
 fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)

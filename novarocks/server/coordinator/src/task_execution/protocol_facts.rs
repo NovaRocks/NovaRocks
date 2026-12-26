@@ -19,8 +19,8 @@
 
 use super::completion::{WriteCompletionTracker, WriteVerdict};
 use super::error::TaskExecutionError;
-use super::graph::TaskGraph;
 use novarocks_coordination::PlanSeal;
+use novarocks_coordination::graph::TaskGraph;
 use novarocks_coordination_types::{AttemptActivationIdentity, SelectedTaskTermination};
 use novarocks_execution_types::{QueryExecutionId, TaskId};
 use novarocks_execution_types::{TaskIdentity, TaskStatus};
@@ -33,21 +33,6 @@ use novarocks_result_types::SummaryKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
-
-pub(super) fn apply_reply_contract_violation()
--> novarocks_query::execution_error::ExecutionFailureInput {
-    use novarocks_execution_types::{
-        SafeDetail,
-        failure::{FailureClass, FailureFact, FailureReason, domain},
-    };
-    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-    let reason = FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(106).unwrap());
-    ExecutionFailureInput::new(
-        FailureFact::new(FailureClass::Invariant, reason),
-        SafeDetail::truncating("Apply response violated the negotiated reply limit"),
-        ExecutionFailureSite::Coordinator,
-    )
-}
 
 #[derive(Debug)]
 struct FrozenAttemptProtocol {

@@ -69,26 +69,7 @@ impl DynamicFilterRead {
     }
 }
 
-/// Why one dynamic filter read produced no answer.
-///
-/// The two are acted on differently and must not be collapsed. `Unavailable`
-/// means the read did not complete -- the next turn asks again, and the split
-/// source keeps waiting inside its own cap. `Refused` ends this read
-/// without retry, including permanent protocol and capacity failures.
-#[derive(Clone, Debug)]
-pub enum DynamicFilterReadError {
-    Unavailable(String),
-    Refused(String),
-}
-
-impl fmt::Display for DynamicFilterReadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable(detail) | Self::Refused(detail) => formatter.write_str(detail),
-        }
-    }
-}
-
+pub use novarocks_coordination::filters::DynamicFilterReadError;
 use novarocks_execution_types::NodeExecutionRef;
 
 #[derive(Debug, Clone)]

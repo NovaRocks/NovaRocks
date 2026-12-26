@@ -107,7 +107,7 @@ impl RootWireFixture {
         );
         let lengths = seed.size_without_projection().unwrap();
         let parts = seed.freeze(lengths).unwrap();
-        let create = crate::task_execution::creation::CreateTaskIntent::new(
+        let create = novarocks_coordination::creation::CreateTaskIntent::new(
             novarocks_execution_types::OperationEnvelope::with_default_wait(
                 novarocks_execution_types::testkit::task_operation_id(),
                 OperationKind::CreateTask,

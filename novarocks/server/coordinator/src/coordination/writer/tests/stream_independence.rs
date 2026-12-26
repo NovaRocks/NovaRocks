@@ -17,21 +17,19 @@
 
 //! Five idle RPCs share one reception order without consuming the sixth reader's credit.
 
-use super::super::{Inbox, Message, Reception};
+use super::super::{Inbox, Message};
 use crate::{
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
-    task_execution::{
-        clock::ProcessMonotonicClock,
-        subscription::read_record::{FrameContent, SubscriptionEvent},
-        tests::start,
-    },
+    task_execution::{clock::ProcessMonotonicClock, tests::start},
 };
 use novarocks_attempt::{
     input::{ObservationEvent, ObservationFact},
     observation::SubscriptionRequest,
 };
+use novarocks_coordination::subscription::read_record::Reception;
+use novarocks_coordination::subscription::read_record::{FrameContent, SubscriptionEvent};
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_rpc_codec::operation::{
@@ -92,7 +90,13 @@ async fn six_real_streams_remain_independent_with_one_outstanding_frame_each() {
                 resume: 0,
             },
         );
-        readers.push((reader.key(), tokio::spawn(reader.run(client))));
+        readers.push((
+            reader.key(),
+            tokio::spawn(novarocks_coordinator_rpc::subscription::reader::run(
+                reader,
+                (*client).clone(),
+            )),
+        ));
         peers.push(peer);
     }
     timeout(Duration::from_secs(8), async {

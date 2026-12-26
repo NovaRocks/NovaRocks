@@ -29,9 +29,7 @@ mod task_manifest_binding;
     reason = "These move-only bindings form the internal RPC adapter contract."
 )]
 pub(crate) use task_manifest_binding::{
-    BoundManifestBackend, BoundManifestEdge, BoundManifestNodeExecution,
-    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestTask, BoundWriterCohort,
-    FrozenAttemptTopology, TaskManifestBinding,
+    BoundWriterCohort, FrozenAttemptTopology, TaskManifestBinding,
 };
 
 pub use submission::{
@@ -608,8 +606,7 @@ impl PreparedDistributedQuery {
 
     pub(crate) fn required_aggregate_scope_scans(
         &self,
-    ) -> impl Iterator<Item = (u32, crate::query_execution::split_assignment::ScanNodeKey)> + '_
-    {
+    ) -> impl Iterator<Item = (u32, novarocks_coordination::split::ScanNodeKey)> + '_ {
         self.plan_facts
             .runtime_filters()
             .deployment_bindings()
@@ -618,7 +615,7 @@ impl PreparedDistributedQuery {
             .map(|binding| {
                 (
                     binding.channel_id,
-                    crate::query_execution::split_assignment::ScanNodeKey::new(
+                    novarocks_coordination::split::ScanNodeKey::new(
                         binding.fragment_id,
                         binding.node_id,
                     ),

@@ -20,17 +20,23 @@
 //! Aborting the original scheduler closes all its split sources and senders.
 //! Sequence spaces belong to the tasks of this execution.
 
+#[cfg(test)]
 mod scheduler;
 pub(crate) mod source;
 #[cfg(novarocks_dev_controls)]
-mod window;
+pub(crate) mod window;
 
-pub(crate) use scheduler::{
-    AssignmentTarget, ScanNodeKey, SplitAssignmentScheduler, SplitAssignmentSchedulerError,
-    SplitAssignmentStop,
-};
-#[cfg(novarocks_dev_controls)]
-pub(crate) use window::{WindowDecision, WindowObserver};
+use novarocks_coordination::split::{ScanNodeKey, SplitAssignmentSchedulerError};
+pub(crate) fn open_failure(
+    scan: ScanNodeKey,
+    cause: super::contract::DistributedQueryError,
+) -> SplitAssignmentSchedulerError {
+    SplitAssignmentSchedulerError::DeferredOpen {
+        scan,
+        input: cause.clone().into_execution_failure_input(),
+        cause: std::sync::Arc::new(cause),
+    }
+}
 
 /// An installed Task with an empty queue.
 #[cfg(test)]

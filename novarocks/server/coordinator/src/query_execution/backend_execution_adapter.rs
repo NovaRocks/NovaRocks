@@ -18,6 +18,10 @@
 //! Coordinator implementation of the process-wide Query Application backend-open
 //! boundary.
 
+use novarocks_coordination::{
+    activation::{AttemptActivationInputs, AttemptPlanPolicy},
+    header::CreationHeaderMaterialPreparation,
+};
 mod activation_cpu;
 
 use novarocks_query::cpu::DispatchExecutor;
@@ -71,14 +75,10 @@ use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
-use crate::task_execution::manifest_projection::{AttemptPlanPolicy, PreparedManifestAttempt};
+use crate::task_execution::activation::{Activation, release::BackendOriginals};
+use crate::task_execution::manifest_projection::PreparedManifestAttempt;
 use crate::task_execution::profile_diagnostics::{
     ProfileDiagnosticObserver, ProfileDiagnosticSnapshot,
-};
-use crate::task_execution::{
-    activation::{Activation, release::BackendOriginals},
-    manifest_projection::AttemptActivationInputs,
-    send::CreationHeaderMaterialPreparation,
 };
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_coordination::{WorkerProcessObservationService, WorkerTopologyService};

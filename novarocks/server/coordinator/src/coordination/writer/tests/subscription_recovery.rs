@@ -21,13 +21,7 @@ use super::{
     fixtures::{Output as Port, Script, Terminal},
     *,
 };
-use crate::task_execution::{
-    clock::ManualClock,
-    subscription::{
-        failure::OriginalSubscriptionFailure,
-        read_record::{FrameContent, SubscriptionEvent},
-    },
-};
+use crate::task_execution::clock::ManualClock;
 use novarocks_attempt::{
     effect::EffectBody,
     input::{ObservationEvent, ObservationFact},
@@ -36,6 +30,8 @@ use novarocks_attempt::{
     error::{NodeExecutionObservationFailure as Loss, TaskExecutionError},
     failure::AttemptFailure,
 };
+use novarocks_coordination::subscription::failure::OriginalSubscriptionFailure;
+use novarocks_coordination::subscription::read_record::{FrameContent, SubscriptionEvent};
 use novarocks_coordination_types::QueryFailureReason;
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::{TaskState, TaskStatusVersion};
@@ -182,11 +178,26 @@ fn observe(
     failures.subscription_change(before, after, original);
     script.drive();
 }
-fn reset(script: &mut Script, failures: &mut Failures) {
-    let (original, event) = OriginalSubscriptionFailure::reset_for_test(
-        open_effect(script),
-        script.stream(script.root),
+fn reset_for_test(
+    effect: novarocks_coordination_types::AttemptActionId,
+    key: novarocks_coordination::subscription::read_record::StreamKey,
+) -> (OriginalSubscriptionFailure, ObservationEvent) {
+    use novarocks_coordinator_rpc::subscription::{SubscriptionFailure, SubscriptionStatus};
+    let status = tonic::Status::from_error(Box::new(std::io::Error::from(
+        std::io::ErrorKind::ConnectionReset,
+    )));
+    let original = OriginalSubscriptionFailure::new(
+        effect,
+        key,
+        novarocks_coordinator_rpc::subscription::SubscriptionError::Rpc(SubscriptionFailure::Read(
+            SubscriptionStatus::from_status_for_test(status),
+        )),
     );
+    let event = ObservationEvent::Failed(original.projection());
+    (original, event)
+}
+fn reset(script: &mut Script, failures: &mut Failures) {
+    let (original, event) = reset_for_test(open_effect(script), script.stream(script.root));
     observe(script, failures, event, Some(&original));
     assert_eq!(failures.originals.len(), 1);
     assert_eq!(

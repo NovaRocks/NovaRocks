@@ -56,55 +56,17 @@ use crate::query_execution::package_freeze::{
     PackageFreezeError, encode_checked_package_with_creator,
 };
 
-/// One static sink branch, in the order the static plan declares it.
-///
-/// The execution kernel binds its n-th sink branch to the n-th edge a task's
-/// assignment names, so this order is part of the contract and is read, not
-/// reconstructed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StaticSinkTarget {
-    edge: EdgeId,
-    role: novarocks_physical_plan::OutputRole,
-    target_fragment_id: FragmentId,
-    target_exchange_node_id: i32,
-    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
-}
+use novarocks_coordination::graph::StaticSinkTarget;
 
-impl StaticSinkTarget {
-    #[cfg(test)]
-    pub(crate) const fn for_test(
-        edge: EdgeId,
-        target_fragment_id: FragmentId,
-        target_exchange_node_id: i32,
-        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
-    ) -> Self {
-        Self {
-            edge,
-            role: novarocks_physical_plan::OutputRole::Relational,
-            target_fragment_id,
-            target_exchange_node_id,
-            delivery,
-        }
+impl novarocks_coordination::graph::FrozenFragment for FragmentArtifact {
+    fn fragment_id(&self) -> FragmentId {
+        self.facts().fragment_id()
     }
-
-    pub(crate) const fn edge(self) -> EdgeId {
-        self.edge
+    fn content(&self) -> &FrozenBytes {
+        self.content()
     }
-
-    pub(crate) const fn role(self) -> novarocks_physical_plan::OutputRole {
-        self.role
-    }
-
-    pub(crate) const fn delivery(self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
-        self.delivery
-    }
-
-    pub(crate) const fn target_fragment_id(self) -> FragmentId {
-        self.target_fragment_id
-    }
-
-    pub(crate) const fn target_exchange_node_id(self) -> i32 {
-        self.target_exchange_node_id
+    fn sink_targets(&self) -> &[StaticSinkTarget] {
+        self.facts().sink_targets()
     }
 }
 

@@ -19,14 +19,12 @@
 //! order the connector is asked.
 
 use super::*;
-use crate::{
-    fixtures::splits::{
-        CloseResult, STANDARD, ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback,
-        filtered_source, owned_source,
-    },
-    query_execution::split_assignment::ScanNodeKey,
+use crate::fixtures::splits::{
+    CloseResult, STANDARD, ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback,
+    filtered_source, owned_source,
 };
 use novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilterSnapshot;
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

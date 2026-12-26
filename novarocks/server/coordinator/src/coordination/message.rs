@@ -18,11 +18,12 @@
 //! A batch is a prefix, retained by the execution owner until each input is applied.
 
 use super::jobs::SplitJobId;
-use crate::query_execution::split_assignment::{ScanNodeKey, source::SplitJobResult};
-use crate::task_execution::{
-    filters::FilterResult,
-    send::report::SendReport,
-    subscription::read_record::{FrameContent, StreamKey, SubscriptionEvent},
+use crate::query_execution::split_assignment::source::SplitJobResult;
+use crate::task_execution::filters::FilterResult;
+use novarocks_coordination::send::report::SendReport;
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_coordination::subscription::read_record::{
+    FrameContent, StreamKey, SubscriptionEvent,
 };
 use novarocks_coordination_types::{AttemptActionId, LogicalToAttempt};
 use novarocks_logical_execution::{

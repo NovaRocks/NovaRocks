@@ -19,7 +19,10 @@
 //! This recipe has no catalog preparation, Ready or manifest-access
 //! owner. Its real protocol Sources use the sole production installer.
 
-#[path = "recipe/split.rs"]
+use novarocks_coordination::{
+    activation::{AttemptActivationInputs, AttemptPlanPolicy},
+    header::CreationHeaderMaterialPreparation,
+};
 pub(crate) mod split;
 
 use super::CoordinatorFixture;
@@ -42,7 +45,7 @@ use crate::rpc::{
 };
 use crate::task_execution::{
     clock::ManualClock,
-    manifest_projection::{AttemptPlanPolicy, ManifestAttemptInputs},
+    manifest_projection::ManifestAttemptInputs,
     sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans},
 };
 use novarocks_attempt::ids::IdSeed;
@@ -82,11 +85,11 @@ use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, time::Duration};
 pub(crate) struct RecipeGraphSnapshot {
     pub(crate) plan: PlanSeal,
     pub(crate) root: TaskIdentity,
-    pub(crate) tasks: Vec<crate::task_execution::graph::TaskNode>,
-    pub(crate) edges: Vec<crate::task_execution::graph::EdgeNode>,
+    pub(crate) tasks: Vec<novarocks_coordination::graph::TaskNode>,
+    pub(crate) edges: Vec<novarocks_coordination::graph::EdgeNode>,
 }
 impl RecipeGraphSnapshot {
-    fn capture(plan: PlanSeal, original: &crate::task_execution::graph::TaskGraph) -> Self {
+    fn capture(plan: PlanSeal, original: &novarocks_coordination::graph::TaskGraph) -> Self {
         Self {
             plan,
             root: original.root_identity(),
@@ -1004,17 +1007,16 @@ impl DormantAttemptOwner for RecipeDormant {
                 observed
             });
             {
-                use crate::task_execution::{
-                    activation::Activation, manifest_projection::AttemptActivationInputs,
-                    send::CreationHeaderMaterialPreparation,
-                };
+                use crate::task_execution::activation::Activation;
                 use novarocks_coordination_types::{
                     AttemptCompletionPolicy, AttemptLifecyclePolicy, MonotonicClock,
                 };
                 assert_eq!(activation, binding.activation);
                 let observed = self.observation.lifecycle.observes(activation.execution());
                 let request = binding.slot.request;
-                let mut header = CreationHeaderMaterialPreparation::new();
+                let mut header = CreationHeaderMaterialPreparation::new(
+                    novarocks_coordinator_rpc::pricing::price_header,
+                );
                 header
                     .freeze(
                         &creation_header,

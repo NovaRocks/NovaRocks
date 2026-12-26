@@ -20,11 +20,11 @@
 //! a receipt that a BE accepted a SplitAssignment update.
 use super::*;
 use crate::query_execution::{
-    split_assignment::{AssignmentTarget, ScanNodeKey, source::OwnedSource},
-    split_assignment_round::RoundSplitAssignmentPlan,
+    split_assignment::source::OwnedSource, split_assignment_round::RoundSplitAssignmentPlan,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
 use novarocks_connector_api::connector::{self as spi, read_stack as read};
+use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
 
 /// Where the source wakes its writer.
 #[derive(Clone, Copy, Debug, PartialEq)]

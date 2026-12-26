@@ -18,18 +18,15 @@
 //! Observe actual source closure and retained captures across job unwinds.
 
 use super::*;
+use crate::fixtures::{
+    recipe::HoldGate,
+    splits::{ScriptedSource, Splits, owned_source},
+};
 use crate::query_execution::{
     attempt_initialization::AttemptReady, lifecycle_plan::QueryCredentialLeases,
     split_assignment_round::RoundSplitAssignmentPlan,
 };
-use crate::{
-    coordination::writer::splits::SplitSupply,
-    fixtures::{
-        recipe::HoldGate,
-        splits::{ScriptedSource, Splits, owned_source},
-    },
-    query_execution::split_assignment::ScanNodeKey,
-};
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::StatementBackendHealthFailure;
 use release::Release;
@@ -94,7 +91,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
     let mut source = ScriptedSource::new([]);
     source.close_gate = Some(gate.clone());
     let log = source.log();
-    let split = SplitSupply::prepare(
+    let split = crate::coordination::writer::splits::prepare(
         execution(),
         plan(source, &data),
         Default::default(),

@@ -18,8 +18,9 @@
 //! Project exact domain requests and retain their aliases through physical replay.
 
 use super::*;
-use crate::task_execution::intent::OperationIntent;
 use novarocks_attempt::effect::TaskDomainIntent;
+use novarocks_coordination::header::SendBindingError;
+use novarocks_coordination::intent::OperationIntent;
 use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, UpdateTask};
 
 /// Resolves and materializes one operation the way a send job does.
@@ -131,7 +132,7 @@ fn core_exchange_updates_preserve_original_wire_request_on_replay() {
             domain: Arc::new(passive),
         };
         let encode = |op: &OperationIntent| {
-            crate::rpc::task_transport::wire::encode_apply_batch(
+            novarocks_coordinator_rpc::wire::encode_apply_batch(
                 std::slice::from_ref(op),
                 novarocks_rpc_codec::TransportBudget::DEFAULT,
             )
@@ -143,7 +144,7 @@ fn core_exchange_updates_preserve_original_wire_request_on_replay() {
             let projected = requests.resolve(&passive).unwrap();
             assert_eq!(projected.operation_id(), operation);
             let request = encode(&projected);
-            use crate::rpc::task_transport::wire::EncodedMethodRequest as M;
+            use novarocks_coordinator_rpc::wire::EncodedMethodRequest as M;
             match (&request, &original) {
                 (M::Control(a), M::Control(b)) => assert_eq!(a, b),
                 (M::Ordinary(a), M::Ordinary(b)) => assert_eq!(a, b),
@@ -151,11 +152,11 @@ fn core_exchange_updates_preserve_original_wire_request_on_replay() {
             }
             let limit = NonZeroU64::new(request.response_max_bytes()).unwrap();
             let actual = match request {
-                crate::rpc::task_transport::wire::EncodedMethodRequest::Ordinary(request) => {
+                novarocks_coordinator_rpc::wire::EncodedMethodRequest::Ordinary(request) => {
                     assert!(!passive.requires_control_progress());
                     prost::Message::encoded_len(&request)
                 }
-                crate::rpc::task_transport::wire::EncodedMethodRequest::Control(request) => {
+                novarocks_coordinator_rpc::wire::EncodedMethodRequest::Control(request) => {
                     assert!(passive.requires_control_progress());
                     prost::Message::encoded_len(&request)
                 }
@@ -227,7 +228,8 @@ fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exi
 
 #[test]
 fn original_send_freezes_creation_once_and_replays_the_same_payload() {
-    use crate::task_execution::creation::{PricedTaskCreation, tests::original_creation_seed};
+    use crate::task_execution::creation::tests::original_creation_seed;
+    use novarocks_coordination::creation::PricedTaskCreation;
     use novarocks_execution_types::OperationKind;
     let seed = original_creation_seed();
     let task = seed.identity();
@@ -262,9 +264,10 @@ fn original_send_freezes_creation_once_and_replays_the_same_payload() {
     assert!(weak.upgrade().is_none() && parts.upgrade().is_none());
 }
 
-use crate::{fixtures::splits::Splits, query_execution::connector_domain::SplitUpdateSource};
+use crate::fixtures::splits::Splits;
 use novarocks_attempt::graph::TaskGraph;
 use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_coordination::split::SplitUpdateSource;
 use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitSequence, StageId, TaskId};
 
 /// The last split of one scan, with the terminal marker.
@@ -282,6 +285,7 @@ fn final_split(splits: &Splits, task: TaskIdentity, node: PlanNodeId) -> Arc<Spl
     .unwrap();
     assert_eq!((quote.splits, quote.sealed), (1, true));
     Arc::new(SplitUpdateSource::new(
+        &novarocks_coordinator_rpc::split::SplitEncoding,
         task,
         node,
         SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true).unwrap(),
@@ -413,7 +417,7 @@ fn nonempty_split_reuses_both_frozen_targets_and_their_payloads_after_unknown() 
         };
         assert_eq!(assignment.payload().encoded_len(), source.encoded_len());
         let payload_exit = Arc::downgrade(assignment.payload());
-        let unknown = crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
+        let unknown = novarocks_coordination::intent::OperationAcknowledgement::transport_unknown(
             operation,
             OperationKind::UpdateTask,
         );

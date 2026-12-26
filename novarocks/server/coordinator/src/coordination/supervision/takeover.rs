@@ -19,9 +19,9 @@
 
 use super::*;
 use crate::{
-    coordination::writer::splits::SplitSupply,
-    task_execution::{activation::ActivatedMaterial, send::report::SendFailures},
+    coordination::writer::splits::SplitSupply, task_execution::activation::ActivatedMaterial,
 };
+use novarocks_coordination::send::report::SendFailures;
 use novarocks_coordination_runtime::JobExit;
 use tokio::task::JoinError;
 
@@ -239,7 +239,8 @@ impl Recovery {
 
     fn close_splits(&mut self, writer: &mut Writer) {
         if let Some(splits) = &mut self.splits {
-            splits.start_jobs(
+            crate::coordination::writer::splits::start_jobs(
+                splits,
                 writer.now,
                 &mut writer.jobs.split,
                 &mut writer.output.jobs,

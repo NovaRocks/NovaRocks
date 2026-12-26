@@ -18,7 +18,9 @@
 //! Check private input projection at the original task boundary.
 
 use super::super::*;
-use novarocks_attempt::error::TaskExecutionError as ProtocolError;
+use novarocks_attempt::error::{
+    NodeExecutionObservationFailure, TaskExecutionError as ProtocolError,
+};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::{
     SafeDetail,
@@ -50,7 +52,7 @@ fn node_execution() -> NodeExecutionRef {
 
 #[test]
 fn split_source_failures_preserve_the_original_neutral_input_including_resource_facts() {
-    use crate::query_execution::split_assignment::{ScanNodeKey, SplitAssignmentSchedulerError};
+    use novarocks_coordination::split::{ScanNodeKey, SplitAssignmentSchedulerError};
     use novarocks_query::api::AttemptPreparationFailure;
     use novarocks_query::execution_error::ExecutionFailureInput;
 
@@ -101,8 +103,8 @@ fn split_source_failures_preserve_the_original_neutral_input_including_resource_
 
 #[test]
 fn plain_split_failures_are_distinct_nonrecoverable_facts_with_fixed_safe_detail() {
-    use crate::query_execution::connector_domain::SplitAssignmentError;
-    use crate::query_execution::split_assignment::{
+    use novarocks_coordination::split::SplitAssignmentError;
+    use novarocks_coordination::split::{
         AssignmentTarget, ScanNodeKey, SplitAssignmentSchedulerError,
     };
     use novarocks_query::api::AttemptPreparationFailure;
@@ -286,11 +288,10 @@ fn wait_verdict_in_a_terminal_error_branch_is_an_invariant_not_a_resource_failur
 fn only_original_covered_connection_loss_reports_exact_backend_loss() {
     use novarocks_coordination_types::AttemptFailureClass;
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let actual = TaskExecutionError::NodeExecutionUnobservable {
+    let actual = projected(ProtocolError::NodeExecutionUnobservable {
         backend,
         state: NodeExecutionObservationFailure::ConnectionLost,
-    }
-    .preparation_input();
+    });
     assert_eq!(
         actual.fact(),
         QueryFailureReason::BackendLost.failure_fact()
@@ -304,11 +305,10 @@ fn only_original_covered_connection_loss_reports_exact_backend_loss() {
         AttemptFailureClass::ExecutionFailure
     );
     for state in ["budget_exhausted", "rejected", "connection_lost"] {
-        let unknown = TaskExecutionError::NodeExecutionUnobservable {
+        let unknown = projected(ProtocolError::NodeExecutionUnobservable {
             backend,
             state: NodeExecutionObservationFailure::Transport(state),
-        }
-        .preparation_input();
+        });
         assert_eq!(
             unknown.fact(),
             QueryFailureReason::ObservationLost.failure_fact()

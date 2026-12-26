@@ -18,12 +18,11 @@
 //! Exercise the actual local start check and unpolled job destructor.
 
 use super::*;
-use crate::task_execution::closing::{
-    CleanupRequest,
-    resend::{NodeResult, run},
-};
-use gate::SendGate;
 use novarocks_attempt::input::WithdrawalOutcome;
+use novarocks_coordination::closing::CleanupRequest;
+use novarocks_coordination::closing::resend::NodeResult;
+use novarocks_coordination::closing::resend::run;
+use novarocks_coordination::send::gate::SendGate;
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, ReleaseNodeExecution, testkit::task_operation_id,
 };

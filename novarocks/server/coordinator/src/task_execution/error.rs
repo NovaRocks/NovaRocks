@@ -27,54 +27,27 @@ use std::fmt;
 #[cfg(test)]
 use std::time::Duration;
 
-use crate::task_execution::intent::attempt_receipt::failure_site;
 use novarocks_attempt::failure::{
     AttemptFailure, HostFailureKind, HostFailureRef, HostProjectedFailure,
 };
-use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::intent::attempt_receipt::failure_site;
+
 use novarocks_execution::task_execution::{DescriptorError, RequestError};
 #[cfg(test)]
 use novarocks_execution::task_execution::{DomainConflict, NodeExecutionRef, OperationKind};
 
-/// Why a task-status subscription can no longer represent its frozen
-/// node execution. Identity violations are not transport uncertainty and must
-/// never select attempt recovery.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NodeExecutionObservationFailure {
-    Transport(&'static str),
-    ConnectionLost,
-    ForeignProcess,
-    IdentityViolation(&'static str),
-}
-
-impl NodeExecutionObservationFailure {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Transport(state) | Self::IdentityViolation(state) => state,
-            Self::ForeignProcess => "foreign_process",
-            Self::ConnectionLost => "connection_lost",
-        }
-    }
-}
-
 /// Why the coordinator task-protocol owners refuse to continue.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum TaskExecutionError {
     Workload(novarocks_workload_control::WorkError),
     /// A local owner has already projected its own fact and safe detail.
-    SplitAssignment(crate::query_execution::split_assignment::SplitAssignmentSchedulerError),
+    SplitAssignment(novarocks_coordination::split::SplitAssignmentSchedulerError),
     /// The static schedule cannot be turned into a legal task graph.
     Schedule(String),
     /// A descriptor built from the static schedule is not a legal value.
     Descriptor(DescriptorError),
     /// A request built from the static schedule is not a legal value.
     Request(RequestError),
-    /// A backend's status subscription settled somewhere resubscribing cannot
-    /// repair, so this attempt has no observation of that backend left.
-    NodeExecutionUnobservable {
-        backend: WorkerProcessId,
-        state: NodeExecutionObservationFailure,
-    },
 }
 
 impl fmt::Display for TaskExecutionError {
@@ -92,12 +65,6 @@ impl fmt::Display for TaskExecutionError {
             Self::Request(error) => write!(
                 formatter,
                 "task protocol request is not a legal value: {error}"
-            ),
-
-            Self::NodeExecutionUnobservable { backend, state } => write!(
-                formatter,
-                "node execution on worker {backend} is no longer observable: task status subscription {}",
-                state.as_str()
             ),
         }
     }
@@ -150,73 +117,43 @@ impl TaskExecutionError {
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
         match self {
-            Self::Workload(error) => {
-                return ExecutionFailureInput::new(
-                    error.failure_fact(),
-                    // WorkError contains only producer-defined scalar facts,
-                    // not Backend payloads or arbitrary exception messages.
-                    SafeDetail::truncating_display(format_args!(
-                        "workload admission failed: {error}"
-                    )),
+            Self::Workload(error) => novarocks_coordination::intent::workload_failure(error),
+            Self::SplitAssignment(error) => error.execution_failure().unwrap_or_else(|| {
+                ExecutionFailureInput::new(
+                    QueryFailureReason::SplitAssignmentFailed.failure_fact(),
+                    SafeDetail::truncating("split assignment could not deliver the frozen input"),
                     ExecutionFailureSite::Coordinator,
-                );
-            }
-            Self::SplitAssignment(error) => {
-                return error.execution_failure().unwrap_or_else(|| {
-                    ExecutionFailureInput::new(
-                        QueryFailureReason::SplitAssignmentFailed.failure_fact(),
-                        SafeDetail::truncating(
-                            "split assignment could not deliver the frozen input",
-                        ),
-                        ExecutionFailureSite::Coordinator,
-                    )
-                });
-            }
-            _ => {}
-        }
-        let (reason, site) = match self {
-            Self::Descriptor(error) => {
-                return ExecutionFailureInput::new(
-                    error.failure_fact(),
-                    SafeDetail::truncating("task descriptor violates its frozen contract"),
-                    ExecutionFailureSite::Coordinator,
-                );
-            }
-            Self::Request(error) => {
-                return ExecutionFailureInput::new(
-                    error.failure_fact(),
-                    SafeDetail::truncating("task operation request violates its frozen contract"),
-                    ExecutionFailureSite::Coordinator,
-                );
-            }
-            Self::NodeExecutionUnobservable {
-                backend,
-                state:
-                    NodeExecutionObservationFailure::ConnectionLost
-                    | NodeExecutionObservationFailure::ForeignProcess,
-            } => (
-                QueryFailureReason::BackendLost,
-                ExecutionFailureSite::Backend { process: *backend },
-            ),
-            Self::NodeExecutionUnobservable {
-                backend,
-                state: NodeExecutionObservationFailure::Transport(_),
-            } => (
-                QueryFailureReason::ObservationLost,
-                ExecutionFailureSite::Backend { process: *backend },
-            ),
-            _ => (
-                QueryFailureReason::PreparationProtocol,
+                )
+            }),
+
+            Self::Descriptor(error) => ExecutionFailureInput::new(
+                error.failure_fact(),
+                SafeDetail::truncating("task descriptor violates its frozen contract"),
                 ExecutionFailureSite::Coordinator,
             ),
-        };
-        ExecutionFailureInput::new(
-            reason.failure_fact(),
-            SafeDetail::truncating("coordinator task protocol could not continue"),
-            site,
-        )
+            Self::Request(error) => ExecutionFailureInput::new(
+                error.failure_fact(),
+                SafeDetail::truncating("task operation request violates its frozen contract"),
+                ExecutionFailureSite::Coordinator,
+            ),
+            Self::Schedule(_) => ExecutionFailureInput::new(
+                QueryFailureReason::PreparationProtocol.failure_fact(),
+                SafeDetail::truncating("coordinator task protocol could not continue"),
+                ExecutionFailureSite::Coordinator,
+            ),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+impl From<novarocks_coordination::creation::GraphError> for TaskExecutionError {
+    fn from(error: novarocks_coordination::creation::GraphError) -> Self {
+        use novarocks_coordination::creation::GraphError;
+        match error {
+            GraphError::Schedule(detail) => Self::Schedule(detail),
+            GraphError::Descriptor(error) => Self::Descriptor(error),
+        }
+    }
+}

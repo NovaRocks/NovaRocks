@@ -175,9 +175,7 @@ impl Bench {
     pub(super) fn new(targets: usize) -> Self {
         let mut bench = Self::with(query(2), targets, 8, 64 << 20);
         // Cases list targets from the first one. The seeded start has its own.
-        for assignment in bench.scheduler.scans.values_mut() {
-            assignment.next_target = 0;
-        }
+        bench.scheduler.start_at_first_target();
         bench
     }
 
@@ -191,6 +189,7 @@ impl Bench {
         let all: Vec<_> = (0..targets).map(target).collect();
         let encoder = splits.encoder();
         let scheduler = SplitAssignmentScheduler::new(
+            &novarocks_coordinator_rpc::split::SplitEncoding,
             execution,
             BTreeMap::from([(scan(1), all.clone()), (scan(2), all)]),
             BTreeMap::from([(scan(1), encoder.clone()), (scan(2), encoder)]),
@@ -256,13 +255,10 @@ impl Bench {
 
     /// Whether some task still has an unsettled update.
     pub(super) fn is_waiting(&self) -> bool {
-        self.scheduler
-            .tasks
-            .values()
-            .any(|task| task.in_flight.is_some())
+        self.scheduler.has_unsettled_update()
     }
 
     pub(super) fn suffix(&self, node: i32) -> usize {
-        self.scheduler.scans[&scan(node)].suffix.len()
+        self.scheduler.pending_count(scan(node))
     }
 }

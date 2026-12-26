@@ -21,22 +21,11 @@ use super::super::{
     message::Sender,
 };
 use super::{
-    actions::dispose,
-    cores::attempt_fault,
-    logical::infrastructure,
-    splits::{SchedulerResult, SplitSupply},
-    *,
+    actions::dispose, cores::attempt_fault, logical::infrastructure, splits::SplitSupply, *,
 };
 use crate::{
-    query_execution::{
-        connector_domain::SplitUpdateSource,
-        split_assignment::{ScanNodeKey, source::SplitJobResult},
-    },
-    runtime_filter::scan_inquiry::ScanAnswer,
-    task_execution::{
-        error::{TaskExecutionError, project_task_error},
-        send::FrozenSendRequests,
-    },
+    query_execution::split_assignment::source::SplitJobResult,
+    task_execution::error::{TaskExecutionError, project_task_error},
 };
 use novarocks_attempt::{
     Core,
@@ -44,6 +33,8 @@ use novarocks_attempt::{
     split_delivery::SplitSubmission,
     start::PayloadRef,
 };
+use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::split::{ScanNodeKey, SplitUpdateSource};
 use std::num::NonZeroU64;
 
 pub(super) struct SplitTurn<'a> {
@@ -101,8 +92,13 @@ impl SplitTurn<'_> {
             }
             Err(error) => self.check(Err(error))?,
         }
-        self.splits
-            .start_jobs(self.now, &mut self.jobs.split, self.output, self.sender);
+        super::splits::start_jobs(
+            self.splits,
+            self.now,
+            &mut self.jobs.split,
+            self.output,
+            self.sender,
+        );
         if let Some(discarded) = self.splits.take_discarded() {
             dispose(self.jobs, self.output, move || drop(discarded));
         }
@@ -205,3 +201,5 @@ pub(in crate::coordination) fn withdraw_queued(output: &mut VecDeque<Request>) {
         job.closing |= matches!(job.key, JobKey::Split(_));
     }
 }
+use novarocks_coordination::split::supply::ScanAnswer;
+use novarocks_coordination::split::supply::SchedulerResult;

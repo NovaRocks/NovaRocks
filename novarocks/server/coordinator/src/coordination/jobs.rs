@@ -19,11 +19,9 @@
 
 pub(super) mod scopes;
 
-use crate::query_execution::split_assignment::ScanNodeKey;
-use crate::task_execution::{
-    send::job::SendJob,
-    subscription::{read_record::StreamKey, reader::Reader},
-};
+use novarocks_coordination::send::job::SendJob;
+
+use novarocks_coordination::{subscription::read_record::StreamKey, subscription::reader::Reader};
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_logical_execution::LogicalActionId;
@@ -46,24 +44,7 @@ pub(super) enum AttemptJob {
     AdmitFilter(AttemptRequestToken, TaskIdentity),
 }
 
-/// Counted by the split assignment, apart from the core's actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SplitJobId(pub(crate) u64);
-
-#[derive(Clone, Copy)]
-pub(super) enum SplitJob {
-    Open,
-    Fetch,
-    /// Carries why the source is closed, for the log.
-    Close(&'static str),
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SplitJobKind {
-    pub(super) scan: ScanNodeKey,
-    pub(super) job: SplitJob,
-}
-
+pub(super) use novarocks_coordination::split::supply::{SplitJob, SplitJobId, SplitJobKind};
 #[derive(Clone, Copy)]
 pub(super) enum JobKey {
     Statement(LogicalActionId),
@@ -82,7 +63,7 @@ pub(super) enum JobKey {
 pub(super) enum Work {
     Future(LogicalFuture<'static, ()>),
     Blocking(Box<dyn FnOnce() + Send>),
-    Send(Box<SendJob>),
+    Send(Box<SendJob<crate::task_execution::send::SendEnv>>),
     Reader(Reader),
 }
 
