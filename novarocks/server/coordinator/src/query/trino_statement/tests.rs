@@ -366,6 +366,126 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_override() {
+    use novarocks_access_control::SystemAction;
+    use novarocks_query::session_value::{
+        PreparedStatementDefinition, PreparedStatementSnapshot, SessionValue,
+    };
+
+    crate::server::with_statement_service(
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, workload, request| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            let holder = service
+                .open_coordinator_statement_session(request(&service.query_control, "alice"))
+                .unwrap();
+            // Keep the sole running place until all eight submissions have settled.
+            let held = holder
+                .execute_statement("SET SESSION query_priority = 1")
+                .await
+                .unwrap();
+            assert_eq!(workload.snapshot().admitted_queries, 1);
+
+            for (outer, inner) in [(3, 0), (0, 3)] {
+                let target = format!("WITH SESSION query_priority = {inner} SELECT 1");
+                let snapshot = PreparedStatementSnapshot::new(vec![(
+                    "p".into(),
+                    PreparedStatementDefinition::new(Arc::from(target.as_str())),
+                )])
+                .unwrap();
+                for (sql, expected_priority, expected_checks) in [
+                    (format!("EXPLAIN {target}"), outer, 1),
+                    (format!("EXPLAIN ANALYZE {target}"), outer, 1),
+                    ("EXECUTE p".to_owned(), inner, 2),
+                    (format!("EXECUTE IMMEDIATE '{target}'"), inner, 2),
+                ] {
+                    let policy = Arc::new(TestPolicy::default());
+                    let (id, identity, value) =
+                        request(&service.query_control, "alice").into_parts();
+                    let value = SessionValue::try_new(
+                        None,
+                        None,
+                        vec![("query_priority".into(), outer.to_string())],
+                        None,
+                        *value.presentation(),
+                    )
+                    .unwrap()
+                    .with_prepared_statements(snapshot.clone());
+                    let input = StatementSessionRequest::new(id, identity, value, policy.clone());
+                    let session = service.open_coordinator_statement_session(input).unwrap();
+                    let observe = async {
+                        let run = session.execute_statement(&sql);
+                        tokio::pin!(run);
+                        tokio::select! {
+                            result = &mut run => (false, result),
+                            () = async {
+                                while workload.snapshot().queued_queries == 0 {
+                                    tokio::task::yield_now().await;
+                                }
+                            } => {
+                                session.cancel_current(QueryCancellationReason::ClientCancelRequested);
+                                (true, run.await)
+                            }
+                        }
+                    };
+                    let (queued, outcome) =
+                        tokio::time::timeout(std::time::Duration::from_secs(10), observe)
+                            .await
+                            .unwrap_or_else(|_| panic!("did not settle outer={outer}, {sql}"));
+                    let error = finish_rejected_statement(outcome);
+                    assert_eq!(
+                        queued,
+                        expected_priority > 0,
+                        "outer={outer}, {sql}: {error:?}"
+                    );
+                    if queued {
+                        assert_eq!(error.kind(), QueryServiceErrorKind::Interrupted, "{sql}");
+                    } else {
+                        assert_eq!(
+                            error.user_error().unwrap().code().as_str(),
+                            "query.execution.non_positive_query_priority",
+                            "{sql}: {error:?}"
+                        );
+                    }
+                    let assignment = Call::System(SystemAction::SetSystemSessionProperty(
+                        "query_priority".into(),
+                    ));
+                    // Both paths authorize the header. Only EXECUTE reaches its
+                    // target's override before the queue decision.
+                    assert_eq!(
+                        policy
+                            .calls()
+                            .iter()
+                            .filter(|(_, call)| *call == assignment)
+                            .count(),
+                        expected_checks,
+                        "{sql}"
+                    );
+                    session.close();
+                    assert_eq!(workload.snapshot().admitted_queries, 1);
+                    assert_eq!(workload.snapshot().queued_queries, 0);
+                }
+            }
+            let (result, terminal) = held.into_parts();
+            let StatementResult::GovernedCompletion(completion) = result else {
+                panic!("holder SET must complete");
+            };
+            let (_, mut owner) = completion.into_parts();
+            let _ = owner.seal_success_visibility();
+            let _ = owner.complete();
+            terminal.complete();
+            holder.close();
+            assert_eq!(workload.snapshot().admitted_queries, 0);
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claimed_query_property_authorization_cancels_before_queue() {
     use novarocks_access_control::SystemAction;
     use novarocks_query::query_control::{
