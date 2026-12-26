@@ -607,13 +607,10 @@ fn inventory_compile_error(error: SqlCompileError) -> SystemTableError {
         return crate::system_tables::control_error(control);
     }
     match error.source_failure() {
-        Some(cause) => cause
-            .downcast_ref::<ConnectorError>()
-            .cloned()
-            .unwrap_or_else(|| {
-                ConnectorError::from_domain(ConnectorErrorKind::Unavailable, cause.clone())
-            })
-            .into(),
+        Some(cause) => match cause.downcast_ref::<ConnectorError>() {
+            Some(connector) => connector.clone().into(),
+            None => crate::system_tables::control_error(Control::Source(cause.clone())),
+        },
         None => SystemTableError::Internal(error.to_string()),
     }
 }
@@ -961,9 +958,6 @@ impl CoordinatorSystemTableFacts {
         use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
         self.scope.connector_context.check_active()?;
-        if current.servable_publication().is_none() {
-            return Ok("STALE");
-        }
         // Use the public definition and S already loaded for this row. A fresh
         // name lookup can see a concurrent publication under the same V UUID.
         let view = project_view(

@@ -355,7 +355,6 @@ async fn complete_governed_storage(
     original: &ConnectorTableMetadata,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorTableMetadata, SqlCompileError> {
-    use crate::connector::schema_creation::{connector_schema_error, with_schema_creation};
     let context = crate::connector::context_for_planning_pin_typed(planning, context)
         .map_err(connector_error)?;
     let connector = planning.binding().metadata();
@@ -366,17 +365,24 @@ async fn complete_governed_storage(
     {
         return Ok(original.clone());
     }
-    let prepared = connector
-        .complete_table_observation(original, context.clone())
-        .await
-        .map_err(connector_error)?;
-    with_schema_creation(&context, |creation| {
-        connector.create_prepared_table(prepared, creation)
-    })
-    .map_err(|error| connector_error(connector_schema_error(error)))
+    complete_observation(planning, original, &context).await
 }
 
 impl MvStorageReadCandidate {
+    /// Only a first publication or an empty reset epoch is known to be
+    /// unpublished. Lost ancestry cannot establish a usable starting point.
+    pub(crate) fn missing_publication_reason(
+        current: &MvKeyedObservedCurrentDocuments,
+    ) -> MvIneligibleReason {
+        if current.is_before_first_view_publication() {
+            MvIneligibleReason::Unpublished
+        } else if current.publication.is_some() && current.servable_publication().is_none() {
+            MvIneligibleReason::BindingChanged
+        } else {
+            MvIneligibleReason::HistoryBroken
+        }
+    }
+
     pub(crate) fn read_policy(&self) -> Result<MvRefreshPolicy, SqlCompileError> {
         let current = self
             .view
@@ -420,7 +426,7 @@ impl MvStorageReadCandidate {
             .servable_publication()
             .and_then(|publication| publication.refresh_state.as_ref())
         else {
-            return MvReadFreshness::Ineligible(MvIneligibleReason::Unpublished);
+            return MvReadFreshness::Ineligible(Self::missing_publication_reason(current));
         };
         let reason = if current.public_view.version.version_id != state.view_version_id {
             MvStaleReason::DefinitionVersion
@@ -558,7 +564,7 @@ impl MvStorageReadCandidate {
         let public = &current.public_view;
         let Some(publication) = current.servable_publication() else {
             return Ok(MvSourceAssessment::ineligible(
-                MvIneligibleReason::Unpublished,
+                Self::missing_publication_reason(current),
             ));
         };
         let published = &current.versions.binding_document;

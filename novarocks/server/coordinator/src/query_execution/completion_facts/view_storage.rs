@@ -229,25 +229,26 @@ impl CoordinatorCatalogFacts {
         {
             return Ok(freshness);
         }
-        let freshness =
-            if current.servable_publication().is_none() || current.scan_snapshot.is_none() {
-                MvReadFreshness::Ineligible(MvIneligibleReason::Unpublished)
-            } else if let Some(functions) = &self.owners.view_read_functions {
-                let materializer = self.materializer()?;
-                let mut active = HashSet::from([key.clone()]);
-                self.assess_sources(
-                    &materializer,
-                    current,
-                    definition,
-                    functions,
-                    &mut active,
-                    false,
-                )
-                .await?
-                .freshness
-            } else {
-                return Ok(MvReadFreshness::Unavailable);
-            };
+        let freshness = if current.servable_publication().is_none()
+            || current.scan_snapshot.is_none()
+        {
+            MvReadFreshness::Ineligible(MvStorageReadCandidate::missing_publication_reason(current))
+        } else if let Some(functions) = &self.owners.view_read_functions {
+            let materializer = self.materializer()?;
+            let mut active = HashSet::from([key.clone()]);
+            self.assess_sources(
+                &materializer,
+                current,
+                definition,
+                functions,
+                &mut active,
+                false,
+            )
+            .await?
+            .freshness
+        } else {
+            return Ok(MvReadFreshness::Unavailable);
+        };
         control.check_active().map_err(connector_error)?;
         cache
             .lock()
@@ -423,7 +424,9 @@ impl CoordinatorCatalogFacts {
             if matches!(usage, ViewStorageUse::NamedRead) {
                 self.apply_named_policy(
                     &definition.identity,
-                    MvReadFreshness::Ineligible(MvIneligibleReason::Unpublished),
+                    MvReadFreshness::Ineligible(
+                        MvStorageReadCandidate::missing_publication_reason(&candidate.current),
+                    ),
                     policy,
                 )?;
             }
