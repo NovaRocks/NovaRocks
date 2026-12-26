@@ -217,7 +217,7 @@ async fn product_abort_unknown_refines_stop_cause_without_erasing_publication_fa
 }
 
 async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ConnectorOutcome) {
-    // The same WC/window author used by the Direct and original worker
+    // The same statement/window author used by the Direct and original worker
     // components. No Ready token, exit receipt or grant is fabricated.
     let control =
         StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();

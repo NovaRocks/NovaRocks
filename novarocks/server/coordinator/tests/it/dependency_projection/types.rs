@@ -24,9 +24,7 @@ use novarocks_plan_codec::physical_type_v2::{
 };
 use novarocks_plan_codec_testkit::Control;
 use novarocks_plan_codec_testkit::types::{limits, value};
-use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::statement_error::StatementError;
-use novarocks_query_admission::AdmissionConfig;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
 };

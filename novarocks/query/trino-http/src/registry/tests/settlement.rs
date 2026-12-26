@@ -1237,8 +1237,15 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
             "Query killed because the cluster is out of memory.",
         ),
     ] {
-        let fixture =
-            Fixture::configured(true, true, OutputMode::Rows, Duration::from_secs(120), None);
+        let fixture = Fixture::configured_with_history(
+            true,
+            true,
+            OutputMode::Rows,
+            Duration::from_secs(120),
+            None,
+            ClientQueryHistoryConfig::default(),
+            1,
+        );
         let (entry, _) = fixture.register();
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
@@ -1247,6 +1254,25 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
         let prefix = get(&fixture.registry, &entry, 0).await;
         let prefix_bytes = bytes(&prefix);
         let token = next(&prefix);
+        let first = fixture.captured().scope.observation().admission;
+        let control = &fixture.state.control;
+        let second = control
+            .register_session(SessionIdentity::client_statement(
+                control.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let admission = fixture.state.host.clone();
+        let waiter = control.begin_queued_governed_query_statement(
+            second.token(),
+            &admission,
+            None,
+            None,
+            None,
+        );
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending());
+        assert_eq!(fixture.state.host.admission.snapshot().queued_queries, 1);
         let decision = entry.registration().decision().unwrap();
         let operation = decision.operation().unwrap();
         assert!(operation.authorize());
@@ -1286,6 +1312,9 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
         tokio::time::advance(Duration::from_millis(19)).await;
         fixture.assert_retained_original();
         assert!(!decision.is_frozen());
+        assert_eq!(first.released_at(), None);
+        assert!(futures::poll!(&mut waiter).is_pending());
+        assert_eq!(fixture.state.host.admission.snapshot().queued_queries, 1);
         assert!(Arc::ptr_eq(
             &prefix,
             &get(&fixture.registry, &entry, 0).await
@@ -1295,8 +1324,12 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
         assert_eq!(tokio::time::Instant::now(), cut);
         assert!(decision.is_frozen());
         assert_eq!(decision.facts().disposition, Some(effect));
+        assert_eq!(first.released_at(), Some(cut));
+        let std::task::Poll::Ready(Ok(owner)) = futures::poll!(&mut waiter) else {
+            panic!("the original cut must wake Q2");
+        };
         let snapshot = fixture.state.host.admission.snapshot();
-        assert_eq!(snapshot.admitted_queries, 0);
+        assert_eq!((snapshot.admitted_queries, snapshot.queued_queries), (1, 0));
         let wire = json(&terminal);
         assert!(wire.get("nextUri").is_none());
         assert_eq!(wire["error"]["errorCode"], code);
@@ -1336,6 +1369,11 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
             assert_eq!(detail["failureInfo"]["message"], wire["error"]["message"]);
         }
         assert_eq!(fixture.state.opened.load(Ordering::Acquire), 1);
+        assert_eq!(first.released_at(), Some(cut));
+        assert_eq!(fixture.state.host.admission.snapshot().admitted_queries, 1);
+        drop(owner);
+        drop(second);
+        assert_eq!(fixture.state.host.admission.snapshot().admitted_queries, 0);
         drop((prefix, terminal));
         fixture.registry.finalize().await;
     }

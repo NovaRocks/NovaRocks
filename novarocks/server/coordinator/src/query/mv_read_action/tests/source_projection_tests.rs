@@ -2486,7 +2486,7 @@ async fn explain_reports_public_view_for_catalog_and_full_analysis_failures() {
         assert!(diagnostic.contains(" at 1:"), "{diagnostic}");
         assert_eq!(source.preparations.load(Ordering::SeqCst), 0);
         drop(cursor);
-        fixture.close(false).await;
+        fixture.close().await;
     }
 }
 
@@ -2535,7 +2535,7 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
         assert_eq!(source.preparations.load(Ordering::SeqCst), 0);
         assert!(source.requests.lock().unwrap().is_empty());
         drop(cursor);
-        fixture.close(false).await;
+        fixture.close().await;
     }
 }
 
@@ -2685,5 +2685,5 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
         );
     }
     drop(result);
-    fixture.close(false).await;
+    fixture.close().await;
 }

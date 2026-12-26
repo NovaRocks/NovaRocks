@@ -152,6 +152,7 @@ impl Fixture {
         assert_eq!(self.window.retained_payload_bytes(), 0);
         drop(self.window);
         self.root.statement.settle();
+        self.workload.assert_idle();
     }
 }
 fn poll_context() -> Context<'static> {

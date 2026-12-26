@@ -623,7 +623,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         mv_command_executor,
         products.query_control.clone(),
         Arc::clone(&products.logical_execution_launcher),
-        host.workload_root_admission(),
+        host.statement_service(),
         role,
         topology,
         Arc::clone(&products.dml_service),
@@ -761,7 +761,7 @@ pub struct CoordinatorManagementServer {
     cluster_reader: Arc<crate::topology::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
     #[cfg(test)]
-    listener_error: Option<String>,
+    listener_error: Arc<std::sync::Mutex<Option<String>>>,
     metrics_http_server: PrimaryHttpServers,
     primary_access: HttpAccess,
     sql: tokio::sync::watch::Sender<Option<axum::Router>>,
@@ -895,9 +895,10 @@ pub fn start_coordinator_management_server(
                 use tower::ServiceExt;
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
-                let marker = novarocks_trino_http::ResultRequest::default();
+                let marker = novarocks_trino_http::ResultRequest::with_registration(
+                    novarocks_node_management::management_http::result_poll_marker(&request),
+                );
                 if installed.is_some() && request.method() == axum::http::Method::GET {
-                    novarocks_node_management::management_http::mark_result_poll(&request);
                     request.extensions_mut().insert(marker.clone());
                 }
                 async move {
@@ -948,7 +949,7 @@ pub fn start_coordinator_management_server(
         cluster_reader,
         convergence_reader,
         #[cfg(test)]
-        listener_error: None,
+        listener_error: Arc::default(),
         metrics_http_server,
         primary_access,
         sql,
@@ -1011,7 +1012,7 @@ impl CoordinatorManagementServer {
             return Ok(Some("private diagnostics terminated".into()));
         }
         #[cfg(test)]
-        if let Some(error) = self.listener_error.take() {
+        if let Some(error) = self.listener_error.lock().unwrap().take() {
             return Ok(Some(error));
         }
         self.metrics_http_server
@@ -1675,7 +1676,7 @@ mod tests {
         )
         .await
         .expect("open coordinator application host");
-        let observation = host.workload_observation();
+        let observation = host.statement_service();
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
@@ -1897,7 +1898,7 @@ mod tests {
         .expect("build ready coordinator session factory");
         run(
             (*session_factory).clone(),
-            host.workload_observation(),
+            host.statement_service(),
             test_statement_request,
         )
         .await;
@@ -2672,7 +2673,7 @@ mod tests {
                 .expect("publish Ready")
         );
 
-        let active = host.workload_root_admission().test_query();
+        let active = host.statement_service().test_query();
         request.request();
         host.begin_serving_drain(Duration::from_secs(1));
         let serving = host.serving_snapshot_reader();
@@ -2688,7 +2689,7 @@ mod tests {
                 .expect("stop already accepted")
         );
         assert!(
-            host.workload_root_admission()
+            host.statement_service()
                 .statement(None)
                 .submit(None)
                 .is_err()
@@ -2730,7 +2731,7 @@ mod tests {
                 Err(CoordinatorAdmissionError::NotReady { .. })
             ));
             assert!(
-                host.workload_root_admission()
+                host.statement_service()
                     .statement(None)
                     .submit(None)
                     .is_err()

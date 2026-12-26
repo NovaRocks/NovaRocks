@@ -3276,9 +3276,15 @@ mod tests {
         verify_original_statement_clock(OriginalSessionClockCase::CancelPreparation).await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn prepared_statement_keeps_the_original_closed_queue_decision() {
+        verify_original_statement_clock(OriginalSessionClockCase::ClosedWhileQueued).await;
+    }
+
     enum OriginalSessionClockCase {
         Success,
         QueuedExpiry,
+        ClosedWhileQueued,
         CancelPreparation,
     }
 
@@ -3363,6 +3369,11 @@ mod tests {
                     let mut grant = match queue.as_mut().poll(cx) {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Ok(grant)) => Some(grant),
+                        Poll::Ready(Err(error @ StatementError::Admission(_))) => {
+                            return Poll::Ready(Err(crate::session_outcome::governed_statement_begin_error(
+                                crate::session_control::GovernedQueryStatementBeginError::Admission(error)
+                            )));
+                        }
                         Poll::Ready(Err(error)) => {
                             return Poll::Ready(Err(Self::cancelled(owner, error)));
                         }
@@ -3401,7 +3412,10 @@ mod tests {
             ..AdmissionConfig::default()
         };
         let (workload, capacity) = local_workload_with_config(config);
-        let hold_permit = matches!(case, OriginalSessionClockCase::QueuedExpiry);
+        let hold_permit = matches!(
+            case,
+            OriginalSessionClockCase::QueuedExpiry | OriginalSessionClockCase::ClosedWhileQueued
+        );
         let held = if hold_permit {
             Some(
                 service
@@ -3521,7 +3535,12 @@ mod tests {
             assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         }
 
-        if hold_permit {
+        if matches!(case, OriginalSessionClockCase::ClosedWhileQueued) {
+            assert_eq!(workload.admission.snapshot().queued_queries, 1);
+            workload.admission.close();
+            assert_eq!(workload.admission.snapshot().queued_queries, 0);
+            assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+        } else if hold_permit {
             assert_eq!(capacity.snapshot().held_positions, [0; 4]);
             assert_eq!(workload.admission.snapshot().queued_queries, 1);
             tokio::time::advance(Duration::from_millis(TIMEOUT_MS - 1)).await;
@@ -3561,16 +3580,26 @@ mod tests {
         let ready = ready.unwrap();
         assert_eq!(ready.owner.token(), original_token);
         if let Some(held) = held {
-            let error = ready.result.err().expect("queued statement times out");
-            assert_eq!(error.kind(), QueryServiceErrorKind::Timeout);
-            assert_eq!(
-                error.user_error().unwrap().code().as_str(),
-                "query.execution.deadline_exceeded"
-            );
-            assert_eq!(
-                ready.owner.finish(),
-                GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
-            );
+            let error = ready
+                .result
+                .err()
+                .expect("queued statement must not execute");
+            if matches!(case, OriginalSessionClockCase::ClosedWhileQueued) {
+                assert_eq!(error.kind(), QueryServiceErrorKind::CoordinatorDraining);
+                assert!(early.reason().is_none());
+                assert!(scope.observation().admission.granted_at().is_none());
+                ready.owner.finish();
+            } else {
+                assert_eq!(error.kind(), QueryServiceErrorKind::Timeout);
+                assert_eq!(
+                    error.user_error().unwrap().code().as_str(),
+                    "query.execution.deadline_exceeded"
+                );
+                assert_eq!(
+                    ready.owner.finish(),
+                    GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
+                );
+            }
             assert_eq!(workload.admission.snapshot().admitted_queries, 1);
             assert_eq!(held.finish(), GovernedStatementFinishOutcome::Completed);
         } else if matches!(case, OriginalSessionClockCase::CancelPreparation) {

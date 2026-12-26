@@ -231,7 +231,7 @@ try:
 finally:
     conn.close()
 cluster = json.loads(raw)
-if cluster.get("schema_version") != 7:
+if cluster.get("schema_version") != 8:
     raise SystemExit("unsupported launcher cluster identity schema")
 observed = cluster.get("coordinator")
 if not isinstance(observed, dict) or observed.get("node_id") != installation_id or observed.get("process_id") != process_id:

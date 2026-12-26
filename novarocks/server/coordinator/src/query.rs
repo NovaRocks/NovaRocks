@@ -1115,7 +1115,7 @@ pub struct CoordinatorQueryService {
     maintenance_command: MaintenanceCommandExecutor,
     query_control: QueryControlService,
     logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
-    workload_root_admission: StatementService,
+    statement_service: StatementService,
     role: ClusterRole,
     topology: WorkerTopologyService,
     dml: Arc<DmlService>,
@@ -1171,7 +1171,7 @@ impl CoordinatorQueryService {
         mv_command_executor: MvCommandExecutor,
         query_control: QueryControlService,
         logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
-        workload_root_admission: StatementService,
+        statement_service: StatementService,
         role: ClusterRole,
         topology: WorkerTopologyService,
         dml: Arc<DmlService>,
@@ -1208,7 +1208,7 @@ impl CoordinatorQueryService {
             maintenance_command,
             query_control,
             logical_execution_launcher,
-            workload_root_admission,
+            statement_service,
             role,
             topology,
             dml,
@@ -1464,14 +1464,14 @@ impl CoordinatorQuerySession {
             .query_control
             .begin_queued_governed_query_statement_with_result(
                 self.token()?,
-                &self.service.workload_root_admission,
+                &self.service.statement_service,
                 deadline.map(tokio::time::Instant::from_std),
                 timeout_ms,
                 Some(Arc::clone(source)),
                 ResultWindowClass::Local,
             )
             .await
-            .map_err(|error| governed_statement_begin_error(error))?;
+            .map_err(governed_statement_begin_error)?;
         Ok((governed, deadline))
     }
 

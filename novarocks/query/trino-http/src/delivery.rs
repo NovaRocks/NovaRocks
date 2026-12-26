@@ -33,6 +33,10 @@ use tokio::time::Instant;
 pub struct ResultRequest(Arc<AtomicBool>);
 
 impl ResultRequest {
+    pub fn with_registration(marker: Arc<AtomicBool>) -> Self {
+        Self(marker)
+    }
+
     pub fn registered(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }

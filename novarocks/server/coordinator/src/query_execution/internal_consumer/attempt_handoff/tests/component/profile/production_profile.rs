@@ -563,7 +563,7 @@ async fn run_original(scenario: Scenario) {
     assert_eq!(first.node_executions, first_candidate.node_executions);
     if distributed {
         distributed::complete(original, &probe, &metadata, &first, &descriptors).await;
-        finish_original_run(retained, &probe, metadata, launcher, false).await;
+        finish_original_run(retained, &probe, metadata, launcher).await;
         return;
     }
     configure_original_peer(&original.peers[0], first.root, &first.tasks);
@@ -584,7 +584,7 @@ async fn run_original(scenario: Scenario) {
     first.release();
     if cancel_after_handoff {
         header_dispatch::cancel_original_header_handoff(original, &probe, &metadata, &first).await;
-        finish_original_run(retained, &probe, metadata, launcher, true).await;
+        finish_original_run(retained, &probe, metadata, launcher).await;
         return;
     }
     let peer = &original.peers[0];
@@ -736,7 +736,7 @@ async fn run_original(scenario: Scenario) {
         Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
     ));
     drop((receipt, exit));
-    finish_original_run(retained, &probe, metadata, launcher, false).await;
+    finish_original_run(retained, &probe, metadata, launcher).await;
 }
 
 async fn finish_original_run(
@@ -744,7 +744,6 @@ async fn finish_original_run(
     probe: &Arc<OriginalInstallProbe>,
     metadata: Arc<MetadataIoAdmission>,
     launcher: CoordinatorBackendLogicalExecutionLauncher,
-    cancelled: bool,
 ) {
     let original = retained.0.as_mut().unwrap();
     original.stage.as_mut().unwrap().release_capacity_alias();
@@ -779,14 +778,7 @@ async fn finish_original_run(
     original.bootstrap.fixture.finish().await;
     assert!(probe.row(0).unwrap().actual_exit_observed());
     let root = original.root.take().unwrap();
-    let scope = root.statement.clone();
-    if cancelled {
-        root.statement.settle();
-    } else {
-        root.statement.settle();
-    }
-
-    scope.settle();
+    root.statement.settle();
     original.bootstrap.workload.admission.close();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     original
@@ -803,9 +795,6 @@ async fn finish_original_run(
         assert!(peer.settle().await);
     }
     assert!(original.bootstrap.process.running.remaining().is_empty());
-    // All actual RPC/peer cleanup completed before consuming the SAME WC
-    // owner and disarming the assertion-unwind custody guard.
-    drop(scope);
     let completed = *retained.0.take().unwrap();
     completed.bootstrap.workload.assert_idle();
 }

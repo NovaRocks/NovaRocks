@@ -132,7 +132,11 @@ fn workload(context: &mut ScenarioContext) -> Result<(usize, usize)> {
     }
     #[derive(serde::Deserialize)]
     struct Governance {
-        obligations: usize,
+        remote_tracking: RemoteTracking,
+    }
+    #[derive(serde::Deserialize)]
+    struct RemoteTracking {
+        active: usize,
     }
     let timeout = context
         .remaining("read FE workload")?
@@ -147,13 +151,13 @@ fn workload(context: &mut ScenarioContext) -> Result<(usize, usize)> {
     );
     let cluster: Cluster = serde_json::from_str(&response.body)?;
     ensure!(
-        cluster.schema_version == 7,
+        cluster.schema_version == 8,
         "unexpected FE workload schema {}",
         cluster.schema_version
     );
     Ok((
         cluster.workload.active.statement,
-        cluster.workload.governance.obligations,
+        cluster.workload.governance.remote_tracking.active,
     ))
 }
 

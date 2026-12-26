@@ -253,7 +253,7 @@ impl CoordinatorQuerySession {
             .query_control
             .begin_queued_governed_query_statement_with_result(
                 token,
-                &self.service.workload_root_admission,
+                &self.service.statement_service,
                 deadline.map(tokio::time::Instant::from_std),
                 timeout_ms,
                 Some(source.clone()),

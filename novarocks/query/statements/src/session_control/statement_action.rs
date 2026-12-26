@@ -758,7 +758,7 @@ impl StatementActionSource {
     }
     fn request_cancel(&self, reason: CancellationReason) {
         // A source exit cannot repeatedly manufacture cancellation progress.
-        // Publish this one-shot cut before any real WC callback can unwind.
+        // Publish this one-shot cut before any real statement callback can unwind.
         if self.cancel_requested.swap(true, Ordering::AcqRel) {
             return;
         }

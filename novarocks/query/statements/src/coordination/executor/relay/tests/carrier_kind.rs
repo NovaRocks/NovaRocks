@@ -67,7 +67,6 @@ async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
     drop(window);
 
     work.statement.settle();
-    scope.settle();
     let held_positions = capacity.snapshot().held_positions;
     control.admission.close();
     control.assert_idle();

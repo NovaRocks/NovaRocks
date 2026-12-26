@@ -178,6 +178,56 @@ fn limits() -> BindingProjectionLimits {
     }
 }
 #[test]
+fn sql_dependency_original_binding_record_byte_overflow_keeps_original_error() {
+    source(|types, inputs| {
+        let dir = Directory::new();
+        let owner = owner();
+        let task = owner.test_query();
+        let resources = task.statement.results().preparation();
+        let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20)).unwrap();
+        let artifact = factory
+            .begin(
+                StatementToken::new(
+                    SessionToken::new(
+                        novarocks_query::session_control::ClientSessionKey::new(
+                            (7_u64 << 32) | 11_u64,
+                        )
+                        .expect("nonzero fixture session"),
+                    ),
+                    13,
+                ),
+                &[42; 32],
+                &task.statement.clone(),
+            )
+            .unwrap();
+        let mut writer = OriginalBindingRecordWriter::new(artifact);
+        let mut stock = writer.projection_stock();
+        let control = Control::new(resources.clone(), None);
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+        let encoded = encode_function_bindings_with_host_in(
+            types,
+            inputs,
+            64 * 1024,
+            limits(),
+            &mut |facts| stock.admit(facts).map_err(AdmissionRefusal::Host),
+            &mut work,
+        )
+        .unwrap();
+        let full = resources.track_payload_bytes(u64::MAX).unwrap();
+        assert!(matches!(
+            writer.write_bindings(encoded, &mut stock, 2, 91, &mut work),
+            Err(BindingRecordError::Work(
+                novarocks_query::statement_error::StatementError::Result(
+                    novarocks_query_results::ResultError::ArithmeticOverflow
+                )
+            ))
+        ));
+        assert!(writer.finish_storage().is_err());
+        drop(full);
+        assert_eq!(resources.retained_payload_bytes(), 0);
+    })
+}
+#[test]
 fn sql_dependency_original_binding_record_real_grant_charge_prost_and_drop() {
     source(|types, inputs| {
         let dir = Directory::new();

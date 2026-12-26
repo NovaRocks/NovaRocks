@@ -306,7 +306,7 @@ impl CoordinatorQuerySession {
         let statement = if needs_properties {
             query_control.begin_governed_query_session_preparation(
                 token,
-                &self.service.workload_root_admission,
+                &self.service.statement_service,
                 Arc::clone(&source),
                 class,
                 group,
@@ -316,7 +316,7 @@ impl CoordinatorQuerySession {
             query_control
                 .begin_queued_governed_query_statement_with_result(
                     token,
-                    &self.service.workload_root_admission,
+                    &self.service.statement_service,
                     deadline.map(tokio::time::Instant::from_std),
                     timeout_ms,
                     Some(Arc::clone(&source)),

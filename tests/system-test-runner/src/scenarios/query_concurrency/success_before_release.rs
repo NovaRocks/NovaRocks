@@ -187,7 +187,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
     let baseline = await_coordinator_state(
         context,
         "retire preceding remote cleanup before measuring the next case",
-        |s| s.workload.governance.obligations == 0,
+        |s| s.workload.governance.remote_tracking.active == 0,
     )?
     .workload
     .governance;
@@ -283,7 +283,8 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
             let state = loop {
                 let state = coordinator_state(context)?;
                 let governance = &state.workload.governance;
-                if governance.admitted_queries == 0 && governance.obligations > baseline.obligations
+                if governance.admitted_queries == 0
+                    && governance.remote_tracking.active > baseline.remote_tracking.active
                 {
                     break state;
                 }
@@ -316,9 +317,9 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                     execute_follow_up_query(context)?;
                     let current = coordinator_state(context)?.workload.governance;
                     ensure!(
-                        current.obligations > baseline.obligations
-                            && current.obligations_tracking_ended_remote_unknown
-                                == baseline.obligations_tracking_ended_remote_unknown
+                        current.remote_tracking.active > baseline.remote_tracking.active
+                            && current.remote_tracking.ended_unknown
+                                == baseline.remote_tracking.ended_unknown
                             && !stream.exited(&context.handle().be_log_contents(index)?)?,
                         "original observation or cleanup stopped before successor finished: {stream:?}, {current:?}"
                     );
@@ -407,9 +408,9 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                     "await exhausted normal cleanup budget",
                     |state| {
                         let g = &state.workload.governance;
-                        g.obligations <= baseline.obligations
-                            && g.obligations_tracking_ended_remote_unknown
-                                > baseline.obligations_tracking_ended_remote_unknown
+                        g.remote_tracking.active <= baseline.remote_tracking.active
+                            && g.remote_tracking.ended_unknown
+                                > baseline.remote_tracking.ended_unknown
                     },
                 )?;
                 let count = stream.sends(context, "Release", CLEANUP_MS)?;

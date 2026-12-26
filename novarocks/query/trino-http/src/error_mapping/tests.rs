@@ -2546,6 +2546,41 @@ fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
     }
 }
 
+#[tokio::test]
+async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
+    use novarocks_query::session_control::GovernedQueryStatementBeginError;
+    use novarocks_query_admission::{AdmissionConfig, QueryAdmission};
+    let admission = QueryAdmission::new(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
+    admission.open();
+    let running = admission.statement();
+    running.submit(None).unwrap().await.unwrap();
+    let queued = admission.statement();
+    let waiter = queued.submit(None).unwrap();
+    admission.close();
+    assert!(queued.observation().queued_at().is_some());
+    assert!(queued.observation().dequeued_at().is_some());
+    assert!(queued.observation().granted_at().is_none());
+    running.settle();
+    let Err(closed) = waiter.await else {
+        panic!("closed queue granted a permit")
+    };
+    let error = novarocks_query::session_outcome::governed_statement_begin_error(
+        GovernedQueryStatementBeginError::Admission(closed.into()),
+    );
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SELECT 1",
+    });
+    assert_wire(&wire, "SERVER_SHUTTING_DOWN");
+}
+
 #[test]
 fn non_positive_priority_uses_only_the_public_queue_message() {
     let error = novarocks_query::session_outcome::governed_statement_begin_error(

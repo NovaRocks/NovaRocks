@@ -676,7 +676,7 @@ impl ShowRowsBuilder {
                     )
                     .map_err(StatementError::from)
             })
-            .map_err(|error| show_connector_error(work_error(error.into())))?;
+            .map_err(|error| show_connector_error(work_error(error)))?;
         Ok(Self {
             kind,
             rows: Vec::with_capacity(count),

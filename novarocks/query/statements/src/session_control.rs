@@ -1646,16 +1646,14 @@ impl GovernedQueryStatementOwner {
         &mut self.execution_owner
     }
 
-    /// Transfer the unique root owner into `QueryExecutionClient::start`.
-    /// The statement generation retains its permit independently of this transfer.
+    /// Move the original statement into the execution slot. This transfer
+    /// does not release the admission position.
     pub fn take_execution_owner(&mut self) -> Option<StatementContext> {
         self.execution_owner.take()
     }
 
-    /// Returns the root responsibility after a synchronous executor has
-    /// produced a protocol-visible result. The result owner must keep it live
-    /// until the protocol reaches a terminal outcome, because that delivery
-    /// may still acquire data credits under the same scope.
+    /// Return the statement context after synchronous execution so that
+    /// result delivery can keep using the original windows.
     pub fn restore_execution_owner(&mut self, owner: StatementContext) {
         assert!(
             self.execution_owner.is_none(),
@@ -1664,11 +1662,7 @@ impl GovernedQueryStatementOwner {
         self.execution_owner = Some(owner);
     }
 
-    /// Releases only the execution root after synchronous work has stopped.
-    /// The original generation retains its permit through protocol settlement.
-    /// The protocol
-    /// keeps the cancellation view; no execution dispatcher remains to consume
-    /// a Cancel control after this local work has stopped.
+    /// Drop the execution reference. Protocol settlement returns the permit.
     pub fn complete_execution(&mut self) {
         self.execution_owner.take();
     }
@@ -1762,8 +1756,7 @@ impl GovernedQueryStatementOwner {
         assert!(!self.finished, "one original statement cleanup attempt");
         self.finished = true;
         self.release_terminal_concurrency();
-        // This grant may notify WC on actual last exit too. It is part of this
-        // borrowed cleanup, never an implicit owner Drop after Source removal.
+        // Other aliases retain their data until their own actual exit.
         self.result_window.take();
     }
 

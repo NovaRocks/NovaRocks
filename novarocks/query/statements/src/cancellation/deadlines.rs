@@ -513,36 +513,34 @@ mod tests {
         let service = service();
         let statement = service.prepare();
         let stop = StopSource::new();
-        let driver = {
-            let service = service.clone();
-            let token = stop.view();
-            tokio::spawn(async move { service.run_deadlines(token).await })
+        let clock = service.run_deadlines(stop.view());
+        let scenario = async {
+            let millis = Duration::from_millis;
+            tokio::time::advance(millis(800)).await;
+            assert_eq!(service.next(), None);
+            statement.bind_timeout(Some(millis(500))).unwrap();
+            let start = Instant::now();
+            statement
+                .set_planning(Some(PlanningTimeLimit::new(millis(10), "10ms")))
+                .unwrap();
+            assert_eq!(service.next(), Some(start + millis(10)));
+            statement.set_planning(None).unwrap();
+            statement
+                .set_planning(Some(PlanningTimeLimit::new(millis(500), "500ms")))
+                .unwrap();
+            assert_eq!(service.deadlines.index.lock().unwrap().due.len(), 1);
+            tokio::time::advance(millis(499)).await;
+            assert_eq!(statement.cancellation().reason(), None);
+            tokio::time::advance(millis(2)).await;
+            statement.cancellation().stop_token().stopped().await;
+            assert_eq!(
+                statement.cancellation().decision(),
+                Some((CancellationReason::DeadlineExceeded, start + millis(500)))
+            );
+            assert_eq!(service.next(), None);
+            stop.request_stop();
         };
-        let millis = Duration::from_millis;
-        tokio::time::advance(millis(800)).await;
-        assert_eq!(service.next(), None);
-        statement.bind_timeout(Some(millis(500))).unwrap();
-        let start = Instant::now();
-        statement
-            .set_planning(Some(PlanningTimeLimit::new(millis(10), "10ms")))
-            .unwrap();
-        assert_eq!(service.next(), Some(start + millis(10)));
-        statement.set_planning(None).unwrap();
-        statement
-            .set_planning(Some(PlanningTimeLimit::new(millis(500), "500ms")))
-            .unwrap();
-        assert_eq!(service.deadlines.index.lock().unwrap().due.len(), 1);
-        tokio::time::advance(millis(499)).await;
-        assert_eq!(statement.cancellation().reason(), None);
-        tokio::time::advance(millis(2)).await;
-        statement.cancellation().stop_token().stopped().await;
-        assert_eq!(
-            statement.cancellation().decision(),
-            Some((CancellationReason::DeadlineExceeded, start + millis(500)))
-        );
-        assert_eq!(service.next(), None);
-        stop.request_stop();
-        driver.await.unwrap();
+        tokio::join!(clock, scenario);
     }
 
     #[tokio::test(start_paused = true)]

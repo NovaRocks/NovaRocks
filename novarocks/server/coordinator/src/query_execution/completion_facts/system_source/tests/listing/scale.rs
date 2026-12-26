@@ -153,7 +153,7 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
     drop(facts);
     drop(cpu);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 #[tokio::test]
 async fn original_fe_snapshot_65536_rows_freezes_original_batches() {
@@ -200,5 +200,5 @@ async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
     assert!(fixture.control.results.clone().snapshot().current_bytes[1] < held);
     assert!(connector.calls().is_empty());
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }

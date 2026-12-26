@@ -1083,11 +1083,7 @@ impl ActualWriteRun {
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         let TypedWriteCustody { root, .. } = self.typed.take().unwrap();
-        let scope = root.statement.clone();
         root.statement.settle();
-
-        scope.settle();
-        drop(scope);
         self.workload.as_ref().unwrap().admission.close();
         self.workload.take().unwrap().assert_idle();
         self.data

@@ -254,7 +254,7 @@ async fn serve_connection(
                 // A pending result poll has no response to truncate. Cancellation
                 // starts at this very deadline. Stop keep-alive, allow only an
                 // immediate write, and still interrupt it on final listener close.
-                if state.closing || !writes.result_poll.load(Ordering::Relaxed) {
+                if state.closing || !writes.result_poll.load(Ordering::Acquire) {
                     break Exit::WriteDeadline;
                 }
                 writes.immediate_only.store(true, Ordering::Relaxed);
@@ -290,19 +290,21 @@ async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
 #[derive(Clone, Copy)]
 pub struct InterruptConnection;
 
-/// Mark the current HTTP/1 request while the coordinator waits for a result.
-/// A subsequent request on the same connection never inherits this state.
-pub fn mark_result_poll(request: &axum::extract::Request) {
-    if let Some(writes) = request.extensions().get::<Arc<ConnectionWrites>>() {
-        writes.result_poll.store(true, Ordering::Relaxed);
-    }
+/// The SQL handler sets this marker only after registering a legal GET.
+/// HTTP/1 serves one request at a time and clears the marker on response.
+pub fn result_poll_marker(request: &axum::extract::Request) -> Arc<AtomicBool> {
+    request
+        .extensions()
+        .get::<Arc<ConnectionWrites>>()
+        .map(|writes| writes.result_poll.clone())
+        .unwrap_or_default()
 }
 
 /// Only the responses bearing a policy are wrapped. Multiple responses on
 /// the connection share one observer; a management GET never starts a SQL timer.
 #[derive(Default)]
 struct ConnectionWrites {
-    result_poll: AtomicBool,
+    result_poll: Arc<AtomicBool>,
     immediate_only: AtomicBool,
     observer: OnceLock<Box<dyn ResponseWrites>>,
     installed: Notify,

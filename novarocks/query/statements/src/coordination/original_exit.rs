@@ -167,7 +167,7 @@ impl OriginalLogicalExit {
         source
     }
     /// Called only after the real role frame cleared. The private body
-    /// mutex serializes its own borrow; no Source/Registry/WC lock is
+    /// mutex serializes its own borrow; no Source/Registry/statement lock is
     /// held across a first-party destructor or callback.
     pub(super) fn retire_backend_body_silent(&self) {
         {

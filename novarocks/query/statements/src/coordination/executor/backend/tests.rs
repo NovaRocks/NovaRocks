@@ -2469,7 +2469,6 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
     let work = original.work.take().unwrap();
 
     work.statement.settle();
-    scope.settle();
     original.control.as_ref().unwrap().admission.close();
     original.control.take().unwrap().assert_idle();
 }

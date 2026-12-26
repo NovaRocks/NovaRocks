@@ -94,9 +94,7 @@ struct MetadataBacking {
 
 impl ConnectorMetadataBacking for MetadataBacking {
     fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
-        self.root
-            .check()
-            .map_err(|e| metadata_source_error(e.into()))?;
+        self.root.check().map_err(metadata_source_error)?;
         self.bytes
             .try_grow(additional)
             .map_err(|e| metadata_source_error(e.into()))
@@ -914,7 +912,7 @@ impl MetadataIoAdmission {
                 // Move the SAME Arc; no receiving alias can keep a retired cell live.
                 body.cells.append(&mut requests.pending);
             }
-            // All WC, foreign polls/destructors and wakes follow this short gate.
+            // All statement operations, foreign polls/destructors and wakes follow this short gate.
             drop(requests);
             reserve.map_err(|_| {
                 StatementError::Capacity("metadata request record allocation was refused")
@@ -1217,7 +1215,7 @@ impl MetadataIoAdmission {
             body.unstarted_withdrawing = true;
             (std::mem::take(&mut requests.pending),)
         };
-        // Return the Body before any WC callback/Drop. If this unwinds, the
+        // Return the Body before any statement callback/Drop. If this unwinds, the
         // original Statement Source keeps its raw cause and whole Action;
         // `withdrawing` remains poisoned rather than reporting false exit.
         drop(retired);
@@ -1519,7 +1517,7 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
             .get()
             .ok_or_else(|| metadata_source_error(StatementError::NotReady))?;
         let root = &self.statement;
-        root.check().map_err(|e| metadata_source_error(e.into()))?;
+        root.check().map_err(metadata_source_error)?;
         let bytes = window
             .track_payload_bytes(bytes)
             .map_err(|e| metadata_source_error(e.into()))?;
@@ -2843,7 +2841,7 @@ mod original_governor_tests {
 
         assert!(
             exited && drained,
-            "the original Source and WC must really drain"
+            "the original Source and statement must really drain"
         );
         assert!(
             healthy,

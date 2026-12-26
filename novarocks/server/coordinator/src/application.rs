@@ -490,14 +490,6 @@ impl CoordinatorExecutionRuntimeOwner {
         Arc::clone(&self.lifecycle_diagnostics)
     }
 
-    fn root_admission(&self) -> StatementService {
-        self.statements.clone()
-    }
-
-    fn workload_observation(&self) -> StatementService {
-        self.statements.clone()
-    }
-
     fn dispatch_executor(&self) -> DispatchExecutor {
         self.dispatcher.executor()
     }
@@ -1489,7 +1481,7 @@ impl CoordinatorApplicationHost {
     pub fn serving_snapshot_reader(&self) -> Arc<dyn CoordinatorServingSnapshotReader> {
         Arc::new(CoordinatorServingWorkloadSnapshotReader::new(
             Arc::clone(&self.serving_lifecycle),
-            self.workload_observation(),
+            self.statement_service(),
         ))
     }
 
@@ -1502,14 +1494,12 @@ impl CoordinatorApplicationHost {
             .begin_drain_at(started, timeout);
     }
 
-    /// Begins the one-way serving drain. Close governed-root admission before
-    /// publishing Draining so no new workload root can enter after the role
-    /// has started refusing statements.
+    /// Close client claims and grants before publishing Draining.
     pub fn begin_serving_drain(&self, timeout: Duration) {
         self.begin_serving_drain_at(Instant::now(), timeout);
     }
 
-    /// Closes ordinary roots before exposing final teardown, including when
+    /// Closes statement admission before exposing final teardown, including when
     /// startup stops before the public serving cut has ever opened.
     pub(crate) fn mark_serving_stopping(&self) {
         if let Some(process) = &self.executions {
@@ -1830,22 +1820,8 @@ impl CoordinatorApplicationHost {
         )) as Arc<dyn LogicalExecutionLauncher>
     }
 
-    #[allow(
-        dead_code,
-        reason = "Product integrations consume this governed root admission handle."
-    )]
-    pub(crate) fn workload_root_admission(&self) -> StatementService {
-        self.execution_runtime_owner.root_admission()
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Management integrations consume this read-only observation handle."
-    )]
-    /// Read-only governed-root observation consumed by the Server role runner
-    /// while it drains admitted Coordinator work.
-    pub(crate) fn workload_observation(&self) -> StatementService {
-        self.execution_runtime_owner.workload_observation()
+    pub(crate) fn statement_service(&self) -> StatementService {
+        self.execution_runtime_owner.statements.clone()
     }
 
     pub(crate) fn worker_membership_ingress(&self) -> Arc<CoordinatorNodeManager> {

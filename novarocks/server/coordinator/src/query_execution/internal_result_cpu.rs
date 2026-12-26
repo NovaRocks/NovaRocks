@@ -243,7 +243,7 @@ impl InternalResultCpuOwner {
 
     // Generic fault injection stays on the original unbound physical pool.
     // Root fixtures must explicitly bind this owner to their real before-Ready
-    // WC owner; this constructor never grants a finite source qualification.
+    // statement service; this constructor never grants a finite source qualification.
     #[cfg(test)]
     pub(crate) fn try_new_for_test() -> Result<Self, String> {
         Self::new_workers(CoordinatorCpuExecutorConfig::new(

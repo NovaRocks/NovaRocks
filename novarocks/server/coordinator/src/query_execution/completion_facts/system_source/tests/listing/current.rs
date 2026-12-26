@@ -96,7 +96,7 @@ async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
         assert_eq!(error, original);
         assert_eq!(connector.events(), ["async-capture"]);
         drop(source);
-        fixture.finish(true).await;
+        fixture.finish().await;
     }
 }
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
         assert!(source.io.lock().unwrap().joined);
         assert!(source.local_health_failure().is_none());
         drop(source);
-        fixture.finish(true).await;
+        fixture.finish().await;
     }
 }
 

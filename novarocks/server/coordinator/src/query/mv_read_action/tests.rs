@@ -206,7 +206,7 @@ impl Fixture {
         .await
         .expect("original metadata and CPU owners must make progress")
     }
-    async fn close(mut self, cancelled: bool) {
+    async fn close(mut self) {
         let state = self.state.as_mut().unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -218,11 +218,7 @@ impl Fixture {
         drop(self.state.take());
         drop(self.explain_ports.take());
         drop(self.local.take());
-        if cancelled {
-            self.root.statement.settle();
-        } else {
-            self.root.statement.settle();
-        }
+        self.root.statement.settle();
 
         drop(self.control);
         self.cpu
@@ -275,7 +271,7 @@ async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() 
     assert_eq!(fixture.control.results.snapshot().held_positions, [0; 4]);
     let weak = Arc::downgrade(&original);
     drop(original);
-    fixture.close(false).await;
+    fixture.close().await;
     assert!(
         weak.upgrade().is_none(),
         "the same reader/gate closes with its original owner"

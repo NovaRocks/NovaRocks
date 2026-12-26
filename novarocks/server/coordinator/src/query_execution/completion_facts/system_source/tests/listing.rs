@@ -178,7 +178,7 @@ impl Fixture {
         }
         drop(source);
     }
-    async fn finish(mut self, cancelled: bool) {
+    async fn finish(mut self) {
         self.retire_source().await;
         drop(self.window.take());
         assert_eq!(
@@ -186,11 +186,7 @@ impl Fixture {
             [0; 4],
             "all original aliases retired after actual close"
         );
-        if cancelled {
-            self.root.statement.settle();
-        } else {
-            self.root.statement.settle();
-        }
+        self.root.statement.settle();
 
         self.cpu
             .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -240,7 +236,7 @@ async fn broad_listing_charges_fe_names_until_the_original_observation_retires()
     assert_eq!(window.retained_payload_bytes(), 0);
     drop(window);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -279,7 +275,7 @@ async fn cancelled_listing_borrow_and_close_retain_the_original_raw_outcome() {
         );
         assert_eq!(connector.calls(), ["views-start", "views"]);
         drop(source);
-        fixture.finish(true).await;
+        fixture.finish().await;
     }
 }
 
@@ -311,7 +307,7 @@ async fn same_poll_root_stop_does_not_reclassify_the_raw_listing_error() {
             .is_some()
     );
     drop(source);
-    fixture.finish(true).await;
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -386,7 +382,7 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     assert!(source.io.lock().unwrap().ports.is_empty());
     assert!(source.io.lock().unwrap().pins.is_empty());
     drop(source);
-    fixture.finish(true).await;
+    fixture.finish().await;
 }
 
 mod completion;
@@ -444,7 +440,7 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
             &connector,
         );
         drop(source);
-        fixture.finish(true).await;
+        fixture.finish().await;
     }
 }
 #[tokio::test]
@@ -477,7 +473,7 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
             assert!(source.local_health_failure().is_none());
             assert_eq!(connector.calls(), ["views-start", "views"]);
             drop(source);
-            fixture.finish(late_root).await;
+            fixture.finish().await;
         }
     }
 }
@@ -509,7 +505,7 @@ async fn original_listing_port_keeps_each_connector_error_fact_and_detail() {
         drop(cause);
         drop(error);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -572,7 +568,7 @@ async fn show_columns_restores_the_original_table_failure_before_sql_projection(
     }
     assert_eq!(connector.calls(), ["columns:existing_table"; 3]);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -628,5 +624,5 @@ async fn original_table_discovery_separates_missing_identity_mismatch_and_creden
     );
     assert_eq!(connector.calls(), ["columns:existing_table"; 3]);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
