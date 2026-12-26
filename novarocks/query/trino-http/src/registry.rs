@@ -525,6 +525,7 @@ impl TrinoQueryRegistry {
         let _entries = self.entries.lock().expect("query registry");
         self.draining.store(true, Ordering::Release);
     }
+    // Design: ADR-0414 (docs/adr/ADR-0414-separate-coordination-from-statements-and-worker-execution.md)
     /// Admission has closed. Observe both sides before inspecting either.
     /// Settlement makes the terminal visible before removing the claim.
     pub(crate) async fn wait_for_drain(&self) -> Result<(), String> {

@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub(crate) struct Coordinator;
+// Design: ADR-0414 (docs/adr/ADR-0414-separate-coordination-from-statements-and-worker-execution.md)
 impl Bindings for Coordinator {
     type Backend = SendEnv;
     type Sources = ConnectorBlockingIoSupervisor;

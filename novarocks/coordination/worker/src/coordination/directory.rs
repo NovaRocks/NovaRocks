@@ -70,6 +70,7 @@ struct Registry<T, D> {
     serving: Arc<crate::WorkerDrainState>,
 }
 
+// Design: ADR-0414 (docs/adr/ADR-0414-separate-coordination-from-statements-and-worker-execution.md)
 pub(crate) struct Directory<T, D = ()>(Arc<Registry<T, D>>);
 pub(crate) struct Routes<T, D = ()>(Arc<Registry<T, D>>);
 

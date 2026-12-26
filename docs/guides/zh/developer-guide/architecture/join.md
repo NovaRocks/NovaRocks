@@ -110,6 +110,6 @@ DROP TABLE sales;
 
 ## 取消时保留的三类证据
 
-用[排队演练](../../user-guide/administration/queue.md)取得客户端 ID，按同一 FE 日志找到逻辑查询 ID。先看[取消裁决](../../../../../novarocks/query/statements/src/cancellation/decision.rs)的首因、代次与已知外部效果，再看[协调执行器](../../../../../novarocks/query/statements/src/coordination/executor/)如何派发决定并保留原始反馈。读请求、写入和发布各自有业务结束条件。BE 任务的停止、HTTP 终页和后台工作真实退出要分别取证。
+用[排队演练](../../user-guide/administration/queue.md)取得客户端 ID，按同一 FE 日志找到逻辑查询 ID。先看[取消裁决](../../../../../novarocks/query/statements/src/cancellation/decision.rs)的首因、代次与已知外部效果，再看[协调执行器](../../../../../novarocks/coordination/host/src/execution/executor/)如何派发决定并保留原始反馈。读请求、写入和发布各自有业务结束条件。BE 任务的停止、HTTP 终页和后台工作真实退出要分别取证。
 
 不要根据 `DELETE` 成功自行重发写入，也不要在 RPC 层把未收到确认的操作当成没有执行。涉及发布时进入[写入与核验](../development/iceberg.md)。只有旧端口已释放、进程已退出且检查过最终超时标记，才能说明本次进程的停机情况。

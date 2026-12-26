@@ -35,7 +35,7 @@ ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路�
 当前入口可从 `novarocks/server/coordinator/src/query/statement_action.rs` 的稳定语句 custody，
 `read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
 `statement_computation.rs`、`statement_publication.rs` 的共享接缝核对。Query Application 的
-`coordination/supervisor.rs` 负责原查询身份、安装与监督。Frontend 的
+`coordination/supervisor.rs` 保管原语句监督和后台工作。[执行协调](../../../../../novarocks/coordination/host/src/)保管每段执行的登记、安装和退出。Frontend 的
 Connector rewrite session 保管在 `query_execution/distributed_rewrite.rs`，空的
 `QueryExecutionService` 及其注入链已退役。
 原 credentials、RF 与 Profile 的共享事实/作者仍由实际消费者保留。
@@ -61,24 +61,23 @@ Statistics 的 Action 与只读入口在 Frontend 的
 ## 先判定 owner，再选 crate
 
 同一份数据被多个地方读取，不表示它有多个 owner。修改前先回答：谁能改变它、
-谁决定失败是否可恢复、谁必须在终态后继续等待实际停止、谁对外宣布结果。稳定且
-独立演化的 owner 才成为 crate；同一 request-local 语义内仍共同演化的观察、准备和
-协调留在 Query Application 的受限模块中。跨 owner 的最小纯词汇进入 Coordination Contract，
-不能因为某段算法不依赖 Tokio 就把它迁出自己的 policy owner。
+谁决定失败是否可恢复、谁必须在终态后继续等待实际停止、谁对外宣布结果。语句持有准入许可并决定业务结果。一次语句可依次启动多段执行，每段都有独立的 Task 图、交付与退出记录。
+分工见 [ADR-0414](../../../../adr/ADR-0414-separate-coordination-from-statements-and-worker-execution.md)。
 
 | 领域 | 责任归属 | 可以拥有 | 不可以拥有 |
 | --- | --- | --- | --- |
 | Execution Contract | `novarocks-execution-types` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
-| Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
-| Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Connector 提交真相 |
+| Query Application | `novarocks-query` | 语句观察、准备、原许可、首因和业务结算 | 运行执行写者、协议重试或直接驱动 RPC |
+| 执行协调 | `novarocks-coordination` | 每段执行的监督、写者、成员、内存、Root 交付及最终统计 | SQL、Session、具体 Connector、执行内核与 RPC 编解码 |
+| Frontend Application | `novarocks-coordinator` | FE 装配、领域就绪证明、发布和具体端口绑定 | BE Task 登记、第二套执行策略或 Connector 提交结论 |
 | Worker 决策 | `novarocks-worker-decisions` | 按显式时间和输入决定节点执行与 Task 的接管、重放、结论和保留 | 运行时、线程、资源与 RPC 应答发送 |
-| Worker | `novarocks-worker` | BE 的路由目录、节点写者、入站围栏、准备队列、执行作业与退出监督 | FE 的恢复策略、编译或产品状态 |
-| Worker 执行 | `novarocks-worker-execution` | 安装共享材料，编译并绑定各 Task 的本地程序，衔接执行内核 | Task 协议裁决、FE 调度或 RPC 监听 |
+| Worker | `novarocks-worker` | BE 的路由目录、节点写者、入站围栏、准备队列、作业受理与退出监督 | FE 的恢复策略、编译或产品状态 |
+| Worker 执行 | `novarocks-worker-execution` | 安装共享材料、编译和运行 Task、按原登记保管节点数据 | Task 协议裁决、FE 调度或 RPC 监听 |
 | 协调运行时 | `novarocks-coordination-runtime` | 角色的协调线程、作业调度与退出收取 | 查询语义、协议状态与失败裁决 |
 | Workload Control | `novarocks-workload-control` | 语句资源组、进程内 scope、责任及实际结果保留观察 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
-| 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
+| 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | 原语句的准入与执行协议决定 |
 | RPC/Trino adapter | `novarocks-coordinator-rpc`、`novarocks-worker-rpc`、`novarocks-rpc-transport`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
 | Server | `novarocks-server` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
 
@@ -175,9 +174,8 @@ FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留�
 
 ## 计算就绪、语句结果与资源分别收敛
 
-纯逻辑核心决定单次启动、失败、可见性和计算结论。`LogicalExecutionSupervisor` 监督单个执行角色，
-`coordination/original_exit.rs` 保留原退出事实，将失败交给所属语句。`runtime_registry.rs`
-在移交不可推进的原件后解除对它们的等待。单项退出未决不改变 FE 就绪。
+纯逻辑核心决定单次启动、失败、可见性和计算结论。每段执行的[写者与监督](../../../../../novarocks/coordination/host/src/runtime/)共享同一份状态和作业。
+语句侧的 `coordination/original_exit.rs` 接收原执行失败。[执行登记](../../../../../novarocks/coordination/host/src/execution/runtime_registry.rs)移交不可推进的原件后解除对它们的等待。单项退出未决不改变 FE 就绪。
 真实 Backend 工作、rows 与 ACK 的退出仍须由原持有者观察。Task 终态、ComputationReady、
 领域与 Connector 确认的外部提交、语句成功分别取证。
 
@@ -263,7 +261,10 @@ Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒
 Server 先验证配置、secret/connector；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
-关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
+排空时拒绝新业务。已授予的语句仍可启动后续执行。HTTP 在业务登记撤下前登记首次终页等待，
+使已结算、尚未请求终页的客户端还能取回结果。两项都结束即可提前清理。
+排空到期时，已封定成功但统计未齐的请求可以断开，写入结论保留。进入最终清理才停收执行。
+Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
 all-in-one 沿用相同角色，不增加进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner
