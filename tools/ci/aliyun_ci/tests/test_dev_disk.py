@@ -58,6 +58,8 @@ class Compute(ECS):
                 reply = super().call(action, **params)
                 instance = self.instances[reply['InstanceIdSets']['InstanceIdSet'][0]]
                 instance.update({k: self.launch[k] for k in ('InstanceType', 'InstanceChargeType', 'SpotStrategy', 'ZoneId')})
+                if 'SpotStrategy' in params:
+                    instance['SpotStrategy'] = params['SpotStrategy']
                 instance['VpcAttributes'] = {'VSwitchId': 'vsw-original'}
                 return reply
             if action == 'StopInstance':
@@ -130,6 +132,37 @@ class DiskTests(unittest.TestCase):
         root = cloud.attempt_root(self.cfg, opening)
         self.assertEqual(cloud.optional(self.oss, root + '/disk.json')['disk_id'], 'd-retained')
         self.assertEqual(cloud.optional(self.oss, root + '/running-disks.json')['disk_id'], 'd-retained')
+
+    def test_on_demand_is_explicit_scoped_and_checked_against_the_actual_instance(self):
+        self.value['launch_overrides']['spot_strategy'] = 'NoSpot'
+        self.cfg = validate_config(self.value)
+        machine = self.allocate('temporary')
+        self.assertEqual(machine['SpotStrategy'], 'NoSpot')
+        self.assertEqual(self.ecs.launch['SpotStrategy'], 'SpotAsPriceGo')
+        request, = self.ecs.calls_for('RunInstances')
+        self.assertEqual(request['InstanceChargeType'], 'PostPaid')
+        self.assertEqual(request['SpotStrategy'], 'NoSpot')
+        self.assertNotIn('SpotDuration', request)
+        self.assertFalse(self.ecs.disk['DeleteWithInstance'])
+        self.value['launch_overrides'].pop('spot_strategy')
+        self.cfg = validate_config(self.value)
+        self.assertEqual(self.allocate('reconnect')['InstanceId'], machine['InstanceId'])
+        self.ecs.instances[machine['InstanceId']]['SpotStrategy'] = 'SpotAsPriceGo'
+        with self.assertRaisesRegex(ValueError, 'SpotStrategy'):
+            self.allocate('mismatch')
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+
+    def test_refuse_unsupported_purchase_overrides(self):
+        for value in ('SpotWithPriceLimit', 'NoSpot', ''):
+            data = deepcopy(self.value)
+            data['launch_overrides']['spot_strategy'] = value
+            if value == 'NoSpot':
+                data.pop('work_disk')
+            with self.assertRaisesRegex(ValueError, 'spot_strategy'):
+                validate_config(data)
+        machine = self.allocate('original')
+        self.assertEqual(machine['SpotStrategy'], 'SpotAsPriceGo')
+        self.assertNotIn('SpotStrategy', self.ecs.calls_for('RunInstances')[0])
 
     def test_concurrent_stations_share_disk_uuid_and_token(self):
         with ThreadPoolExecutor(max_workers=2) as pool:

@@ -56,7 +56,10 @@ def validate_template(launch, opening):
 
 
 def validate_instance(instance, opening, launch):
-    for key in ('ZoneId', 'InstanceType', 'SpotStrategy', 'InstanceChargeType'):
+    strategy = opening['launch_overrides'].get('spot_strategy', launch['SpotStrategy'])
+    if instance.get('SpotStrategy') != strategy:
+        raise ValueError('unexpected running compute field: SpotStrategy')
+    for key in ('ZoneId', 'InstanceType', 'InstanceChargeType'):
         if instance.get(key) != launch[key]:
             raise ValueError('unexpected running compute field: ' + key)
     groups = (launch.get('SecurityGroupIds') or {}).get('SecurityGroupId') or [launch['SecurityGroupId']]

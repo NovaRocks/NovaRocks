@@ -226,8 +226,10 @@ def validate_launch(config, ecs, oss, opening):
     if launch.get('ImageId') not in allowed_images or launch.get('RamRoleName') not in (None, '', opening['role_name']):
         raise ValueError('launch template image or instance role differs')
     overrides = launch_parameters(opening)
+    # A temporary on-demand request keeps the original numeric spot template intact.
     if any(launch.get(key) not in (None, '', value) for key, value in overrides.items()
-           if not (bound and key in ('ImageId','DataDisk'))):
+           if not (bound and key in ('ImageId','DataDisk'))
+           and not (key == 'SpotStrategy' and value == 'NoSpot' and 'compute_zone' in opening)):
         raise ValueError('explicit development bindings conflict with the fixed template')
     groups = launch.get('SecurityGroupIds', {})
     groups = groups.get('SecurityGroupId', []) if isinstance(groups, dict) else groups
@@ -275,7 +277,8 @@ def validate_launch(config, ecs, oss, opening):
 
 
 def launch_parameters(opening):
-    fields = {'security_group_id': 'SecurityGroupId', 'vswitch_id': 'VSwitchId', 'key_pair_name': 'KeyPairName'}
+    fields = {'security_group_id': 'SecurityGroupId', 'vswitch_id': 'VSwitchId', 'key_pair_name': 'KeyPairName',
+              'spot_strategy': 'SpotStrategy'}
     overrides = {'RamRoleName': opening['role_name'], **{fields[k]: v for k, v in opening['launch_overrides'].items()}}
     if opening['template']['mode'] == 'cold':
         overrides['ImageId'] = opening['base_image_id']

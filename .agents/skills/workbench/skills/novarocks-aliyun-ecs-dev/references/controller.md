@@ -38,7 +38,9 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
   --region "$region" --RegionId "$region" --LaunchTemplateId "$template_id" --LaunchTemplateVersion.1 "$template_version"
 ```
 
-回查镜像、规格、交换机、角色、安全组及抢占条件。保留 `SpotAsPriceGo` 和 1 小时保护期，按工作、上传和收尾窗口确定自动释放时间。
+回查镜像、规格、交换机、角色、安全组及抢占条件。模板保留 `SpotAsPriceGo` 和 1 小时保护期，按工作、上传和收尾窗口确定自动释放时间。
+
+用户明确授权临时按量实例时，在独立工作盘部署的临时配置中设置 `launch_overrides.spot_strategy` 为 `NoSpot`。仅本次启动覆盖购买方式，模板与日常配置不动。核对实例实际为 `PostPaid` 和 `NoSpot`，单独看到 `PostPaid` 不能排除抢占式。重连与原盘换机沿用已登记的选择，新任务使用原配置。
 
 | 配置项 | 取值依据 |
 |---|---|
@@ -46,7 +48,7 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 | `template`、`base_image_id`、`preparation_sha` | 使用部署模板 ID、已固定的数字版本号、该版本的模式和准确 ImageId。准备提交是生成或安装环境的可信版本。每轮产品候选通过 `dev-run --sha` 单独传入。 |
 | `instance_ram_role`、`ssh` | 本部署示例角色 `novarocks-ecs`；`ssh.transport` 选 `workbench`，填实际 Workbench profile、开发账户及其 home。镜像激活使用制镜时的账户和 home。 |
 | `oss`、`data` | 前者存控制记录、源码交付和归档，后者存 SQL 数据。可以共用桶，两条前缀必须互不包含。控制端会在数据前缀下分配 `<task>/<attempt>/`。 |
-| `deadline`、`launch_overrides` | 为编译测试、上传和释放留出时间。按部署给出所需安全组、交换机等，启动模板决定规格与购买方式。 |
+| `deadline`、`launch_overrides` | 为编译测试、上传和释放留出时间。按部署给出所需安全组、交换机等，默认沿用模板的购买方式。 |
 | `work_disk` | 选择相同可用区、`cloud_essd`、`PL0` 和容量。关闭快照时设 `snapshots=false`。原申请按已保存参数恢复。 |
 
 ## 冷机与预制机

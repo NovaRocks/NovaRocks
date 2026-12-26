@@ -65,8 +65,10 @@ def validate_development(data):
     else:
         disk = None
     overrides = data.pop('launch_overrides', {})
-    if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name'}:
+    if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name', 'spot_strategy'}:
         raise ValueError('unknown development launch override')
+    if 'spot_strategy' in overrides and (not disk or overrides['spot_strategy'] != 'NoSpot'):
+        raise ValueError('only independent compute may explicitly override spot_strategy with NoSpot')
     if any(not isinstance(v, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', v) for v in overrides.values()):
         raise ValueError('invalid development launch override')
     fields(data, ('execution_kind', 'deployment_id', 'repository', 'account_id', 'region',
