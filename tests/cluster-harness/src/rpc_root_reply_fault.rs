@@ -39,7 +39,9 @@ use prost::Message;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::future::poll_fn;
+use std::io::Read as _;
 use std::net::{SocketAddr, TcpListener};
+use std::os::fd::AsFd as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -1698,6 +1700,38 @@ mod preapplication_framing_tests {
             );
         }
     }
+    #[tokio::test]
+    async fn a_write_that_fails_first_still_records_the_peer_goaway() {
+        use tokio::io::AsyncWriteExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let settings = frame(4, 0, 0, &[]);
+        let application = frame(1, 4, 1, &[]);
+        let normal = frame(7, 0, 0, &[0; 8]);
+        peer.write_all(&wire(&[settings, application, normal]))
+            .await
+            .unwrap();
+        drop(peer);
+        let frames = Arc::new(Mutex::new(IngressFrames::new()));
+        let mut ingress = ObservedIngress {
+            stream,
+            frames: frames.clone(),
+            original_hold: None,
+        };
+        // The peer resets the connection in answer to the first bytes, and a
+        // later write fails while its last frames are still unread.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while ingress.write_all(&[0; 9]).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(frames.lock().unwrap().terminal_exchange_goaway());
+    }
     #[test]
     fn full_controls_and_goaway_facts_are_valid_across_every_byte_split() {
         let mut settings = Vec::new();
@@ -2440,6 +2474,55 @@ struct ObservedIngress {
     frames: Arc<Mutex<IngressFrames>>,
     original_hold: Option<(std::sync::Weak<Core>, u64)>,
 }
+impl ObservedIngress {
+    fn observe(&self, bytes: &[u8]) {
+        self.frames
+            .lock()
+            .expect("root ingress facts lock")
+            .observe(bytes);
+        if let Some((core, connection_id)) = &self.original_hold {
+            let reset = self
+                .frames
+                .lock()
+                .expect("root ingress facts lock")
+                .watched_reset
+                .clone();
+            if let Some(reset) = reset
+                && let Some(core) = core.upgrade()
+            {
+                publish_original_reset(&core, *connection_id, reset);
+            }
+        }
+    }
+
+    /// A write to a closed peer can fail before the frames that the peer sent
+    /// first were read. H2 reads nothing after that error, so record them here:
+    /// they say whether the peer closed normally. A held original stream keeps
+    /// its own exit proof.
+    fn observe_unread_after_failed_write(&self) {
+        if self
+            .frames
+            .lock()
+            .expect("root ingress facts lock")
+            .watched_reset_stream
+            .is_some()
+        {
+            return;
+        }
+        // Read the socket itself. Tokio's cached readiness can hide the bytes.
+        // The descriptor stays non-blocking, so this ends with the buffer.
+        let Ok(socket) = self.stream.as_fd().try_clone_to_owned() else {
+            return;
+        };
+        let mut socket = std::net::TcpStream::from(socket);
+        let mut buffer = [0; 4096];
+        while let Ok(read) = socket.read(&mut buffer)
+            && read != 0
+        {
+            self.observe(&buffer[..read]);
+        }
+    }
+}
 impl tokio::io::AsyncRead for ObservedIngress {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
@@ -2450,23 +2533,7 @@ impl tokio::io::AsyncRead for ObservedIngress {
         let before = buf.filled().len();
         let result = std::pin::Pin::new(&mut this.stream).poll_read(cx, buf);
         if buf.filled().len() != before {
-            this.frames
-                .lock()
-                .expect("root ingress facts lock")
-                .observe(&buf.filled()[before..]);
-            if let Some((core, connection_id)) = &this.original_hold {
-                let reset = this
-                    .frames
-                    .lock()
-                    .expect("root ingress facts lock")
-                    .watched_reset
-                    .clone();
-                if let Some(reset) = reset
-                    && let Some(core) = core.upgrade()
-                {
-                    publish_original_reset(&core, *connection_id, reset);
-                }
-            }
+            this.observe(&buf.filled()[before..]);
         }
         result
     }
@@ -2477,7 +2544,12 @@ impl tokio::io::AsyncWrite for ObservedIngress {
         cx: &mut std::task::Context<'_>,
         bytes: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().stream).poll_write(cx, bytes)
+        let this = self.get_mut();
+        let result = std::pin::Pin::new(&mut this.stream).poll_write(cx, bytes);
+        if matches!(result, std::task::Poll::Ready(Err(_))) {
+            this.observe_unread_after_failed_write();
+        }
+        result
     }
     fn poll_flush(
         self: std::pin::Pin<&mut Self>,

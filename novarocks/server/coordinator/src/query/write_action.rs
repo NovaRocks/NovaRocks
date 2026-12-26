@@ -659,7 +659,6 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
             publication: None,
             backend_tail: None,
             continuation_error: None,
-            health: self.computation.retained_health(),
             session: None,
             io: None,
         });
@@ -696,7 +695,6 @@ struct WriteCleanupResidual {
     publication: Option<StatementPublication>,
     backend_tail: Option<StatementTail>,
     continuation_error: Option<WorkError>,
-    health: StatementBackendHealthFailure,
     session: Option<Arc<ConnectorWriteSession>>,
     io: Option<Arc<MetadataIoAdmission>>,
 }
@@ -710,9 +708,11 @@ impl GovernedStatementResidual for WriteCleanupResidual {
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.local_pending = false;
         if let Some(io) = &self.io {
-            if let Err(error) = io.poll_continuing(cx) {
-                self.continuation_error = Some(error);
-                return Poll::Ready(Err(self.health.clone()));
+            // An ordinary refusal, such as a request stopped by the planning
+            // limit, does not show that the original I/O is still running.
+            // The actual quiescence below decides that.
+            if let Err(error) = io.poll_actual_progress_continuing(cx) {
+                self.continuation_error.get_or_insert(error);
             }
             if let Some(health) = io.health_failure() {
                 return Poll::Ready(Err(health));
@@ -737,16 +737,13 @@ impl GovernedStatementResidual for WriteCleanupResidual {
             return Poll::Pending;
         }
         if let Some(io) = &self.io {
-            match io.poll_quiescent_continuing(cx) {
+            match io.poll_actual_exit(cx) {
                 Poll::Pending => {
                     self.local_pending = true;
                     return Poll::Pending;
                 }
-                Poll::Ready(Err(error)) => {
-                    self.continuation_error = Some(error);
-                    return Poll::Ready(Err(self.health.clone()));
-                }
-                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(health)) => return Poll::Ready(Err(health)),
+                Poll::Ready(Ok(_)) => {}
             }
         }
         if pending {
@@ -772,6 +769,7 @@ impl GovernedStatementResidual for WriteCleanupResidual {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::query_execution::maintenance::io_admission::fixtures::refused_statement_io;
     use novarocks_connector_api::connector::{
         ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationOutcome,
     };
@@ -786,7 +784,6 @@ pub(super) mod tests {
             publication: None,
             backend_tail: Some(tail),
             continuation_error: None,
-            health: health("original no-session residual health cause"),
             session: None,
             io: None,
         })
@@ -868,7 +865,6 @@ pub(super) mod tests {
             publication: None,
             backend_tail: None,
             continuation_error: None,
-            health: health("component residual original health cause"),
             session: Some(Arc::clone(&fixture.session)),
             io: None,
         };
@@ -886,6 +882,20 @@ pub(super) mod tests {
             same.upgrade().is_none(),
             "actual same session exited after its author reported disposed"
         );
+    }
+
+    #[test]
+    fn residual_retires_after_an_ordinary_io_refusal() {
+        refused_statement_io(|io| {
+            Box::new(WriteCleanupResidual {
+                local_pending: false,
+                publication: None,
+                backend_tail: None,
+                continuation_error: None,
+                session: None,
+                io: Some(io),
+            })
+        });
     }
 }
 

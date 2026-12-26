@@ -1121,13 +1121,10 @@ impl MetadataIoAdmission {
         owner: &WorkOwner,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), WorkError>> {
-        self.poll_quiescent_with_owner(Some(owner), cx)
-    }
-    pub(crate) fn poll_quiescent_continuing(
-        &self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), WorkError>> {
-        self.poll_quiescent_with_owner(None, cx)
+        // Keep the original business-error contract while the action still
+        // selects its result.
+        self.poll_quiescence_with_owner(Some(owner), cx, ProgressObservation::Business)
+            .map(|result| result.and_then(|observed| observed.ordinary_failure.map_or(Ok(()), Err)))
     }
     /// Withdraw only a never-installed original bootstrap, preserving refusal facts.
     pub(crate) fn withdraw_unstarted_in(&self) -> Result<Option<MetadataIoQuiescence>, WorkError> {
@@ -1216,6 +1213,27 @@ impl MetadataIoAdmission {
         }))
     }
 
+    /// Observe the exit of every original request once a statement is closing.
+    /// A source that a cancelled statement never started is withdrawn. An
+    /// ordinary business refusal is returned as a fact and does not make the
+    /// exit unproven.
+    pub(crate) fn poll_actual_exit(
+        self: &Arc<Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<MetadataIoQuiescence, novarocks_query::api::StatementBackendHealthFailure>>
+    {
+        match self.withdraw_unstarted_in() {
+            Ok(Some(observed)) => Poll::Ready(Ok(observed)),
+            Ok(None) => self.poll_actual_quiescent_continuing(cx),
+            Err(error) => Poll::Ready(Err(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "metadata bootstrap withdrawal is unproven",
+                    Arc::new(error),
+                ),
+            )),
+        }
+    }
+
     /// A migrated residual consumes actual exit separately from the original
     /// business refusal. Raw health and structural custody failures still
     /// refuse retirement; absence of a health flag is never an exit receipt.
@@ -1241,15 +1259,6 @@ impl MetadataIoAdmission {
                 )
             })
         })
-    }
-    fn poll_quiescent_with_owner(
-        &self,
-        owner: Option<&WorkOwner>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), WorkError>> {
-        // Keep the original business-error contract for unmigrated callers.
-        self.poll_quiescence_with_owner(owner, cx, ProgressObservation::Business)
-            .map(|result| result.and_then(|observed| observed.ordinary_failure.map_or(Ok(()), Err)))
     }
     fn poll_quiescence_with_owner(
         &self,

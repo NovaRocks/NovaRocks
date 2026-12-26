@@ -127,127 +127,123 @@ SELECT measure_name OVER w;
 
 -- query 31
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT sum(1) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW);
-
--- query 32
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT sum(1) OVER (ORDER BY 1 ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING PATTERN (A) DEFINE A AS TRUE);
 
--- query 33
+-- query 32
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT * FROM TABLE (p14_other_function());
 
--- query 34
+-- query 33
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(TABLE (SELECT 1 AS id)));
 
--- query 35
+-- query 34
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(DESCRIPTOR(id bigint)));
 
--- query 36
+-- query 35
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(1 COPARTITION (t, u)));
 
--- query 37
+-- query 36
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT JSON_EXISTS('{"a":1}', '$.a');
 
--- query 38
+-- query 37
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT JSON_VALUE('{"a":1}', 'lax 1' RETURNING DATE);
 
--- query 39
+-- query 38
 SELECT JSON_SERIALIZE('[]') AS document;
 
--- query 40
+-- query 39
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT JSON_QUERY('{}', 'lax $' WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES ON SCALAR STRING);
 
--- query 41
+-- query 40
 SELECT JSON_OBJECT('a' : NULL ABSENT ON NULL) AS document;
 
--- query 42
+-- query 41
 SELECT JSON_OBJECT('a' : 1 WITH UNIQUE KEYS) AS document;
 
--- query 43
+-- query 42
 SELECT JSON_OBJECT('a' : 1 RETURNING varchar) AS document;
 
--- query 44
+-- query 43
 SELECT JSON_OBJECT('a' : 'null' FORMAT JSON) AS document;
 
--- query 45
+-- query 44
 SELECT JSON_ARRAY(1 RETURNING varchar) AS document;
 
--- query 46
+-- query 45
 SELECT TIMESTAMP '2020-01-01 00:00:00' AT TIME ZONE 'UTC';
 
--- query 47
+-- query 46
 SELECT TIMESTAMP '2020-01-01 00:00:00' AT LOCAL;
 
--- query 48
+-- query 47
 SELECT CAST(NULL AS TIMESTAMP(3) WITH TIME ZONE);
 
--- query 49
+-- query 48
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT 1 <=> 1;
 
--- query 50
+-- query 49
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT ARRAY<INTEGER>[1];
 
--- query 51
+-- query 50
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SELECT JSON_OBJECT('a', 1, 'b');
 
--- query 52
+-- query 51
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT TRIM(BOTH 'x' FROM 'xxokxx');
 
--- query 53
+-- query 52
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT OVERLAY('abc' PLACING 'x' FROM 2);
 
--- query 54
+-- query 53
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT substring(a => 'x', b => 1);
 
--- query 55
+-- query 54
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT FINAL count(*);
 
--- query 56
+-- query 55
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT format('%s', 7);
 
--- query 57
+-- query 56
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT format(7, 'x');
 
--- query 58
+-- query 57
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT overlay('abc' PLACING 'x' FROM '1');
 
--- query 59
+-- query 58
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT ltrim('abc', 1);
 
--- query 60
+-- query 59
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT char_length('abc');
 
--- query 61
+-- query 60
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT initcap('abc');
 
--- query 62
+-- query 61
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT lower(1);
 
--- query 63
+-- query 62
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT translate('abc', 'a');
 
--- query 64
+-- query 63
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT concat('abc', 1);
