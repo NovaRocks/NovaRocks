@@ -262,7 +262,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::catalog_application::{
+    use novarocks_catalog::{
         CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind,
         CatalogApplicationPort, CatalogCreateCommand, CatalogDropCommand,
         CatalogRuntimeObservation,

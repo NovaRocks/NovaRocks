@@ -301,6 +301,15 @@ pub trait CatalogApplicationPort: Send + Sync {
         ))
     }
 
+    fn current_catalog_names(
+        &self,
+    ) -> Result<std::collections::BTreeSet<CatalogName>, CatalogApplicationError> {
+        Err(CatalogApplicationError::new(
+            CatalogApplicationErrorKind::Unavailable,
+            "Catalog name enumeration is unavailable",
+        ))
+    }
+
     /// Observation only. Implementations without this capability must report
     /// unsupported rather than inventing an empty, healthy catalog set.
     fn catalog_activity_sources(
@@ -354,34 +363,8 @@ pub trait CatalogApplicationPort: Send + Sync {
     }
 }
 
-/// The local runtime publication sink supplied by the query-owning application.
-///
-/// Catalog owns which runtime observation is valid; a consumer owns how that
-/// observation becomes query-local resolution state.
+/// Best-effort notification after a generation has become admissible.
 pub trait CatalogRuntimePublisherSink: Send + Sync {
-    fn publish_catalog_runtime(
-        &self,
-        observation: CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError>;
-
-    fn unpublish_catalog_runtime(
-        &self,
-        catalog_name: &CatalogName,
-        generation: u64,
-    ) -> Result<(), CatalogApplicationError>;
-
-    /// The catalog is now admissible, not merely resolvable.
-    ///
-    /// Publication makes the SQL name resolve; admission is the later moment
-    /// when the catalog answers `admit_catalog` with a ready observation. A
-    /// consumer whose work needs the catalog itself -- rather than just its
-    /// name -- has to wait for this one, and the two are deliberately separate
-    /// because the window between them is where a half-installed generation
-    /// lives.
-    ///
-    /// Admission has already happened when this is called, so it returns
-    /// nothing: a consumer cannot refuse it, and a consumer that fails must
-    /// not be able to unadmit the catalog.
     fn catalog_runtime_admitted(&self, catalog_name: &CatalogName) {
         let _ = catalog_name;
     }

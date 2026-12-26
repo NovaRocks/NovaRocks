@@ -218,3 +218,49 @@ pub fn memory_receipt(
         crate::CatalogMutationReceipt::for_memory_publication(context.open_publication().unwrap());
     (receipt, commits)
 }
+
+fn published_catalog(binding: &ConnectorControlBinding) -> crate::control_host::PublishedCatalog {
+    static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let descriptor = binding.descriptor();
+    let configuration = crate::CatalogLogicalConfig::try_new(
+        descriptor.catalog_name.clone(),
+        descriptor.connector_name.clone(),
+        descriptor.catalog_name.as_str(),
+        vec![],
+        vec![],
+        1,
+    )
+    .expect("valid test catalog configuration");
+    crate::control_host::PublishedCatalog {
+        observation: crate::CatalogRuntimeObservation {
+            source_entry_id: uuid::Uuid::now_v7(),
+            catalog_name: descriptor.catalog_name.clone(),
+            connector_name: descriptor.connector_name.clone(),
+            generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        },
+        configuration: Arc::new(configuration),
+    }
+}
+
+pub fn register_binding(
+    host: &crate::ConnectorControlHost,
+    binding: ConnectorControlBinding,
+) -> Result<(), ConnectorError> {
+    let published = published_catalog(&binding);
+    host.register_test_binding(binding, published)
+}
+
+pub fn register_role_binding(
+    host: &crate::ConnectorControlHost,
+    binding: novarocks_connector_api::connector::ConnectorControlRoleBinding,
+) -> Result<(), ConnectorError> {
+    let published = published_catalog(binding.control());
+    host.register_role_binding(binding, published)
+}
+
+pub fn retire_current(
+    host: &crate::ConnectorControlHost,
+    name: &CatalogName,
+) -> Result<(), ConnectorError> {
+    host.retire_current(name).map(drop)
+}

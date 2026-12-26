@@ -53,6 +53,7 @@ struct Counts {
     table_requests: Mutex<Vec<ConnectorTableIdentity>>,
     events: Mutex<Vec<&'static str>>,
     namespace_result: Mutex<Option<Result<bool, ConnectorError>>>,
+    ordinary_view: Option<(&'static str, &'static str)>,
 }
 struct ObservedMetadata {
     owner: CatalogName,
@@ -62,6 +63,20 @@ struct ObservedMetadata {
     counts: Arc<Counts>,
 }
 impl ObservedMetadata {
+    fn check_table(&self, request: &ConnectorTableRequest) -> Result<(), ConnectorError> {
+        if self
+            .counts
+            .ordinary_view
+            .is_some_and(|(name, _)| request.table.table.as_ref() == name)
+        {
+            return Err(absent());
+        }
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
     fn create(
         &self,
         request: ConnectorTableRequest,
@@ -187,9 +202,7 @@ impl ConnectorMetadata for ObservedMetadata {
             .lock()
             .unwrap()
             .push(request.table.clone());
-        if let Some(error) = &self.error {
-            return Err(error.clone().into());
-        }
+        self.check_table(&request)?;
         self.create(request, false, creation)
     }
     fn prepare_table(&self, request: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {
@@ -206,9 +219,7 @@ impl ConnectorMetadata for ObservedMetadata {
                 .lock()
                 .unwrap()
                 .push(request.table.clone());
-            if let Some(error) = &self.error {
-                return Err(error.clone());
-            }
+            self.check_table(&request)?;
             tokio::task::yield_now().await;
             Ok(ConnectorTablePreparation::new(
                 self.owner.clone(),
@@ -227,9 +238,7 @@ impl ConnectorMetadata for ObservedMetadata {
                 .lock()
                 .unwrap()
                 .push(request.resolution);
-            if let Some(error) = &self.error {
-                return Err(error.clone());
-            }
+            self.check_table(&request)?;
             Ok(ConnectorTablePreparation::new(
                 self.owner.clone(),
                 (request, true),
@@ -309,7 +318,11 @@ impl ObservedView {
             request.view,
             ConnectorViewDefinition {
                 dialect: ConnectorViewDialect::Trino,
-                raw_sql: "SELECT 1 AS x".into(),
+                raw_sql: self
+                    .counts
+                    .ordinary_view
+                    .map_or("SELECT 1 AS x", |(_, sql)| sql)
+                    .into(),
                 default_catalog: Some(self.descriptor.catalog_name.as_str().into()),
                 default_namespace: "db".into(),
                 columns: vec![ConnectorViewColumn {
@@ -459,9 +472,17 @@ fn fixture(
     table_error: Option<ConnectorError>,
     view: Option<Option<ConnectorError>>,
 ) -> CountedResolver {
+    fixture_with_counts(table_error, view, Counts::default())
+}
+
+fn fixture_with_counts(
+    table_error: Option<ConnectorError>,
+    view: Option<Option<ConnectorError>>,
+    counts: Counts,
+) -> CountedResolver {
     let base =
         crate::connector::scan_model::planned_files_fixture_binding("ice", HashMap::new(), None);
-    let counts = Arc::new(Counts::default());
+    let counts = Arc::new(counts);
     let metadata = Arc::new(ObservedMetadata {
         owner: base.descriptor().catalog_name.clone(),
         connector: base.descriptor().connector_name.clone(),
@@ -818,33 +839,185 @@ async fn names_for_the_same_object_keep_the_first_observation_through_sealing() 
     assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
 }
 
+fn catalog_generation(
+    resolver: &CountedResolver,
+    generation: u64,
+) -> novarocks_catalog::CatalogRuntimeObservation {
+    let descriptor = resolver.binding.descriptor();
+    novarocks_catalog::CatalogRuntimeObservation {
+        source_entry_id: uuid::Uuid::from_u128(1),
+        catalog_name: descriptor.catalog_name.clone(),
+        connector_name: descriptor.connector_name.clone(),
+        generation,
+    }
+}
+
+#[tokio::test]
+async fn view_dependency_must_bind_the_same_catalog_across_materializer_rounds() {
+    use crate::catalog_application::{
+        query_bindings::QueryTableBindingStore,
+        query_materializer::{
+            CatalogServiceMaterializer, catalog_admissions, iceberg_table_binding_loader,
+        },
+    };
+    use novarocks_catalog::{CatalogAdmission, CatalogApplicationError, CatalogRuntimeObservation};
+    use novarocks_sql::compiler::{
+        CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
+    };
+
+    let service = crate::catalog_application::query_catalog::new_query_catalog_service();
+    let resolver = fixture_with_counts(
+        None,
+        Some(None),
+        Counts {
+            ordinary_view: Some(("v", "SELECT x FROM ice.db.t")),
+            ..Default::default()
+        },
+    );
+    let first = catalog_generation(&resolver, 1);
+    let ready = CatalogAdmission::Ready(first.clone());
+    for next in [
+        ready.clone(),
+        CatalogAdmission::Ready(catalog_generation(&resolver, 2)),
+        CatalogAdmission::Ready(CatalogRuntimeObservation {
+            source_entry_id: uuid::Uuid::from_u128(2),
+            ..first.clone()
+        }),
+        CatalogAdmission::Absent,
+        CatalogAdmission::Unavailable {
+            reason: "original admission failure".into(),
+        },
+    ] {
+        let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
+        let application = catalog_admissions(vec![
+            ready.clone(),
+            ready.clone(),
+            next.clone(),
+            next.clone(),
+        ]);
+        let materializer = || {
+            CatalogServiceMaterializer::new(
+                Some("ice"),
+                &service,
+                bindings.clone(),
+                iceberg_table_binding_loader(&resolver, context()),
+            )
+            .with_catalog_application(Some(&application))
+        };
+        let query = novarocks_sql_parser::parser::parse_query("SELECT x FROM ICE.db.v").unwrap();
+        let preparation = SqlCapturedCatalogPreparation::try_new(
+            query,
+            Some("ice"),
+            "db",
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        let [view] = preparation.needs() else {
+            panic!("one view")
+        };
+        let fact = materializer()
+            .resolve_relation_fact_async(view)
+            .await
+            .unwrap();
+        assert!(matches!(fact.outcome(), CatalogRelationOutcome::View(_)));
+        assert!(bindings.captured_bindings().is_empty());
+        let preparation = preparation
+            .continue_catalog(vec![fact].into_boxed_slice())
+            .unwrap();
+        let [base] = preparation.needs() else {
+            panic!("one view dependency")
+        };
+        assert_eq!(base.relation().table, "t");
+        let before = resolver.counts.acquired.load(Ordering::Relaxed);
+        let result = materializer().resolve_relation_fact_async(base).await;
+        match next.require_ready(&first.catalog_name) {
+            Ok(observed) if observed == first => {
+                let fact = result.unwrap();
+                assert!(matches!(
+                    fact.outcome(),
+                    CatalogRelationOutcome::Resolved(_)
+                ));
+                assert!(
+                    preparation
+                        .continue_catalog(vec![fact].into_boxed_slice())
+                        .unwrap()
+                        .needs()
+                        .is_empty()
+                );
+                continue;
+            }
+            Ok(_) => assert_eq!(
+                result.unwrap_err(),
+                SqlCompileError::Compilation(
+                    "catalog generation changed while acquiring its planning pin".into()
+                ),
+            ),
+            Err(expected) => {
+                let Err(SqlCompileError::CompilationSource(source)) = result else {
+                    panic!("a withdrawn catalog must preserve its admission failure")
+                };
+                assert_eq!(
+                    source.downcast_ref::<CatalogApplicationError>(),
+                    Some(&expected)
+                );
+            }
+        }
+        assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), before);
+        assert!(bindings.captured_bindings().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn production_relation_loader_memo_keeps_the_view_across_materializer_rounds() {
     use crate::catalog_application::{
         query_bindings::QueryTableBindingStore,
-        query_materializer::{CatalogServiceMaterializer, iceberg_table_binding_loader},
+        query_materializer::{
+            CatalogServiceMaterializer, catalog_admissions, iceberg_table_binding_loader,
+        },
     };
     let resolver = fixture(Some(absent()), Some(None));
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-    for sql in [
-        "SELECT x FROM ice.db.orders",
-        "SELECT b.x FROM ice.db.other a JOIN ice.db.orders b ON 1=1",
-    ] {
-        let source = CatalogServiceMaterializer::new(
+    let first = novarocks_catalog::CatalogAdmission::Ready(catalog_generation(&resolver, 1));
+    let mut answers = vec![first; 4];
+    answers.push(novarocks_catalog::CatalogAdmission::Ready(
+        catalog_generation(&resolver, 2),
+    ));
+    let application = catalog_admissions(answers);
+    let materializer = || {
+        CatalogServiceMaterializer::new(
             Some("ice"),
             &service,
             bindings.clone(),
             iceberg_table_binding_loader(&resolver, context()),
-        );
+        )
+        .with_catalog_application(Some(&application))
+    };
+    for sql in [
+        "SELECT x FROM ice.db.orders",
+        "SELECT b.x FROM ice.db.other a JOIN ice.db.orders b ON 1=1",
+    ] {
         let request = need(sql);
-        let fact = source.resolve_relation_fact_async(&request).await.unwrap();
+        let fact = materializer()
+            .resolve_relation_fact_async(&request)
+            .await
+            .unwrap();
         assert_eq!(fact.id(), request.id());
         let novarocks_sql::compiler::CatalogRelationOutcome::View(view) = fact.outcome() else {
             panic!("view")
         };
         assert_eq!(view.version.as_ref(), "observed-v1");
     }
+    let cached = need("SELECT x FROM ice.db.orders");
+    assert_eq!(
+        materializer()
+            .resolve_relation_fact_async(&cached)
+            .await
+            .unwrap_err(),
+        novarocks_sql::compiler::SqlCompileError::Compilation(
+            "catalog generation changed while acquiring its planning pin".into(),
+        )
+    );
     assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
     assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 1);
     assert!(bindings.captured_bindings().is_empty());

@@ -244,7 +244,6 @@ async fn build_coordinator_role_products(
     let unified_statistics = Arc::new(crate::connector::UnifiedStatisticsResolver::default());
     let catalog_application = host.catalog_application_port();
     let function_catalog = host.function_catalog();
-    let catalog_projection = host.catalog_runtime_projection();
     let connector_control = host.connector_control_registry();
     // Constructor-supplied, exactly once: query preparation receives the
     // registry here and never resolves it from the host at request time.
@@ -297,12 +296,6 @@ async fn build_coordinator_role_products(
     );
     let maintenance_service: Arc<dyn crate::query_execution::maintenance::TableMaintenanceService> =
         Arc::new(maintenance_service);
-
-    core_capabilities::bind_catalog_runtime_projection(
-        catalog_projection.as_ref(),
-        Arc::clone(&catalog_service),
-    )
-    .map_err(CoordinatorApplicationError::server)?;
 
     let mv_product_service = Arc::new(MvKeyedProductService::default());
     let mv_rewrite = Arc::new(crate::mv::service::MvRewritePorts {

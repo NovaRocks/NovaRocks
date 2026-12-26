@@ -52,6 +52,9 @@ use novarocks_sql::planning::catalog::{
 mod relation;
 mod system;
 
+#[cfg(test)]
+pub(super) use relation::tests::catalog_admissions;
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CatalogAdmissionPhase {
     InitialLookup,
@@ -433,7 +436,13 @@ impl<'a> CatalogServiceMaterializer<'a> {
         &self,
         catalog: &str,
     ) -> CatalogResolutionResult<Option<novarocks_catalog::CatalogRuntimeObservation>> {
-        self.catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)
+        let admitted = self.catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)?;
+        if let Some(observation) = &admitted {
+            self.bindings
+                .bind_catalog(observation)
+                .map_err(CatalogResolutionError::failed)?;
+        }
+        Ok(admitted)
     }
 
     fn catalog_admission(
@@ -455,6 +464,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         // A later absence must retain its original generation-check failure.
         if phase == CatalogAdmissionPhase::InitialLookup
             && matches!(&admission, novarocks_catalog::CatalogAdmission::Absent)
+            && self.bindings.bound_catalog(&catalog_name).is_none()
         {
             return Err(CatalogResolutionError::missing_with_kind(
                 CatalogRelationMissingKind::Catalog,
@@ -664,7 +674,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         let (controls, _) = self.loader.connector_read_context().ok_or_else(|| {
             CatalogResolutionError::failed("exact metadata planning controls are not injected")
         })?;
-        read.acquire_for_read(self.qualification_application()?, controls)
+        read.acquire_for_read(&self.bindings, self.qualification_application()?, controls)
             .map_err(metadata_pin_error)
     }
 
@@ -846,7 +856,6 @@ pub(crate) enum OriginalCatalogLookup {
 pub(crate) struct OriginalCatalogMetadataLookup {
     need: novarocks_sql::compiler::CatalogRelationNeed,
     key: QueryTableBindingKey,
-    observation: Option<novarocks_catalog::CatalogRuntimeObservation>,
     quoted: Option<QualifiedCatalogRead>,
     pub(crate) planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     pub(crate) namespace: String,
@@ -858,28 +867,28 @@ impl CatalogServiceMaterializer<'_> {
     fn original_catalog_admission(
         &self,
         catalog: &str,
-    ) -> Result<
-        Option<novarocks_catalog::CatalogRuntimeObservation>,
-        crate::mv::domain::application::MvApplicationError,
-    > {
+    ) -> Result<(), crate::mv::domain::application::MvApplicationError> {
         use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
+        use crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error;
         let Some(application) = self.catalog_application else {
-            return Ok(None);
+            return Ok(());
         };
         let id = novarocks_connector_types::CatalogName::parse(catalog).map_err(|error| {
             MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, error.to_string())
         })?;
-        application
+        let observation = application
             .admit_catalog(&id)
             .require_ready(&id)
-            .map(Some)
             .map_err(|error| {
                 let cause = error.source_failure().cloned().unwrap_or_else(|| {
                     novarocks_failure_types::SharedFailureCause::new(error.clone())
                 });
                 MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string())
                     .with_original_failure(cause)
-            })
+            })?;
+        self.bindings
+            .bind_catalog(&observation)
+            .map_err(contract_error)
     }
 
     /// Original SQL need, original binding store, exact catalog admission.
@@ -914,7 +923,7 @@ impl CatalogServiceMaterializer<'_> {
             )
             .map(OriginalCatalogLookup::Fact);
         }
-        let observation = self.original_catalog_admission(catalog)?;
+        self.original_catalog_admission(catalog)?;
         let quoted = need
             .quoted_metadata_binding()
             .map(|binding| self.quoted_catalog_admission(catalog, binding))
@@ -945,16 +954,15 @@ impl CatalogServiceMaterializer<'_> {
                 }
                 Ok(binding.resolved.clone())
             });
-            if quoted.is_none() && self.original_catalog_admission(catalog)? != observation {
-                return Err(contract_error(
-                    "catalog generation changed while acquiring its planning pin",
-                ));
+            if quoted.is_none() {
+                self.original_catalog_admission(catalog)?;
             }
             return original_catalog_fact(need, resolved).map(OriginalCatalogLookup::Fact);
         }
         let planning_pin = match &quoted {
             Some(read) => read
                 .acquire_for_read(
+                    &self.bindings,
                     self.qualification_application()
                         .map_err(original_metadata_resolution_error)?,
                     controls,
@@ -978,7 +986,6 @@ impl CatalogServiceMaterializer<'_> {
             OriginalCatalogMetadataLookup {
                 need: need.clone(),
                 key,
-                observation,
                 quoted,
                 planning_pin,
                 namespace: relation.namespace.clone(),
@@ -1040,12 +1047,8 @@ impl CatalogServiceMaterializer<'_> {
                     error.into_compile(),
                 )
             })?;
-        if lookup.quoted.is_none()
-            && self.original_catalog_admission(&relation.catalog)? != lookup.observation
-        {
-            return Err(contract_error(
-                "catalog generation changed while acquiring its planning pin",
-            ));
+        if lookup.quoted.is_none() {
+            self.original_catalog_admission(&relation.catalog)?;
         }
         let binding = self.bindings.binding(token).map_err(contract_error)?;
         if let Some(read) = &lookup.quoted {

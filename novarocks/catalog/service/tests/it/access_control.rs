@@ -39,7 +39,8 @@ fn install(host: &ConnectorControlHost, name: &CatalogName, id: u8, policy: Arc<
     let binding = test_control_binding_for(name.clone(), id)
         .with_catalog_properties(properties.clone())
         .unwrap();
-    host.register_role_binding(
+    novarocks_catalog::test_support::register_role_binding(
+        host,
         ConnectorControlRoleBinding::try_new(
             policy,
             NormalizedCatalogProperties::try_new(properties).unwrap(),
@@ -71,7 +72,7 @@ async fn catalog_policy_follows_the_published_instance() {
     // generation, and a subsequent check must resolve the new binding.
     let (result, ()) = tokio::join!(check(), async {
         entered.await.unwrap();
-        host.retire_current(&name).unwrap();
+        novarocks_catalog::test_support::retire_current(&host, &name).unwrap();
         assert!(matches!(
             check().await,
             Err(AccessError::SourceUnavailable(_))

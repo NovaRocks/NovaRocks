@@ -21,10 +21,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogApplicationService,
-    CatalogCreateCommand, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
-    CatalogDropCommand, CatalogRuntimeObservation, CatalogRuntimePublisherSink,
-    ConnectorControlHost,
+    CatalogAdmission, CatalogApplicationPort, CatalogApplicationService, CatalogCreateCommand,
+    CatalogDesiredStateSource, CatalogDesiredStateSourceInput, CatalogDropCommand,
+    CatalogRuntimePublisherSink, ConnectorControlHost,
 };
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver,
@@ -266,29 +265,10 @@ fn drop_command(name: &str) -> CatalogDropCommand {
 
 #[derive(Default)]
 struct RuntimePublisher {
-    retired: Mutex<Vec<(CatalogName, u64)>>,
+    retired: Mutex<Vec<novarocks_connector_types::ConnectorControlRuntimeId>>,
 }
 
-impl CatalogRuntimePublisherSink for RuntimePublisher {
-    fn publish_catalog_runtime(
-        &self,
-        _: CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError> {
-        Ok(())
-    }
-
-    fn unpublish_catalog_runtime(
-        &self,
-        catalog_name: &CatalogName,
-        generation: u64,
-    ) -> Result<(), CatalogApplicationError> {
-        self.retired
-            .lock()
-            .unwrap()
-            .push((catalog_name.clone(), generation));
-        Ok(())
-    }
-}
+impl CatalogRuntimePublisherSink for RuntimePublisher {}
 
 struct DevelopmentCatalogs {
     control: Arc<ConnectorControlHost>,
@@ -298,16 +278,18 @@ struct DevelopmentCatalogs {
 
 impl DevelopmentCatalogs {
     fn new() -> Self {
+        let publisher = Arc::new(RuntimePublisher::default());
+        let observer = publisher.clone();
         let control = Arc::new(
             ConnectorControlHost::with_role_factories(vec![Arc::new(ReadyFactory::new())])
-                .expect("control host"),
+                .expect("control host")
+                .with_retirement_observer(move |id| observer.retired.lock().unwrap().push(id)),
         );
         let source = CatalogDesiredStateSource::from_input(
             CatalogDesiredStateSourceInput::DevMemory,
             novarocks_cluster_types::testkit::coordinator_process_id(),
         )
         .expect("development catalog source");
-        let publisher = Arc::new(RuntimePublisher::default());
         let application = CatalogApplicationService::new(
             source,
             control.clone(),
@@ -327,10 +309,14 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
     let fixture = DevelopmentCatalogs::new();
     let name = "catalog.analytics";
     let catalog_name = catalog(name);
-    let original = fixture
+    fixture
         .application
         .create_catalog(create_command(name))
         .expect("CREATE CATALOG");
+    let original = fixture
+        .control
+        .observe_current_control_runtime(&catalog_name)
+        .unwrap();
 
     let (receipt, commits) = novarocks_catalog::test_support::memory_receipt(true);
     fixture
@@ -359,10 +345,7 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
         .expect("DROP CATALOG IF EXISTS on the removed catalog");
     assert!(!missing_receipt.has_committed_effect());
     assert_eq!(missing_commits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        *fixture.publisher.retired.lock().unwrap(),
-        [(catalog_name, original.generation)]
-    );
+    assert_eq!(*fixture.publisher.retired.lock().unwrap(), [original]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -370,10 +353,14 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
     let fixture = DevelopmentCatalogs::new();
     let catalog_name = catalog("catalog.analytics");
     let other_instance = catalog("catalog.raw");
-    let original = fixture
+    fixture
         .application
         .create_catalog(create_command(catalog_name.as_str()))
         .expect("CREATE CATALOG");
+    let original = fixture
+        .control
+        .observe_current_control_runtime(&catalog_name)
+        .unwrap();
     let other = fixture
         .application
         .create_catalog(create_command(other_instance.as_str()))
@@ -401,8 +388,5 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
         fixture.application.admit_catalog(&other_instance),
         CatalogAdmission::Ready(current) if current == other
     ));
-    assert_eq!(
-        *fixture.publisher.retired.lock().unwrap(),
-        [(catalog_name, original.generation)]
-    );
+    assert_eq!(*fixture.publisher.retired.lock().unwrap(), [original]);
 }

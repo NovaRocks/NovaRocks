@@ -32,7 +32,7 @@ pub use application::{
     CatalogDropCommand, CatalogMutationReceipt, CatalogRuntimeObservation,
     CatalogRuntimePublisherSink, validate_catalog_create_name, validate_catalog_drop_name,
 };
-pub use control_host::{ConnectorControlHost, ConnectorControlRetirement, ConnectorWriteStackPin};
+pub use control_host::{ConnectorControlHost, ConnectorWriteStackPin};
 pub use desired_state::{
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSnapshotIdentity,
     CatalogDesiredStateSource, CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode,

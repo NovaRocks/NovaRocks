@@ -346,6 +346,7 @@ mod tests {
         let old_query = generations.acquire_current(name).unwrap();
 
         source.remove_exact(old_handle).unwrap();
+        generations.retire_exact(old_handle).unwrap();
         let new = create(&source, catalog.clone());
         let new_handle = new.properties().handle();
         generations

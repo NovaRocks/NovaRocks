@@ -164,7 +164,7 @@ impl Fixture {
             )
             .await
             .unwrap();
-        self.controls.register_role_binding(binding).unwrap();
+        novarocks_catalog::test_support::register_role_binding(&self.controls, binding).unwrap();
         let pin = self.controls.acquire_current(&instance).unwrap();
         let id = pin.control_runtime_id();
         self.application.0.lock().unwrap().insert(

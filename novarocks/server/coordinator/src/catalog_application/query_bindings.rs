@@ -29,11 +29,12 @@ use std::sync::{Arc, Mutex};
 
 use super::query_catalog::{CatalogResolutionError, CatalogResolutionResult};
 use crate::connector::backend::ResolvedTableStatisticsPin;
+use novarocks_catalog::CatalogRuntimeObservation;
 use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata,
 };
-use novarocks_connector_types::{ConnectorReadSelector, ConnectorTableHandle};
+use novarocks_connector_types::{CatalogName, ConnectorReadSelector, ConnectorTableHandle};
 use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_query::api::ExactBindingReceiptStore;
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
@@ -718,6 +719,7 @@ pub struct QueryTableBindingStore {
     exact_binding_receipts: ExactBindingReceiptStore,
     entries: Mutex<HashMap<QueryTableBindingKey, CatalogResolutionResult<StoredBinding>>>,
     by_id: Mutex<HashMap<SqlTableBindingId, Arc<QueryTableBinding>>>,
+    bound_catalogs: Mutex<BTreeMap<CatalogName, CatalogRuntimeObservation>>,
     qualifications: Mutex<super::quoted_metadata_qualification::CatalogQualificationBook>,
     pub(super) observed_relations:
         tokio::sync::Mutex<super::query_catalog::relation::StatementRelationObservations>,
@@ -824,6 +826,7 @@ impl QueryTableBindingStore {
             exact_binding_receipts,
             entries: Mutex::new(HashMap::new()),
             by_id: Mutex::new(HashMap::new()),
+            bound_catalogs: Mutex::new(BTreeMap::new()),
             relations: Mutex::new(HashMap::new()),
             qualifications: Mutex::new(Default::default()),
             observed_relations: tokio::sync::Mutex::new(Default::default()),
@@ -859,6 +862,34 @@ impl QueryTableBindingStore {
             .lock()
             .expect("query table binding allocator lock")
             .scope()
+    }
+
+    /// A view may be the first binding even though it grants no scan token.
+    /// Keep its catalog identity across all materializers for this statement.
+    /// The planning pins still own the actual connector generations.
+    pub(crate) fn bind_catalog(
+        &self,
+        observation: &CatalogRuntimeObservation,
+    ) -> Result<(), &'static str> {
+        let mut bound = self
+            .bound_catalogs
+            .lock()
+            .expect("statement catalog binding lock");
+        let first = bound
+            .entry(observation.catalog_name.clone())
+            .or_insert_with(|| observation.clone());
+        if first != observation {
+            return Err("catalog generation changed while acquiring its planning pin");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bound_catalog(&self, name: &CatalogName) -> Option<CatalogRuntimeObservation> {
+        self.bound_catalogs
+            .lock()
+            .expect("statement catalog binding lock")
+            .get(name)
+            .cloned()
     }
 
     /// Observe only the SQL prepass's demand list, once per catalog in this
@@ -931,7 +962,7 @@ impl QueryTableBindingStore {
     ) -> CatalogResolutionResult<ConnectorControlPlanningPin> {
         use super::quoted_metadata_qualification::CatalogReadFenceError;
         self.qualified_catalog_read(binding)?
-            .acquire_for_read(catalogs, controls)
+            .acquire_for_read(self, catalogs, controls)
             .map_err(|error| match error {
                 CatalogReadFenceError::Catalog(error) => {
                     super::query_catalog::catalog_application_resolution_error(error)
