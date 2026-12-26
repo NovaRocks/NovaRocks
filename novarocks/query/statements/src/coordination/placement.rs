@@ -12,7 +12,7 @@ use novarocks_coordination_types::QueryExecutionError;
 
 use super::execution_task::{backend_prepare_error, contract_error};
 use super::original_exit::OriginalBackendPreparation;
-use super::{AttemptSchedule, build_attempt_schedule_with_catalogs};
+use novarocks_coordination::{AttemptSchedule, build_attempt_schedule_with_catalogs};
 
 /// The local preparation body, closed in its declared order wherever it ends.
 pub(super) struct PlacementMaterials(OriginalBackendPreparation);
@@ -61,7 +61,7 @@ pub(super) fn place(
         #[cfg(novarocks_dev_controls)]
         owner.test_preferred_worker_process(prepared.execution),
     )
-    .map_err(super::AttemptScheduleError::into_query_error)?;
+    .map_err(novarocks_coordination::AttemptScheduleError::into_query_error)?;
     owner
         .bind_schedule(&schedule)
         .map_err(backend_prepare_error)?;

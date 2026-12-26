@@ -20,15 +20,15 @@ use super::*;
 use crate::api::{
     AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
     AttemptPreparationError, AttemptPreparationPort, AttemptPreparationWork,
-    BackendLogicalExecutionSeed, DormantAttemptOwner, ExecutionSchedulingFacts,
-    FragmentSchedulingFacts, LogicalBackendOpenRequest, QueryExecutionKind,
-    StatementBackendHealthFailure,
+    BackendLogicalExecutionSeed, DormantAttemptOwner, LogicalBackendOpenRequest,
+    QueryExecutionKind, StatementBackendHealthFailure,
 };
 use crate::preparation::{
     ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
     FrozenExecutionDescription, OutputContract,
 };
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::{ExecutionSchedulingFacts, FragmentSchedulingFacts};
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_workload_control::{

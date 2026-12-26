@@ -37,7 +37,7 @@ use crate::query_execution::maintenance::command as maintenance_command;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_connector_api::connector::MvStorageObservationPort;
-use novarocks_query::api::WorkerTopologyService;
+use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
 

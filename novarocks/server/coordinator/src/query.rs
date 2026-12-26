@@ -45,9 +45,9 @@ use crate::view::command::ViewCommandExecutor;
 use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_cluster_types::ClusterRole;
+use novarocks_coordination::WorkerTopologyService;
 use novarocks_proto::novarocks;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::WorkerTopologyService;
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
     QueryExecutionError, StatisticsCommandConsumer,

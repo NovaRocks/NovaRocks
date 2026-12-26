@@ -106,6 +106,7 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 
 pub mod apply;
 pub mod data_runtime;
+pub mod membership;
 pub mod reads;
 mod root_result_codec;
 pub mod subscription;

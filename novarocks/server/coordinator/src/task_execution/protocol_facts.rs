@@ -20,10 +20,10 @@
 use super::completion::{WriteCompletionTracker, WriteVerdict};
 use super::error::TaskExecutionError;
 use super::graph::TaskGraph;
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{AttemptActivationIdentity, SelectedTaskTermination};
 use novarocks_execution_types::{QueryExecutionId, TaskId};
 use novarocks_execution_types::{TaskIdentity, TaskStatus};
-use novarocks_query::api::PlanSeal;
 use novarocks_query::query_control::{
     StatementExecutionWriter, StatementTaskAcceptance, StatementTaskObservation,
 };

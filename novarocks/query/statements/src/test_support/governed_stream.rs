@@ -18,13 +18,14 @@
 //! Controlled inputs to the original consumer, including its real receipts.
 use crate::{
     api::{
-        ExecutionOutput, ExecutionOutputObligation, PlanSeal, QueryExecutionError, ResultField,
-        ResultSchema, RetainedRootReply, RootSegmentDelivery,
+        ExecutionOutput, ExecutionOutputObligation, QueryExecutionError, ResultField, ResultSchema,
+        RetainedRootReply, RootSegmentDelivery,
     },
     coordination::executor::{ConsumerExecutor, ExecutorStep},
     protocol_delivery::StreamingStatementResult,
     session_control::GovernedQueryStatementOwner,
 };
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{
     QueryExecutionId, ResultPacketSequence, StageId, TaskId, TaskIdentity,

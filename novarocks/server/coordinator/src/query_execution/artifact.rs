@@ -50,13 +50,13 @@ use crate::query_execution::preparation::runtime_filter_view::RuntimeFilterDeplo
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::query_execution::static_fragment::FragmentAttachment;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 #[cfg(test)]
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 #[cfg(test)]
 use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
-use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, ResultField as QueryResultColumn};
 use novarocks_rpc_codec::catalog::CatalogSet;
@@ -106,12 +106,12 @@ struct PreparedDistributedTemplateAffinity;
 #[derive(Clone)]
 struct PreparedDistributedTemplateIdentity {
     handoff_id: u64,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
     affinity: Arc<PreparedDistributedTemplateAffinity>,
 }
 
 impl PreparedDistributedTemplateIdentity {
-    fn new(handoff_id: u64, plan: novarocks_query::api::PlanSeal) -> Self {
+    fn new(handoff_id: u64, plan: novarocks_coordination::PlanSeal) -> Self {
         Self {
             handoff_id,
             plan,
@@ -142,7 +142,7 @@ fn validate_prepared_template_affinity(
 
 impl PreparedDistributedTemplate {
     /// Which plan this template was built from.
-    pub(crate) const fn plan(&self) -> novarocks_query::api::PlanSeal {
+    pub(crate) const fn plan(&self) -> novarocks_coordination::PlanSeal {
         self.identity.plan
     }
 
@@ -164,7 +164,7 @@ impl PreparedDistributedTemplate {
     /// is what keeps it from being joined to another plan's.
     pub(crate) fn attempt_scheduling_facts(
         &self,
-    ) -> Result<novarocks_query::api::ExecutionSchedulingFacts, String> {
+    ) -> Result<novarocks_coordination::ExecutionSchedulingFacts, String> {
         self.plan_facts
             .scheduling()
             .attempt_scheduling_facts(self.identity.plan)
@@ -305,13 +305,13 @@ impl SnapshotBoundDormantAttemptInputs {
 
     pub(crate) fn catalog_placement(
         &self,
-    ) -> Option<novarocks_query::api::CatalogPlacementFacts<'_>> {
+    ) -> Option<novarocks_coordination::CatalogPlacementFacts<'_>> {
         self.topology.catalog_placement()
     }
 
     pub(crate) fn bind_manifest(
         self,
-        schedule: &novarocks_query::coordination::AttemptSchedule,
+        schedule: &novarocks_coordination::AttemptSchedule,
     ) -> Result<ManifestBoundAttemptInputs, DistributedQueryError> {
         let manifest =
             TaskManifestBinding::bind(self.distributed_template, schedule, self.topology)?;
@@ -501,7 +501,7 @@ impl PreparedDistributedAttemptTemplate {
     /// together; the scheduling facts carry this template's handoff identity,
     /// and the single completed-plan owner moves both products here.
     pub(crate) fn for_completed_plan(
-        plan: novarocks_query::api::PlanSeal,
+        plan: novarocks_coordination::PlanSeal,
         plan_facts: crate::query_execution::attempt_plan_facts::AttemptPlanFacts,
         compiled_template: FragmentAttachment,
         attempt_access: crate::query_execution::preparation::ConnectorAttemptAccessPlan,
@@ -528,7 +528,7 @@ impl PreparedDistributedAttemptTemplate {
     /// What the owner that places tasks reads about this plan.
     pub(crate) fn attempt_scheduling_facts(
         &self,
-    ) -> Result<novarocks_query::api::ExecutionSchedulingFacts, String> {
+    ) -> Result<novarocks_coordination::ExecutionSchedulingFacts, String> {
         self.distributed_template.attempt_scheduling_facts()
     }
 
@@ -1835,7 +1835,7 @@ mod tests {
 
     #[test]
     fn attempt_template_affinity_rejects_cross_assembly_splice() {
-        let plan_seal = novarocks_query::api::PlanSeal::Version(
+        let plan_seal = novarocks_coordination::PlanSeal::Version(
             novarocks_physical_plan::PlanVersionId::try_new([41; 16]).expect("plan version"),
         );
         let identity = PreparedDistributedTemplateIdentity::new(41, plan_seal);
@@ -1866,7 +1866,7 @@ mod tests {
         let second_execution =
             QueryExecutionId::new(query_id, AttemptId::new(2).expect("valid second attempt"))
                 .expect("valid second execution");
-        let plan_seal = novarocks_query::api::PlanSeal::Version(
+        let plan_seal = novarocks_coordination::PlanSeal::Version(
             novarocks_physical_plan::PlanVersionId::try_new([47; 16]).expect("plan version"),
         );
         let template = PreparedDistributedTemplateIdentity::new(47, plan_seal);

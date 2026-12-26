@@ -19,6 +19,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{
     SafeDetail, TaskIdentity, failure::FailureProjection, root_result::RootResultEnd,
@@ -26,7 +27,7 @@ use novarocks_execution_types::{
 use novarocks_query::{
     api::{
         ComputationReadySource, ComputationReadyToken, InternalComputationConsumer,
-        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery, PlanSeal,
+        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
         QueryExecutionError, ResultRowCarrier,
     },
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},

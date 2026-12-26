@@ -929,13 +929,13 @@ impl ConnectorWriteSession {
 
 pub(super) fn write_query_identity(
     execution: novarocks_execution_types::QueryExecutionId,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 ) -> Result<ConnectorWriteQueryIdentity, ConnectorError> {
     let query = execution.query_id();
     let mut query_bytes = [0; 16];
     query_bytes[..8].copy_from_slice(&query.high().to_be_bytes());
     query_bytes[8..].copy_from_slice(&query.low().to_be_bytes());
-    let novarocks_query::api::PlanSeal::Version(plan) = plan;
+    let novarocks_coordination::PlanSeal::Version(plan) = plan;
     ConnectorWriteQueryIdentity::try_new(
         query_bytes,
         execution.attempt_id().get(),

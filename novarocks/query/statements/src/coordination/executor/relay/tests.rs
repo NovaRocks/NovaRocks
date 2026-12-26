@@ -19,6 +19,7 @@ mod carrier_kind;
 mod read_retry;
 
 use super::*;
+use novarocks_coordination::PlanSeal;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{future::Future, pin::Pin, task::Poll};
 

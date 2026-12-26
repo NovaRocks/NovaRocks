@@ -176,7 +176,7 @@ pub(crate) struct DecodedPreparedWriteSet {
     pub(super) retention: Option<InternalResultRetention>,
     pub(super) production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
     )>,
 }
 
@@ -406,7 +406,7 @@ pub(crate) struct RootWriteResultDecoder {
     local_assembly: bool,
     production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
     )>,
 }
 
@@ -477,7 +477,7 @@ impl RootWriteResultDecoder {
     pub(crate) fn bind_production_execution(
         &mut self,
         execution: novarocks_execution_types::QueryExecutionId,
-        plan: novarocks_query::api::PlanSeal,
+        plan: novarocks_coordination::PlanSeal,
     ) {
         self.production_execution = Some((execution, plan));
     }
@@ -659,7 +659,7 @@ impl RootWriteResultDecoder {
         &self,
     ) -> Option<(
         novarocks_execution_types::QueryExecutionId,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
     )> {
         self.production_execution
     }

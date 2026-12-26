@@ -22,13 +22,14 @@ use super::ExecutorStep;
 use crate::api::{
     BackendRowsAttemptRuntime, LogicalFuture, QueryExecutionError, QueryExecutionErrorKind,
 };
-#[cfg(test)]
-use crate::coordination::schedule::build_attempt_schedule;
 use crate::coordination::{
-    AttemptSchedule, LogicalExecutionRegistration, LogicalExecutionRuntimeRegistryHandle,
+    LogicalExecutionRegistration, LogicalExecutionRuntimeRegistryHandle,
     backend_active_custody::BackendActivationReturnObligation,
     original_exit::{OriginalBackendPreparation, OriginalLogicalExit},
 };
+use novarocks_coordination::AttemptSchedule;
+#[cfg(test)]
+use novarocks_coordination::build_attempt_schedule;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicClock,
     MonotonicInstant, QueryFailureReason,

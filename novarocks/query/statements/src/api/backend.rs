@@ -38,11 +38,11 @@ use novarocks_execution_types::QueryExecutionId;
 pub use novarocks_workload_control::CancellationView;
 use novarocks_workload_control::WorkId;
 
-use super::{CatalogPlacementFacts, ExecutionSchedulingFacts};
 use super::{QueryExecutionError, QueryExecutionErrorKind, StatementBackendHealthFailure};
 use crate::admitted_query_context::QueryResultCapacityBinding;
-use crate::coordination::AttemptSchedule;
 use crate::preparation::FrozenExecutionDescription;
+use novarocks_coordination::AttemptSchedule;
+use novarocks_coordination::{CatalogPlacementFacts, ExecutionSchedulingFacts};
 
 /// Runtime failure while opening the role-local Backend execution session.
 ///
@@ -188,7 +188,7 @@ pub trait LogicalExecutionBackendPort: fmt::Debug + Send + Sync + 'static {
 /// let _detached_constructor = BackendLogicalExecutionSeed::new;
 /// ```
 pub struct BackendLogicalExecutionSeed {
-    plan: crate::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
     runtime: Option<crate::api::LogicalRuntimeComposition>,
     attempts: Box<dyn AttemptPreparationPort>,
 }
@@ -205,7 +205,10 @@ impl BackendLogicalExecutionSeed {
     /// Called only by the executable request constructor after it has consumed
     /// the frozen description. A role adapter cannot mint a detached seed or
     /// substitute a caller-declared plan seal.
-    pub(crate) fn issue(plan: crate::api::PlanSeal, attempts: impl AttemptPreparationPort) -> Self {
+    pub(crate) fn issue(
+        plan: novarocks_coordination::PlanSeal,
+        attempts: impl AttemptPreparationPort,
+    ) -> Self {
         Self {
             plan,
             runtime: None,
@@ -213,7 +216,7 @@ impl BackendLogicalExecutionSeed {
         }
     }
 
-    pub(crate) const fn plan(&self) -> crate::api::PlanSeal {
+    pub(crate) const fn plan(&self) -> novarocks_coordination::PlanSeal {
         self.plan
     }
 
@@ -877,13 +880,6 @@ impl LogicalBackendSession {
 #[derive(Debug)]
 struct AttemptTicket;
 
-/// Placement preference for runtime work; it does not constrain correctness.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeSplitPlacement {
-    SingleUnit,
-    Spread,
-}
-
 /// Move-only request for one exact physical execution attempt.
 ///
 /// ```compile_fail
@@ -926,7 +922,7 @@ impl AttemptPreparationRequest {
     /// Compare the request with the role adapter's own immutable
     /// template. The opaque seal is never returned to the adapter, so it
     /// cannot replace this proof with a caller-declared identity.
-    pub fn matches_plan_seal(&self, template_plan: crate::api::PlanSeal) -> bool {
+    pub fn matches_plan_seal(&self, template_plan: novarocks_coordination::PlanSeal) -> bool {
         self.logical_ticket.description.plan_identity() == template_plan
     }
 
@@ -1343,15 +1339,16 @@ fn validate_prepared_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{
-        FragmentSchedulingFacts, PlanScanIdentity, QueryExecutionKind, ScanSchedulingFacts,
-    };
+    use crate::api::QueryExecutionKind;
     use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
     use crate::preparation::{
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         OutputContract,
     };
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination::{
+        FragmentSchedulingFacts, PlanScanIdentity, RuntimeSplitPlacement, ScanSchedulingFacts,
+    };
     use novarocks_coordination_types::ExecutionEffect;
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
@@ -1528,7 +1525,7 @@ mod tests {
     fn scan_description() -> Arc<FrozenExecutionDescription> {
         let candidate = crate::completed_plan_fixture::completed_scan_candidate(fixture_version());
         let scan = PlanScanIdentity::new(
-            crate::api::PlanSeal::Version(candidate.plan().version()),
+            novarocks_coordination::PlanSeal::Version(candidate.plan().version()),
             1,
             0,
         );

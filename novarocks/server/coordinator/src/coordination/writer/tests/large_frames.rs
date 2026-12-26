@@ -5,19 +5,20 @@
 use crate::{
     coordination::supervision::tests::{Case, Retired, Rig},
     rpc::{
-        data_runtime::{CoordinatorDataRuntime, HeartbeatChannelGeneration},
+        data_runtime::CoordinatorDataRuntime,
         task_transport::{tests::Loopback, wire},
-        transport::{Client, heartbeat},
+        transport::Client,
     },
     task_execution::intent::{AckPayload, OperationIntent},
 };
 use novarocks_attempt::input::{ObservationEvent, ObservationFact};
+use novarocks_coordination::{HeartbeatOutcome, topology::HeartbeatChannelGeneration};
 use novarocks_coordination_runtime::CoordinationExecutor;
+use novarocks_coordinator_rpc::membership::heartbeat;
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, MAX_SPLIT_PROGRESS_NODES, NodeExecutionRef,
     NodeExecutionState, OperationOutcome, PlanNodeId, QueryExecutionId, QueryId, SplitProgress,
 };
-use novarocks_query::api::HeartbeatOutcome;
 use novarocks_result_types::RootOutputKind;
 use novarocks_rpc_codec::TransportBudget;
 use std::{

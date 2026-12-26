@@ -31,6 +31,7 @@ novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-resource-api.workspace = true
+novarocks-coordination.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
@@ -84,6 +85,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+novarocks-coordination = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }
 novarocks-access-control-rules.workspace = true
 novarocks-access-control-testkit.workspace = true

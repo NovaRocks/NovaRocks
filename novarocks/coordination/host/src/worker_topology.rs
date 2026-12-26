@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Query-application backend topology and lifecycle boundary.
+//! Placement snapshots and original registration observations.
 
 use std::fmt;
 use std::sync::Arc;
@@ -46,34 +46,12 @@ pub trait WorkerTopologyPort: Send + Sync + 'static {
 
 pub type WorkerTopologyService = Arc<dyn WorkerTopologyPort>;
 
-/// Narrow exact process-lifecycle evidence for active pre-ready observation
-/// and residual convergence.
-/// It has no snapshot, placement, or successor-scheduling capability.
+/// A wake-up source for observers retained from the placement snapshot.
 pub trait WorkerProcessObservationPort: Send + Sync + 'static {
     fn subscribe_process_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         let (_, receiver) = tokio::sync::watch::channel(0);
         receiver
     }
-
-    /// Freezes a read-only observation of the registration that presently
-    /// holds this exact process and data endpoint. Ports with no registration
-    /// lifetimes may provide a direct observation instead.
-    fn bind_process_at_endpoint(
-        &self,
-        _expected_process: WorkerProcessId,
-        _expected_endpoint: &RuntimeEndpoint,
-    ) -> Option<Arc<dyn WorkerProcessObservationBinding>> {
-        None
-    }
-
-    /// Observes the lifecycle relationship between one frozen process and the
-    /// exact endpoint it owned when the attempt was prepared. A missing or
-    /// heartbeat-unobservable process is not replacement evidence.
-    fn observe_process_at_endpoint(
-        &self,
-        expected_process: WorkerProcessId,
-        expected_endpoint: &RuntimeEndpoint,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError>;
 }
 
 pub type WorkerProcessObservationService = Arc<dyn WorkerProcessObservationPort>;
@@ -208,15 +186,38 @@ pub struct LiveWorkerTarget {
     worker_index: usize,
     descriptor: WorkerProcessDescriptor,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
+    observation: Arc<dyn WorkerProcessObservationBinding>,
 }
 
 impl LiveWorkerTarget {
-    pub fn new(worker_index: usize, descriptor: WorkerProcessDescriptor) -> Self {
+    pub fn new(
+        worker_index: usize,
+        descriptor: WorkerProcessDescriptor,
+        observation: Arc<dyn WorkerProcessObservationBinding>,
+    ) -> Self {
         Self {
             worker_index,
             descriptor,
             catalog_manifest: None,
+            observation,
         }
+    }
+
+    /// The exact registration selected with this descriptor and manifest.
+    pub fn observation(&self) -> Arc<dyn WorkerProcessObservationBinding> {
+        self.observation.clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(worker_index: usize, descriptor: WorkerProcessDescriptor) -> Self {
+        #[derive(Debug)]
+        struct Current;
+        impl WorkerProcessObservationBinding for Current {
+            fn observe(&self) -> Result<WorkerProcessObservation, WorkerTopologyError> {
+                Ok(WorkerProcessObservation::Current)
+            }
+        }
+        Self::new(worker_index, descriptor, Arc::new(Current))
     }
 
     /// Publish only an entire manifest verified for the descriptor's exact
@@ -294,12 +295,6 @@ impl Eq for LiveWorkerTarget {}
 /// An immutable, versioned view of the backend targets available when a
 /// request was admitted. The owner is responsible for advancing `revision`
 /// for every membership or generation change.
-///
-/// CLS-R2 boundary: durable membership authority is coordinator-owned
-/// (`ADR-0013`) and the service that advances `revision` moves there. This
-/// observed snapshot stays with the aggregate package because `connector`
-/// consumes it; that consumer leaves with CLS-R5.
-// Design: ADR-0011 (docs/adr/ADR-0011-immutable-request-execution-context.md)
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerTopologySnapshot {
     revision: u64,
@@ -394,54 +389,6 @@ impl WorkerTopologySnapshot {
 }
 
 #[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "Retained for target-specific coordinator integration and regression coverage."
-)]
-pub(crate) struct NoopWorkerTopologyPort;
-
-#[cfg(test)]
-impl WorkerTopologyPort for NoopWorkerTopologyPort {
-    fn snapshot(&self) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
-        Ok(WorkerTopologySnapshot::empty(0))
-    }
-
-    fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
-        let (_, receiver) = tokio::sync::watch::channel(0);
-        receiver
-    }
-
-    fn validate_snapshot(
-        &self,
-        expected: &WorkerTopologySnapshot,
-    ) -> Result<(), WorkerTopologyValidationError> {
-        let current = self
-            .snapshot()
-            .map_err(WorkerTopologyValidationError::Unavailable)?;
-        if current == *expected {
-            Ok(())
-        } else {
-            Err(
-                WorkerTopologyValidationError::ContentChangedWithoutRevision {
-                    revision: expected.revision(),
-                },
-            )
-        }
-    }
-}
-
-#[cfg(test)]
-impl WorkerProcessObservationPort for NoopWorkerTopologyPort {
-    fn observe_process_at_endpoint(
-        &self,
-        _expected_process: WorkerProcessId,
-        _expected_endpoint: &RuntimeEndpoint,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-        Ok(WorkerProcessObservation::Unobservable)
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::Arc;
@@ -491,8 +438,8 @@ mod tests {
         let snapshot = WorkerTopologySnapshot::try_new(
             7,
             vec![
-                LiveWorkerTarget::new(9, descriptor(endpoint)),
-                LiveWorkerTarget::new(2, descriptor(endpoint)),
+                LiveWorkerTarget::for_test(9, descriptor(endpoint)),
+                LiveWorkerTarget::for_test(2, descriptor(endpoint)),
             ],
         )
         .expect("distinct targets form a snapshot");
@@ -515,8 +462,8 @@ mod tests {
             WorkerTopologySnapshot::try_new(
                 7,
                 vec![
-                    LiveWorkerTarget::new(2, descriptor(endpoint)),
-                    LiveWorkerTarget::new(2, descriptor(endpoint)),
+                    LiveWorkerTarget::for_test(2, descriptor(endpoint)),
+                    LiveWorkerTarget::for_test(2, descriptor(endpoint)),
                 ],
             ),
             Err(WorkerTopologyError::DuplicateWorkerIndex { worker_index: 2 })
@@ -533,12 +480,12 @@ mod tests {
         let verified = verify(process, &manifest);
         let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, root);
         assert!(
-            LiveWorkerTarget::new(0, uncommitted.clone())
+            LiveWorkerTarget::for_test(0, uncommitted.clone())
                 .with_catalog_manifest(verified.clone())
                 .is_err()
         );
         assert!(
-            LiveWorkerTarget::new(
+            LiveWorkerTarget::for_test(
                 0,
                 descriptor(endpoint)
                     .with_catalog_manifest(commitment)
@@ -552,7 +499,7 @@ mod tests {
             CatalogManifestRoot::from_bytes([0; 32]),
         );
         assert!(
-            LiveWorkerTarget::new(
+            LiveWorkerTarget::for_test(
                 0,
                 uncommitted.clone().with_catalog_manifest(bad_root).unwrap(),
             )
@@ -560,7 +507,7 @@ mod tests {
             .is_err()
         );
         let target =
-            LiveWorkerTarget::new(0, uncommitted.with_catalog_manifest(commitment).unwrap());
+            LiveWorkerTarget::for_test(0, uncommitted.with_catalog_manifest(commitment).unwrap());
         let projected = target.clone().with_catalog_manifest(verified).unwrap();
         assert_eq!(projected.catalog_manifest().unwrap().root(), root);
         assert!(target.catalog_manifest().is_none());
@@ -588,7 +535,7 @@ mod tests {
                 .with_catalog_manifest(commitment)
                 .unwrap();
             assert_eq!(
-                LiveWorkerTarget::new(0, exact)
+                LiveWorkerTarget::for_test(0, exact)
                     .with_catalog_manifest(verified)
                     .is_ok(),
                 accepted,

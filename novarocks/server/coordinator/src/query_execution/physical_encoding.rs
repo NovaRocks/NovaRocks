@@ -147,7 +147,7 @@ impl EncodedCompletedPlan {
         plan: PlanVersionId,
     ) -> crate::query_execution::artifact::PreparedDistributedAttemptTemplate {
         crate::query_execution::artifact::PreparedDistributedAttemptTemplate::for_completed_plan(
-            novarocks_query::api::PlanSeal::Version(plan),
+            novarocks_coordination::PlanSeal::Version(plan),
             self.plan_facts,
             self.compiled_fragments,
             self.access,
@@ -447,11 +447,11 @@ impl PreparedStaticPlan {
     pub(crate) fn scheduling_facts(
         &self,
         version: PlanVersionId,
-    ) -> Result<novarocks_query::api::ExecutionSchedulingFacts, String> {
+    ) -> Result<novarocks_coordination::ExecutionSchedulingFacts, String> {
         self.encoded
             .plan_facts
             .scheduling()
-            .attempt_scheduling_facts(novarocks_query::api::PlanSeal::Version(version))
+            .attempt_scheduling_facts(novarocks_coordination::PlanSeal::Version(version))
     }
     pub(crate) fn bind_access(
         self,

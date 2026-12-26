@@ -33,8 +33,8 @@ use novarocks_connector_types::{
     CatalogStorageAccessDomainInput, ConnectorError, ConnectorErrorKind, CredentialConsumerRole,
     StorageCredentialScopePrefix,
 };
+use novarocks_coordination::LiveWorkerTarget;
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_query::api::LiveWorkerTarget;
 use novarocks_rpc_codec::catalog::CatalogSet;
 use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryOptions as ProtocolQueryOptions};
 use sha2::{Digest, Sha256};

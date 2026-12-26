@@ -222,8 +222,8 @@ fn catalog_backend(
     index: usize,
     manifest: Option<(CatalogManagementMode, &[CatalogHandle])>,
     verified: bool,
-) -> crate::api::LiveWorkerTarget {
-    use crate::api::LiveWorkerTarget;
+) -> crate::LiveWorkerTarget {
+    use crate::LiveWorkerTarget;
     use novarocks_execution_types::{
         CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,
         RuntimeEndpoint, WorkerProcessDescriptor,
@@ -242,13 +242,13 @@ fn catalog_backend(
     .unwrap();
     let Some((mode, handles)) = manifest else {
         assert!(!verified);
-        return LiveWorkerTarget::new(index, descriptor);
+        return LiveWorkerTarget::for_test(index, descriptor);
     };
     let manifest = CatalogManifest::try_from_handles(handles.iter().cloned()).unwrap();
     let descriptor = descriptor
         .with_catalog_manifest(CatalogManifestCommitment::new(mode, manifest.root()))
         .unwrap();
-    let target = LiveWorkerTarget::new(index, descriptor);
+    let target = LiveWorkerTarget::for_test(index, descriptor);
     if !verified {
         return target;
     }
@@ -266,7 +266,7 @@ fn catalog_backend(
 fn catalog_placement(
     mode: CatalogManagementMode,
     plan: &ExecutionSchedulingFacts,
-    targets: &[crate::api::LiveWorkerTarget],
+    targets: &[crate::LiveWorkerTarget],
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     let eligible_backends: Vec<_> = targets
         .iter()

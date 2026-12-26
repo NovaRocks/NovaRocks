@@ -39,10 +39,9 @@ use novarocks_connector_types::{
     MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnRequest,
 };
 use novarocks_coordinator::{
-    ClusterWorkerOpenConfig, CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs,
-    CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
-    CoordinatorManagementConfig, CoordinatorQueryControlTimeouts, CoordinatorServingConfig,
-    CoordinatorWorkloadCapacityProfile,
+    CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs, CoordinatorExecutionConfig,
+    CoordinatorLogicalExecutionRuntimeConfig, CoordinatorManagementConfig,
+    CoordinatorQueryControlTimeouts, CoordinatorServingConfig, CoordinatorWorkloadCapacityProfile,
 };
 use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
@@ -737,7 +736,7 @@ pub(crate) fn compose_coordinator_role_config(
     // Composed and validated here, then frozen: the coordinator never reads a
     // process-global configuration per attempt.
     .with_task_transport_budget(transport_budget);
-    let backend_open = ClusterWorkerOpenConfig::new(
+    let backend_open = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
         config.cluster.role,
         node_version.clone(),
         Duration::from_millis(config.cluster.heartbeat_interval_ms()),

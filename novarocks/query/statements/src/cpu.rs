@@ -195,7 +195,34 @@ impl DispatchExecutorOwner {
     }
 }
 
+pub struct GovernedDispatch<'a> {
+    executor: &'a DispatchExecutor,
+    cancellation: QueryCancellationView,
+}
+
+impl novarocks_coordination::dispatch::Dispatch for GovernedDispatch<'_> {
+    type Error = ExecutorRunError;
+
+    fn submit(
+        &self,
+        job: novarocks_coordination::dispatch::DispatchJob,
+    ) -> novarocks_coordination::dispatch::DispatchResult<'_, Self::Error> {
+        Box::pin(
+            self.executor
+                .0
+                .run_cancellable_job(self.cancellation.clone(), job),
+        )
+    }
+}
+
 impl DispatchExecutor {
+    pub fn governed(&self, cancellation: QueryCancellationView) -> GovernedDispatch<'_> {
+        GovernedDispatch {
+            executor: self,
+            cancellation,
+        }
+    }
+
     pub fn submitter(&self) -> &ElasticExecutor {
         &self.0
     }

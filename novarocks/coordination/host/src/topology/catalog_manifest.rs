@@ -23,6 +23,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::{CatalogManifestPageRequest, CatalogManifestPageResponse};
 use futures::future::{AbortHandle, Abortable};
 use futures::stream::{FuturesUnordered, StreamExt};
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
@@ -30,15 +31,11 @@ use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, CatalogManifestProgress,
     CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
 };
-use novarocks_rpc_codec::catalog_manifest::{
-    CatalogManifestPageRequest, CatalogManifestPageResponse,
-};
 
 use super::{
     CoordinatorNodeManager, Event, Membership, Registration, advance_if_membership_changed,
     revision_members, update_endpoint_owner,
 };
-use crate::rpc::data_runtime::CoordinatorDataRuntime;
 
 #[derive(Clone, Copy)]
 pub(super) struct CatalogManifestFetchLimits {
@@ -53,10 +50,9 @@ impl CatalogManifestFetchLimits {
         }
     }
 
-    pub(super) fn from_runtime(runtime: &CoordinatorDataRuntime) -> Result<Self, String> {
+    pub(super) fn new(limit: usize) -> Result<Self, String> {
         let response_bytes = NonZeroUsize::new(
-            novarocks_execution_types::result_support::NONROOT_WIRE_LOGICAL_BYTES
-                .min(runtime.task_message_limits().control_response_max_bytes),
+            novarocks_execution_types::result_support::NONROOT_WIRE_LOGICAL_BYTES.min(limit),
         )
         .ok_or("invalid catalog manifest page response budget")?;
         Ok(Self { response_bytes })
@@ -216,12 +212,12 @@ where
     let root = source.commitment.root();
     let mut reader = CatalogManifestReader::new(source.process_id, root);
     loop {
-        let request = CatalogManifestPageRequest::new(
-            source.process_id,
+        let request = CatalogManifestPageRequest {
+            process_id: source.process_id,
             root,
-            reader.next_offset(),
-            response_bytes,
-        );
+            offset: reader.next_offset(),
+            maximum_response_bytes: response_bytes,
+        };
         let deadline = Instant::now()
             .checked_add(page_timeout)
             .ok_or("catalog manifest page deadline cannot be represented")?;

@@ -372,10 +372,10 @@ fn schedule() -> AttemptSchedule {
     schedule_for(execution(1))
 }
 fn schedule_for(execution: QueryExecutionId) -> AttemptSchedule {
-    let facts = crate::api::ExecutionSchedulingFacts {
+    let facts = novarocks_coordination::ExecutionSchedulingFacts {
         topological_fragment_order: vec![1],
         execution_anchor_fragment_id: 1,
-        fragments: vec![crate::api::FragmentSchedulingFacts {
+        fragments: vec![novarocks_coordination::FragmentSchedulingFacts {
             required_catalogs: Default::default(),
             fragment_id: 1,
             placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
@@ -1139,7 +1139,7 @@ fn consumer_owner_for_join_fixture() -> Arc<super::super::consumer::ConsumerExec
                 kind: novarocks_result_types::RootOutputKind::CountOnly,
                 client_rows: None,
             },
-            crate::api::PlanSeal::Version(
+            novarocks_coordination::PlanSeal::Version(
                 novarocks_physical_plan::PlanVersionId::try_new([37; 16]).unwrap(),
             ),
             std::num::NonZeroUsize::MIN,
@@ -1408,7 +1408,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
                 kind: novarocks_result_types::RootOutputKind::CountOnly,
                 client_rows: None,
             },
-            crate::api::PlanSeal::Version(
+            novarocks_coordination::PlanSeal::Version(
                 novarocks_physical_plan::PlanVersionId::try_new([37; 16]).unwrap(),
             ),
             std::num::NonZeroUsize::MIN,
@@ -2271,10 +2271,10 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         );
     // One initial Registry registration; the second return has the SAME
     // logical actor/query and its distinct original attempt/generation.
-    let original_facts = crate::api::ExecutionSchedulingFacts {
+    let original_facts = novarocks_coordination::ExecutionSchedulingFacts {
         topological_fragment_order: vec![1],
         execution_anchor_fragment_id: 1,
-        fragments: vec![crate::api::FragmentSchedulingFacts {
+        fragments: vec![novarocks_coordination::FragmentSchedulingFacts {
             required_catalogs: Default::default(),
             fragment_id: 1,
             placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,

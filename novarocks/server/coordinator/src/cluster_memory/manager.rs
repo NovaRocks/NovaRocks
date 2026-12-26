@@ -22,15 +22,13 @@ use super::{
     Arbitration, ClusterMemoryLimits, ClusterMemoryView, LowMemoryKillerPolicy, MemoryInfo,
     MemoryInfoError, MemoryMember, OriginalRegistry, Telemetry, WorkerProcessId,
 };
-use crate::{
-    rpc::{data_runtime::CoordinatorDataRuntime, transport::get_memory_info},
-    topology::CoordinatorNodeManager,
-};
+use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::get_memory_info};
 use futures::{
     FutureExt, StreamExt,
     future::{AbortHandle, BoxFuture, abortable},
     stream::FuturesUnordered,
 };
+use novarocks_coordination::topology::CoordinatorNodeManager;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

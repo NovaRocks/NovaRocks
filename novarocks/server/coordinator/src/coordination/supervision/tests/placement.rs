@@ -27,6 +27,7 @@ use crate::{
     },
 };
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::AttemptSchedule;
 use novarocks_query::{
     api::{
         AttemptActivationFuture, AttemptConvergenceFuture, AttemptPreparationError,
@@ -34,7 +35,7 @@ use novarocks_query::{
         LogicalRuntimeComposition, QueryExecutionErrorKind, QueryExecutionFuture,
         QueryExecutionRequest,
     },
-    coordination::{AttemptSchedule, LogicalExecutionExitObserver},
+    coordination::LogicalExecutionExitObserver,
 };
 use novarocks_workload_control::{CancellationReason, CancellationView, WorkCancellationRequester};
 use std::sync::{Mutex, Weak, atomic::AtomicUsize, mpsc};
@@ -327,4 +328,91 @@ async fn cancellation_or_shutdown_after_placement_never_installs() {
         rig.assert_nothing_sent();
         rig.drain(false).await;
     }
+}
+
+#[cfg(novarocks_dev_controls)]
+async fn original_registration_during_initialization(expire: bool) {
+    use crate::{
+        query_execution::{
+            artifact::TaskManifestBinding, attempt_initialization::tests::during_source_open,
+        },
+        task_execution::members::{FrozenMember, Members},
+    };
+    use novarocks_attempt::input::MembershipObservation;
+    use novarocks_cluster_types::{InstallationNodeId, NodeVersion, testkit::worker_process_id};
+    use novarocks_coordination::{WorkerTopologyPort, topology::CoordinatorNodeManager};
+    use novarocks_execution_types::{
+        AttemptId, QueryExecutionId, QueryId, RuntimeEndpoint, WorkerProcessDescriptor,
+    };
+
+    let service = Arc::new(CoordinatorNodeManager::new_transient_for_test(2));
+    let descriptor = |data| {
+        WorkerProcessDescriptor::try_new(
+            worker_process_id(),
+            RuntimeEndpoint::new("127.0.0.1", data).unwrap(),
+            RuntimeEndpoint::new("127.0.0.1", 9011).unwrap(),
+            "topology-test",
+            "test-build",
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
+            Some(InstallationNodeId::try_new("worker-9011").unwrap()),
+        )
+        .unwrap()
+    };
+    let first = descriptor(9010);
+    let second = descriptor(9020);
+    let third = descriptor(9030);
+    service.observe_backend_for_test(&first);
+    let execution = QueryExecutionId::new(QueryId::new(1, 7), AttemptId::new(1).unwrap()).unwrap();
+    let snapshot = service.snapshot().unwrap();
+    // The SQL fixture owns a synchronous completion runtime. Build the plan
+    // away from the executor driving the in-flight source.
+    let manifest = tokio::task::spawn_blocking(move || {
+        TaskManifestBinding::place_snapshot_for_test(execution, snapshot)
+    })
+    .await
+    .unwrap();
+    assert_eq!(manifest.root().worker_process_id(), first.process_id());
+
+    during_source_open(execution, || {
+        if expire {
+            service.expire_for_test(Instant::now() + Duration::from_secs(30));
+            assert!(service.snapshot().unwrap().targets().is_empty());
+            service.observe_backend_for_test(&first);
+        }
+        service.observe_backend_for_test(&second);
+        service.observe_backend_for_test(&third);
+    })
+    .await;
+
+    let [node] = manifest.node_executions() else {
+        panic!("expected one placement")
+    };
+    let member = FrozenMember::from_placement(node);
+    assert_eq!(
+        member.node_execution.worker_process_id(),
+        first.process_id()
+    );
+    assert_eq!(
+        service.snapshot().unwrap().targets()[0].descriptor(),
+        &third
+    );
+    let (_, initial) = Members::subscribe(service, Arc::from([member]));
+    let expected = if expire {
+        MembershipObservation::Unobserved
+    } else {
+        MembershipObservation::ExactReplacement(second.process_id())
+    };
+    assert_eq!(initial.processes[&node.node_execution()], expected);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activation_observes_the_first_replacement_during_source_open() {
+    original_registration_during_initialization(false).await;
+}
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activation_ignores_replacement_in_a_new_registration_of_the_same_process() {
+    original_registration_during_initialization(true).await;
 }

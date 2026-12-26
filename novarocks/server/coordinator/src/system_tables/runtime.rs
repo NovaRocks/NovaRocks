@@ -16,9 +16,10 @@
 // under the License.
 
 //! Statement projections of the coordinator topology and query-control owners.
-use crate::topology::{CoordinatorNodeIdentity, CoordinatorNodeManager};
+use crate::topology::CoordinatorNodeIdentity;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_coordination::topology::CoordinatorNodeManager;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
 use novarocks_query::serving_admission::CoordinatorServingAdmission;

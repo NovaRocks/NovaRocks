@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
-use crate::topology::ClusterWorkerOpenConfig;
+use novarocks_coordination::topology::ClusterWorkerOpenConfig;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewEngine, ViewRequestContext, ViewService,
     ViewStatementResult, ViewTarget,

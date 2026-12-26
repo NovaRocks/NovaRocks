@@ -30,7 +30,14 @@ use novarocks_connector_types::CatalogHandle;
 use novarocks_execution_types::{CatalogManagementMode, ExchangeEdgeId};
 use novarocks_physical_plan::PlanVersionId;
 
-use super::{LiveWorkerTarget, RuntimeSplitPlacement};
+use crate::LiveWorkerTarget;
+
+/// Placement preference for runtime work;it does not constrain correctness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeSplitPlacement {
+    SingleUnit,
+    Spread,
+}
 
 /// Read-only catalog availability from the same retained topology as the
 /// eligible process identities, with the role-local catalog source mode.

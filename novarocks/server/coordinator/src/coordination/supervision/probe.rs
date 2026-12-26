@@ -77,6 +77,8 @@ pub(crate) struct Probe {
     #[cfg(novarocks_dev_controls)]
     /// Hold the supervisor's report after an interruption at the End handoff.
     pub(crate) after_end: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Hold the injected Split failure until the original Task has been observed.
+    pub(crate) before_split_panic: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,
 }

@@ -22,7 +22,6 @@ mod original_exit;
 mod placement;
 mod root_relay;
 mod runtime_registry;
-mod schedule;
 mod supervisor;
 
 pub(crate) use backend_active_custody::*;
@@ -34,7 +33,6 @@ pub use original_exit::{
 };
 pub use root_relay::*;
 pub use runtime_registry::*;
-pub use schedule::*;
 pub use supervisor::*;
 
 /// Enforces a process owner's explicit-shutdown invariant from its `Drop`.

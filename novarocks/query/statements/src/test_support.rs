@@ -424,9 +424,9 @@ pub fn control_binding_schedule(
     execution: novarocks_execution_types::QueryExecutionId,
     coordinator: novarocks_cluster_types::CoordinatorProcessId,
     eligible: &[novarocks_cluster_types::WorkerProcessId],
-    facts: &crate::api::ExecutionSchedulingFacts,
-) -> crate::coordination::AttemptSchedule {
-    crate::coordination::build_attempt_schedule(
+    facts: &novarocks_coordination::ExecutionSchedulingFacts,
+) -> novarocks_coordination::AttemptSchedule {
+    novarocks_coordination::build_attempt_schedule(
         execution,
         coordinator,
         eligible,
@@ -442,10 +442,10 @@ pub fn control_binding_schedule(
 pub fn protocol_fixture_schedule(
     execution: novarocks_execution_types::QueryExecutionId,
     coordinator: novarocks_cluster_types::CoordinatorProcessId,
-    facts: &crate::api::ExecutionSchedulingFacts,
+    facts: &novarocks_coordination::ExecutionSchedulingFacts,
     placements: &std::collections::BTreeMap<u32, Vec<novarocks_cluster_types::WorkerProcessId>>,
-) -> Result<crate::coordination::AttemptSchedule, String> {
-    crate::coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
+) -> Result<novarocks_coordination::AttemptSchedule, String> {
+    novarocks_coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
         .map_err(|error| error.to_string())
 }
 

@@ -69,8 +69,7 @@ pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;
 pub(crate) mod task_execution;
 pub(crate) mod topology;
-mod topology_metrics;
-pub use topology::ClusterWorkerOpenConfig;
+
 mod view;
 mod wake;
 mod worker_announce;

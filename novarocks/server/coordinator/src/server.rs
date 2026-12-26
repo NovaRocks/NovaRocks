@@ -47,7 +47,7 @@ use crate::{
         CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
         CoordinatorExecutionConfig,
     },
-    topology::{ClusterWorkerOpenConfig, CoordinatorNodeIdentity},
+    topology::CoordinatorNodeIdentity,
 };
 
 #[cfg(test)]
@@ -61,7 +61,7 @@ type ShutdownSignal = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct CoordinatorApplicationOpenConfig {
     pub coordination: novarocks_coordination_runtime::CoordinationExecutor,
     pub execution: CoordinatorExecutionConfig,
-    pub backend_open: ClusterWorkerOpenConfig,
+    pub backend_open: novarocks_coordination::topology::ClusterWorkerOpenConfig,
     /// The FE generation host shared by query compilation and HTTP authorization.
     pub connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     /// Server-owned deployment trust capability. It is mandatory for every
@@ -134,7 +134,7 @@ struct CoordinatorRoleProducts {
     logical_execution_launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     mv_execution_services: crate::query::mv_action::MvExecutionServices,
-    topology: novarocks_query::api::WorkerTopologyService,
+    topology: novarocks_coordination::WorkerTopologyService,
     role: novarocks_cluster_types::ClusterRole,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
     system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
@@ -1510,12 +1510,9 @@ mod tests {
         shutdown_coordinator_application_to_convergence,
         shutdown_coordinator_role_products_to_convergence,
     };
-    use crate::{
-        application::{
-            CoordinatorApplicationError, CoordinatorApplicationErrorKind,
-            CoordinatorApplicationHost, CoordinatorExecutionConfig,
-        },
-        topology::ClusterWorkerOpenConfig,
+    use crate::application::{
+        CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
+        CoordinatorExecutionConfig,
     };
     use novarocks_catalog::{CatalogAdmission, CatalogDesiredStateSourceInput};
     use novarocks_node_management::role_stop::role_stop_channel;
@@ -1932,6 +1929,7 @@ mod tests {
         }
     }
 
+    use novarocks_coordination::topology::ClusterWorkerOpenConfig;
     fn coordinator_backend_open_config() -> ClusterWorkerOpenConfig {
         ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,

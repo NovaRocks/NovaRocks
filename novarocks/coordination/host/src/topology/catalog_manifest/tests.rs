@@ -17,16 +17,38 @@
 
 use super::*;
 use crate::topology::{ClusterWorkerOpenConfig, NodeVersionStatus};
+use crate::{WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyPort};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
 use novarocks_execution_types::{CatalogManifest, WorkerProcessDescriptor};
-use novarocks_query::api::{
-    WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyPort,
-};
 use tokio::sync::Notify;
 
 const LOCAL_VERSION: &str = "novarocks-00000006";
+
+impl CatalogManifestPageRequest {
+    fn respond(
+        self,
+        process: WorkerProcessId,
+        material: &CatalogManifest,
+        limit: usize,
+    ) -> Result<CatalogManifestPageResponse, String> {
+        let reply = novarocks_rpc_codec::catalog_manifest::CatalogManifestPageRequest::new(
+            self.process_id,
+            self.root,
+            self.offset,
+            self.maximum_response_bytes,
+        )
+        .respond(process, material, limit)
+        .map_err(|e| e.to_string())?
+        .into_proto();
+        Ok(CatalogManifestPageResponse {
+            request: self,
+            entries: reply.entries,
+            last: reply.last,
+        })
+    }
+}
 
 fn service(strict: bool) -> Arc<CoordinatorNodeManager> {
     let config = ClusterWorkerOpenConfig::new(
@@ -135,9 +157,7 @@ fn a_valid_successor_with_an_incompatible_catalog_mode_is_observed_without_place
         )),
     );
     observe(&service, &old);
-    let binding = service
-        .bind_process_at_endpoint(old.process_id(), old.endpoint())
-        .unwrap();
+    let binding = service.registered_observation(&old);
     let replacement = backend(
         9100,
         LOCAL_VERSION,
@@ -179,9 +199,7 @@ fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
     let placement_changes = service.subscribe_changes();
     let process_changes = service.subscribe_process_changes();
 
-    let binding = service
-        .bind_process_at_endpoint(retired.process_id(), retired.endpoint())
-        .unwrap();
+    let binding = service.registered_observation(&retired);
     let replacement = backend(9100, LOCAL_VERSION, Some(commitment));
     observe(&service, &replacement);
     assert_eq!(
@@ -327,18 +345,18 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
         let blocked = blocked.clone();
         let exited = exited.clone();
         async move {
-            if request.process_id() == slow_id && request.to_proto().offset != 0 {
+            if request.process_id == slow_id && request.offset != 0 {
                 let _guard = ReportDrop(exited);
                 blocked.notify_one();
                 return std::future::pending().await;
             }
-            let manifest = if request.process_id() == slow_id {
+            let manifest = if request.process_id == slow_id {
                 slow_manifest
             } else {
                 fast_manifest
             };
             request
-                .respond(request.process_id(), &manifest, 96)
+                .respond(request.process_id, &manifest, 96)
                 .map_err(|err| err.to_string())
         }
     });
@@ -404,7 +422,7 @@ async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
             let started = started.clone();
             let waiting = waiting.clone();
             async move {
-                if request.process_id() != fast_id {
+                if request.process_id != fast_id {
                     let _position = waiting.try_acquire_owned().unwrap();
                     started.add_permits(1);
                     return std::future::pending().await;
@@ -456,7 +474,7 @@ async fn interrupted_collection_starts_at_page_zero_after_the_observation_period
             let material = material.clone();
             let recorded = recorded.clone();
             async move {
-                let offset = request.to_proto().offset;
+                let offset = request.offset;
                 let mut pages = recorded.lock();
                 pages.push((offset, tokio::time::Instant::now()));
                 assert!(
@@ -464,7 +482,7 @@ async fn interrupted_collection_starts_at_page_zero_after_the_observation_period
                     "page reader failed after a partial manifest"
                 );
                 request
-                    .respond(request.process_id(), &material, 96)
+                    .respond(request.process_id, &material, 96)
                     .map_err(|err| err.to_string())
             }
         },

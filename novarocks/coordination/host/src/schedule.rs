@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Query Application-owned frozen attempt scheduling facts.
+//! Frozen scheduling facts for one distributed attempt.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -25,7 +25,8 @@ use std::sync::Arc;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_connector_types::CatalogHandle;
 use novarocks_coordination_types::{
-    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+    ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError, QueryExecutionErrorKind,
+    QueryFailureReason,
 };
 use novarocks_execution_types::{
     CatalogManagementMode, ExchangeEdgeId, NodeExecutionRef, SafeDetail, TaskIdentity,
@@ -33,13 +34,13 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 
-use crate::api::{
-    CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity, QueryExecutionError,
-    QueryExecutionErrorKind, RuntimeSplitPlacement, ScanSchedulingFacts, SchedulingStreamKind,
+use crate::{
+    CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity, RuntimeSplitPlacement,
+    ScanSchedulingFacts, SchedulingStreamKind,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum AttemptScheduleError {
+pub enum AttemptScheduleError {
     Invalid(Arc<str>),
     NoNodesAvailable(SafeDetail),
 }
@@ -49,7 +50,7 @@ impl AttemptScheduleError {
         Self::Invalid(message.into())
     }
 
-    pub(crate) fn into_query_error(self) -> QueryExecutionError {
+    pub fn into_query_error(self) -> QueryExecutionError {
         match self {
             Self::Invalid(message) => {
                 QueryExecutionError::new(QueryExecutionErrorKind::Failed, message)
@@ -220,7 +221,7 @@ impl AttemptSchedule {
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub(crate) fn build_attempt_schedule(
+pub fn build_attempt_schedule(
     execution: QueryExecutionId,
     coordinator_process_id: CoordinatorProcessId,
     eligible_backends: &[WorkerProcessId],
@@ -238,7 +239,7 @@ pub(crate) fn build_attempt_schedule(
     )
 }
 
-pub(crate) fn build_attempt_schedule_with_catalogs(
+pub fn build_attempt_schedule_with_catalogs(
     execution: QueryExecutionId,
     coordinator_process_id: CoordinatorProcessId,
     eligible_backends: &[WorkerProcessId],
@@ -553,7 +554,7 @@ impl fmt::Display for CatalogPlacementShortage<'_> {
 /// Explicit finite protocol placements, without applying the production planner's
 /// parallelism policy. The real edge author still validates every exchange.
 #[cfg(novarocks_dev_controls)]
-pub(crate) fn protocol_fixture_schedule(
+pub fn protocol_fixture_schedule(
     execution: QueryExecutionId,
     coordinator: CoordinatorProcessId,
     plan: &ExecutionSchedulingFacts,
@@ -743,7 +744,7 @@ mod tests {
         include!("schedule_placement_tests.rs");
     }
     use super::*;
-    use crate::api::{FragmentSchedulingFacts, PlanSeal, SchedulingEdgeFacts};
+    use crate::{FragmentSchedulingFacts, PlanSeal, SchedulingEdgeFacts};
     use novarocks_execution_types::{AttemptId, QueryId};
 
     fn execution(attempt: u64) -> QueryExecutionId {
@@ -759,8 +760,8 @@ mod tests {
     /// Two fragments with one completed scan and one gather boundary. The
     /// scheduler consumes these values, not a planner tree.
     fn scan_edge_inputs(placement: RuntimeSplitPlacement) -> ExecutionSchedulingFacts {
-        let candidate = crate::completed_plan_fixture::completed_scan_candidate([57; 16]);
-        let scan = PlanScanIdentity::new(PlanSeal::Version(candidate.plan().version()), 1, 0);
+        let version = novarocks_physical_plan::PlanVersionId::try_new([57; 16]).unwrap();
+        let scan = PlanScanIdentity::new(PlanSeal::Version(version), 1, 0);
         ExecutionSchedulingFacts {
             topological_fragment_order: vec![1, 2],
             execution_anchor_fragment_id: 2,

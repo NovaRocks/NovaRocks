@@ -27,11 +27,11 @@ use tokio::sync::watch;
 use super::{CoordinatorNodeManager, NodeVersionStatus, Registration, WorkerNodeState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct MemoryMember {
-    pub(crate) membership: (u64, u64),
-    pub(crate) process_id: WorkerProcessId,
-    pub(crate) endpoint: RuntimeEndpoint,
-    pub(crate) state: WorkerNodeState,
+pub struct MemoryMember {
+    pub membership: (u64, u64),
+    pub process_id: WorkerProcessId,
+    pub endpoint: RuntimeEndpoint,
+    pub state: WorkerNodeState,
 }
 
 impl Registration {
@@ -63,11 +63,11 @@ impl Registration {
 }
 
 impl CoordinatorNodeManager {
-    pub(crate) fn subscribe_memory_changes(&self) -> watch::Receiver<()> {
+    pub fn subscribe_memory_changes(&self) -> watch::Receiver<()> {
         self.memory_changes.subscribe()
     }
 
-    pub(crate) fn memory_members(&self) -> BTreeMap<WorkerProcessId, MemoryMember> {
+    pub fn memory_members(&self) -> BTreeMap<WorkerProcessId, MemoryMember> {
         self.with_current_state(|state, _| {
             if self.stop.borrow().is_some() || state.terminal_error.is_some() {
                 return BTreeMap::new();
@@ -83,7 +83,7 @@ impl CoordinatorNodeManager {
 
     /// Validate the identities used for a pending decision. A continuous
     /// transition into drain keeps the same identity and the same readings.
-    pub(crate) fn memory_members_current(
+    pub fn memory_members_current(
         &self,
         members: &BTreeMap<WorkerProcessId, MemoryMember>,
     ) -> bool {

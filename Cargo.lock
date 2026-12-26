@@ -3477,6 +3477,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-coordination"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "novarocks-cluster-types",
+ "novarocks-connector-types",
+ "novarocks-coordination-runtime",
+ "novarocks-coordination-types",
+ "novarocks-execution-types",
+ "novarocks-observation-markers",
+ "novarocks-physical-plan",
+ "novarocks-process-stop",
+ "novarocks-rpc-codec",
+ "parking_lot",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "novarocks-coordination-runtime"
 version = "0.1.0"
 dependencies = [
@@ -3520,6 +3540,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-conversion-functions",
+ "novarocks-coordination",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",
  "novarocks-coordinator-rpc",
@@ -3594,6 +3615,7 @@ dependencies = [
  "h2",
  "loom",
  "novarocks-cluster-types",
+ "novarocks-coordination",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
@@ -4325,6 +4347,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-coordination",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
  "novarocks-execution-types",
@@ -4508,6 +4531,7 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination",
  "novarocks-coordination-runtime",
  "novarocks-coordinator",
  "novarocks-coordinator-rpc",

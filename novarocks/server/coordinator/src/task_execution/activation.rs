@@ -46,13 +46,11 @@ use crate::{
     runtime_filter::feedback::RuntimeFilterFeedbackState,
 };
 use novarocks_attempt::{AttemptCore, Core, input::MembershipView, start::PayloadRef};
+use novarocks_coordination::WorkerProcessObservationService;
 use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
 use novarocks_logical_execution::input::BackendFact;
-use novarocks_query::{
-    api::{AttemptActivationFailure, WorkerProcessObservationService},
-    query_control::StatementExecutionWriter,
-};
+use novarocks_query::{api::AttemptActivationFailure, query_control::StatementExecutionWriter};
 use release::{ReleaseInputs, ResourceExit};
 use std::{
     collections::BTreeMap,

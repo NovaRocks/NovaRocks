@@ -4,12 +4,10 @@
 //! restart independently from the latest targets after one observation period.
 
 use super::*;
+use super::{CatalogManifestPageRequest, CatalogManifestPageResponse};
 use futures::{FutureExt, future::BoxFuture};
 use novarocks_coordination_runtime::{JobExecutor, JobScope};
 use novarocks_process_stop::{Category, stop};
-use novarocks_rpc_codec::catalog_manifest::{
-    CatalogManifestPageRequest, CatalogManifestPageResponse,
-};
 use std::panic::AssertUnwindSafe;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -82,12 +80,12 @@ impl CoordinatorNodeManager {
             .is_ok()
     }
 
-    pub(crate) fn request_stop(&self, deadline: Instant) {
+    pub fn request_stop(&self, deadline: Instant) {
         self.stop
             .send_modify(|at| *at = Some(at.map_or(deadline, |previous| previous.min(deadline))));
     }
 
-    pub(crate) async fn shutdown_until(&self, deadline: Instant) -> Result<(), String> {
+    pub async fn shutdown_until(&self, deadline: Instant) -> Result<(), String> {
         self.request_stop(deadline);
         let deadline = self.stop.borrow().expect("stop requested");
         let pending =

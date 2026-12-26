@@ -69,7 +69,6 @@ use crate::query_execution::lifecycle_diagnostics::{
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use crate::workload_lifecycle::{
     CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
     CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
@@ -80,6 +79,7 @@ use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
+use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use novarocks_rpc_trust::RpcClientTransport;
 
 const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1454,7 +1454,7 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         }
-        match CoordinatorNodeManager::open(backend, &host.coordination, host.data_runtime.clone())
+        match crate::topology::open(backend, &host.coordination, host.data_runtime.calls.clone())
             .await
         {
             Ok(topology) => host.topology = Some(topology),
@@ -1859,8 +1859,8 @@ impl CoordinatorApplicationHost {
         let topology = Arc::clone(self.topology());
         let config = self.query_runtime;
         CoordinatorBackendLogicalExecutionRuntime::new(
-            Arc::clone(&topology) as novarocks_query::api::WorkerTopologyService,
-            topology as novarocks_query::api::WorkerProcessObservationService,
+            Arc::clone(&topology) as novarocks_coordination::WorkerTopologyService,
+            topology as novarocks_coordination::WorkerProcessObservationService,
             self.data_runtime.clone(),
             self.execution_process(),
             self.dispatch_executor(),
@@ -1932,8 +1932,8 @@ impl CoordinatorApplicationHost {
     }
 
     /// Coordinator composition-time topology leaf used by FE-owned services.
-    pub fn worker_topology_port(&self) -> novarocks_query::api::WorkerTopologyService {
-        Arc::clone(self.topology()) as novarocks_query::api::WorkerTopologyService
+    pub fn worker_topology_port(&self) -> novarocks_coordination::WorkerTopologyService {
+        Arc::clone(self.topology()) as novarocks_coordination::WorkerTopologyService
     }
 
     pub async fn shutdown(&mut self) -> Result<(), CoordinatorApplicationError> {
@@ -2356,7 +2356,7 @@ mod tests {
     }
 
     async fn blocking_test_host() -> CoordinatorApplicationHost {
-        let backend = crate::topology::ClusterWorkerOpenConfig::new(
+        let backend = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
@@ -2457,7 +2457,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_bootstraps_a_role_catalog() {
-        let backend = crate::topology::ClusterWorkerOpenConfig::new(
+        let backend = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),

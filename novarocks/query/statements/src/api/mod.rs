@@ -23,11 +23,9 @@ mod internal_result;
 mod local_owned;
 mod local_result;
 mod local_result_buffer;
-mod plan_scheduling;
 pub(crate) mod result;
 mod root_delivery;
 mod statement;
-mod worker_topology;
 
 pub use backend::*;
 pub use binding_receipt::*;
@@ -37,11 +35,9 @@ pub use internal_result::*;
 pub use local_owned::*;
 pub use local_result::*;
 pub use local_result_buffer::{LocalResultBuffer, PreparedLocalArrow};
-pub use plan_scheduling::*;
 pub use result::*;
 pub use root_delivery::*;
 pub use statement::*;
-pub use worker_topology::*;
 
 pub use crate::execution_error::{
     ExecutionFailureInput, ExecutionFailurePresentation, ExecutionFailureSite,

@@ -36,13 +36,14 @@ use crate::task_execution::{
     completion::WriteVerdict,
     protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker},
 };
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     api::{
         ComputationReadyToken, InternalComputationConsumer, InternalConsumerActivation,
-        InternalConsumerFuture, InternalResultDelivery, InternalResultStream, PlanSeal,
-        QueryExecutionError, ResultRowCarrier,
+        InternalConsumerFuture, InternalResultDelivery, InternalResultStream, QueryExecutionError,
+        ResultRowCarrier,
     },
     cancellation::QueryCancellationView,
     execution_error::ExecutionFailureInput,
@@ -60,7 +61,7 @@ pub(crate) struct WriteComputationSeed {
     decode: WriteComputationDecode,
     production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
     )>,
 }
 impl WriteComputationSeed {

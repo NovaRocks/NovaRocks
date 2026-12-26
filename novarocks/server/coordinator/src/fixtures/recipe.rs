@@ -47,6 +47,9 @@ use crate::task_execution::{
 };
 use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::{
+    AttemptSchedule, ExecutionSchedulingFacts, FragmentSchedulingFacts, PlanSeal,
+};
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::WorkerProcessDescriptor;
@@ -59,9 +62,9 @@ use novarocks_query::{
     api::{
         ActivatedAttempt, AttemptActivationFuture, AttemptConvergenceFuture,
         AttemptPreparationError, AttemptPreparationPort, AttemptPreparationWork,
-        DormantAttemptOwner, ExecutionSchedulingFacts, FragmentSchedulingFacts, PlanSeal,
+        DormantAttemptOwner,
     },
-    coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier},
+    coordination::{RootRelayBinding, RootRelayFrontier},
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
@@ -623,7 +626,7 @@ impl RecipeRoot {
                 .into_iter()
                 .enumerate()
                 .map(
-                    |(ordinal, edge)| novarocks_query::api::SchedulingEdgeFacts {
+                    |(ordinal, edge)| novarocks_coordination::SchedulingEdgeFacts {
                         edge_id: novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(
                             u32::try_from(ordinal).expect("fixture edge ordinal"),
                         )
@@ -631,7 +634,7 @@ impl RecipeRoot {
                         source_fragment_id: edge.source_fragment_id,
                         target_fragment_id: edge.target_fragment_id,
                         target_exchange_node_id: edge.target_exchange_node_id,
-                        stream_kind: novarocks_query::api::SchedulingStreamKind::Partitioned,
+                        stream_kind: novarocks_coordination::SchedulingStreamKind::Partitioned,
                         hash_partitioned: true,
                     },
                 )
@@ -1046,7 +1049,7 @@ impl DormantAttemptOwner for RecipeDormant {
                         max_error_duration: request.max_error_duration,
                         statement_deadline: request.statement_deadline,
                     },
-                    process: Arc::new(CurrentPeer(self.descriptor.clone())),
+                    process: Arc::new(CurrentPeer),
                     data: &self.data,
                     clock: self.clock.clone(),
                     transport: diagnostic_results,
@@ -1250,21 +1253,8 @@ pub(crate) fn empty_description(
     (description, PlanSeal::Version(version))
 }
 
-struct CurrentPeer(WorkerProcessDescriptor);
-impl novarocks_query::api::WorkerProcessObservationPort for CurrentPeer {
-    fn observe_process_at_endpoint(
-        &self,
-        process: WorkerProcessId,
-        endpoint: &novarocks_execution_types::RuntimeEndpoint,
-    ) -> Result<
-        novarocks_query::api::WorkerProcessObservation,
-        novarocks_query::api::WorkerTopologyError,
-    > {
-        assert_eq!(process, self.0.process_id());
-        assert_eq!(endpoint, self.0.endpoint());
-        Ok(novarocks_query::api::WorkerProcessObservation::Current)
-    }
-}
+struct CurrentPeer;
+impl novarocks_coordination::WorkerProcessObservationPort for CurrentPeer {}
 
 /// The original process/control bootstrap before any Root or RPC request.
 /// A caller-supplied CPU owner binds to this SAME Control before Ready. This

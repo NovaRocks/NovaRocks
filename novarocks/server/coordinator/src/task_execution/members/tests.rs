@@ -18,19 +18,21 @@
 //! The writer samples the registration frozen before startup, even after address reuse.
 
 use super::{FrozenMember, Members};
-use crate::{task_execution::clock::ManualClock, topology::CoordinatorNodeManager};
+use crate::task_execution::clock::ManualClock;
 use novarocks_attempt::input::{ExecutorFact, MembershipObservation};
 use novarocks_cluster_types::{
-    InstallationNodeId, NodeVersion, WorkerProcessId,
+    InstallationNodeId, NodeVersion,
     testkit::{coordinator_process_id, worker_process_id},
+};
+use novarocks_coordination::topology::CoordinatorNodeManager;
+use novarocks_coordination::{
+    WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
+    WorkerTopologyError, WorkerTopologyPort,
 };
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicClock};
 use novarocks_execution_types::{
     AttemptId, NodeExecutionRef, QueryExecutionId, QueryId, RuntimeEndpoint,
     WorkerProcessDescriptor,
-};
-use novarocks_query::api::{
-    WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
@@ -48,7 +50,7 @@ fn descriptor(data: i32) -> WorkerProcessDescriptor {
 }
 
 fn freeze(
-    source: &dyn WorkerProcessObservationPort,
+    observation: Arc<dyn WorkerProcessObservationBinding>,
     descriptor: &WorkerProcessDescriptor,
 ) -> FrozenMember {
     FrozenMember {
@@ -58,8 +60,7 @@ fn freeze(
             descriptor.process_id(),
         ),
         endpoint: descriptor.endpoint().clone(),
-        observation: source
-            .bind_process_at_endpoint(descriptor.process_id(), descriptor.endpoint()),
+        observation,
     }
 }
 
@@ -70,7 +71,10 @@ async fn replacement_remains_visible_to_the_original_binding_after_process_chang
     let next = descriptor(9020);
     let last = descriptor(9030);
     service.observe_backend_for_test(&original);
-    let frozen = freeze(service.as_ref(), &original);
+    let frozen = freeze(
+        service.snapshot().unwrap().targets()[0].observation(),
+        &original,
+    );
     let node = frozen.node_execution;
     let (mut members, initial) = Members::subscribe(service.clone(), Arc::from([frozen]));
     assert_eq!(
@@ -85,12 +89,7 @@ async fn replacement_remains_visible_to_the_original_binding_after_process_chang
     assert!(current.revision > initial.revision);
     let expected = MembershipObservation::ExactReplacement(next.process_id());
     assert_eq!(current.processes[&node], expected);
-    assert_eq!(
-        service
-            .observe_process_at_endpoint(original.process_id(), original.endpoint())
-            .unwrap(),
-        WorkerProcessObservation::Unobservable
-    );
+    assert_eq!(service.snapshot().unwrap().targets()[0].descriptor(), &last);
     assert!(futures::poll!(Box::pin(members.changed())).is_pending());
     let clock = ManualClock::new();
     clock.advance(Duration::from_secs(2));
@@ -110,20 +109,18 @@ async fn replacement_remains_visible_to_the_original_binding_after_process_chang
     assert_eq!(observation, expected);
 }
 
+#[derive(Debug)]
 struct Unavailable;
-impl WorkerProcessObservationPort for Unavailable {
-    fn observe_process_at_endpoint(
-        &self,
-        _: WorkerProcessId,
-        _: &RuntimeEndpoint,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
+impl WorkerProcessObservationPort for Unavailable {}
+impl WorkerProcessObservationBinding for Unavailable {
+    fn observe(&self) -> Result<WorkerProcessObservation, WorkerTopologyError> {
         Err(WorkerTopologyError::RevisionExhausted)
     }
 }
 
 #[tokio::test]
 async fn a_closed_source_stays_dormant_but_explicit_sampling_retains_the_original_error() {
-    let frozen = freeze(&Unavailable, &descriptor(9010));
+    let frozen = freeze(Arc::new(Unavailable), &descriptor(9010));
     let node = frozen.node_execution;
     let (mut members, initial) = Members::subscribe(Arc::new(Unavailable), Arc::from([frozen]));
     assert_eq!(initial.processes[&node], MembershipObservation::Unobserved);

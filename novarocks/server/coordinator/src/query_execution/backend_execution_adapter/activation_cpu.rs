@@ -80,20 +80,18 @@ impl ActivationWork {
         #[cfg(all(test, novarocks_dev_controls))]
         let install = self.probe.clone();
         let worker = cancellation.clone();
-        let result = dispatcher
-            .submitter()
-            .run_cancellable_job(
-                QueryCancellationView::governed(cancellation.clone(), None),
-                move || {
-                    #[cfg(all(test, novarocks_dev_controls))]
-                    if let Some(probe) = &self.probe {
-                        probe.published();
-                    }
-                    check_stop(&worker)?;
-                    self.compute()
-                },
-            )
-            .await;
+        let result = novarocks_coordination::dispatch::run_dispatch_job(
+            &dispatcher.governed(QueryCancellationView::governed(cancellation.clone(), None)),
+            move || {
+                #[cfg(all(test, novarocks_dev_controls))]
+                if let Some(probe) = &self.probe {
+                    probe.published();
+                }
+                check_stop(&worker)?;
+                self.compute()
+            },
+        )
+        .await;
         #[cfg(all(test, novarocks_dev_controls))]
         if let Some(probe) = install {
             probe.before_install().await;

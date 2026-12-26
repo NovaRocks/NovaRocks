@@ -38,13 +38,13 @@ use novarocks_connector_types::{
     ConnectorReadStaticFacts, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_coordination::RuntimeSplitPlacement;
 use novarocks_physical_plan::{
     ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, DataRelation,
     Distribution, FragmentBuilder, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
     PhysicalProperties, PipelineDopDomain, PlanBuilder, PlanVersionId, Relation, RelationField,
     RowMultiplicity, StagePlacementPolicy, ValueOrigin, ValueType,
 };
-use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::SqlCompileControl;
 

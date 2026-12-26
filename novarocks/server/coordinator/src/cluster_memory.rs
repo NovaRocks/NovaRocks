@@ -23,12 +23,10 @@ mod policy;
 mod telemetry;
 mod view;
 
-use crate::{
-    rpc::transport::MemoryInfoError,
-    topology::{CoordinatorNodeManager, MemoryMember},
-};
+use crate::rpc::transport::MemoryInfoError;
 pub(crate) use manager::{Manager, Subscription};
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::topology::{CoordinatorNodeManager, MemoryMember};
 use novarocks_execution_types::QueryId;
 use novarocks_query::{
     coordination::{

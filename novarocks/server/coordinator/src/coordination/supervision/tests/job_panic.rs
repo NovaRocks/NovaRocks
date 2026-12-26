@@ -78,7 +78,28 @@ async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
     let root = c.root();
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
-    assert!(c.outcome(&[Fault::Split]).await.is_err());
+    // Lost describes a Task the Worker took. An immediate panic can race
+    // ahead of Create, in which case there is no Task profile to lose.
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    c.slot().slot.probe.applied.set(tx).unwrap();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    *c.slot().slot.probe.before_split_panic.lock() = Some(wait);
+    let observed = async {
+        use novarocks_attempt::input::{ObservationEvent, ObservationFact};
+        loop {
+            if let ObservationEvent::Fact {
+                fact: ObservationFact::Status(status),
+                ..
+            } = events.recv().await.unwrap()
+            {
+                assert_eq!(status.identity(), root);
+                release.send(()).unwrap();
+                break;
+            }
+        }
+    };
+    let (result, ()) = tokio::join!(c.outcome(&[Fault::Split]), observed);
+    assert!(result.is_err());
     rig.finish(c, Retired::ByWriter).await;
     assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
     // The panic took the source with it, so nobody could close it.

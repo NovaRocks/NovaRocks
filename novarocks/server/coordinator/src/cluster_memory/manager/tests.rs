@@ -16,14 +16,12 @@
 // under the License.
 
 use super::*;
-use crate::{
-    cluster_memory::{
-        ClusterMemoryFailure as Reason, MemoryEnd, QueryId,
-        policy::{Wait, previous},
-    },
-    topology::WorkerNodeState,
+use crate::cluster_memory::{
+    ClusterMemoryFailure as Reason, MemoryEnd, QueryId,
+    policy::{Wait, previous},
 };
 use novarocks_cluster_types::testkit::worker_process_id;
+use novarocks_coordination::topology::WorkerNodeState;
 use novarocks_execution_types::RuntimeEndpoint;
 
 fn member(i: u64) -> MemoryMember {

@@ -1335,3 +1335,41 @@ async fn source_result_from_another_generation_is_rejected_before_ready() {
     executors.shutdown().await;
     cancellation.complete();
 }
+
+/// Exercise membership changes while the source-open job of this execution
+/// is actually outstanding, before the activation graph can be projected.
+#[cfg(novarocks_dev_controls)]
+pub(crate) async fn during_source_open(execution: QueryExecutionId, step: impl FnOnce()) {
+    let (mut executors, supervisor) = supervisor();
+    let cancellation = InitializationCancellationFixture::new();
+    let (started, opening) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (closed, observed) = mpsc::channel();
+    let mut state = fixture(
+        execution,
+        vec![identity(execution, 7)],
+        supervisor.clone(),
+        closed,
+    );
+    let recipe = state.recipes[0].as_mut().unwrap();
+    recipe.started = Some(started);
+    recipe.release = Some(released);
+    let lifecycle = lifecycle(&cancellation);
+    let mut actor = tokio::spawn(async move {
+        let mut initializing = InitializationProgress::new(supervisor, lifecycle, state);
+        initializing.initialize().await.unwrap();
+        assert_eq!(initializing.ready, Some(1));
+        initializing.close().await.unwrap();
+    });
+    opening.recv_timeout(Duration::from_secs(2)).unwrap();
+    step();
+    assert!(!actor.is_finished());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), &mut actor)
+        .await
+        .unwrap()
+        .unwrap();
+    observed.try_recv().unwrap();
+    executors.shutdown().await;
+    cancellation.complete();
+}

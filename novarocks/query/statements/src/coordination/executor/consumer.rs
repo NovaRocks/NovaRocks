@@ -21,6 +21,7 @@
 use super::ExecutorStep;
 use crate::api::*;
 use futures::{FutureExt, future::Shared};
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, QueryFailureReason,
 };

@@ -299,10 +299,10 @@ impl ExecutionResourceRequirements {
 /// Immutable semantic input shared by every attempt of one completed plan.
 #[derive(Clone, Debug)]
 pub struct FrozenExecutionDescription {
-    plan: crate::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
     candidate: CompletedPhysicalPlanCandidate,
     kind: QueryExecutionKind,
-    scan_identities: Arc<[crate::api::PlanScanIdentity]>,
+    scan_identities: Arc<[novarocks_coordination::PlanScanIdentity]>,
     output: OutputContract,
     row_carrier: Option<crate::api::ResultRowCarrier>,
     finish_boundary: ExecutionFinishBoundary,
@@ -317,7 +317,7 @@ impl FrozenExecutionDescription {
     pub fn for_completed_plan(
         kind: QueryExecutionKind,
         candidate: super::CompletedPhysicalPlanCandidate,
-        scan_identities: Vec<crate::api::PlanScanIdentity>,
+        scan_identities: Vec<novarocks_coordination::PlanScanIdentity>,
         output: OutputContract,
         effect: ExecutionEffect,
         residuals: Vec<ResidualResponsibility>,
@@ -354,8 +354,8 @@ impl FrozenExecutionDescription {
                         let node_id = i32::try_from(node.id.get()).map_err(|_| {
                             "completed plan scan node id exceeds scheduling range".to_string()
                         })?;
-                        Ok(crate::api::PlanScanIdentity::new(
-                            crate::api::PlanSeal::Version(plan),
+                        Ok(novarocks_coordination::PlanScanIdentity::new(
+                            novarocks_coordination::PlanSeal::Version(plan),
                             fragment.id().get(),
                             node_id,
                         ))
@@ -372,7 +372,7 @@ impl FrozenExecutionDescription {
             );
         }
         Ok(Self {
-            plan: crate::api::PlanSeal::Version(plan),
+            plan: novarocks_coordination::PlanSeal::Version(plan),
             candidate,
             kind,
             scan_identities: scan_identities.into(),
@@ -408,7 +408,7 @@ impl FrozenExecutionDescription {
         self.kind
     }
 
-    pub(crate) const fn plan_identity(&self) -> crate::api::PlanSeal {
+    pub(crate) const fn plan_identity(&self) -> novarocks_coordination::PlanSeal {
         self.plan
     }
 
@@ -416,11 +416,11 @@ impl FrozenExecutionDescription {
         &self.candidate
     }
 
-    pub fn scan_identities(&self) -> &[crate::api::PlanScanIdentity] {
+    pub fn scan_identities(&self) -> &[novarocks_coordination::PlanScanIdentity] {
         &self.scan_identities
     }
 
-    pub fn matches_plan_seal(&self, plan: crate::api::PlanSeal) -> bool {
+    pub fn matches_plan_seal(&self, plan: novarocks_coordination::PlanSeal) -> bool {
         self.plan_identity() == plan
     }
 
@@ -636,8 +636,8 @@ mod tests {
         assert!(
             freeze(
                 candidate.clone(),
-                vec![crate::api::PlanScanIdentity::new(
-                    crate::api::PlanSeal::Version(candidate.plan().version()),
+                vec![novarocks_coordination::PlanScanIdentity::new(
+                    novarocks_coordination::PlanSeal::Version(candidate.plan().version()),
                     1,
                     1,
                 )],

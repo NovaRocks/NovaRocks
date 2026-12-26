@@ -774,7 +774,7 @@ impl PlanningCpuOriginal {
             },
             ReadEncodingPurpose::Profile(planning_started_at) => {
                 let parts = crate::query_execution::internal_consumer::profile::prepare_profile_computation_parts(
-                    description, novarocks_query::api::PlanSeal::Version(input.version), options,
+                    description, novarocks_coordination::PlanSeal::Version(input.version), options,
                 ).map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
                 let (level, plan, annotations) = profile.expect("original Profile snapshot");
                 ReadPreparedKind::Profile {

@@ -25,13 +25,13 @@ use crate::task_execution::{
     tests::{start, unstarted_chain_graph},
 };
 use novarocks_attempt::publication::{ProtocolPublication, ProtocolTaskChange};
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{AttemptComputationCut, CounterObservation, MonotonicInstant};
 use novarocks_execution_types::{
     TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
     TaskStatusVersion, TaskStopVersion, root_result::RootResultEnd,
 };
 use novarocks_physical_plan::PlanVersionId;
-use novarocks_query::api::PlanSeal;
 
 fn fixture() -> (
     Publications,

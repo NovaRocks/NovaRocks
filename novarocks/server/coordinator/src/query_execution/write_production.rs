@@ -22,8 +22,8 @@ use novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenT
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteProductionProof, ConnectorWriterPhysicalContext,
 };
+use novarocks_coordination::PlanSeal;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_query::api::PlanSeal;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};

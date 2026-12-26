@@ -2820,7 +2820,7 @@ fn install_heartbeat_fixture(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descriptor() {
-    use novarocks_query::api::HeartbeatOutcome;
+    use novarocks_coordination::HeartbeatOutcome;
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let loopback = Loopback::start().await;
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -2841,10 +2841,10 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
             .as_proto()
             .clone(),
     );
-    let generation = super::super::data_runtime::HeartbeatChannelGeneration::new();
+    let generation = novarocks_coordination::topology::HeartbeatChannelGeneration::new();
     let address = loopback.control_endpoint.rpc_endpoint().clone();
     runtime.register_heartbeat_channel(&address, &generation);
-    let outcome = super::super::transport::heartbeat(
+    let outcome = novarocks_coordinator_rpc::membership::heartbeat(
         &runtime,
         address,
         generation,
@@ -2903,10 +2903,10 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_rejection() {
     use novarocks_cluster_types::NodeVersion;
+    use novarocks_coordination::HeartbeatOutcome;
     use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
-    use novarocks_query::api::HeartbeatOutcome;
     use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
     use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 
@@ -2949,10 +2949,10 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     assert_eq!(error.code(), tonic::Code::Unauthenticated);
     assert!(loopback.peer.state.lock().unwrap().heartbeats.is_empty());
 
-    let generation = super::super::data_runtime::HeartbeatChannelGeneration::new();
+    let generation = novarocks_coordination::topology::HeartbeatChannelGeneration::new();
     runtime.register_heartbeat_channel(&address, &generation);
     let probe = || {
-        super::super::transport::heartbeat(
+        novarocks_coordinator_rpc::membership::heartbeat(
             &runtime,
             address.clone(),
             generation.clone(),

@@ -27,11 +27,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::result::{DeliverySignal, ResultOwnerObservation};
 use super::{
-    PlanSeal, QueryExecutionError, QueryResultTransport, ResultDeliveryDisposition,
-    ResultDeliveryReceipt, ResultRowCarrier, RetainedRootReply, RootRelayResidentWindow,
-    RootSegmentDelivery,
+    QueryExecutionError, QueryResultTransport, ResultDeliveryDisposition, ResultDeliveryReceipt,
+    ResultRowCarrier, RetainedRootReply, RootRelayResidentWindow, RootSegmentDelivery,
 };
 use crate::coordination::executor::consumer::RuntimeReadyPort;
+use novarocks_coordination::PlanSeal;
 
 /// This allocation is minted for one exact registered consumer. Correlation
 /// values alone cannot recreate its source capability or a decoded receipt.

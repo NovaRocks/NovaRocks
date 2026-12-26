@@ -73,7 +73,7 @@ fn cluster_memory_report_couples_effective_capacity_with_its_original_balance() 
         endpoint: novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
             ([127, 0, 0, 1], 9143).into(),
         ),
-        state: crate::topology::WorkerNodeState::Active,
+        state: novarocks_coordination::topology::WorkerNodeState::Active,
     };
     view.reconcile(&BTreeMap::from([(id, member)]));
     let query = QueryId::new(1, 2);
@@ -121,7 +121,7 @@ fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_tran
         endpoint: novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
             ([127, 0, 0, 1], 9143).into(),
         ),
-        state: crate::topology::WorkerNodeState::Active,
+        state: novarocks_coordination::topology::WorkerNodeState::Active,
     };
     let mut view = ClusterMemoryView::default();
     view.reconcile(&BTreeMap::from([(id, member)]));

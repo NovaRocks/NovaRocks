@@ -20,10 +20,11 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::{SafeDetail, TaskIdentity, failure::FailureProjection};
-use novarocks_query::api::{ComputationReadySource, PlanSeal, QueryExecutionError};
+use novarocks_query::api::{ComputationReadySource, QueryExecutionError};
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };

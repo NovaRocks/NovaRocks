@@ -18,6 +18,7 @@
 //! Statistics consumers; domain algorithms remain with their original authors.
 
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
@@ -25,7 +26,7 @@ use novarocks_query::{
     api::{
         ComputationReadySource, ComputationReadyToken, InternalComputationConsumer,
         InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
-        InternalResultStream, PlanSeal, QueryExecutionError, ResultRowCarrier,
+        InternalResultStream, QueryExecutionError, ResultRowCarrier,
     },
     cancellation::{QueryCancellationReason, QueryCancellationView},
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},

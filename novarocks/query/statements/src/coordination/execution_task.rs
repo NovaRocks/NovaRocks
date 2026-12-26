@@ -236,13 +236,14 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     let materials = PlacementMaterials::new(std::mem::take(body));
     // A cancelled wait leaves the job behind. It releases the materials on its
     // own thread, and nothing here waits for it.
-    let placed = match dispatch
-        .submitter()
-        .run_cancellable_job(
-            crate::cancellation::QueryCancellationView::governed(cancellation.clone(), None),
-            move || place(materials, coordinator_process_id),
-        )
-        .await
+    let placed = match novarocks_coordination::dispatch::run_dispatch_job(
+        &dispatch.governed(crate::cancellation::QueryCancellationView::governed(
+            cancellation.clone(),
+            None,
+        )),
+        move || place(materials, coordinator_process_id),
+    )
+    .await
     {
         Ok(Ok(placed)) => placed,
         Ok(Err(error)) => return fail_uninstalled_start(pending_owner, reply, error),
@@ -328,7 +329,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             client_rows,
         },
     );
-    let crate::api::PlanSeal::Version(version) = description.plan_identity();
+    let novarocks_coordination::PlanSeal::Version(version) = description.plan_identity();
     let started_at = clock.now();
     let host_now = tokio::time::Instant::now();
     let start = LogicalStart {

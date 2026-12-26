@@ -23,9 +23,9 @@ mod completed_router_placement_fixture {
     use std::sync::Arc;
 
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination::WorkerTopologySnapshot;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
-    use novarocks_query::api::WorkerTopologySnapshot;
 
     use super::super::{
         FrozenAttemptTopology, PreparedManifestFacts, ProjectedEdge, ProjectedFragment,

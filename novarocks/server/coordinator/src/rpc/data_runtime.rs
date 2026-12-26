@@ -10,9 +10,6 @@ use super::apply_send_owner::{ApplySendOwner, ApplySendPort};
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_rpc_trust::RpcClientTransport;
 
-pub(crate) use novarocks_coordinator_rpc::data_runtime::{
-    CachedRpcChannel, HeartbeatChannelGeneration,
-};
 use novarocks_coordinator_rpc::data_runtime::{DialOwner, WorkerCalls};
 /// The Coordinator role's explicitly composed Tokio runtime capability.
 ///

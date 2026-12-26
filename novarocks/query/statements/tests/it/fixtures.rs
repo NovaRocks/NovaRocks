@@ -138,8 +138,8 @@ pub(super) fn freeze(
                     matches!(&node.kind, novarocks_physical_plan::NodeKind::Scan { .. })
                 })
                 .map(|node| {
-                    novarocks_query::api::PlanScanIdentity::new(
-                        novarocks_query::api::PlanSeal::Version(version),
+                    novarocks_coordination::PlanScanIdentity::new(
+                        novarocks_coordination::PlanSeal::Version(version),
                         fragment.id().get(),
                         i32::try_from(node.id.get()).unwrap(),
                     )

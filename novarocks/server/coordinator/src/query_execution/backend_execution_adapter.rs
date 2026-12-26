@@ -29,6 +29,7 @@ pub(crate) mod child_tests;
 #[cfg(all(test, novarocks_dev_controls))]
 pub(crate) mod original_install_fixture;
 
+use novarocks_coordination::AttemptSchedule;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 #[cfg(all(test, novarocks_dev_controls))]
@@ -42,7 +43,7 @@ use novarocks_query::api::{
     LogicalBackendOpenRequest, LogicalExecutionBackendPort, QueryExecutionClient,
     QueryExecutionError, QueryExecutionRequest,
 };
-use novarocks_query::coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier};
+use novarocks_query::coordination::{RootRelayBinding, RootRelayFrontier};
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
@@ -80,7 +81,7 @@ use crate::task_execution::{
     send::CreationHeaderMaterialPreparation,
 };
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_query::api::{WorkerProcessObservationService, WorkerTopologyService};
+use novarocks_coordination::{WorkerProcessObservationService, WorkerTopologyService};
 
 /// Stateless process adapter which consumes the exact Backend seed already
 /// sealed into an executable Query Application request.
@@ -1379,7 +1380,7 @@ impl ProductionManifestAttemptProjection {
         let (
             activation_cpu::ComputedActivation {
                 task_prepared,
-                inputs,
+                mut inputs,
                 prices,
                 creation_header_preparation,
             },
@@ -1399,8 +1400,6 @@ impl ProductionManifestAttemptProjection {
         }
         // Even an empty table carries the original collector's transfer fact.
         let credential_storage = Some(storage);
-        let mut inputs =
-            inputs.bind_process_observations(self.runtime.process_observation.as_ref());
         // The statistics consumer checks the entire original Task set after
         // decoding EOF. A final counter can arrive before its terminal status.
         inputs.require_all_task_terminals = matches!(
@@ -1868,7 +1867,7 @@ where
         self.retained_eligible_backends()
     }
 
-    fn catalog_placement(&self) -> Option<novarocks_query::api::CatalogPlacementFacts<'_>> {
+    fn catalog_placement(&self) -> Option<novarocks_coordination::CatalogPlacementFacts<'_>> {
         self.dormant_inputs
             .as_ref()
             .and_then(SnapshotBoundDormantAttemptInputs::catalog_placement)
@@ -1919,11 +1918,11 @@ pub(crate) struct CoordinatorAttemptPreparationPort<F: CoordinatorDormantAttempt
 }
 
 struct CoordinatorAttemptPreparationState<F: CoordinatorDormantAttemptFactory> {
-    pending_snapshot: Option<novarocks_query::api::WorkerTopologySnapshot>,
+    pending_snapshot: Option<novarocks_coordination::WorkerTopologySnapshot>,
     pending_inputs: Option<SnapshotBoundDormantAttemptInputs>,
     pending_behavior: Option<F::Behavior>,
     pending_owner: Option<Box<dyn DormantAttemptOwner>>,
-    pending_scheduling: Option<novarocks_query::api::ExecutionSchedulingFacts>,
+    pending_scheduling: Option<novarocks_coordination::ExecutionSchedulingFacts>,
     template: PreparedDistributedAttemptTemplate,
     topology: WorkerTopologyService,
     dormant_factory: F,
@@ -2078,7 +2077,7 @@ where
 
 fn capture_attempt_topology(
     topology: &WorkerTopologyService,
-) -> Result<novarocks_query::api::WorkerTopologySnapshot, AttemptPreparationError> {
+) -> Result<novarocks_coordination::WorkerTopologySnapshot, AttemptPreparationError> {
     let snapshot = topology.snapshot().map_err(|error| {
         attempt_failure(
             QueryFailureReason::ObservationLost,
@@ -2145,12 +2144,12 @@ mod tests {
 
     use futures::FutureExt;
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination::AttemptSchedule;
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_query::api::{
         AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
         AttemptPreparationError, AttemptPreparationFailure, CancellationView,
     };
-    use novarocks_query::coordination::AttemptSchedule;
     use novarocks_workload_control::{
         CancellationReason, ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
         WorkloadControl,
@@ -2163,16 +2162,16 @@ mod tests {
 
     struct FixedTopology(
         Result<
-            novarocks_query::api::WorkerTopologySnapshot,
-            novarocks_query::api::WorkerTopologyError,
+            novarocks_coordination::WorkerTopologySnapshot,
+            novarocks_coordination::WorkerTopologyError,
         >,
     );
-    impl novarocks_query::api::WorkerTopologyPort for FixedTopology {
+    impl novarocks_coordination::WorkerTopologyPort for FixedTopology {
         fn snapshot(
             &self,
         ) -> Result<
-            novarocks_query::api::WorkerTopologySnapshot,
-            novarocks_query::api::WorkerTopologyError,
+            novarocks_coordination::WorkerTopologySnapshot,
+            novarocks_coordination::WorkerTopologyError,
         > {
             self.0.clone()
         }
@@ -2181,15 +2180,15 @@ mod tests {
         }
         fn validate_snapshot(
             &self,
-            _: &novarocks_query::api::WorkerTopologySnapshot,
-        ) -> Result<(), novarocks_query::api::WorkerTopologyValidationError> {
+            _: &novarocks_coordination::WorkerTopologySnapshot,
+        ) -> Result<(), novarocks_coordination::WorkerTopologyValidationError> {
             Ok(())
         }
     }
 
     #[test]
     fn placement_distinguishes_no_worker_from_a_lost_topology() {
-        use novarocks_query::api::{WorkerTopologyError, WorkerTopologySnapshot};
+        use novarocks_coordination::{WorkerTopologyError, WorkerTopologySnapshot};
         use novarocks_query::execution_error::QueryFailureReason;
         for (snapshot, reason) in [
             (
@@ -2203,7 +2202,7 @@ mod tests {
                 QueryFailureReason::ObservationLost,
             ),
         ] {
-            let topology: novarocks_query::api::WorkerTopologyService =
+            let topology: novarocks_coordination::WorkerTopologyService =
                 Arc::new(FixedTopology(snapshot));
             let error =
                 capture_attempt_topology(&topology).expect_err("this capture has nowhere to place");

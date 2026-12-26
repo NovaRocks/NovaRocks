@@ -208,8 +208,8 @@ impl<'a> Membership<'a> {
         if let Some(channels) = &self.owner.rpc_channels {
             match effect {
                 ProbeEffect::RetiredResponder => {
-                    if let Some(acquired) = &channel {
-                        channels.discard_heartbeat_response_channel(acquired);
+                    if let Some(discard) = channel {
+                        discard();
                     }
                 }
                 ProbeEffect::Replaced(old) => channels.invalidate_peer(old),
@@ -229,7 +229,7 @@ impl<'a> Membership<'a> {
         let service = self.owner;
         let previous = service.published.send_replace(Arc::new(state.clone()));
         let changed = state.revision != previous.revision;
-        publish_worker_topology_metrics(metrics_snapshot(state));
+        (service.metrics.publish)(metrics_snapshot(state));
         if changed {
             service.placement_revision.send_replace(state.revision);
         }

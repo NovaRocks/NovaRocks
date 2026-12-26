@@ -61,7 +61,7 @@ struct CountSignals {
     accepted: AtomicBool,
     frame_dropped: AtomicBool,
     ready: Mutex<Option<ComputationReadyToken>>,
-    plan: Mutex<Option<novarocks_query::api::PlanSeal>>,
+    plan: Mutex<Option<novarocks_coordination::PlanSeal>>,
     returned: Mutex<Option<Result<(), QueryExecutionError>>>,
     release: tokio::sync::Notify,
 }

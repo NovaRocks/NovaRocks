@@ -18,39 +18,38 @@
 //! Membership observations for the original backend processes.
 
 use novarocks_attempt::input::{ExecutorFact, MembershipObservation, MembershipView};
-use novarocks_coordination_types::{AttemptRequestToken, MonotonicClock};
-use novarocks_execution_types::{NodeExecutionRef, RuntimeEndpoint};
-use novarocks_query::api::{
-    WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
-    WorkerProcessObservationService, WorkerTopologyError,
+use novarocks_coordination::{
+    WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationService,
+    WorkerTopologyError,
 };
+use novarocks_coordination_types::{AttemptRequestToken, MonotonicClock};
+use novarocks_execution_types::NodeExecutionRef;
 use std::{future::pending, sync::Arc};
 use tokio::sync::watch;
 
 #[derive(Clone)]
 pub(crate) struct FrozenMember {
     pub(crate) node_execution: NodeExecutionRef,
-    pub(crate) endpoint: RuntimeEndpoint,
-    pub(crate) observation: Option<Arc<dyn WorkerProcessObservationBinding>>,
+    #[cfg(test)]
+    pub(crate) endpoint: novarocks_execution_types::RuntimeEndpoint,
+    pub(crate) observation: Arc<dyn WorkerProcessObservationBinding>,
 }
 
 impl FrozenMember {
-    pub(crate) fn observe(
-        &self,
-        port: &dyn WorkerProcessObservationPort,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-        match &self.observation {
-            Some(binding) => binding.observe(),
-            None => port.observe_process_at_endpoint(
-                self.node_execution.worker_process_id(),
-                &self.endpoint,
-            ),
+    pub(crate) fn from_placement(
+        node: &crate::query_execution::artifact::BoundManifestNodeExecution,
+    ) -> Self {
+        let backend = node.backend();
+        Self {
+            node_execution: node.node_execution(),
+            #[cfg(test)]
+            endpoint: backend.endpoint().clone(),
+            observation: backend.target().observation(),
         }
     }
 }
 
 pub(crate) struct Members {
-    port: WorkerProcessObservationService,
     frozen: Arc<[FrozenMember]>,
     changes: Option<watch::Receiver<u64>>,
     // Retain typed observation failures independently of the passive evidence.
@@ -68,7 +67,6 @@ impl Members {
         let mut changes = port.subscribe_process_changes();
         let revision = *changes.borrow_and_update();
         let mut members = Self {
-            port,
             frozen,
             changes: Some(changes),
             errors: Vec::new(),
@@ -84,7 +82,7 @@ impl Members {
             .frozen
             .iter()
             .map(|member| {
-                let observation = member.observe(self.port.as_ref()).unwrap_or_else(|error| {
+                let observation = member.observation.observe().unwrap_or_else(|error| {
                     self.errors.push((member.node_execution, error));
                     WorkerProcessObservation::Unobservable
                 });
@@ -123,7 +121,7 @@ impl Members {
             .frozen
             .binary_search_by_key(&node_execution, |member| member.node_execution)
             .expect("process request belongs to the frozen manifest");
-        let observed = self.frozen[index].observe(self.port.as_ref());
+        let observed = self.frozen[index].observation.observe();
         let sampled_at = clock.now();
         let observation = match observed {
             Ok(value) => project(node_execution, value),

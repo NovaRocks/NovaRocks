@@ -31,12 +31,12 @@ use novarocks_attempt::{
     ids::IdSeed,
     start::{AttemptStart, FrozenAttemptPlan, PayloadRef},
 };
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{
     AttemptActivation, AttemptActivationIdentity, AttemptLifecyclePolicy, MonotonicInstant,
 };
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::WorkerProcessDescriptor;
-use novarocks_query::api::{PlanSeal, WorkerProcessObservationPort};
 use novarocks_result_types::PerKind;
 use novarocks_rpc_codec::TransportBudget;
 use std::{
@@ -133,11 +133,7 @@ impl ManifestAttemptInputs {
                     backend.process_id()
                 )));
             }
-            members.push(FrozenMember {
-                node_execution: node_execution.node_execution(),
-                endpoint: descriptor.endpoint().clone(),
-                observation: None,
-            });
+            members.push(FrozenMember::from_placement(node_execution));
             backends.push(descriptor.clone());
         }
         members.sort_unstable_by_key(|member| member.node_execution);
@@ -153,19 +149,6 @@ impl ManifestAttemptInputs {
             statement_analyzed: false,
             require_all_task_terminals: false,
         })
-    }
-
-    pub(crate) fn bind_process_observations(
-        mut self,
-        port: &dyn WorkerProcessObservationPort,
-    ) -> Self {
-        for member in Arc::get_mut(&mut self.members).expect("unshared projected membership") {
-            member.observation = port.bind_process_at_endpoint(
-                member.node_execution.worker_process_id(),
-                &member.endpoint,
-            );
-        }
-        self
     }
 
     /// Reserve the one public status and protocol-fact projections while the

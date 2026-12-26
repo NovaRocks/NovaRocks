@@ -9,6 +9,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+novarocks-coordination.workspace = true
 novarocks-coordination-runtime.workspace = true
 parking_lot.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
