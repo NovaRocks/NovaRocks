@@ -440,6 +440,7 @@ impl Job {
             .await
             .unwrap_or(ExecutionOutcome {
                 intent: TerminalIntent::FinishExistingTermination { output: None },
+                counters: None,
                 final_memory: None,
                 final_split_progress: Default::default(),
                 final_statistics: None,

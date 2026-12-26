@@ -32,9 +32,13 @@ use novarocks_execution_types::{
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
+use novarocks_functions::{KernelDiagnostic, KernelFailure};
 
 pub struct TaskExecutionMeasurements {
     counters: Mutex<TaskExecutionCounters>,
+    cpu_time_nanos: AtomicU64,
+    #[cfg(test)]
+    cpu_readings: OnceLock<Mutex<std::collections::VecDeque<Option<u64>>>>,
     physical_input: ConnectorIoBytes,
     physical_written: ConnectorIoBytes,
     last_sample_ns: AtomicI64,
@@ -48,6 +52,9 @@ impl Default for TaskExecutionMeasurements {
     fn default() -> Self {
         Self {
             counters: Mutex::new(TaskExecutionCounters::no_work()),
+            cpu_time_nanos: AtomicU64::new(0),
+            #[cfg(test)]
+            cpu_readings: OnceLock::new(),
             physical_input: ConnectorIoBytes::default(),
             physical_written: ConnectorIoBytes::default(),
             last_sample_ns: AtomicI64::new(-SAMPLE_INTERVAL_NS),
@@ -89,7 +96,74 @@ impl MemorySamples {
     }
 }
 
+/// Time one synchronous invocation, including its existing unwind boundary.
+/// Never hold a start reading across suspension. Returning the two outcomes
+/// separately lets the owner finish cleanup and retain its original failure.
+pub(crate) fn measure_cpu<T>(
+    measurements: Option<&TaskExecutionMeasurements>,
+    body: impl FnOnce() -> T,
+) -> (T, Result<(), KernelFailure>) {
+    let Some(measurements) = measurements else {
+        return (body(), Ok(()));
+    };
+    let start = measurements.thread_cpu_nanos();
+    let outcome = body();
+    let timing = start.and_then(|start| {
+        let elapsed = measurements
+            .thread_cpu_nanos()?
+            .checked_sub(start)
+            .ok_or_else(|| {
+                KernelFailure::Operational(KernelDiagnostic::new(
+                    "thread CPU clock moved backwards",
+                ))
+            })?;
+        measurements.add_cpu_time(elapsed)
+    });
+    (outcome, timing)
+}
+
 impl TaskExecutionMeasurements {
+    fn thread_cpu_nanos(&self) -> Result<u64, KernelFailure> {
+        #[cfg(test)]
+        if let Some(readings) = self.cpu_readings.get() {
+            return readings
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected thread CPU clock call")
+                .ok_or_else(|| {
+                    KernelFailure::Operational(KernelDiagnostic::new(
+                        "injected thread CPU clock failure",
+                    ))
+                });
+        }
+        super::host_clock::thread_cpu_nanos()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cpu_readings(&self, readings: impl IntoIterator<Item = Option<u64>>) {
+        self.cpu_readings
+            .set(Mutex::new(readings.into_iter().collect()))
+            .unwrap();
+    }
+
+    fn add_cpu_time(&self, nanos: u64) -> Result<(), KernelFailure> {
+        self.cpu_time_nanos
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |sum| {
+                sum.checked_add(nanos)
+            })
+            .map(drop)
+            .map_err(|_| {
+                KernelFailure::Operational(KernelDiagnostic::new("Task CPU time overflow"))
+            })
+    }
+
+    /// Advance the original Task counters at a controlled retirement boundary.
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn add_cpu_time_for_test(&self, nanos: u64) -> Result<(), KernelFailure> {
+        self.add_cpu_time(nanos)
+    }
+
     pub fn bind_memory(&self, memory: novarocks_memory::MemoryTrackingObservation) {
         assert!(
             self.memory.set(memory).is_ok(),
@@ -130,6 +204,7 @@ impl TaskExecutionMeasurements {
 
     pub fn snapshot(&self) -> TaskExecutionCounters {
         let mut counters = *self.counters.lock().expect("Task execution counters");
+        counters.cpu_time_nanos = Some(self.cpu_time_nanos.load(Ordering::Relaxed));
         counters.physical_input_bytes = self.physical_input.snapshot();
         counters.physical_written_bytes = self.physical_written.snapshot();
         counters

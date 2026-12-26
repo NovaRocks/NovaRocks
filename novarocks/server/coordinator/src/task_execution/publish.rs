@@ -179,6 +179,13 @@ impl Publications {
     fn apply(&mut self, publication: &Publication) -> Result<PublicationApplied, PublicationError> {
         match publication {
             Publication::Counter(observation) => {
+                if let novarocks_coordination_types::CounterObservation::Stopped(receipt) =
+                    observation
+                {
+                    self.protocol
+                        .observe_stop(*receipt)
+                        .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
+                }
                 if let Some(writer) = self.protocol.statement_execution() {
                     writer
                         .observe_counter(self.activation.execution(), observation)

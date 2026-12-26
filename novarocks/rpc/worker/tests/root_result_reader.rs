@@ -239,6 +239,7 @@ impl PreparedTask for ReaderTask {
             } else {
                 TaskTerminalIntent::FinishExistingTermination { output: None }
             },
+            counters: None,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,

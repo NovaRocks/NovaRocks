@@ -157,7 +157,6 @@ impl StatementDecision {
         })
     }
 
-    /// Planning reports here what each optimizer rule and step cost.
     pub fn usage_writer(&self) -> StatementUsageWriter {
         self.usage.clone()
     }
@@ -166,6 +165,7 @@ impl StatementDecision {
         self.usage.reader()
     }
 
+    /// Planning reports here what each optimizer rule and step cost.
     pub fn rule_statistics_observer(self: &Arc<Self>) -> Arc<SqlRuleStatisticsObserver> {
         let statement = Arc::clone(self);
         Arc::new(move |statistics| {

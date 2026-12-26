@@ -213,6 +213,15 @@ impl PreparedManifestAttempt {
         &self.inputs.graph
     }
 
+    /// The attempt owns the per-Task baselines. They leave with its publisher
+    /// and do not consume result-window retention for optional details.
+    pub(crate) fn bind_statement_usage(
+        &mut self,
+        writer: novarocks_query::statement_usage::StatementUsageWriter,
+    ) {
+        self.publications.protocol.bind_statement_usage(writer);
+    }
+
     /// Try to retain optional statistics backing before the host issues work.
     /// On ordinary capacity refusal the host commits a compact unavailable
     /// observation at the original startup gate, without refusing the graph.

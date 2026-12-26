@@ -47,6 +47,7 @@ use novarocks_query::coordination::{AttemptSchedule, RootRelayBinding, RootRelay
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
+use novarocks_query::statement_usage::StatementUsageWriter;
 use novarocks_rpc_codec::TransportBudget;
 
 use crate::query_execution::artifact::{
@@ -329,6 +330,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 identity,
                 logical_binding,
                 statement: original.statement_execution(),
+                usage: original.statement_usage(),
                 metadata_io: OriginalAttemptMetadataSource::Read(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -477,6 +479,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 identity,
                 logical_binding,
                 statement: original.statement_execution(),
+                usage: original.statement_usage(),
                 metadata_io: OriginalAttemptMetadataSource::Computation(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -556,6 +559,7 @@ enum OriginalAttemptMetadataSource {
 struct ProductionManifestAttemptProjection {
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<super::logical_execution::StatementExecutionProjection>,
+    usage: Option<StatementUsageWriter>,
     statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
@@ -923,6 +927,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 struct ProductionDormantAttemptFactory {
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<super::logical_execution::StatementExecutionProjection>,
+    usage: Option<StatementUsageWriter>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
@@ -972,6 +977,7 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
         self.pending_projection = Some(ProductionManifestAttemptProjection {
             identity: self.identity.clone(),
             statement: self.statement.clone(),
+            usage: self.usage.clone(),
             statement_deadline: request
                 .cancellation()
                 .deadline()
@@ -1464,9 +1470,12 @@ impl ProductionManifestAttemptProjection {
             matches!(self.diagnostics, ComputationDiagnostics::Profile)
                 .then(ProfileDiagnosticObserver::channel)
                 .unzip();
-        let prepared = inputs
+        let mut prepared = inputs
             .prepare_publications(prices)
             .map_err(|error| projection_message(error.to_string()))?;
+        if let Some(usage) = self.usage.take() {
+            prepared.bind_statement_usage(usage);
+        }
         self.pending_projected = Some(ProjectedManifestAttempt {
             #[cfg(all(test, novarocks_dev_controls))]
             original_root_port,

@@ -35,6 +35,14 @@ use std::sync::{Arc, Mutex, Weak};
 
 type SplitSampler = Arc<dyn Fn() -> SplitProgressSnapshot + Send + Sync>;
 
+// Split and memory sampling can call other owners. Do that work without
+// the producer lock and defer reading cumulative counters until acceptance.
+struct PendingExecution {
+    ordinal: u64,
+    split_progress: SplitProgressSnapshot,
+    memory: Option<TaskResourceFacts>,
+}
+
 #[derive(Clone, Eq, PartialEq)]
 struct ExecutionSample {
     split_progress: SplitProgressSnapshot,
@@ -144,10 +152,17 @@ impl TaskStatisticsProducer {
 
     /// A split can leave the queue without producing any rows or counters.
     pub fn sample_execution(&self, operators: Option<TerminalStatistics>) -> StatisticsSubmission {
+        let Some(pending) = self.collect_execution() else {
+            return StatisticsSubmission::Sealed;
+        };
+        self.record(operators.map(normalize), Some(pending))
+    }
+
+    fn collect_execution(&self) -> Option<PendingExecution> {
         let (ordinal, sampler) = {
             let mut state = self.0.state.lock().expect("Task statistics");
             if state.sealed {
-                return StatisticsSubmission::Sealed;
+                return None;
             }
             state.issued = state
                 .issued
@@ -162,32 +177,39 @@ impl TaskStatisticsProducer {
                 },
             )
         };
-        let sample = ExecutionSample {
+        Some(PendingExecution {
+            ordinal,
             split_progress: sampler.map(|sample| sample()).unwrap_or_default(),
-            counters: self.0.measurements.snapshot(),
             memory: self.0.measurements.sample_memory(),
-        };
-        self.record(operators.map(normalize), Some((ordinal, sample)))
+        })
     }
 
     fn record(
         &self,
         operators: Option<TerminalStatistics>,
-        execution: Option<(u64, ExecutionSample)>,
+        mut execution: Option<PendingExecution>,
     ) -> StatisticsSubmission {
         let mut state = self.0.state.lock().expect("Task statistics");
         if state.sealed {
             return StatisticsSubmission::Sealed;
         }
         let was_empty = !state.pending();
-        if let Some((ordinal, sample)) = execution
-            && ordinal > state.applied
-        {
-            state.applied = ordinal;
-            if state.latest_execution.as_ref() != Some(&sample) {
-                state.latest_execution = Some(sample);
+        let mut discarded = None;
+        if let Some(pending) = execution.take_if(|pending| pending.ordinal > state.applied) {
+            // Two samplers can finish collecting in either order. The short
+            // counters lock never calls back into this producer.
+            let sample = ExecutionSample {
+                split_progress: pending.split_progress,
+                counters: self.0.measurements.snapshot(),
+                memory: pending.memory,
+            };
+            state.applied = pending.ordinal;
+            discarded = if state.latest_execution.as_ref() != Some(&sample) {
                 state.pending_execution = true;
-            }
+                state.latest_execution.replace(sample)
+            } else {
+                Some(sample)
+            };
         }
         let previous = operators.and_then(|mut snapshot| {
             snapshot.truncated |= state
@@ -199,7 +221,7 @@ impl TaskStatisticsProducer {
         });
         let notify = was_empty && state.pending();
         drop(state);
-        drop(previous);
+        drop((previous, discarded, execution));
         if notify
             && self
                 .0
@@ -299,6 +321,7 @@ impl TaskStatisticsFinalizer {
         Option<TerminalStatistics>,
         Option<TaskResourceFacts>,
         SplitProgressSnapshot,
+        TaskExecutionCounters,
     ) {
         if let Some(profile) = profile {
             let rows =
@@ -312,10 +335,14 @@ impl TaskStatisticsFinalizer {
         // The profile adds diagnostics to the physical operator inventory.
         // Sample it after the group stops, including unprofiled executions.
         let (statistics, truncated) = self.producer.0.measurements.operator_snapshot();
-        self.producer.seal(Some(TerminalStatistics {
+        let (operators, memory, progress) = self.producer.seal(Some(TerminalStatistics {
             statistics,
             truncated,
-        }))
+        }));
+        // No new running sample can be accepted after the seal. Actual exit
+        // takes its own snapshot after receiver retirement.
+        let counters = self.producer.0.measurements.snapshot();
+        (operators, memory, progress, counters)
     }
 }
 
