@@ -34,6 +34,28 @@ pub fn fixed_char_padding(width: usize, stored_codepoints: usize) -> Result<usiz
         .checked_sub(stored_codepoints)
         .ok_or_else(|| internal("CHAR value exceeds its selected width"))
 }
+
+/// Return the stored prefix and the input beyond the declared codepoint
+/// width. Only CHAR discards trailing ASCII spaces within that width.
+/// Assignment casts still have to validate the part beyond the width.
+pub(crate) fn character_prefix(
+    text: &str,
+    width: usize,
+    fixed: bool,
+    mut step: impl FnMut() -> Result<(), KernelFailure>,
+) -> Result<(&str, &str), KernelFailure> {
+    let mut end = 0;
+    let mut stored = 0;
+    for ch in text.chars().take(width) {
+        step()?;
+        end += ch.len_utf8();
+        if !fixed || ch != ' ' {
+            stored = end;
+        }
+    }
+    Ok((&text[..stored], &text[end..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

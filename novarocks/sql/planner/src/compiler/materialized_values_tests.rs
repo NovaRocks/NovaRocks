@@ -919,7 +919,7 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
             Site::SelectOrderByKey { index: 0 },
             Vec::new(),
             true,
-            true,
+            false,
         ),
         (
             "SELECT array_agg(1 ORDER BY only_original_sort ASC NULLS LAST)",

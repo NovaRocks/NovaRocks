@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0406
+  - id: ADR-0407
     scope: "Only the outer stale classification for stored definition analysis errors on REFRESH."
-    link: "ADR-0406-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md"
+    link: "ADR-0407-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md"
   - id: ADR-0278
     scope: "New non-aggregate interpretations omit apply keys and branch storage roles."
     link: "ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md"

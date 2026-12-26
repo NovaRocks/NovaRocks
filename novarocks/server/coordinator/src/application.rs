@@ -1863,6 +1863,7 @@ impl CoordinatorApplicationHost {
             topology as novarocks_query::api::WorkerProcessObservationService,
             self.data_runtime.clone(),
             self.execution_process(),
+            self.dispatch_executor(),
             config.task_update_retry_policy,
             config.split_initial_wait_cap,
             self.execution_runtime_owner.lifecycle_diagnostics(),

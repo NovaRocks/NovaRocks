@@ -310,3 +310,49 @@ SELECT values_at_quantiles(NULL, ARRAY[0.5e0]);
 -- query 55
 SELECT quantile_at_value(NULL, BIGINT '7') AS missing_digest,
        quantile_at_value(NULL, NULL) AS missing_both;
+
+-- query 56
+SELECT substr(to_hex(CAST(qdigest_agg(v,w,a ORDER BY k ASC NULLS FIRST) AS VARBINARY)),3,16) AS first_accuracy,
+       substr(to_hex(CAST(qdigest_agg(v,w,a ORDER BY k ASC NULLS LAST) AS VARBINARY)),3,16) AS last_accuracy
+FROM (VALUES (BIGINT '2',BIGINT '1',0.1e0,1e0),(BIGINT '9',BIGINT '1',0.2e0,nan())) t(v,w,a,k);
+
+-- query 57
+WITH d AS (
+    SELECT i, qdigest_agg(v) AS sketch
+    FROM (VALUES (1,BIGINT '2'),(2,BIGINT '9')) t(i,v) GROUP BY i
+)
+SELECT values_at_quantiles(merge(sketch ORDER BY IF(i=1,1e0,nan()) ASC NULLS FIRST),
+                           ARRAY[0e0,1e0]) AS endpoints FROM d;
+
+-- query 58
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS FIRST)
+FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
+
+-- query 59
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS LAST)
+FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
+
+-- query 60
+SELECT substr(to_hex(CAST(qdigest_agg(v,w,a ORDER BY k ASC NULLS FIRST) OVER () AS VARBINARY)),3,16) AS first_accuracy,
+       substr(to_hex(CAST(qdigest_agg(v,w,a ORDER BY k ASC NULLS LAST) OVER () AS VARBINARY)),3,16) AS last_accuracy
+FROM (VALUES (BIGINT '2',BIGINT '1',0.1e0,1e0),(BIGINT '9',BIGINT '1',0.2e0,nan())) t(v,w,a,k);
+
+-- query 61
+WITH d AS (
+    SELECT i, qdigest_agg(v) AS sketch
+    FROM (VALUES (1,BIGINT '2'),(2,BIGINT '9')) t(i,v) GROUP BY i
+)
+SELECT values_at_quantiles(merge(sketch ORDER BY IF(i=1,1e0,nan()) ASC NULLS FIRST) OVER (),
+                           ARRAY[0e0,1e0]) AS endpoints FROM d;
+
+-- query 62
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS FIRST) OVER ()
+FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
+
+-- query 63
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS LAST) OVER ()
+FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);

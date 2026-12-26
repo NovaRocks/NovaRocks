@@ -47,6 +47,7 @@ struct ConnectorCompletionState {
     connector: Option<Arc<CoordinatorConnectorReadFacts>>,
     owned_catalog_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
     system: Option<Arc<super::system_source::CoordinatorSystemTableFacts>>,
+    write_encoding: Option<Arc<CoordinatorPlanningCpuSource>>,
     connector_close_outcome: Option<Result<(), StatementBackendHealthFailure>>,
     outcome: Option<CompletionResult>,
     health: Option<StatementBackendHealthFailure>,
@@ -170,21 +171,30 @@ impl CoordinatorCompletionCustody {
     /// The caller plans the result inside its own planning segment.
     pub(crate) async fn bind_dml_source(
         &self,
+        cpu: &crate::query_execution::dml::planning_cpu::WritePlanningCpu,
         preparation: novarocks_sql::compiler::SqlDmlCatalogPreparation,
-        functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-        policy: novarocks_functions::ConstantValidation,
+        state: &crate::query_execution::kernels::DmlExecutionKernel,
     ) -> Result<novarocks_sql::compiler::SqlBoundQuery, novarocks_sql::compiler::SqlCompileError>
     {
         use novarocks_sql::compiler::{
             SqlCompileError, SqlDmlAnalysisProgress, SqlFactBatch, SqlNeedBatch,
         };
-        let mut analyzed = match preparation.begin_analysis(functions, sealed_functions, policy)? {
+        let functions = Arc::clone(state.function_catalog());
+        let sealed_functions = Arc::clone(state.sealed_functions());
+        let policy = state.constant_policy();
+        let progress = cpu
+            .run("begin_analysis", move |_| {
+                preparation.begin_analysis(functions.as_ref(), sealed_functions, policy)
+            })
+            .await?;
+        let mut analyzed = match progress {
             SqlDmlAnalysisProgress::Ready(analyzed) => Ok(*analyzed),
             SqlDmlAnalysisProgress::TableSequence(pending) => {
                 let batch = SqlNeedBatch::TableSequenceArguments(pending.needs());
                 match self.resolve_analysis_facts(batch).await? {
-                    SqlFactBatch::TableSequenceArguments(facts) => pending.resume(facts),
+                    SqlFactBatch::TableSequenceArguments(facts) => {
+                        cpu.run("resume", move |_| pending.resume(facts)).await
+                    }
                     _ => Err(SqlCompileError::Compilation(
                         "completion table sequence port returned another fact family".into(),
                     )),
@@ -444,7 +454,44 @@ impl CoordinatorCompletionCustody {
         }
         destination.install_completed_in(&mut state.outcome, input)
     }
+    /// The same Action retains this source across the handoff, including
+    /// when the borrower of the final encoding turn is dropped.
+    pub(crate) async fn encode_write(
+        &self,
+        dispatcher: novarocks_query::cpu::DispatchExecutor,
+        work: super::planning_cpu::EncodeWrite,
+    ) -> super::planning_cpu::WriteEncoding {
+        let cpu = CoordinatorPlanningCpuSource::new(dispatcher);
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .write_encoding = Some(Arc::clone(&cpu));
+        match cpu.encode_write(work).await {
+            Ok(result) => result,
+            Err(health) => {
+                self.retain_health(health.clone());
+                Err(format!("{}: {}", health.detail(), health.cause()).into())
+            }
+        }
+    }
+
     pub(crate) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
+        let encoding = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .write_encoding
+            .clone();
+        if let Some(cpu) = encoding {
+            if let Err(health) = cpu.close().await {
+                self.retain_health(health.clone());
+                return Err(health);
+            }
+            self.state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .write_encoding = None;
+        }
         let (connector, owned_catalog_cpu, system) = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.joined {

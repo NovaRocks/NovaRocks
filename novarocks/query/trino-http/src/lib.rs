@@ -48,3 +48,6 @@ mod fixtures;
 mod diagnostics;
 
 mod json_bytes;
+
+#[cfg(novarocks_dev_controls)]
+pub mod testkit;

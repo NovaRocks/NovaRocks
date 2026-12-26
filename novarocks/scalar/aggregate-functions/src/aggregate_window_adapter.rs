@@ -18,16 +18,18 @@
 //! Aggregate OVER through an installed aggregate kernel with inline state.
 //!
 //! Each row's value is the aggregate's own result over exactly the rows of
-//! that row's frame, folded in partition order through the aggregate's own
-//! update and emitter. NULL handling, exact accumulation, type rules and the
+//! that row's frame, using the aggregate's own operations and emitter.
+//! NULL handling, exact accumulation, type rules and the
 //! finalize-time result checks are therefore the plain aggregate's, frame by
 //! frame. An empty frame folds no row and emits the aggregate's value for a
 //! group without input (NULL for SUM, MIN and MAX).
 //!
 //! When the lower bound is unchanged and the upper bound advances, extend
-//! the previous inline state. Cumulative frames cost O(rows) per partition.
-//! A real exclusion breaks this chain on both sides. Aggregates without
-//! retraction must fold the retained segments in order from a fresh state.
+//! the previous inline state. Exact SUM can also remove rows from either
+//! edge when that costs less than rebuilding. With monotone bounds and no
+//! exclusions, it needs at most two row updates per partition row in total.
+//! Actual exclusions break reuse on both sides and require an ordered fold
+//! over the retained segments. Empty raw frames leave the last state intact.
 //!
 //! Required work belongs to the partition begin: every frame is folded and
 //! every frame's final value is built there once, so a result failure fails
@@ -47,6 +49,7 @@ use novarocks_functions::{
     AggregateKernelPhase, AggregateStateMemoryPolicy, KernelEvaluationControl, KernelFailure,
     PreparedAggregateKernel, PreparedWindowKernel, SelectedAggregateUpdateInput, SelectedValues,
     Selection, WindowCallContract, WindowFrameRows, WindowKernelPartition, WindowPartitionInput,
+    WindowRowRange,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::{alloc::Layout, fmt, sync::Arc};
@@ -74,11 +77,69 @@ pub(super) fn append_from(
 /// The values are checked and dropped; output emission builds its own.
 const RESULT_CHECK_BLOCK: usize = 4096;
 
+/// Only the running frame needs a count to distinguish zero from no values.
+/// Neither aggregate state nor the snapshots retained for emission carry it.
+pub(super) struct FrameState<S> {
+    pub(super) value: S,
+    pub(super) non_null: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FrameChange {
+    Add,
+    Remove,
+}
+
 /// An installed aggregate kernel whose window frames copy its inline state.
 /// The copy is exact, owns no heap and runs no aggregate work; a kernel whose
 /// prepared state retains heap reports it here as a refusal.
 pub(super) trait InlineAggregateWindowKernel: PreparedAggregateKernel {
     fn copy_state(&self, state: &Self::State) -> Result<Self::State, KernelFailure>;
+
+    fn can_retract(&self) -> bool {
+        false
+    }
+
+    fn change_frame_row(
+        &self,
+        state: &mut FrameState<Self::State>,
+        prepared: &Self::PreparedUpdateBatch<'_>,
+        row: usize,
+        change: FrameChange,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        match change {
+            FrameChange::Add => self.update_row(&mut state.value, prepared, row, control),
+            FrameChange::Remove => Err(internal("aggregate does not support frame retraction")),
+        }
+    }
+}
+
+/// Both frames are contiguous. Rows entering the frame cost the same either
+/// way, so compare the work of removing the old rows to rereading the overlap.
+fn reusable_rows(
+    previous: WindowFrameRows,
+    frame: WindowFrameRows,
+    can_retract: bool,
+) -> Option<WindowRowRange> {
+    let old = previous.raw();
+    if append_from(Some(previous), frame).is_some() {
+        return Some(old);
+    }
+    if !can_retract {
+        return None;
+    }
+    let new = frame.raw();
+    let kept = WindowRowRange {
+        start: old.start.max(new.start),
+        end: old.end.min(new.end),
+    };
+    let overlap = kept.end.saturating_sub(kept.start);
+    (overlap > old.end - old.start - overlap).then_some(kept)
+}
+
+fn outside(range: WindowRowRange, kept: WindowRowRange) -> impl Iterator<Item = usize> {
+    (range.start..kept.start).chain(kept.end..range.end)
 }
 
 pub(super) struct PreparedAggregateWindow<K: InlineAggregateWindowKernel> {
@@ -216,22 +277,62 @@ impl<K: InlineAggregateWindowKernel> PreparedAggregateWindow<K> {
             control,
         )?;
         let prepared = self.aggregate.prepare_update(update, control)?;
-        let mut previous = None;
+        let mut running: Option<(WindowFrameRows, FrameState<K::State>)> = None;
         for frame in input.retained_frames() {
             work.flush()?;
-            let (start, mut state) = match append_from(previous, frame).zip(states.last()) {
-                Some((start, last)) => (start, self.aggregate.copy_state(last)?),
-                None => (frame.raw().start, self.aggregate.create_state(control)?),
-            };
-            for segment in frame.segments() {
-                for row in segment.start.max(start)..segment.end {
+            let raw = frame.raw();
+            if frame.has_exclusion() {
+                running = None;
+                let mut state = self.aggregate.create_state(control)?;
+                for row in frame.segments().flat_map(|s| s.start..s.end) {
                     self.aggregate
                         .update_row(&mut state, &prepared, row, control)?;
                     work.step()?;
                 }
+                states.push(state);
+            } else if raw.start == raw.end {
+                states.push(self.aggregate.create_state(control)?);
+            } else {
+                let (mut state, kept) = if let Some((previous, mut state)) = running.take()
+                    && let Some(kept) = reusable_rows(previous, frame, self.aggregate.can_retract())
+                {
+                    for row in outside(previous.raw(), kept) {
+                        self.aggregate.change_frame_row(
+                            &mut state,
+                            &prepared,
+                            row,
+                            FrameChange::Remove,
+                            control,
+                        )?;
+                        work.step()?;
+                    }
+                    (state, kept)
+                } else {
+                    let state = FrameState {
+                        value: self.aggregate.create_state(control)?,
+                        non_null: 0,
+                    };
+                    (
+                        state,
+                        WindowRowRange {
+                            start: raw.start,
+                            end: raw.start,
+                        },
+                    )
+                };
+                for row in outside(raw, kept) {
+                    self.aggregate.change_frame_row(
+                        &mut state,
+                        &prepared,
+                        row,
+                        FrameChange::Add,
+                        control,
+                    )?;
+                    work.step()?;
+                }
+                states.push(self.aggregate.copy_state(&state.value)?);
+                running = Some((frame, state));
             }
-            states.push(state);
-            previous = Some(frame);
             work.step()?;
         }
         if states.len() != rows {

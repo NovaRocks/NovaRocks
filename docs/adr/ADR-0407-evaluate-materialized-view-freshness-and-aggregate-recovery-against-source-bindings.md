@@ -1,5 +1,5 @@
 ---
-id: ADR-0406
+id: ADR-0407
 title: "Evaluate materialized view freshness and aggregate recovery against source bindings"
 domain: [frontend-mv]
 status: active

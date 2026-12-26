@@ -22,7 +22,8 @@ use std::sync::{Arc, OnceLock};
 mod decision;
 mod planning;
 pub use decision::{
-    FirstFailure, PublicationOperation, StatementCut, StatementDecision, StatementFailure,
+    CommandReturn, FirstFailure, PublicationOperation, StatementCut, StatementDecision,
+    StatementFailure,
 };
 
 #[derive(Default)]

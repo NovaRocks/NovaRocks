@@ -59,5 +59,6 @@ mod connector_predicates;
 mod installed_domains;
 mod join_distribution;
 mod join_reordering;
+mod ordered_window;
 
 mod explain;

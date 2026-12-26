@@ -535,32 +535,41 @@ pub(crate) struct PricedTaskCreation {
 }
 
 impl PricedTaskCreation {
+    #[cfg(test)]
     pub(crate) fn quote(
         seed: TaskCreationSeed,
         resource: novarocks_attempt::start::PayloadRef,
         wait: novarocks_execution_types::MaxWait,
     ) -> Result<(novarocks_attempt::start::FrozenCreation, Self), TaskExecutionError> {
+        let (size, priced) = Self::price(seed, wait)?;
+        Ok((
+            novarocks_attempt::start::FrozenCreation { resource, size },
+            priced,
+        ))
+    }
+
+    /// The transport length is independent of the host's payload identity.
+    pub(super) fn price(
+        seed: TaskCreationSeed,
+        wait: novarocks_execution_types::MaxWait,
+    ) -> Result<(novarocks_attempt::start::OperationSize, Self), TaskExecutionError> {
+        #[cfg(all(test, novarocks_dev_controls))]
+        tests::pricing_started();
         let deployment_bytes = seed.size_without_projection()?;
         crate::metrics::task_creation::create_priced();
         let fragment = seed.fragment();
-        let metadata = novarocks_attempt::start::FrozenCreation {
-            resource,
-            size: novarocks_attempt::start::OperationSize {
-                request: novarocks_rpc_codec::operation::wire_size::pending_create(
-                    wait,
-                    fragment.content().len(),
-                    deployment_bytes,
-                )
-                .map_err(|_| {
-                    TaskExecutionError::Schedule("Create request length overflow".into())
-                })?,
-                reply: novarocks_rpc_codec::operation::wire_size::create_reply_bound().map_err(
-                    |_| TaskExecutionError::Schedule("Create reply length overflow".into()),
-                )?,
-            },
+        let size = novarocks_attempt::start::OperationSize {
+            request: novarocks_rpc_codec::operation::wire_size::pending_create(
+                wait,
+                fragment.content().len(),
+                deployment_bytes,
+            )
+            .map_err(|_| TaskExecutionError::Schedule("Create request length overflow".into()))?,
+            reply: novarocks_rpc_codec::operation::wire_size::create_reply_bound()
+                .map_err(|_| TaskExecutionError::Schedule("Create reply length overflow".into()))?,
         };
         Ok((
-            metadata,
+            size,
             Self {
                 seed,
                 deployment_bytes,

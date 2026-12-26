@@ -69,13 +69,13 @@ b	3	104.91	34.97000000	12	["1.3"]
 -- query 23
 -- types	varchar	bigint	array(array(integer))	varchar	array(decimal(2, 1))
 v2	_col1	_col2	_col3	_col4
-a	3	[null,[1,2,3],[2,2,3],[3,1,3]]	12	["1.3"]
+a	3	[[1,2,3],[2,2,3],[3,1,3],null]	12	["1.3"]
 b	3	[[2,1,3],[2,2,3],[3,1,3]]	12	["1.3"]
 
 -- query 24
 -- types	varchar	bigint	array(row(a bigint, b varchar))	varchar	array(decimal(2, 1))
 v2	_col1	_col2	_col3	_col4
-a	3	[null,[1,"a"],[2,"a"],[3,"a"]]	12	["1.3"]
+a	3	[[1,"a"],[2,"a"],[3,"a"],null]	12	["1.3"]
 b	2	[[2,"a"],[4,"a"]]	12	["1.3"]
 
 -- query 25

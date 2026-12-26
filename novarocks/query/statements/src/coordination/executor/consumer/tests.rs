@@ -1947,3 +1947,76 @@ fn consumer_publications_are_immediate_except_diagnostics() {
         matches!(owner.start(ConsumerEffect::PublishConvergence { activation, all_node_executions_closed: false, remote_tracking_ended: true, local_resources_exited: false }), ExecutorStep::Done(ConsumerFact::Failed(error)) if error != failure)
     );
 }
+
+#[tokio::test]
+async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
+    use crate::session_control::{QueryControlService, SessionIdentity};
+    use novarocks_result_types::{ClientRowProfile, RootProfileV1};
+    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+    for mode in ["count", "startup", "exposed"] {
+        let control = QueryControlService::new(Arc::new(
+            crate::query_control::QueryApplicationControl::default(),
+        ));
+        let lease = control
+            .register_session(SessionIdentity::client_statement(
+                control.mint_client_query_id(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
+        workload.mark_ready().unwrap();
+        let statement = control
+            .begin_queued_governed_query_statement(
+                lease.token(),
+                &workload.root_admission(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let consumer = if mode == "count" {
+            client()
+        } else {
+            ConsumerExecutor::new_client(
+                activation(1),
+                ResultSchema::new(Vec::<ResultField>::new()),
+                RootCarrier {
+                    kind: RootOutputKind::ClientRows,
+                    client_rows: Some(
+                        ClientRowProfile::try_new(
+                            RootProfileV1::SEGMENT_BYTES,
+                            RootProfileV1::ROW_PAYLOAD_BYTES,
+                        )
+                        .unwrap(),
+                    ),
+                },
+                plan(),
+                NonZeroUsize::MIN,
+                None,
+            )
+            .unwrap()
+        }
+        .with_client_statement(Some(statement.decision().clone()));
+        let output = if mode == "startup" {
+            None
+        } else {
+            Some(exposed(&consumer).await)
+        };
+        let error = protocol("original read failed");
+        assert!(matches!(
+            consumer
+                .execute(ConsumerEffect::PublishFailure(error.clone()))
+                .await,
+            ConsumerFact::Applied
+        ));
+        assert_eq!(statement.decision().first().is_some(), mode == "exposed");
+        if let Some(output) = output {
+            assert_eq!(output.failure_view().unwrap().current(), Some(error));
+        }
+        assert!(consumer.lock().supervision.is_none());
+        drop((consumer, statement));
+    }
+}

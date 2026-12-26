@@ -23,6 +23,13 @@ fn concatenate_text_and_binary() {
     check("concat", &[binary(b"\xff"), binary(b"x")], binary(b"\xffx"));
     check("concat", &[fixed("x", 3), fixed("a", 1)], fixed("x  a", 4));
     check(
+        "concat",
+        &[fixed("中", 3), fixed("x", 3)],
+        fixed("中  x", 6),
+    );
+    check("concat", &[fixed("", 3), fixed("", 3)], fixed("", 6));
+    check("concat", &[fixed("a\t", 3), fixed("", 2)], fixed("a\t", 5));
+    check(
         "concat_ws",
         &[text("/"), text("a"), text(""), text("b")],
         text("a//b"),

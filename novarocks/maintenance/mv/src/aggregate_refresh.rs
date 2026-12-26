@@ -113,7 +113,7 @@ impl AggregateRefreshBaseline {
         })
     }
 
-    // Design: ADR-0406 (docs/adr/ADR-0406-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md)
+    // Design: ADR-0407 (docs/adr/ADR-0407-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md)
     /// Keep the physical T head for its next conditional write. A leading
     /// state supplies its own source endpoints only when its author used the
     /// exact current B, independently of the binding used by the visible P.

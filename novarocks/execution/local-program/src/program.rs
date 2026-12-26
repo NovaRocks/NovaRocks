@@ -744,8 +744,8 @@ pub enum ProgramNodeKind {
     },
     Analytic {
         input: ProgramNodeId,
-        partition_exprs: Vec<ProgramRootRef>,
-        order_by_exprs: Vec<ProgramRootRef>,
+        partition_exprs: Vec<SortExpression>,
+        order_by_exprs: Vec<SortExpression>,
         functions: Vec<StaticWindowFunction>,
         output_columns: Vec<AnalyticOutputColumn>,
     },
@@ -1016,8 +1016,8 @@ impl ProgramNodeKind {
                 functions,
                 ..
             } => {
-                for id in partition_exprs.iter().chain(order_by_exprs) {
-                    visit(Some(*id), Value)?;
+                for key in partition_exprs.iter().chain(order_by_exprs) {
+                    visit(Some(key.expr), Value)?;
                 }
                 for function in functions {
                     visit(None, Value)?;

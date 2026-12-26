@@ -19,12 +19,11 @@
 //! operations and control; it is explicitly NOT a host allocation grant.
 use super::stages::AnalyticCopyFailure;
 use super::*;
-use arrow::array::{RecordBatch, RecordBatchOptions, UInt32Array};
+use arrow::array::{RecordBatch, RecordBatchOptions};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Occurrence {
     Concat { column: usize, sources: usize },
-    Take { column: usize, raw: Vec<u32> },
     Slice { offset: usize, len: usize },
 }
 struct Ports<'a> {
@@ -93,23 +92,6 @@ impl AnalyticInputWork for Ports<'_> {
             .concat_column(&mut (), batches, sources, ordinal)
             .map_err(project)
     }
-    fn take_column(
-        &mut self,
-        _: &mut Self::Scope,
-        source: &Chunk,
-        ordinal: usize,
-        indices: &Arc<UInt32Array>,
-    ) -> Result<ArrayRef, AnalyticCopyFailure<Self::Failure>> {
-        self.before_operation()
-            .map_err(AnalyticCopyFailure::Control)?;
-        self.occurrences.push(Occurrence::Take {
-            column: ordinal,
-            raw: indices.values().to_vec(),
-        });
-        stages::UnscopedWork
-            .take_column(&mut (), source, ordinal, indices)
-            .map_err(project)
-    }
     fn slice_column(
         &mut self,
         _: &mut Self::Scope,
@@ -146,24 +128,15 @@ fn analytic_copy_operation_port_default_original_batches_and_original_boundaries
             sources: 2
         }]
     );
-    let key: ArrayRef = Arc::new(Int32Array::from(vec![2, 0, 1, 0]));
-    let ordered = stages::regroup(&result.value, &[key], None, &mut work).unwrap();
-    assert_eq!(
-        work.occurrences[1],
-        Occurrence::Take {
-            column: 0,
-            raw: vec![1, 3, 2, 0]
-        }
-    );
     let output = stages::split(
-        ordered.value.chunk_schema_ref(),
-        ordered.value.columns(),
+        result.value.chunk_schema_ref(),
+        result.value.columns(),
         &inputs,
         &mut work,
     )
     .unwrap();
     assert_eq!(
-        work.occurrences[2..],
+        work.occurrences[1..],
         [
             Occurrence::Slice { offset: 0, len: 2 },
             Occurrence::Slice { offset: 2, len: 2 }
@@ -171,11 +144,11 @@ fn analytic_copy_operation_port_default_original_batches_and_original_boundaries
     );
     assert_eq!(output.value.len(), 2);
     let joined = arrow::compute::concat_batches(
-        &ordered.value.schema(),
+        &result.value.schema(),
         output.value.iter().map(|chunk| chunk.record_batch()),
     )
     .unwrap();
-    assert_eq!(&joined, ordered.value.record_batch());
+    assert_eq!(&joined, result.value.record_batch());
     assert_eq!(
         result.value.chunk_schema_ref(),
         inputs[0].chunk_schema_ref()
@@ -183,7 +156,7 @@ fn analytic_copy_operation_port_default_original_batches_and_original_boundaries
 }
 
 #[test]
-fn analytic_copy_operation_port_zero_columns_single_source_and_identity_skip_copy() {
+fn analytic_copy_operation_port_zero_columns_and_single_source_skip_copy() {
     let empty_schema = Arc::new(ChunkSchema::empty());
     let source = |rows| {
         Chunk::try_new_with_chunk_schema(
@@ -201,7 +174,7 @@ fn analytic_copy_operation_port_zero_columns_single_source_and_identity_skip_cop
     let observed = KernelControlObservation::new(&control);
     let mut work = Ports::new(&observed, false);
     // Work's split-only source proof indexes a real column; this test only
-    // uses its exact Gather/Regroup entry where a zero-column batch is valid.
+    // uses its exact Gather entry where a zero-column batch is valid.
     let result = stages::gather(&[source(2), source(3)], &mut work).unwrap();
     assert_eq!(result.value.len(), 5);
     assert!(work.occurrences.is_empty());
@@ -211,30 +184,16 @@ fn analytic_copy_operation_port_zero_columns_single_source_and_identity_skip_cop
         one.value.record_batch().column(0),
         single.record_batch().column(0)
     ));
-    let key = Arc::clone(single.record_batch().column(0));
-    let identity = stages::regroup(&single, &[key], None, &mut work).unwrap();
-    assert!(Arc::ptr_eq(
-        identity.value.record_batch().column(0),
-        single.record_batch().column(0)
-    ));
     assert!(work.occurrences.is_empty());
 }
 
 #[test]
 fn analytic_copy_operation_port_same_default_control_trace_and_data_formatter() {
-    for stage in [
-        AnalyticInputStage::Gather,
-        AnalyticInputStage::Regroup,
-        AnalyticInputStage::OutputSplit,
-    ] {
+    for stage in [AnalyticInputStage::Gather, AnalyticInputStage::OutputSplit] {
         let source = ints(vec![Some(4), None, Some(2), Some(3)]);
         let evaluate = |work: &mut Ports<'_>| -> Result<(), AnalyticStageFailure<LifetimeWitness, KernelFailure>> {
             match stage {
                 AnalyticInputStage::Gather => { drop(stages::gather(&[source.clone(), chunk(Arc::new(Int64Array::from(vec![1, 2])))], work)?); }
-                AnalyticInputStage::Regroup => {
-                    let key: ArrayRef = Arc::new(BinaryArray::from(vec![b"x".as_slice(), b"z".as_slice(), b"y".as_slice(), b"w".as_slice()]));
-                    drop(stages::regroup(&source, &[key], None, work)?);
-                }
                 AnalyticInputStage::OutputSplit => { drop(stages::split(schema(DataType::Int64), source.columns(), std::slice::from_ref(&source), work)?); }
             }
             Ok(())
@@ -253,7 +212,6 @@ fn analytic_copy_operation_port_same_default_control_trace_and_data_formatter() 
                 .expect_err("original upstream Data");
                 format!("concat_batches: {error}")
             }
-            AnalyticInputStage::Regroup => "unsupported type for min/max: Binary".to_owned(),
             AnalyticInputStage::OutputSplit => {
                 let error =
                     Chunk::try_new_with_columns(schema(DataType::Int64), source.columns().to_vec())

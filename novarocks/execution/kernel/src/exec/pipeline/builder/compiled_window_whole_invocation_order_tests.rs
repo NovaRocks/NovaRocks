@@ -119,16 +119,30 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
         Arc::new(Int64Array::from(vec![2, 2, 2, 2])),
     ];
     let batch = RecordBatch::try_new(schema, columns).unwrap();
-    let ProgramNodeKind::Analytic { input, .. } = program.graph().nodes()[node.index()].kind()
+    let ProgramNodeKind::Analytic {
+        input,
+        partition_exprs,
+        order_by_exprs,
+        ..
+    } = program.graph().nodes()[node.index()].kind()
     else {
         unreachable!()
     };
     let chunk_schema =
         ChunkSchema::from_compiled_layout(program.graph().nodes()[input.index()].output_layout())
             .unwrap();
-    let factory =
-        WindowOperatorFactory::try_new(program, node, Arc::new(RuntimeErrorState::default()))
-            .unwrap();
+    let factory = WindowOperatorFactory::try_new(
+        Arc::clone(&program),
+        node,
+        Arc::new(RuntimeErrorState::default()),
+    )
+    .unwrap();
+    // The projecting producer supplies the key once. Window only evaluates
+    // the two argument pairs. Neither key root gets an expression instance.
+    assert_eq!(factory.evaluation_sites_for_test().len(), 4);
+    for key in partition_exprs.iter().chain(order_by_exprs) {
+        assert!(!factory.evaluation_sites_for_test().contains(&key.expr));
+    }
     let mut operator = factory.create(1, 0);
     let tracker = LayoutProbe::new("original function-major BY probe");
     tracker.reject_above(64 * 1024 * 1024);
@@ -145,6 +159,12 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
     let mut processor = TestDriver::new(operator.as_mut(), &state);
     let mut earlier = None;
     for start in (0..4).step_by(step) {
+        processor
+            .input_without_output(
+                Chunk::try_new_with_chunk_schema(batch.slice(start, 0), chunk_schema.clone())
+                    .unwrap(),
+            )
+            .unwrap();
         let input = Chunk::try_new_with_chunk_schema(
             batch.slice(start, step.min(4 - start)),
             chunk_schema.clone(),

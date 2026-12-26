@@ -342,12 +342,12 @@ async fn verify_opening(end: End, nodes: &[i32]) {
     if end == End::FilterDuringOpen {
         channels.push(awaited_channel(layout.scan(0, nodes[0]), process));
     }
-    feedback
-        .configure(
-            CoordinatorRuntimeFilterFeedbackDeclaration::new(channels).unwrap(),
-            |key| (key == producer_key).then_some(producer),
-        )
-        .unwrap();
+    let mapping = crate::runtime_filter::feedback::PreparedFeedback::new(
+        &CoordinatorRuntimeFilterFeedbackDeclaration::new(channels).unwrap(),
+        |key| (key == producer_key).then_some(producer),
+    )
+    .unwrap();
+    feedback.install(mapping).unwrap();
     if end == End::ExitUnproven {
         let source = deferred.values_mut().next().unwrap();
         source.original.raw_health = Some(StatementBackendHealthFailure::actual_exit_unproven(

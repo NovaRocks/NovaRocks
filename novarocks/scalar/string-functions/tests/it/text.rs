@@ -38,6 +38,9 @@ fn case_and_character_width() {
     for (name, out) in [("lower", "a b"), ("upper", "A B"), ("title_case", "A B")] {
         check(name, &[text("A b")], text(out));
         check(name, &[fixed("A b", 3)], fixed(out, 3));
+        check(name, &[fixed("A b", 8)], fixed(out, 8));
+        check(name, &[fixed("", 8)], fixed("", 8));
+        check(name, &[fixed("A b\t", 6)], fixed(&format!("{out}\t"), 6));
     }
 }
 

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public Arrow work budgets and custody of newly restored grouped key arrays.
+//! Public Arrow work budgets and custody of group representatives and output arrays.
 //!
 //! The invoice is a policy estimate for a public library call, not a proof of
 //! Arrow's private capacities or a physical peak. Candidate/state containers
@@ -50,7 +50,7 @@ fn source_model_failure(error: ScalarResourceError) -> KernelFailure {
     }
 }
 
-/// Move a NEW array from the audited public Arrow restoration/normalization
+/// Move a NEW array from the public Arrow selection or concat
 /// into the existing source custody author. Callers must keep `work_budget`
 /// alive over creation and this adoption, and must not leave raw external
 /// aliases to the unwrapped result. This function owns that raw result.

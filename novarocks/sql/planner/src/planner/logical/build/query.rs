@@ -128,6 +128,7 @@ pub(super) fn plan_scoped_query(
         limit,
         offset,
         factory,
+        control,
     )?;
 
     for cte_id in local_cte_ids.into_iter().rev() {
@@ -251,6 +252,7 @@ fn plan_nested_subquery_chain(
             layer.limit,
             layer.offset,
             factory,
+            control,
         )?;
     }
     Ok(plan)
@@ -285,6 +287,7 @@ fn apply_query_modifiers(
     limit: Option<i64>,
     offset: Option<i64>,
     factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
     let columns = plan_output_columns(&plan)?;
     let mut extended = columns.len() > width;
@@ -330,7 +333,7 @@ fn apply_query_modifiers(
         if !computed.is_empty() {
             let mut projection = pass_through(&columns);
             projection.append(&mut computed);
-            plan = build_window_and_project(plan, projection, factory)?;
+            plan = build_window_and_project(plan, projection, factory, control)?;
             extended = true;
         }
         plan = LogicalPlanNode::new(

@@ -261,6 +261,8 @@ pub(crate) struct PagePipeline {
     data_envelope: Option<(BoundedJsonBytes, ResultPayloadBytes)>,
     complete_rows: usize,
     row_remaining: usize,
+    #[cfg(test)]
+    pub(crate) deny_row_allocation: bool,
     publish_prefix: bool,
     pub(crate) window: ResultWindowAlias,
     published: Arc<PublishedPages>,
@@ -273,6 +275,8 @@ impl PagePipeline {
             data_envelope: None,
             complete_rows: 0,
             row_remaining: 0,
+            #[cfg(test)]
+            deny_row_allocation: false,
             publish_prefix: false,
             window,
             published: Arc::new(PublishedPages {
@@ -299,6 +303,10 @@ impl PagePipeline {
     }
 
     fn reserve_row(&mut self, required: usize) -> Result<(), PageAppendError> {
+        #[cfg(test)]
+        if self.deny_row_allocation {
+            return Err(PageAppendError::Allocation);
+        }
         if self.data_envelope.is_none() {
             let receipt = self
                 .window

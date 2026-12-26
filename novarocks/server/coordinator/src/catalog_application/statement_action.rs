@@ -20,6 +20,7 @@
 use super::command::{CatalogCommandExecutor, lower_semantic_create_catalog};
 use novarocks_catalog::{CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand};
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::{
     api::{CommandContext, StatementBackendHealthFailure},
     session_control::{
@@ -254,12 +255,12 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         self.state.poll_business(cx);
         if self.state.future.is_some() {
             Poll::Pending
         } else {
-            Poll::Ready(Ok(()))
+            Poll::Ready(Ok(ResidualDisposition::Retired))
         }
     }
 }

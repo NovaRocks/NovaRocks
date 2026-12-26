@@ -33,6 +33,7 @@ use novarocks_query::api::{
     ExecutionOutputObligation, LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
     StatementBackendHealthFailure,
 };
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue,
@@ -438,8 +439,8 @@ impl GovernedStatementResidual for ReadTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.poll_exit(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.poll_exit(cx).map_ok(|()| ResidualDisposition::Retired)
     }
 }
 struct ReadStatementAction {

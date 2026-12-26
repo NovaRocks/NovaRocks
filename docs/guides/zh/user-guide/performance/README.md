@@ -115,6 +115,7 @@ EXPLAIN ANALYZE SELECT sum(v) FROM lake.plan_demo.l WHERE k BETWEEN 1 AND 2;
 
 结果应为 30。看扫描条件，再对照下面的实际指标。
 
+- `ConnectorManifestsSelected` 是要读的 Iceberg 清单份数，含删除清单。`ConnectorManifestsPrunedByStaticPredicate` 和 `ConnectorManifestsPrunedByDynamicFilter` 是按分区摘要跳过的份数，跳过的清单里的文件不再进入下面的文件计数。
 - `ConnectorFilesConsidered` 和 `ConnectorWholeFilesPruned` 说明考虑了多少文件、排除了多少整文件。
 - `ConnectorFileRowGroupsRead` 和 `ConnectorFileRowGroupsPruned` 说明在文件内读取和跳过的行组。
 - `RuntimeFilterApply` 出现在连接场景时，比较过滤前后的行数。输出减少不等于少读了一个文件。

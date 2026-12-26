@@ -36,12 +36,23 @@ pub fn sort_package(
     mut mode: SortMode,
     topn: bool,
 ) -> Arc<FragmentPackage> {
-    let base = build(
-        std::slice::from_ref(source),
-        &[vec![(0, 2)], vec![(0, 1)]],
-        &[0],
-        false,
-    );
+    // The downstream chain exercises arbitrary payload types independently
+    // of the ordered input. Both values survive its identity projection.
+    let base = if tail {
+        build(
+            &[source.clone(), integer_pool()],
+            &[vec![(0, 2), (1, 2)], vec![(0, 1), (1, 1)]],
+            &[0, 1],
+            false,
+        )
+    } else {
+        build(
+            std::slice::from_ref(source),
+            &[vec![(0, 2)], vec![(0, 1)]],
+            &[0],
+            false,
+        )
+    };
     let mut input = (*base).clone().into_input();
     let mut builder = FragmentBuilder::new(input.fragment.id());
     for value in input.fragment.values().values() {
@@ -51,10 +62,15 @@ pub fn sort_package(
         builder.insert_node_unchecked(node.clone()).unwrap();
     }
     let values = NodeId::new(u32::MAX);
-    let column = input.fragment.nodes()[&values].output.columns[0];
+    let columns = &input.fragment.nodes()[&values].output.columns;
+    let column = columns[usize::from(tail)];
     let sort = NodeId::new(0);
     let definition = builder
-        .define(sort, source.value_type().clone(), ExprKind::input(column))
+        .define(
+            sort,
+            input.fragment.values()[&column].ty.clone(),
+            ExprKind::input(column),
+        )
         .unwrap();
     match &mut mode {
         SortMode::Analytic { partition_by } | SortMode::PartitionTopN { partition_by, .. } => {
@@ -118,25 +134,23 @@ pub fn sort_package(
             .add_filter(filter, sort, Box::from([predicate]))
             .unwrap();
         let project = NodeId::new(8);
-        let expr = builder
-            .add_root(
-                project,
-                source.value_type().clone(),
-                ExprKind::input(column),
-                RootScope::Port(0),
-                EvaluationDemand::Value,
-            )
-            .unwrap();
-        // The original property author retains named ordering only for values
-        // actually kept in the output. A new alias ValueId loses that fact.
-        let output = column;
+        let expressions = columns
+            .iter()
+            .map(|&output| {
+                let expr = builder
+                    .add_root(
+                        project,
+                        input.fragment.values()[&output].ty.clone(),
+                        ExprKind::input(output),
+                        RootScope::Port(0),
+                        EvaluationDemand::Value,
+                    )
+                    .unwrap();
+                (expr, output)
+            })
+            .collect();
         builder
-            .add_project(
-                project,
-                filter,
-                Box::from([(expr, output)]),
-                Box::from([output]),
-            )
+            .add_project(project, filter, expressions, columns.clone())
             .unwrap();
         let limit = NodeId::new(9);
         builder

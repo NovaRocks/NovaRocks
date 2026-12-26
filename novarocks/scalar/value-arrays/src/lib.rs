@@ -49,6 +49,7 @@ pub mod error;
 pub mod reachability;
 pub mod uuid;
 
+pub use access::list_values;
 pub use carrier::ByteLayout;
 pub use error::{ValueError, ValueFailure, ValueViolation};
 
@@ -59,6 +60,7 @@ pub mod storage;
 pub mod decode;
 
 pub mod hash_eq;
+pub mod ordered;
 
 pub mod compact;
 
