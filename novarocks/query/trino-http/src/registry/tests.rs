@@ -1492,3 +1492,45 @@ async fn drain_returns_the_original_error_to_a_long_poll_before_unmounting() {
         .await;
     fixture.registry.finalize().await;
 }
+
+#[tokio::test]
+async fn declared_submission_moves_selection_inputs_once_without_an_authenticated_user() {
+    use crate::routes::tests::{ObserveSubmissionFactory, submission_registry};
+
+    let observer = Arc::new(ObserveSubmissionFactory::default());
+    let registry = submission_registry(observer.clone());
+    let mut headers = HeaderMap::new();
+    headers.insert("x-trino-source", HeaderValue::from_static("cli"));
+    headers.insert("x-trino-client-tags", HeaderValue::from_static("B,A,B"));
+    headers.insert(
+        "x-trino-resource-estimate",
+        HeaderValue::from_static("CPU_TIME=2s"),
+    );
+    let request = ParsedStatementRequest::parse(&headers, "SELECT 1".into(), "declared").unwrap();
+    let original = request.identity();
+    let submitted = registry.register(request, "http://localhost:8080".into());
+    let page = json(&submitted);
+    let mut parts = page["nextUri"].as_str().unwrap().rsplit('/');
+    assert_eq!(parts.next(), Some("0"));
+    let slug = parts.next().unwrap();
+    let id = parts.next().unwrap();
+    let entry = registry.lookup(id, slug, 0).unwrap();
+    assert!(entry.request.lock().unwrap().is_some());
+    let first = get(&registry, &entry, 0).await;
+    assert!(entry.request.lock().unwrap().is_none());
+    let captured = observer.take();
+    assert!(Arc::ptr_eq(&original, &captured.identity));
+    assert_eq!(captured.identity.user().as_ref(), "declared");
+    assert!(captured.inputs.authenticated_user.is_none());
+    assert_eq!(captured.inputs.source.as_deref(), Some("cli"));
+    assert_eq!(
+        captured.inputs.client_tags.into_iter().collect::<Vec<_>>(),
+        ["B", "A"]
+    );
+    assert_eq!(captured.inputs.estimates.cpu_millis, Some(2_000));
+    assert!(captured.inputs.estimates.execution_millis.is_none());
+    assert!(captured.inputs.estimates.peak_bytes.is_none());
+    let replay = get(&registry, &entry, 0).await;
+    assert_eq!(bytes(&first), bytes(&replay));
+    registry.finalize().await;
+}

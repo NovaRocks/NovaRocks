@@ -373,22 +373,37 @@ async fn prepared_post_rejects_bad_syntax_and_cancellation_releases_queued_sql()
     registry.finalize().await;
 }
 
-#[derive(Default)]
-struct ObservePreparedFactory(
-    std::sync::Mutex<Option<novarocks_query::session_value::PreparedStatementDefinition>>,
-);
+pub(crate) struct ClaimedSubmission {
+    pub(crate) identity: Arc<novarocks_query::identity::StatementIdentity>,
+    pub(crate) inputs: novarocks_query::session::StatementSelectionInputs,
+    prepared: Option<novarocks_query::session_value::PreparedStatementDefinition>,
+}
 
-impl QuerySessionFactory for ObservePreparedFactory {
+#[derive(Default)]
+pub(crate) struct ObserveSubmissionFactory(std::sync::Mutex<Option<ClaimedSubmission>>);
+
+impl ObserveSubmissionFactory {
+    pub(crate) fn take(&self) -> ClaimedSubmission {
+        self.0.lock().unwrap().take().unwrap()
+    }
+}
+
+impl QuerySessionFactory for ObserveSubmissionFactory {
     fn check_client_registration(&self) -> Result<(), QueryServiceError> {
         Ok(())
     }
 
     fn open_statement_session(
         &self,
-        request: StatementSessionRequest,
+        mut request: StatementSessionRequest,
     ) -> Result<Arc<dyn QuerySession>, StatementSessionError> {
-        let (_, _, session) = request.into_parts();
-        *self.0.lock().unwrap() = session.prepared_statements().get("p").cloned();
+        let inputs = request.take_selection_inputs();
+        let (_, identity, session) = request.into_parts();
+        *self.0.lock().unwrap() = Some(ClaimedSubmission {
+            identity,
+            inputs,
+            prepared: session.prepared_statements().get("p").cloned(),
+        });
         Err(StatementSessionError::Service(QueryServiceError::new(
             QueryServiceErrorKind::InvalidValue,
             "Test session construction stops after borrowing its exact definition",
@@ -400,7 +415,7 @@ impl QuerySessionFactory for ObservePreparedFactory {
 
 #[tokio::test]
 async fn prepared_first_get_preserves_the_original_sql_until_its_last_alias_drops() {
-    let observer = Arc::new(ObservePreparedFactory::default());
+    let observer = Arc::new(ObserveSubmissionFactory::default());
     let registry = prepared_registry(observer.clone(), Duration::from_secs(60));
     let state = StatementState {
         registry: Arc::clone(&registry),
@@ -417,7 +432,7 @@ async fn prepared_first_get_preserves_the_original_sql_until_its_last_alias_drop
     registry.finalize().await;
     assert!(entry.request.lock().unwrap().is_none());
     assert!(other_sql.upgrade().is_none());
-    let selected = observer.0.lock().unwrap().take().unwrap();
+    let selected = observer.take().prepared.unwrap();
     assert!(Arc::ptr_eq(&sql.upgrade().unwrap(), selected.sql()));
     assert_eq!(selected.sql().as_ref(), "SELECT 1");
     drop(selected);
@@ -1309,6 +1324,224 @@ async fn authenticated_and_declared_callers_share_only_effective_user_query_righ
             StatusCode::NO_CONTENT
         );
     }
+    registry.finalize().await;
+    role.shutdown().await;
+}
+
+pub(crate) fn submission_registry(
+    factory: Arc<dyn QuerySessionFactory>,
+) -> Arc<TrinoQueryRegistry> {
+    let control = QueryControlService::new(Arc::new(
+        novarocks_query::query_control::QueryApplicationControl::with_client_query_history(
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            Default::default(),
+        ),
+    ));
+    TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        factory,
+        control,
+        Duration::from_secs(60),
+    )
+}
+
+#[tokio::test]
+async fn invalid_estimates_are_redacted_before_registration() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = submission_registry(Arc::new(RefuseWorkFactory(Arc::clone(&opened))));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth()));
+
+    for (assignment, category) in [
+        ("PRIVATE_NAME=42s", "resource name"),
+        ("CPU_TIME=secret=value", "assignment"),
+        ("CPU_TIME=%zz,CPU_TIME=2s", "URL encoding"),
+        ("CPU_TIME=secret,cpu_time=2s", "duration"),
+        ("EXECUTION_TIME=1e20s", "duration"),
+        ("PEAK_MEMORY=9EB", "data size"),
+        ("PEAK_MEMORY=wrongunit", "data size"),
+        ("CPU_TIME=1s,cpu_time=2s", "conflicting values"),
+        ("cpu_time=2s,CPU_TIME=1s", "conflicting values"),
+    ] {
+        let request = Request::post(STATEMENT)
+            .header(HOST, "localhost")
+            .header("x-trino-user", "alice")
+            .header("x-trino-resource-estimate", assignment)
+            .body(Body::from("SELECT 1"))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let message = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            message,
+            format!("Invalid X-Trino-Resource-Estimate {category}")
+        );
+    }
+    let control = registry.control();
+    let (queries, _) = control
+        .visible_client_queries(
+            &crate::fixtures::access("alice"),
+            None,
+            None,
+            1,
+            Default::default(),
+            ClientQueryTime::now(),
+        )
+        .await
+        .unwrap();
+    assert!(queries.is_empty());
+    assert_eq!(control.client_query_history_status().unwrap().rows, 0);
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}
+
+#[tokio::test]
+async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_definition() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_http_access::{Authenticator, IdentityUse};
+    use novarocks_http_security::{PreparedAuthentication, config::*};
+    let dir = tempfile::tempdir().unwrap();
+    let groups = dir.path().join("groups");
+    std::fs::write(&groups, "analysts:alice.smith\n").unwrap();
+    let policy = Arc::new(TestPolicy::default());
+    let role = PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![novarocks_http_access::Method::Insecure],
+        allow_insecure_http: true,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Pattern("(.+)@corp".into()),
+        password_mapping: Mapping::Identity,
+        jwt: None,
+        passwords: vec![],
+        groups: Some(GroupFile {
+            path: groups.clone(),
+            refresh: Duration::from_millis(1),
+            case: GroupCase::Keep,
+        }),
+    })
+    .unwrap()
+    .with_access_control(policy.clone())
+    .start(1)
+    .unwrap();
+    let observer = Arc::new(ObserveSubmissionFactory::default());
+    let registry = submission_registry(observer.clone());
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let auth: Arc<dyn Authenticator> = role.clone();
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth));
+    let submit = |principal: &str| {
+        Request::post(STATEMENT)
+            .header(HOST, "localhost")
+            .header(
+                "authorization",
+                format!("Basic {}", STANDARD.encode(principal)),
+            )
+            .header("x-trino-source", "jdbc#bi.v2")
+            .header("x-trino-client-tags", "hipri, finance, hipri")
+            .header("x-trino-resource-estimate", "EXECUTION_TIME=2s")
+            .header("x-trino-resource-estimate", "PEAK_MEMORY=1GB")
+            .header("x-trino-session", "query_priority=3")
+            .header(
+                crate::prepared::HEADER,
+                "p=WITH+SESSION+query_priority+%3D+7+SELECT+1",
+            )
+    };
+    let post = submit("alice.smith@corp")
+        .body(Body::from("EXECUTE p"))
+        .unwrap();
+    let original_headers = post.headers().clone();
+    let initial = json(router.clone().oneshot(post).await.unwrap()).await;
+    assert!(observer.0.lock().unwrap().is_none());
+    std::fs::write(&groups, "operators:alice.smith\n").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let current = role
+                .authenticate(&original_headers, false, IdentityUse::Statement)
+                .await
+                .unwrap();
+            if current.groups == ["operators"] {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let claim = async |page: &serde_json::Value| {
+        let (id, slug, token) = endpoint(page);
+        let get = Request::get(format!("/v1/statement/executing/{id}/{slug}/{token}"))
+            .header(HOST, "localhost")
+            .header("x-trino-source", "other")
+            .header("x-trino-client-tags", "different")
+            .header("x-trino-resource-estimate", "CPU_TIME=99s")
+            .header(crate::prepared::HEADER, "p=SELECT+42")
+            .body(Body::empty())
+            .unwrap();
+        let terminal = json(router.clone().oneshot(get).await.unwrap()).await;
+        assert!(terminal.get("error").is_some());
+        observer.take()
+    };
+    let first = claim(&initial).await;
+    assert_eq!(first.identity.principal.as_ref(), "alice.smith@corp");
+    assert!(!first.identity.credentials_verified());
+    assert_eq!(
+        first.inputs.authenticated_user.as_deref(),
+        Some("alice.smith")
+    );
+    assert_eq!(first.identity.original_user.as_ref(), "alice.smith");
+    assert_eq!(first.identity.user().as_ref(), "alice.smith");
+    assert_eq!(first.identity.groups(), ["analysts"]);
+    assert_eq!(first.inputs.source.as_deref(), Some("jdbc#bi.v2"));
+    assert_eq!(
+        first.inputs.client_tags.into_iter().collect::<Vec<_>>(),
+        ["hipri", "finance"]
+    );
+    assert_eq!(first.inputs.estimates.execution_millis, Some(2_000));
+    assert_eq!(first.inputs.estimates.peak_bytes, Some(1_073_741_824));
+    assert_eq!(first.inputs.estimates.cpu_millis, None);
+    assert_eq!(
+        first.prepared.unwrap().sql().as_ref(),
+        "WITH SESSION query_priority = 7 SELECT 1"
+    );
+
+    let proxy = || {
+        submit("proxy@corp")
+            .header("x-trino-original-user", "delegate")
+            .header("x-trino-user", "alice.smith")
+            .body(Body::from("EXECUTE p"))
+            .unwrap()
+    };
+    let later = json(router.clone().oneshot(proxy()).await.unwrap()).await;
+    let allowed = claim(&later).await;
+    assert_eq!(allowed.inputs.authenticated_user.as_deref(), Some("proxy"));
+    assert_eq!(allowed.identity.original_user.as_ref(), "delegate");
+    assert_eq!(allowed.identity.user().as_ref(), "alice.smith");
+    assert_eq!(allowed.identity.groups(), ["operators"]);
+
+    policy.decide(|_, call| match call {
+        Call::System(SystemAction::Impersonate(_)) => {
+            Err(AccessError::Denied("impersonation".into()))
+        }
+        _ => Ok(()),
+    });
+    let denied = json(router.clone().oneshot(proxy()).await.unwrap()).await;
+    assert!(denied.get("error").is_some());
+    assert!(denied.get("nextUri").is_none());
+    assert!(observer.0.lock().unwrap().is_none());
+    assert_eq!(
+        registry
+            .control()
+            .client_query_history_status()
+            .unwrap()
+            .rows,
+        2
+    );
     registry.finalize().await;
     role.shutdown().await;
 }

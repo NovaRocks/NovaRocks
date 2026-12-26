@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use novarocks_resource_group_types::{ClientTags, RequestEstimates};
 
 use crate::cancellation::QueryCancellationReason;
 use crate::identity::StatementIdentity;
@@ -161,6 +162,17 @@ impl StatementAdmissionPublisher {
     }
 }
 
+/// Selection facts from the original submission, before the statement is prepared.
+/// The effective user, groups and original user remain on the statement identity.
+#[derive(Default)]
+pub struct StatementSelectionInputs {
+    /// Absent when no authenticator supplied an identity.
+    pub authenticated_user: Option<Arc<str>>,
+    pub source: Option<String>,
+    pub client_tags: ClientTags,
+    pub estimates: RequestEstimates,
+}
+
 /// One client statement supplies its whole session, independent of a connection.
 pub struct StatementSessionRequest {
     policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
@@ -169,6 +181,7 @@ pub struct StatementSessionRequest {
     session: SessionValue,
     admission: StatementAdmissionPublisher,
     client_query_claim: Option<ClientQueryClaim>,
+    selection_inputs: StatementSelectionInputs,
 }
 impl StatementSessionRequest {
     pub fn new(
@@ -184,6 +197,7 @@ impl StatementSessionRequest {
             session,
             admission: StatementAdmissionPublisher::default(),
             client_query_claim: None,
+            selection_inputs: StatementSelectionInputs::default(),
         }
     }
     pub fn execution_authorization(&self) -> StatementExecutionAuthorization {
@@ -202,6 +216,15 @@ impl StatementSessionRequest {
             subject: self.identity.effective.clone(),
             policy: Arc::clone(&self.policy),
         }
+    }
+
+    pub fn with_selection_inputs(mut self, inputs: StatementSelectionInputs) -> Self {
+        self.selection_inputs = inputs;
+        self
+    }
+
+    pub fn take_selection_inputs(&mut self) -> StatementSelectionInputs {
+        std::mem::take(&mut self.selection_inputs)
     }
 
     pub fn with_client_query_claim(mut self, claim: ClientQueryClaim) -> Self {

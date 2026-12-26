@@ -19,11 +19,15 @@
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::InvalidHeaderValue};
 use novarocks_query::{
     query_control::ClientQueryText,
+    session::StatementSelectionInputs,
     session_effects::{PreparedStatementEffect, SessionEffects},
     session_value::{PreparedStatementSnapshot, SessionValue, StatementSessionError},
 };
+use novarocks_resource_group_types::{ClientTags, RequestEstimates};
 use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
 use serde::Serialize;
+
+mod resource_estimate;
 
 /// Trino query.max-length, measured in Java UTF-16 code units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,7 +84,6 @@ pub(crate) enum StatementBody {
     ByteLimitExceeded,
 }
 
-#[derive(Debug)]
 pub(crate) struct ParsedStatementRequest {
     pub(crate) access: novarocks_access_control::StatementAccess,
     sql: Option<ClientQueryText>,
@@ -93,13 +96,24 @@ pub(crate) struct ParsedStatementRequest {
     query_text_too_large: Option<String>,
     unsupported: Option<String>,
     observation: RequestObservation,
+    authenticated_user: Option<std::sync::Arc<str>>,
+    estimates: RequestEstimates,
     prepared: PreparedStatementSnapshot,
+}
+
+impl std::fmt::Debug for ParsedStatementRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The protocol's existing observation is the public subset of a submission.
+        f.debug_struct("ParsedStatementRequest")
+            .field("observation", &self.observation)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct RequestObservation {
     pub source: Option<String>,
-    pub client_tags: Vec<String>,
+    pub client_tags: ClientTags,
     pub client_info: Option<String>,
     pub trace_token: Option<String>,
     pub language: Option<String>,
@@ -168,6 +182,7 @@ impl ParsedStatementRequest {
         Self::parse_with_identity(
             headers,
             body,
+            None,
             identity,
             std::sync::Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
             limit,
@@ -177,6 +192,7 @@ impl ParsedStatementRequest {
     pub(crate) fn parse_with_identity(
         headers: &HeaderMap,
         body: StatementBody,
+        authenticated_user: Option<std::sync::Arc<str>>,
         identity: std::sync::Arc<novarocks_query::identity::StatementIdentity>,
         policy: std::sync::Arc<dyn novarocks_access_control::SystemAccessControl>,
         limit: QueryTextLimit,
@@ -290,12 +306,9 @@ impl ParsedStatementRequest {
             .split(',')
             .map(str::trim)
             .filter(|tag| !tag.is_empty())
-            .fold(Vec::new(), |mut tags, tag| {
-                if !tags.iter().any(|existing| existing == tag) {
-                    tags.push(tag.to_owned());
-                }
-                tags
-            });
+            .map(str::to_owned)
+            .collect();
+        let estimates = resource_estimate::decode(headers)?;
         let client_info = singleton(headers, "x-trino-client-info")?.map(str::to_owned);
         let trace_token = trim_empty(singleton(headers, "x-trino-trace-token")?);
         let language = singleton(headers, "x-trino-language")?.map(str::to_owned);
@@ -316,6 +329,8 @@ impl ParsedStatementRequest {
             facts,
             query_text_too_large,
             unsupported,
+            authenticated_user,
+            estimates,
             observation: RequestObservation {
                 source,
                 client_tags,
@@ -339,6 +354,15 @@ impl ParsedStatementRequest {
     }
     pub fn observation(&self) -> &RequestObservation {
         &self.observation
+    }
+    /// Registration has already observed the original source and tags.
+    pub fn take_selection_inputs(&mut self) -> StatementSelectionInputs {
+        StatementSelectionInputs {
+            authenticated_user: self.authenticated_user.take(),
+            source: self.observation.source.take(),
+            client_tags: std::mem::take(&mut self.observation.client_tags),
+            estimates: self.estimates,
+        }
     }
     #[cfg(test)]
     pub(crate) fn prepared_sql(&self, name: &str) -> Option<&std::sync::Arc<str>> {
@@ -518,6 +542,8 @@ pub(crate) fn session_effect_headers(
 
 #[cfg(test)]
 mod tests {
+    mod observation;
+
     use super::*;
     use novarocks_query::sql::session::{
         SessionSqlState,
@@ -875,40 +901,6 @@ mod tests {
             assert_eq!(request.session_value().unwrap().language(), language);
             assert_eq!(request.observation().language.as_deref(), language);
         }
-    }
-    #[test]
-    fn capabilities_are_exact_and_observation_remains_available() {
-        let mut input = headers();
-        input.insert(
-            "x-trino-client-capabilities",
-            HeaderValue::from_static(
-                "PARAMETRIC_DATETIME,PARAMETRIC_INTERVAL,VARIANT_BINARY,OTHER,VARIANT, parametric_datetime",
-            ),
-        );
-        input.insert("x-trino-source", HeaderValue::from_static("cli"));
-        input.insert("x-trino-client-tags", HeaderValue::from_static("a,b,a"));
-        input.insert("x-trino-client-info", HeaderValue::from_static("tool info"));
-        input.insert("x-trino-trace-token", HeaderValue::from_static(" trace-1 "));
-        input.insert("x-trino-language", HeaderValue::from_static("en-US"));
-        let mut request = parse(&input).unwrap();
-        assert_eq!(request.sql(), "SELECT 1");
-        assert_eq!(request.identity().user().as_ref(), "root");
-        assert_eq!(
-            request.session_value().unwrap().presentation(),
-            &ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
-                parametric_datetime: true,
-                parametric_interval: true,
-                variant: true,
-                variant_binary: true,
-                number: false,
-            })
-        );
-        assert_eq!(request.observation().source.as_deref(), Some("cli"));
-        assert_eq!(request.observation().client_tags, ["a", "b"]);
-        assert_eq!(
-            request.observation().trace_token.as_deref(),
-            Some("trace-1")
-        );
     }
     #[test]
     fn number_capability_is_exact_and_frozen_in_the_session() {
