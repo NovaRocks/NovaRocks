@@ -19,6 +19,7 @@ related:
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-24 final observation and diagnostic collection"
+  - "PR: https://github.com/NovaRocks/NovaRocks/pull/1615"
   - "reference: Trino 2162c006a717, Impala d757d3dfe5, Databend 38d782fa13"
 code-anchors:
   - "novarocks/server/coordinator/src/task_execution/diagnostics/collector.rs (Collector)"
