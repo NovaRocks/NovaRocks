@@ -33,7 +33,7 @@ pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclarati
     declaration
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 struct Task<'a> {
     execution: &'a str,
     backend: &'a str,
@@ -41,7 +41,7 @@ struct Task<'a> {
     task: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 struct Sample {
     nanos: Option<u64>,
     input: Option<u64>,
@@ -120,7 +120,7 @@ fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
     ))
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 struct Total {
     cpu_ms: u64,
     bytes: u64,
@@ -204,6 +204,7 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
         );
     }
     let mut tasks = BTreeMap::<Task<'_>, Latest>::new();
+    let mut observations = Vec::new();
     let mut generation = None;
     let mut returned = None;
     let mut current = Total::default();
@@ -228,18 +229,24 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
         );
         let direct = Total::from_line(line)?;
         if line.contains(markers::STATEMENT_USAGE_RETURNED) {
+            observations.push(serde_json::json!({"source": "return", "total": direct}));
             ensure!(returned.replace(direct).is_none(), "repeated permit return");
             continue;
         }
         let (task, source, version, values) = sample(line)?;
-        if field(line, "selected")? == "true" {
+        let exact = field(line, "selected")? == "true";
+        let batch = field(line, "batch")?.parse::<u64>()?;
+        observations.push(serde_json::json!({
+            "task":task, "source":source, "version":version, "values":values,
+            "selected":exact, "batch":batch, "total":direct,
+        }));
+        if exact {
             selected.insert(task.execution);
             ensure!(
                 emitted.get(&(task, source, version)) == Some(&values),
                 "missing or different BE sample for {task:?} {source} version {version}: {values:?}"
             );
         }
-        let batch = field(line, "batch")?.parse::<u64>()?;
         // One status publication may change several Tasks. Its direct
         // read includes all rows, so compare only at the batch boundary.
         let group = (source != "stop").then_some((task.execution, batch));
@@ -253,6 +260,34 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
         tasks.entry(task).or_default().accept(source, values)?;
         current = direct;
     }
+    // Preserve every accepted row and the matching execution's original
+    // samples, including versions coalesced before delivery. Omit grant tokens.
+    let (session, generation) = generation.context("no usage observations")?;
+    let phase = if matches!(check, Check::Held { .. }) {
+        "held"
+    } else {
+        "settled"
+    };
+    let path = context.scenario_root().join(format!(
+        "usage-{}-{}-{phase}.json",
+        session.parse::<u64>()?,
+        generation.parse::<u64>()?
+    ));
+    let backend = emitted
+        .iter()
+        .filter(|((task, _, _), _)| selected.contains(task.execution))
+        .map(|((task, source, version), values)| {
+            serde_json::json!({
+                "task":task, "source":source, "version":version, "values":values,
+            })
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(
+        path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "session":session, "generation":generation, "coordinator":observations, "backend":backend,
+        }))?,
+    )?;
     let released = returned.context("missing actual permit return")?;
     ensure!(
         selected.len() == 1 && !tasks.is_empty(),
