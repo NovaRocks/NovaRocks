@@ -222,8 +222,8 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(selected['snapshot_id'], 's-c' if expected == 'published' else 's-a')
         return result
 
-    def test_unproven_registry_releases_reservation_before_allocating_disks(self):
-        self.guest.binding['fields'].pop('registry')
+    def test_custom_registry_releases_reservation_before_allocating_disks(self):
+        self.guest.binding['fields']['registry'] = 'custom-source'
         self.publish('failed')
         self.assertEqual(self.ecs.events, ['begin', 'finish'])
         self.assertFalse(self.ecs.history('CreateDisk'))

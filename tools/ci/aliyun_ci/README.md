@@ -39,7 +39,7 @@ local `deploy render/plan/apply/check` 仅管理独立安全组和实例执行�
 
 新部署见 `config.dev.example.json`。计算模板只带系统盘。独立工作盘部署设置 `template.mode=prebaked`，由 `template.image_id` 指定实际启动镜像。控制端通过 ECS 核对该镜像，首次申请和换机均不读取 OSS 镜像记录。`dev-image qualify` 可独立运行。任务记录和测试数据仍使用 OSS。
 
-带 `work_disk` 的新开发任务默认使用阿里云 Cargo 稀疏索引 `sparse+https://mirrors.aliyun.com/crates.io-index/`。要使用官方源，在**首次申请前**将部署 JSON 的顶层 `cargo_registry` 设为 `"crates-io"`。省略或填 `"aliyun"` 选择镜像。已有账户配置保留，旧任务沿用原源。镜像失败直接报告，切换源请显式配置新任务。仓库的 `Cargo.lock` 和校验和保持原样。
+带 `work_disk` 的开发任务默认使用阿里云 Cargo 稀疏索引 `sparse+https://mirrors.aliyun.com/crates.io-index/`。要使用官方源，在申请前将部署 JSON 的顶层 `cargo_registry` 设为 `"crates-io"`。省略或填 `"aliyun"` 选择镜像。保留账户的显式配置。镜像失败直接报告，不自动切源。仓库的 `Cargo.lock` 和校验和保持原样。
 
 控制端在冷装和预装激活前设置开发账户，普通空盘任务可继续使用原系统镜像。换机和隔离重放的处理见[开发机 Cargo 源](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#开发机-cargo-源)。
 

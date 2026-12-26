@@ -24,12 +24,11 @@ import tomllib
 import unittest
 from unittest.mock import Mock, call
 
-from aliyun_ci import dev_cloud, dev_transport
+from aliyun_ci import dev_transport
 from aliyun_ci.config import validate_config
 from aliyun_ci.instance import dev_registry as registry
-from .test_dev_disk import Compute
 from .test_dev_snapshot import example
-from .test_dev_task import NOW, Store, config
+from .test_dev_task import config
 
 
 class RegistryTests(unittest.TestCase):
@@ -58,17 +57,6 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(self.config.exists())
         self.assertEqual(registry.configure(self.home, 'aliyun'), 'crates-io')
         self.assertFalse(self.config.exists())
-
-    def test_first_task_pins_choice_even_when_the_deployment_changes(self):
-        raw = config().data
-        raw['work_disk'] = example()['work_disk']
-        cfg = validate_config(raw)
-        ecs, store = Compute(cfg), Store()
-        original = dev_cloud.open_attempt(cfg, store, 'first', False, lambda: NOW, ecs=ecs)
-        changed = validate_config(dict(raw, cargo_registry='crates-io'))
-        reopened = dev_cloud.open_attempt(changed, store, 'first', False, lambda: NOW, ecs=ecs)
-        self.assertEqual(reopened['cargo_registry'], 'aliyun')
-        self.assertEqual(reopened, original)
 
     def test_racing_activation_and_replacement_recreate_the_same_mapping(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -106,7 +94,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_staging_configures_the_account_before_transferring_the_round(self):
         for mode in ('cold', 'prebaked'):
-            guest = Mock(opening={'cargo_registry': 'aliyun', 'template': {'mode': mode}})
+            guest = Mock(opening={'disk_owner': 1, 'cargo_registry': 'aliyun', 'template': {'mode': mode}})
             guest.configure_registry.side_effect = ValueError('conflict')
             with self.assertRaisesRegex(ValueError, 'conflict'):
                 dev_transport.SSHGuest.stage(guest, {}, None, None)
@@ -120,11 +108,9 @@ class RegistryTests(unittest.TestCase):
             registry.configure(self.home, 'aliyun')
         self.assertEqual(self.config.read_text(), explicit)
 
-    def test_existing_task_without_source_is_untouched(self):
-        guest = Mock(opening={'work_disk': {}}, home=str(self.home), directory=self.home)
-        dev_transport.SSHGuest.configure_registry(guest)
-        guest._run.assert_not_called()
-        guest.opening.update(cargo_registry='aliyun')
+    def test_controller_passes_the_selected_source_to_the_development_account(self):
+        guest = Mock(opening={'work_disk': {'source': 'empty'}, 'cargo_registry': 'aliyun'},
+                     home=str(self.home), directory=self.home)
         guest._run.return_value = b'{"source":"aliyun"}'
         dev_transport.SSHGuest.configure_registry(guest)
         self.assertEqual(guest._run.call_args.args[0][-3:], [str(self.home), 'aliyun', 'empty'])
