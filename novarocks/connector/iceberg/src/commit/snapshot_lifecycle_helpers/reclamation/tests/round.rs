@@ -154,6 +154,7 @@ impl Fixture {
         );
         if matches!(current, Current::MissingManifest) {
             missing.manifest_path = format!("{root}missing.avro");
+            missing.added_snapshot_id = 2;
             live.add_manifests(std::iter::once(missing)).unwrap();
         }
         live.close().await.unwrap();
