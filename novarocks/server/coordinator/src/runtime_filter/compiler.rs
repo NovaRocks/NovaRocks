@@ -595,6 +595,7 @@ fn build_roles(
 /// matching participant-local publication fields.  This is intentionally one
 /// compilation step so later admission cannot authorize a publisher the BE
 /// install did not receive.
+// Design: ADR-0396 (docs/adr/ADR-0396-deliver-runtime-filter-feedback-by-original-task.md)
 fn compile_feedback_declaration(
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &ChannelBindings<'_>,

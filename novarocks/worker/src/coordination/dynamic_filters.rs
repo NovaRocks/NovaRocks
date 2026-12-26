@@ -140,6 +140,7 @@ impl TaskDynamicFilterWriter {
     }
 }
 
+// Design: ADR-0396 (docs/adr/ADR-0396-deliver-runtime-filter-feedback-by-original-task.md)
 /// Owned by the node writer. Retire this object on a cleanup job with any
 /// candidates that reached the queue after the Task became terminal.
 pub(crate) struct TaskDynamicFilters {

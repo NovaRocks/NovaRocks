@@ -86,6 +86,7 @@ enum Action {
     },
 }
 
+// Design: ADR-0396 (docs/adr/ADR-0396-deliver-runtime-filter-feedback-by-original-task.md)
 #[derive(Debug, Default)]
 pub(super) struct DynamicFeedback {
     source: Option<PayloadRef>,

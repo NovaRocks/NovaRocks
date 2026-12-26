@@ -111,7 +111,8 @@ code-anchors:
 领域哲学：runtime filter 是保守预过滤，activation、等待和降级只影响性能，join 本体负责结果语义。SQL 和完成计划复核共用结构等待图。FE 封存可选 split feedback 等待前沿同一图检验候选，部署层独立核对绑定、发布者和载荷资格。运行时沿原期限等候或继续。
 
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 静态 activation 与可选 split feedback 等待为何共用准确的算子等待图，部署为何按原绑定、发布者和期限行事（active）
-- [ADR-0391](ADR-0391-derive-runtime-filter-completion-from-join-distribution.md) — 消费者怎样知道过滤器已经完整，等待方式、反馈和合并方式由什么决定（active，部分替代 ADR-0371／0044／0043／0027）
+- [ADR-0396](ADR-0396-deliver-runtime-filter-feedback-by-original-task.md) — 哪个 Task 向 FE 反馈过滤域，跨通道如何整份读取与确认（active，部分替代 ADR-0391 第 3 条）
+- [ADR-0391](ADR-0391-derive-runtime-filter-completion-from-join-distribution.md) — 消费者怎样知道过滤器已经完整，等待方式、反馈和合并方式由什么决定（active，部分替代 ADR-0371／0044／0043／0027，广播向 FE 反馈由 ADR-0396 替代，构建覆盖和 BE 路由仍有效）
 - ADR-0001 — runtime filter 等待环为何静态 strict-fail，而不是靠运行时 timeout 兜底（active）
 - ADR-0002 — 无结构冲突的 multicast 分支为何保持耦合反压（active，结构冲突分支由 ADR-0286 部分替代）
 - ADR-0003 — RF consumer 为何默认 BlockingSnapshot、NonBlockingLive 只做定点降级（active）

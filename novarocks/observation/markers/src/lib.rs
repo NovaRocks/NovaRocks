@@ -203,6 +203,8 @@ marker_registry! {
     CONTROL_RPC_SHORT_READ => ("NOVAROCKS_CONTROL_RPC_SHORT_READ", Coordinator, FaultInjection, ["token", "execution_id", "backend", "method", "records"]),
     ICEBERG_MANIFEST_SPLIT_OPEN => ("NOVAROCKS_ICEBERG_MANIFEST_SPLIT_OPEN", Coordinator, FaultInjection, ["token", "execution", "fragment_id", "plan_node_id"]),
     RESULT_HANDOFF_TERMINAL_OBSERVED => ("NOVAROCKS_RESULT_HANDOFF_TERMINAL_OBSERVED", Coordinator, Unconditional, ["statement", "token"]),
+    RF_FEEDBACK_SELECTED => ("NOVAROCKS_RF_FEEDBACK_SELECTED", Coordinator, Unconditional, ["execution_id", "worker", "stage", "task", "channel"]),
+    RF_FEEDBACK_ADMITTED => ("NOVAROCKS_RF_FEEDBACK_ADMITTED", Coordinator, Unconditional, ["execution_id", "worker", "stage", "task", "channel", "version"]),
     RF_SPLIT_INITIAL_WAIT_RESOLVED => ("NOVAROCKS_RF_SPLIT_INITIAL_WAIT_RESOLVED", Coordinator, Unconditional, ["execution_id", "outcome", "scan"]),
     RUNTIME_FILTER_ROW_GROUP_PRUNED => ("NOVAROCKS_RUNTIME_FILTER_ROW_GROUP_PRUNED", Reader, Observation(ReaderMarker), ["checkpoint", "row_group_ordinal", "scheduled_split_sequence_id"]),
     NODE_EXECUTION_ABORT_APPLIED => ("NOVAROCKS_NODE_EXECUTION_ABORT_APPLIED", NodeExecution, Observation(TaskProtocol), ["backend", "execution_id", "coordinator"]),

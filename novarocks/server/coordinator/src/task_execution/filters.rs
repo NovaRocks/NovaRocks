@@ -60,6 +60,8 @@ pub(crate) struct DynamicFilters {
     feedback: Arc<RuntimeFilterFeedbackState>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    #[cfg(novarocks_dev_controls)]
+    read_started: AtomicBool,
     closed: AtomicBool,
     ready: Mutex<BTreeMap<AttemptRequestToken, Ready>>,
 }
@@ -73,7 +75,13 @@ impl DynamicFilters {
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Arc<Self> {
+        #[cfg(novarocks_dev_controls)]
+        if observation.is_some() {
+            feedback.observe_publishers();
+        }
         Arc::new(Self {
+            #[cfg(novarocks_dev_controls)]
+            read_started: AtomicBool::new(false),
             pump,
             transport,
             feedback,
@@ -107,6 +115,21 @@ impl DynamicFilters {
         acknowledged: Option<DomainVersion>,
         payload: PayloadRef,
     ) -> FilterResult {
+        // Hold only the selected read job. Other Task reads and the writer keep running.
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = &self.observation
+            && !self.read_started.swap(true, Ordering::AcqRel)
+            && let Some(hold) = observer.selected_work_hold()
+            && let Err(error) = hold.wait(novarocks_dev_controls::HOLD_FEEDBACK_READ).await
+        {
+            return self.read_result(
+                action,
+                request,
+                task,
+                payload,
+                Err(DynamicFilterReadError::Refused(error)),
+            );
+        }
         let result = if self.closed.load(Ordering::Acquire) {
             Err(DynamicFilterReadError::Unavailable(
                 "dynamic filter feedback stopped before the original read started".into(),
@@ -245,6 +268,19 @@ impl DynamicFilters {
                 ),
             };
             return Err(TaskExecutionError::Schedule(detail));
+        }
+        #[cfg(novarocks_dev_controls)]
+        if self.observation.is_some() {
+            let execution = task.query_execution_id();
+            let query = execution.query_id();
+            for value in read.feedback() {
+                tracing::info!(
+                    execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), execution.attempt_id().get()),
+                    worker = %task.worker_process_id(),stage=task.stage_id().get(),task=task.task_id().get(),
+                    channel=value.channel_id(), version=read.version().expect("nonempty feedback").get(),
+                    "{}",novarocks_observation_markers::RF_FEEDBACK_ADMITTED,
+                );
+            }
         }
         Ok(())
     }

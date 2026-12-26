@@ -318,6 +318,20 @@ impl RuntimeFilterFeedbackState {
     }
 
     #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observe_publishers(&self) {
+        let state = self.state.lock().expect("runtime filter feedback state");
+        let query = self.execution_id.query_id();
+        for (&channel, value) in &state.channels {
+            let task = value.publisher;
+            tracing::info!(
+                execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), self.execution_id.attempt_id().get()),
+                worker = %task.worker_process_id(),stage=task.stage_id().get(),task=task.task_id().get(),channel,
+                "{}",novarocks_observation_markers::RF_FEEDBACK_SELECTED,
+            );
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
     pub(crate) fn observe_initial_split_feedback_wait(
         &self,
         scan: ScanNodeKey,
