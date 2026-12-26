@@ -387,6 +387,7 @@ pub struct TrafficCounters {
 
 #[derive(Default)]
 struct MutationObservation {
+    history: Option<SnapshotSelection>,
     counts: MutationCounts,
     capture_append: bool,
     manifest_list: Option<String>,
@@ -720,6 +721,67 @@ impl PublicationCatalogFixture {
             request_recording: Arc::clone(&self.request_recording),
         })
     }
+}
+
+/// Load the same catalog metadata and vary only the snapshot list exposed
+/// to an initial refs request. Explicit history completion always gets all.
+#[derive(Default)]
+struct SnapshotSelection {
+    refs_only: bool,
+    responses: Vec<Value>,
+}
+
+impl FixtureControl {
+    pub fn observe_snapshot_selection(&self, namespace: &str, table: &str, refs_only: bool) {
+        self.mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .entry((namespace.into(), table.into()))
+            .or_default()
+            .history = Some(SnapshotSelection {
+            refs_only,
+            responses: Vec::new(),
+        });
+    }
+
+    pub fn finish_snapshot_selection(&self, namespace: &str, table: &str) -> Vec<Value> {
+        self.mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .get_mut(&(namespace.into(), table.into()))
+            .and_then(|entry| entry.history.take())
+            .expect("snapshot selection was configured")
+            .responses
+    }
+}
+
+fn select_snapshots(bytes: &Bytes, refs_only: bool) -> Result<(Bytes, Value)> {
+    let mut load: Value = serde_json::from_slice(bytes)?;
+    let metadata = &mut load["metadata"];
+    let refs: BTreeSet<_> = metadata["refs"]
+        .as_object()
+        .context("snapshot refs")?
+        .values()
+        .map(|reference| reference["snapshot-id"].as_i64().context("snapshot id"))
+        .collect::<Result<_>>()?;
+    let snapshots = metadata["snapshots"]
+        .as_array_mut()
+        .context("snapshot list")?;
+    if refs_only {
+        snapshots.retain(|s| {
+            s["snapshot-id"]
+                .as_i64()
+                .is_some_and(|id| refs.contains(&id))
+        });
+    }
+    let ids: Vec<_> = snapshots.iter().map(|s| s["snapshot-id"].clone()).collect();
+    let report = json!({"location":load["metadata-location"],"refs_only":refs_only,"ids":ids});
+    let bytes = if refs_only {
+        Bytes::from(serde_json::to_vec(&load)?)
+    } else {
+        bytes.clone()
+    };
+    Ok((bytes, report))
 }
 
 impl FixtureControl {
@@ -2492,13 +2554,36 @@ async fn proxy_request(
     bytes: Bytes,
     request_id: Option<u64>,
 ) -> (Response, u64) {
-    let url = format!(
-        "{}{}",
-        state.downstream,
-        uri.path_and_query()
-            .map(|value| value.as_str())
-            .unwrap_or("/")
-    );
+    let selection = if method == Method::GET
+        && let Some((ns, table)) = exact_table_target(uri.path())
+    {
+        let key = (ns.to_owned(), table.to_owned());
+        state
+            .mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .get(&key)
+            .and_then(|entry| entry.history.as_ref())
+            .map(|history| {
+                (
+                    key,
+                    history.refs_only && uri.query() == Some("snapshots=refs"),
+                )
+            })
+    } else {
+        None
+    };
+    let url = if selection.is_some() {
+        format!("{}{}?snapshots=all", state.downstream, uri.path())
+    } else {
+        format!(
+            "{}{}",
+            state.downstream,
+            uri.path_and_query()
+                .map(|value| value.as_str())
+                .unwrap_or("/")
+        )
+    };
     let mut outbound = state.client.request(method, url).body(bytes);
     for (name, value) in &headers {
         if name != axum::http::header::HOST && name != axum::http::header::CONTENT_LENGTH {
@@ -2579,6 +2664,32 @@ async fn proxy_request(
             CatalogRequestEvent::DownstreamObject { object },
         );
     }
+    let bytes = if status.is_success()
+        && let Some((key, refs_only)) = selection
+    {
+        match select_snapshots(&bytes, refs_only) {
+            Ok((selected, report)) => {
+                if let Some(history) = state
+                    .mutations
+                    .lock()
+                    .expect("publication mutation mutex")
+                    .get_mut(&key)
+                    .and_then(|entry| entry.history.as_mut())
+                {
+                    history.responses.push(report);
+                }
+                selected
+            }
+            Err(error) => {
+                return (
+                    temporary_failure(format!("select snapshot history: {error}")),
+                    0,
+                );
+            }
+        }
+    } else {
+        bytes
+    };
     let response_body_bytes = bytes.len() as u64;
     (
         response_with_headers(status, headers, bytes),

@@ -154,6 +154,10 @@ pub(super) fn interrupted(
     proxy: &FixtureControl,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
+    historical_schema(context, &mut conn, rest, proxy)?;
+    for expire in [false, true] {
+        aligned_progress(context, &mut conn, rest, proxy, expire)?;
+    }
     for phase in [
         "mapping-b",
         "mapping-c",
@@ -272,4 +276,198 @@ pub(super) fn interrupted(
         drop_case(context, &mut conn, rest, &targets.state)?;
     }
     Ok(conn)
+}
+
+fn historical_schema(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+) -> Result<()> {
+    conn.execute("CREATE TABLE system_mv_external.ns.aggregate_orders (id INT, x INT) WITH (format_version=3)")?;
+    conn.execute("INSERT INTO system_mv_external.ns.aggregate_orders VALUES (1,10)")?;
+    let parent = window_snapshot(&load_metadata(context, rest, "ns", SOURCE)?)?;
+    conn.execute("INSERT INTO system_mv_external.ns.aggregate_orders VALUES (2,20)")?;
+    let metadata = load_metadata(context, rest, "ns", SOURCE)?;
+    let child = window_snapshot(&metadata)?;
+    distinct_fixture::require_parent(&metadata, child, parent)?;
+    let point = |id| json!({"action":"set-snapshot-ref","ref-name":"main","type":"branch","snapshot-id":id});
+    commit_updates(
+        context,
+        rest,
+        "ns",
+        SOURCE,
+        &metadata,
+        vec![point(parent)],
+        "read-parent",
+    )?;
+    conn.execute("ALTER TABLE system_mv_external.ns.aggregate_orders DROP COLUMN x")?;
+    conn.execute("ALTER TABLE system_mv_external.ns.aggregate_orders ADD COLUMN x INTEGER")?;
+    let current = load_metadata(context, rest, "ns", SOURCE)?;
+    ensure!(
+        current["last-column-id"] != metadata["last-column-id"]
+            && window_snapshot(&current)? == parent
+    );
+    conn.execute("CREATE MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv AS SELECT count(x) AS n FROM system_mv_external.ns.aggregate_orders")?;
+    conn.execute(REFRESH)?;
+    let old_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+    let (state, _) = state_binding(&old_s)?;
+    let targets = Targets {
+        state,
+        storage: current_mv_storage_name(context, rest, "ns", RESULT)?,
+    };
+    let sql = "SELECT n FROM system_mv_external.ns.aggregate_orders_mv";
+    ensure!(conn.execute(sql)?.rows == [vec![TrinoValue::Integer(0)]]);
+    let moved = commit_updates(
+        context,
+        rest,
+        "ns",
+        SOURCE,
+        &current,
+        vec![point(child)],
+        "read-child",
+    )?;
+    ensure!(moved["current-schema-id"] == current["current-schema-id"]);
+    let before = targets.counts(proxy);
+    conn.execute(REFRESH)?;
+    let s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+    let t = load_metadata(context, rest, "ns", &targets.state)?;
+    let head = window_snapshot(&t)?;
+    ensure!(publication_points(summary(&s, window_snapshot(&s)?)?)? == (head, child));
+    let (previous, _) = publication_points(summary(&old_s, window_snapshot(&old_s)?)?)?;
+    targets.verify(proxy, before, [usize::from(previous != head), 1])?;
+    ensure!(conn.execute(sql)?.rows == [vec![TrinoValue::Integer(0)]]);
+    targets.unchanged(context, conn, proxy)?;
+    drop_case(context, conn, rest, &targets.state)
+}
+
+fn aligned_progress(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+    expire: bool,
+) -> Result<()> {
+    use crate::scenarios::mv_uea7_documents::wire::Graph;
+    conn.execute("CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount BIGINT) WITH (format_version=3)")?;
+    for amount in [10, 20] {
+        conn.execute(format!(
+            "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east',{amount})"
+        ))?;
+    }
+    set_mapping(context, rest, "a")?;
+    let (state, _) = create_result(context, conn, rest)?;
+    let targets = Targets {
+        state,
+        storage: current_mv_storage_name(context, rest, "ns", RESULT)?,
+    };
+    conn.execute(REFRESH)?;
+    let s0 = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+    let b0 = Graph::from_metadata(&s0)?.binding;
+    let (head, from) = publication_points(summary(&s0, window_snapshot(&s0)?)?)?;
+    conn.execute("ALTER TABLE system_mv_external.ns.aggregate_orders ADD COLUMN unused INT")?;
+    let base = load_metadata(context, rest, "ns", SOURCE)?;
+    let mapping=json!([{"field-id":1,"names":["region","a"]},{"field-id":2,"names":["amount"]},{"field-id":3,"names":["unused"]}]).to_string();
+    commit_updates(
+        context,
+        rest,
+        "ns",
+        SOURCE,
+        &base,
+        vec![json!({"action":"set-properties","updates":{"schema.name-mapping.default":mapping}})],
+        "mapping-addition",
+    )?;
+    conn.execute("ALTER TABLE system_mv_external.ns.aggregate_orders EXECUTE optimize")?;
+    let optimized = load_metadata(context, rest, "ns", SOURCE)?;
+    let to = window_snapshot(&optimized)?;
+    distinct_fixture::require_parent(&optimized, to, from)?;
+    ensure!(summary(&optimized, to)?["operation"] == "replace");
+    let status = "SELECT freshness FROM system.metadata.materialized_views WHERE catalog_name='system_mv_external' AND schema_name='ns' AND name='aggregate_orders_mv'";
+    let before = targets.counts(proxy);
+    if expire {
+        commit_updates(
+            context,
+            rest,
+            "ns",
+            SOURCE,
+            &optimized,
+            vec![json!({"action":"remove-snapshots","snapshot-ids":[from]})],
+            "expire-mapping-origin",
+        )?;
+        ensure!(conn.execute(status)?.rows == [vec![TrinoValue::Text("STALE".into())]]);
+        conn.execute(REFRESH)?;
+        targets.verify(proxy, before, [1, 1])?;
+        return drop_case(context, conn, rest, &targets.state);
+    }
+    conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
+    let mut locations = std::collections::BTreeSet::new();
+    for limited in [true, false] {
+        proxy.observe_snapshot_selection("ns", SOURCE, limited);
+        let rows = conn
+            .execute("SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv")?
+            .rows;
+        ensure!(
+            rows == [vec![
+                TrinoValue::Text("east".into()),
+                TrinoValue::Integer(2),
+                TrinoValue::Integer(30)
+            ]]
+        );
+        ensure!(conn.execute(status)?.rows == [vec![TrinoValue::Text("FRESH".into())]]);
+        let lines=mv_text_lines(&conn.execute("EXPLAIN SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders GROUP BY region")?)?;
+        ensure!(
+            lines
+                .iter()
+                .any(|(line,)| line.contains("rewritten with mv: aggregate_orders_mv")),
+            "expected exact rewrite: {lines:?}"
+        );
+        conn.execute(format!("EXPLAIN {REFRESH}"))?;
+        let responses = proxy.finish_snapshot_selection("ns", SOURCE);
+        fs::write(
+            context
+                .scenario_root()
+                .join(format!("history-refs-only-{limited}.json")),
+            serde_json::to_vec_pretty(&responses)?,
+        )?;
+        let mut saw_limited = false;
+        let mut saw_all = false;
+        for response in responses {
+            locations.insert(
+                response["location"]
+                    .as_str()
+                    .context("metadata location")?
+                    .to_owned(),
+            );
+            let ids = response["ids"].as_array().context("observed snapshots")?;
+            ensure!(ids.contains(&json!(to)));
+            if response["refs_only"] == true {
+                ensure!(!ids.contains(&json!(from)));
+                saw_limited = true;
+            } else {
+                ensure!(ids.contains(&json!(from)));
+                saw_all = true;
+            }
+        }
+        ensure!(saw_limited == limited && saw_all && locations.len() == 1);
+        targets.verify(proxy, before, [0, 0])?;
+    }
+    conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
+    conn.execute(REFRESH)?;
+    targets.verify(proxy, before, [0, 1])?;
+    let s1 = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+    let parent = window_snapshot(&s1)?;
+    ensure!(publication_points(summary(&s1, parent)?)? == (head, to));
+    ensure!(Graph::from_metadata(&s1)?.binding != b0);
+    set_mapping(context, rest, "a")?;
+    let before = targets.counts(proxy);
+    conn.execute(format!("EXPLAIN {REFRESH}"))?;
+    targets.verify(proxy, before, [0, 0])?;
+    conn.execute(REFRESH)?;
+    targets.verify(proxy, before, [0, 1])?;
+    let s2 = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+    require_full(&s2, parent)?;
+    ensure!(publication_points(summary(&s2, window_snapshot(&s2)?)?)? == (head, to));
+    ensure!(Graph::from_metadata(&s2)?.binding == b0);
+    targets.unchanged(context, conn, proxy)?;
+    drop_case(context, conn, rest, &targets.state)
 }
