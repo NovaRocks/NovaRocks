@@ -480,6 +480,10 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
             return {**finished, 'timing': saved_timing(oss, base, timeline)}
         if now() >= parse_time(opening['deadline']):
             raise TimeoutError('original work deadline expired')
+        # Close the race between checking idle and acquiring the next action. A
+        # publisher starting later must observe this slot after reserving the guest.
+        if opening.get('record_build') and saved and action['slot'] > 1:
+            check_publication(config, ecs, oss, opening, saved['instance_id'], now, sleep)
         # Check the trusted preparation before acquiring a billable instance.
         archive = build_preparation(opening['preparation_sha'], timeline.directory)
         # Archive source while the fixed instance is being allocated and booted.

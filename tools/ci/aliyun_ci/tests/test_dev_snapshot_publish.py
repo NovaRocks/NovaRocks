@@ -400,6 +400,22 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(self.ecs.history('CreateSnapshot'))
         self.assertEqual(result['resources']['publication']['state'], 'In_use')
 
+    def test_expired_request_can_only_release_its_own_temporary_mounts(self):
+        self.guest.fail = 'unmount'
+        self.publish('failed')
+        self.guest.fail = None
+        self.ecs.events.clear()
+        self.source.update(deadline=timestamp(cloud.utcnow() - timedelta(seconds=1)),
+                           cleanup_deadline=timestamp(cloud.utcnow() + timedelta(minutes=1)))
+        result = self.publish('expired')
+        self.assertTrue(result['work_deadline_expired'])
+        self.assertFalse(set(self.ecs.events) & {'begin', 'stage', 'replay', 'seal', 'verify'})
+        self.assertEqual(result['resources']['publication']['state'], 'Available')
+        self.assertEqual(result['resources']['scratch']['state'], 'Available')
+        self.assertEqual(self.ecs.events[-1], 'finish')
+        self.assertFalse(self.ecs.history('CreateSnapshot'))
+        self.assertEqual(len(self.ecs.history('CreateDisk')), 2)
+
     def test_unrelated_device_stops_before_reserving_or_attach(self):
         self.ecs.volumes['d-kept'].update(InstanceId='i-source', Status='In_use')
         self.publish('failed')

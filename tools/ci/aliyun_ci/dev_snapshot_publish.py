@@ -293,6 +293,7 @@ class Publication:
         self.scope = snapshots.scope_tags(config, request_id)
         self.instance, self.region = source['instance_id'], config['region']
         self.deadline = parse_time(source['deadline'])
+        self.cleanup_deadline = parse_time(source.get('cleanup_deadline', source['deadline']))
         self.owner = dict(SourceKey=_key(source), BuildRecord=source['record_sha256'],
                           BuildDisk=source['source_disk']['DiskId'], BuildInstance=self.instance)
         self.disks = {}
@@ -344,14 +345,15 @@ class Publication:
             raise PublicationError('insufficient space, regional quota or authorization for this publication')
         return quote['disks']
 
-    def pause(self):
-        remaining = (self.deadline - cloud.utcnow()).total_seconds()
+    def pause(self, *, cleanup=False):
+        limit = self.cleanup_deadline if cleanup else self.deadline
+        remaining = (limit - cloud.utcnow()).total_seconds()
         if remaining <= 0:
             raise TimeoutError('publication outcome is unconfirmed at the original deadline')
         time.sleep(min(2, remaining))
 
     def send(self, action, role, **params):
-        if action != 'DetachDisk' and cloud.utcnow() >= self.deadline:
+        if cloud.utcnow() >= (self.cleanup_deadline if action == 'DetachDisk' else self.deadline):
             raise TimeoutError('publication work deadline expired')
         self.event(action, role=role, parameters=params)
         try:
@@ -368,7 +370,7 @@ class Publication:
             self.event(action, role=role, acknowledged=identifier)
         return reply
 
-    def wait_disk(self, role, desired, expected_id=None, *, previous=None):
+    def wait_disk(self, role, desired, expected_id=None, *, previous=None, cleanup=False):
         while True:
             row = self.observe().get(role)
             if not row:
@@ -382,7 +384,7 @@ class Publication:
                 return row
             if row['Status'] not in ('Creating', 'Attaching', 'Detaching', previous):
                 raise APIError('TransportUnknown', 'disk transition is unconfirmed')
-            self.pause()
+            self.pause(cleanup=cleanup)
 
     def volume(self, role):
         row = self.disks[role]
@@ -422,15 +424,15 @@ class Publication:
         if not row or dev_disk.available(row):
             return
         if row['Status'] in ('Detaching', 'Creating'):
-            self.wait_disk(role, 'Available')
+            self.wait_disk(role, 'Available', cleanup=True)
             return
-        row = self.wait_disk(role, 'In_use')
+        row = self.wait_disk(role, 'In_use', cleanup=True)
         receipt = self.call('unmount', role=role, disk=self.volume(role))
         if receipt.get('unmounted') is not True or receipt.get('disk_id') != row['DiskId']:
             raise PublicationError('publication volume unmount is unconfirmed')
         reply = self.send('DetachDisk', role, InstanceId=self.instance,
                           DiskId=row['DiskId'], DeleteWithInstance=False)
-        self.wait_disk(role, 'Available', previous='In_use' if reply is not None else None)
+        self.wait_disk(role, 'Available', cleanup=True, previous='In_use' if reply is not None else None)
 
     def mark(self, role, **tags):
         row = self.disks[role]
@@ -523,6 +525,16 @@ class Publication:
             self.owner.update(Payer=self.auth['payer'], SnapshotUnitCny=str(self.auth['snapshot_cny_per_gib_month']))
             self.result['authorization'] = self.auth
         self.observe()
+        if cloud.utcnow() >= self.deadline:
+            if cloud.utcnow() >= self.cleanup_deadline:
+                raise TimeoutError('the publication cleanup window has expired')
+            if self.disks and self.auth is None:
+                raise PublicationError('recover the original publication authorization for disk cleanup')
+            # An expired attempt can only unmount and detach its original temporary
+            # volumes. The guest checks the exact source even after reconnect.
+            self.result['work_deadline_expired'] = True
+            self.held = True
+            return 'expired'
         self.check_attached()
         self.record = self.call('begin')
         self.held = True
@@ -587,6 +599,8 @@ def publish(config, ecs, request_id, source, guest, authorization, directory):
                 session.finish()
             except Exception as exc:
                 result['errors'].append(_error('finish', exc))
+            if outcome == 'expired' and result['errors']:
+                outcome = 'unknown'
         facts = status(config, ecs, request_id)
         if facts['state'] == 'unknown' or (outcome == 'published' and facts['state'] != 'published'):
             outcome = 'unknown'

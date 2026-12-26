@@ -337,6 +337,18 @@ class DevTests(unittest.TestCase):
             self.assertTrue(self.run_round(request_id='two')['passed'])
             self.assertEqual(cleanup.call_count, 2)
 
+    def test_publication_racing_a_new_slot_does_not_dispatch_until_reconnect(self):
+        self.retained_fixture()
+        self.run_round(request_id='one')
+        with patch('aliyun_ci.image.run_command', side_effect=['idle', 'busy', 'busy', 'idle']):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, 'publication'):
+                    self.run_round(request_id='two')
+                self.assertEqual(len(self.guest.starts), 1)
+            self.assertTrue(self.run_round(request_id='two')['passed'])
+        self.assertEqual(len(self.guest.starts), 2)
+        self.assertEqual(self.guest.starts[-1]['round'], 2)
+
     def test_publication_prevents_source_switch_and_close_before_slot_election(self):
         self.retained_fixture()
         self.run_round(request_id='one')

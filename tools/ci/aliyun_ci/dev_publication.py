@@ -161,6 +161,8 @@ class PublicationGuest:
         if operation not in ('begin', 'estimate', 'stage', 'replay', 'seal', 'verify', 'unmount', 'finish'):
             raise ValueError('unknown publication step')
         argument = dict(args, **self.source, operation=operation, observer=self.observer)
+        if operation in ('finish', 'unmount') and parse_time(self.source['deadline']) <= cloud.utcnow():
+            argument['expired'] = True
         payload = base64.b64encode(cloud.encode(argument)).decode()
         root = '/opt/novarocks-dev/preparations/' + self.source['preparation_sha']
         path = root + '/tools/ci/aliyun_ci/instance/dev_snapshot_guest.py'
@@ -245,12 +247,5 @@ def execute(config, args):
         guest.bind_manual(machine)
     source['source_disk'] = source_disk(config, ecs, source)
     dev_task.put_local(timeline.directory, 'source.json', source)
-    if expired:
-        # Only release an abandoned reservation of the same managed request.
-        # A mounted guest volume still blocks this operation.
-        receipt = guest('finish', expired=True)
-        state.update(reservation=receipt, work_deadline_expired=True)
-        dev_task.put_local(timeline.directory, 'resources.json', state)
-        return state, 1
     result = publisher.publish(config, ecs, request_id, source, guest, authorization, timeline.directory)
     return result, int(result['state'] not in ('estimated', 'published'))

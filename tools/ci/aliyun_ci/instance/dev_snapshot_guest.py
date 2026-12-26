@@ -194,7 +194,7 @@ class Session:
             if operation == 'finish':
                 return {'released': True}
             raise ValueError('publication workspace is not reserved')
-        expired = (operation == 'finish' and self.request.get('expired') is True
+        expired = (operation in ('unmount', 'finish') and self.request.get('expired') is True
                    and datetime.now(timezone.utc) >= datetime.fromisoformat(held['deadline']))
         if held['observer'] != self.request['observer'] and not expired:
             raise ValueError('another observer owns this publication request')

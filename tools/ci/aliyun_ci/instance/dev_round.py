@@ -148,15 +148,16 @@ def work(directory, request):
     workload = Workload(request, directory, event)
     signal.signal(signal.SIGTERM, stopped)
     signal.signal(signal.SIGINT, stopped)
-    with lock(directory.parent.parent / '.worker.lock', nonblocking=True), workspace(Path.home()):
+    with lock(directory.parent.parent / '.worker.lock', nonblocking=True):
         if (directory / 'end.json').exists():
             raise RuntimeError('round has already exited')
         code = 1
         with (directory / 'workload.log').open('xb') as logs:
             workload.log = logs
             try:
-                event('guest_start')
-                code = workload.execute() or 0
+                with workspace(Path.home()):
+                    event('guest_start')
+                    code = workload.execute() or 0
             except InterruptedError:
                 workload.cleanup = 'unknown'
                 workload.writers_exited = False
