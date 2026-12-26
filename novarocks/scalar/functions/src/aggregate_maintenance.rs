@@ -1077,6 +1077,7 @@ pub enum AggregateSemantics {
     MergeHyperLogLog,
     QDigestAgg,
     MergeQDigest,
+    NumericHistogram,
     TDigestAgg,
     MergeTDigest,
 }
@@ -1102,6 +1103,7 @@ impl AggregateSemantics {
                 | Self::RegressionIntercept
                 | Self::ApproxSet
                 | Self::MergeHyperLogLog
+                | Self::NumericHistogram
                 | Self::TDigestAgg
                 | Self::MergeTDigest
         )

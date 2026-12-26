@@ -662,6 +662,18 @@ fn aggregate_type_recipes_core<'a>(
             (binary(), binary())
         }
         "merge_qdigest" if first == &DataType::Binary => (binary(), binary()),
+        "numeric_histogram"
+            if first == &DataType::Int64
+                && matches!(
+                    arguments.data_type(1),
+                    Some(DataType::Float32 | DataType::Float64)
+                )
+                && (argument_count == 2
+                    || (argument_count == 3
+                        && arguments.data_type(2) == Some(&DataType::Float64))) =>
+        {
+            (R::Map(arguments, 1, MapPayload::Value(1)), binary())
+        }
         "tdigest_agg"
             if first == &DataType::Float64
                 && (argument_count == 1
