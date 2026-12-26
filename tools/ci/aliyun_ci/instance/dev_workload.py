@@ -358,7 +358,7 @@ class Workload:
             raise ValueError('build record requires the original work volume')
         owner.update(kind='managed', disk_id=volume['disk_id'], uid=os.geteuid(), gid=os.getegid(),
                      **{k: self.request[k] for k in ('instance_id', 'task', 'attempt', 'round')})
-        env, binding, generation = dev_build.prepare(self.checkout, Path.home(), self.env['CARGO_BUILD_JOBS'])
+        env, binding, generation, before = dev_build.prepare(self.checkout, Path.home(), self.env['CARGO_BUILD_JOBS'])
         expected = {k: self.request[k] for k in ('sha', 'tree')}
         prepared = self.directory
         if self.request['test'] == 'rust':
@@ -368,7 +368,7 @@ class Workload:
             command = ['tools/ci/dev-test.sh', 'prepare', prepared / dev_build.RECEIPT]
         self.event('cargo_start')
         self.command(command, cwd=self.checkout, build_env=env)
-        dev_build.finish(prepared, self.directory / 'build.json', owner, expected, binding, generation, env)
+        dev_build.finish(prepared, self.directory / 'build.json', owner, expected, binding, generation, env, before)
         return prepared
 
     def execute_prepared_rust(self, prepared, selection):

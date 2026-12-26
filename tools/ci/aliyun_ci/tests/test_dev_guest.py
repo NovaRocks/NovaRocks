@@ -95,7 +95,7 @@ class GuestTest(unittest.TestCase):
         job.prepare_fixture = job.prepare_source = lambda: None
         job.binary = lambda name, receipt: self.root / name
         with (patch.object(dev_build, 'DISK', volume),
-              patch.object(dev_build, 'prepare', return_value=(env, {}, 'compiler')),
+              patch.object(dev_build, 'prepare', return_value=(env, {}, 'compiler', [])),
               patch.object(dev_build, 'finish') as capture):
             self.assertEqual(job.execute(), 7)
         first, select, execute = calls

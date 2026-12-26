@@ -40,6 +40,7 @@ import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from aliyun_ci.instance.dev_privileged import unit_name
 from aliyun_ci.instance.dev_workload import Workload, read_json, write_json
+from aliyun_ci.instance.dev_build import workspace
 from aliyun_ci import dev_regression as regression
 
 
@@ -147,7 +148,7 @@ def work(directory, request):
     workload = Workload(request, directory, event)
     signal.signal(signal.SIGTERM, stopped)
     signal.signal(signal.SIGINT, stopped)
-    with lock(directory.parent.parent / '.worker.lock', nonblocking=True):
+    with lock(directory.parent.parent / '.worker.lock', nonblocking=True), workspace(Path.home()):
         if (directory / 'end.json').exists():
             raise RuntimeError('round has already exited')
         code = 1

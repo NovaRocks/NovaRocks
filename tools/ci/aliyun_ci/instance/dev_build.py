@@ -19,12 +19,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 import uuid
@@ -33,6 +35,23 @@ RECEIPT = 'artifacts.json'
 COMMAND = ['cargo', 'build', '--workspace', '--profile', 'dev', '--locked',
            '--target-dir', 'target', '--tests', '--bins', '--message-format=json']
 DISK = Path('/etc/novarocks-dev/storage.json')
+
+
+def reservation(uid):
+    return Path('/run') / ('novarocks-dev-publishing-' + str(uid) + '.json')
+
+
+@contextmanager
+def workspace(home, *, publishing=False):
+    # The home inode remains on the system volume, including during work disk unmount.
+    descriptor = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not publishing and reservation(os.fstat(descriptor).st_uid).exists():
+            raise ValueError('a snapshot operation owns the development workspace')
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def digest(value):
@@ -88,7 +107,7 @@ def tools(env):
         'cc', 'c++', 'ld', 'clang', 'cmake', 'ninja', 'pkg-config', 'protoc')}
     native.update(openssl=read('pkg-config', '--modversion', 'openssl'), libc=read('getconf', 'GNU_LIBC_VERSION'),
                   linker=read('cc', '-print-prog-name=ld'), libclang=read(
-                      'dpkg-query', '-W', '-f=' + chr(36) + '{Version}', 'libclang-dev'))
+                      'dpkg-query', '-W', '-f=${Version}', 'libclang-dev'))
     return dict(rustc=verbose, rust_version=release, cargo=read('cargo', '-Vv'),
                 host=host, target=host, native=native)
 
@@ -186,6 +205,7 @@ def isolate_generation(paths, toolset):
 
 
 def prepare(root, home, jobs):
+    from aliyun_ci.instance.dev_snapshot_cache import existing_outputs
     paths = layout(home, root)
     if root.resolve(strict=True) != root:
         raise ValueError('build checkout is redirected')
@@ -203,15 +223,17 @@ def prepare(root, home, jobs):
     toolset = tools(env)
     key = compatibility(paths, toolset, build)
     generation = isolate_generation(paths, toolset)
-    return env, key, generation
+    return env, key, generation, existing_outputs(paths)
 
 
-def finish(directory, record_path, owner, identity, binding, generation, env):
+def finish(directory, record_path, owner, identity, binding, generation, env, before):
+    from aliyun_ci.instance.dev_snapshot_cache import capture_generated
     paths = binding['fields']['layout']
     root = Path(paths['checkout'])
     if source_identity(root, env) != identity:
         raise ValueError('build checkout changed')
     receipt = verify_receipt(directory, paths, identity, env)
+    receipt['generated'] = capture_generated(paths, before)
     record = dict(schema=1, owner=owner, source=identity, compatibility=binding,
                   compiler_generation=generation, jobs=int(env['CARGO_BUILD_JOBS']), build=receipt)
     write(record_path, record)
@@ -228,7 +250,8 @@ def verify_source(record):
     if latest != dict(record_sha256=digest(record)) or source_identity(root, env) != record['source']:
         raise ValueError('original build has been superseded')
     binding = compatibility(paths, tools(env), settings(lambda name: (root / name).read_text()))
-    if (record['compatibility'] != binding or record['build'] != verify_receipt(
+    original = {k:v for k, v in record['build'].items() if k != 'generated'}
+    if (record['compatibility'] != binding or original != verify_receipt(
             Path(record['build']['directory']), paths, record['source'], env)):
         raise ValueError('build or compiler evidence changed')
     return env
@@ -239,15 +262,14 @@ def manual(args):
     if os.geteuid() == 0 or root != args.checkout or args.output.is_relative_to(root):
         raise ValueError('manual build needs an ordinary account and separate evidence directory')
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    with (root.parent / '.novarocks-build.lock').open('ab') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        env, binding, generation = prepare(root, home, args.jobs)
+    with workspace(home):
+        env, binding, generation, before = prepare(root, home, args.jobs)
         identity = source_identity(root, env)
         owner = dict(kind='manual', instance_id=args.instance_id, disk_id=args.disk_id,
                      uid=os.geteuid(), gid=os.getegid())
         subprocess.run([root / 'tools/ci/dev-test.sh', 'prepare', args.output / RECEIPT],
                        cwd=root, env=env, check=True)
-        finish(args.output, args.output / 'build.json', owner, identity, binding, generation, env)
+        finish(args.output, args.output / 'build.json', owner, identity, binding, generation, env, before)
 
 
 if __name__ == '__main__':
@@ -264,5 +286,6 @@ if __name__ == '__main__':
     if options.action == 'tools':
         print(json.dumps(tools(os.environ)))
     else:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         manual(options)
 
