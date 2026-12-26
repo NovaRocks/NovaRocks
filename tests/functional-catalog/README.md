@@ -1325,10 +1325,10 @@ Materialized view refresh strategies and incremental result maintenance
 **System secondary**
 
 - `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
-- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.rewrite`
 
