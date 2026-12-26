@@ -227,7 +227,7 @@ mod tests {
         )
         .unwrap();
         let column = Arc::new(Int32Array::from(vec![None, Some(2), Some(3)]));
-        let error = ingress(column, revenue).err().expect("required revenue");
+        let error = ingress(column, revenue).expect_err("required revenue");
         assert_required_null(&error);
     }
 
