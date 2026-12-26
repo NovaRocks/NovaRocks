@@ -208,10 +208,7 @@ pub(super) fn live_park<'a>(
             && row["attempt"] == "1"
             && row["query_high"] == high
             && row["query_low"] == low
-            && !events.iter().any(|end| {
-                end["growth_id"] == row["growth_id"]
-                    && (end["event"] == "growth_allowed" || end["event"] == "growth_abandoned")
-            })
+            && !events.iter().any(|end| ends_growth(row, end))
     }) else {
         return Ok(None);
     };

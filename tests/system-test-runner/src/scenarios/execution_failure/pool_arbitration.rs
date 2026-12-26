@@ -52,22 +52,8 @@ pub(super) fn survivor(events: &[Value], ids: &[Value; 2]) -> Result<Option<usiz
         }) else {
             continue;
         };
-        let growth = num(first, "growth_id")?;
-        let Some(end) = events.iter().find(|event| {
-            (event["event"] == "growth_allowed" || event["event"] == "growth_abandoned")
-                && num(event, "growth_id").ok() == Some(growth)
-                && [
-                    "query_high",
-                    "query_low",
-                    "process",
-                    "attempt",
-                    "stage",
-                    "task",
-                    "operator",
-                ]
-                .iter()
-                .all(|key| !first[*key].is_null() && first[*key] == event[*key])
-        }) else {
+        num(first, "growth_id")?;
+        let Some(end) = events.iter().find(|event| ends_growth(first, event)) else {
             continue;
         };
         complete += 1;
@@ -123,11 +109,8 @@ fn waiting(h: &History, winner: usize, controlled: bool) -> Result<(u64, u64)> {
                     && e["parks"] == "1"
             })
             .context("missing first original park")?;
-        let growth = num(park, "growth_id")?;
-        let terminal = |event: &Value| {
-            (event["event"] == "growth_allowed" || event["event"] == "growth_abandoned")
-                && num(event, "growth_id").ok() == Some(growth)
-        };
+        num(park, "growth_id")?;
+        let terminal = |event: &Value| ends_growth(park, event);
         ensure!(
             !controlled || !prefix.iter().any(terminal),
             "growth ended before trigger"
@@ -273,6 +256,36 @@ mod tests {
                 json!({"event":"trigger","observed":2}),
                 json!({"event":"release","index":1,"observed":4,"token":"second"}),
             ],
+        }
+    }
+
+    #[test]
+    fn a_foreign_disposition_cannot_close_a_live_registration_or_its_recorded_window() {
+        for key in [
+            "process",
+            "query_high",
+            "query_low",
+            "attempt",
+            "stage",
+            "task",
+            "operator",
+            "growth_id",
+        ] {
+            let mut h = history();
+            let mut unrelated = h.events[2].clone();
+            unrelated[key] = json!("99");
+            unrelated["at_ns"] = json!("2");
+            h.events.insert(2, unrelated);
+            h.timeline[0]["observed"] = json!(3);
+            h.timeline[1]["observed"] = json!(5);
+            assert_eq!(
+                pool_drain::live_park(&h.events[..3], "original", h.id(0)).unwrap(),
+                Some(&h.events[0]),
+                "{key}"
+            );
+            assert_eq!(waiting(&h, 0, true).unwrap(), (2, 5), "{key}");
+            h.events.remove(3);
+            assert!(h.window(&h.events[0]).is_err(), "{key}");
         }
     }
 

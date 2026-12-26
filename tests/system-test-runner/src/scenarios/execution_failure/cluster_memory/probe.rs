@@ -588,6 +588,24 @@ impl Client {
     }
 }
 
+// A growth serial belongs to one runtime. The live gate and the offline
+// interval proof must both close exactly the original registration.
+pub(super) fn ends_growth(park: &Value, event: &Value) -> bool {
+    (event["event"] == "growth_allowed" || event["event"] == "growth_abandoned")
+        && [
+            "process",
+            "query_high",
+            "query_low",
+            "attempt",
+            "stage",
+            "task",
+            "operator",
+            "growth_id",
+        ]
+        .iter()
+        .all(|key| !park[*key].is_null() && park[*key] == event[*key])
+}
+
 impl History {
     pub fn id(&self, index: usize) -> &Value {
         &self.clients[index]["id"]
@@ -651,25 +669,12 @@ impl History {
         let end = self
             .events
             .iter()
-            .find(|row| {
-                row["growth_id"] == park["growth_id"]
-                    && (row["event"] == "growth_allowed" || row["event"] == "growth_abandoned")
-            })
+            .find(|row| ends_growth(park, row))
             .context("no end for original growth")?;
-        for key in [
-            "process",
-            "stage",
-            "task",
-            "operator",
-            "remaining_bytes",
-            "query_high",
-            "query_low",
-        ] {
-            ensure!(
-                !park[key].is_null() && park[key] == end[key],
-                "registration changed"
-            );
-        }
+        ensure!(
+            park["remaining_bytes"] == end["remaining_bytes"],
+            "registration changed"
+        );
         let (start, finish) = (num(park, "at_ns")?, num(end, "at_ns")?);
         ensure!(finish > start, "nonpositive park interval");
         Ok((start, finish, end["event"] == "growth_allowed"))

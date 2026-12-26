@@ -186,10 +186,7 @@ pub(super) fn wait_end(
 ) -> Result<Vec<Value>> {
     await_fact(context, "await original growth disposition", |context| {
         let events = fresh_events(context, initial)?;
-        let Some(end) = events.iter().find(|event| {
-            event["growth_id"] == park["growth_id"]
-                && (event["event"] == "growth_allowed" || event["event"] == "growth_abandoned")
-        }) else {
+        let Some(end) = events.iter().find(|event| probe::ends_growth(park, event)) else {
             return Ok(None);
         };
         ensure!(
