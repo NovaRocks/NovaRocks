@@ -126,6 +126,10 @@ impl RuntimeFilterFeedbackState {
 
     /// Create the original attempt initializer's deferred source endpoint. The
     /// final scheduling declaration must confirm the same channel and scan.
+    pub(crate) const fn execution_id(&self) -> QueryExecutionId {
+        self.execution_id
+    }
+
     pub(crate) fn bind_required_scope(
         &self,
         channel_id: u32,

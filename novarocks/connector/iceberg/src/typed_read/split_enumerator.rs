@@ -109,15 +109,11 @@ impl Default for IcebergSplitEnumeratorOptions {
     }
 }
 
-/// A lazily advancing enumerator over one pinned snapshot's data files.
+/// Decides which planned files are read and cuts them into splits. One file is
+/// open at a time.
 #[derive(Debug)]
-pub struct IcebergSplitEnumerator {
-    files: Vec<IcebergPlannedDataFile>,
-    next_file: usize,
-    pending: Option<PlannedFileRanges>,
-    closed: bool,
-    /// Set when planning already proved the scan reads nothing.
-    exhausted: bool,
+pub(crate) struct SplitCutter {
+    open: Option<(IcebergPlannedDataFile, PlannedFileRanges)>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     /// Projected base-column field IDs, or `None` when the projection contains
     /// a nested field and the partition-only fast path can never apply.
@@ -128,6 +124,16 @@ pub struct IcebergSplitEnumerator {
     merge_adjacent_split_offsets: bool,
     weight_parameters: IcebergSplitWeightParameters,
     profile: SplitSourceProfile,
+}
+
+/// A lazily advancing enumerator over one pinned snapshot's data files.
+#[derive(Debug)]
+pub struct IcebergSplitEnumerator {
+    files: std::vec::IntoIter<IcebergPlannedDataFile>,
+    cutter: SplitCutter,
+    closed: bool,
+    /// Set when planning already proved the scan reads nothing.
+    exhausted: bool,
     finish_expanded_file: bool,
 }
 
@@ -147,10 +153,18 @@ impl IcebergTableHandle {
     }
 }
 
-impl IcebergSplitEnumerator {
-    pub fn try_new(
+impl IcebergTableHandle {
+    /// Three planning outcomes read nothing at all.
+    pub(crate) fn reads_nothing(&self) -> Result<bool, ConnectorError> {
+        Ok(self.snapshot_id().is_none()
+            || self.limit() == Some(0)
+            || self.effective_predicate()?.is_none())
+    }
+}
+
+impl SplitCutter {
+    pub(crate) fn try_new(
         table_handle: &IcebergTableHandle,
-        files: Vec<IcebergPlannedDataFile>,
         options: IcebergSplitEnumeratorOptions,
     ) -> Result<Self, ConnectorError> {
         let mut partition_types = BTreeMap::new();
@@ -196,32 +210,9 @@ impl IcebergSplitEnumerator {
             None
         };
 
-        let effective_predicate = table_handle.effective_predicate()?;
-        // Three planning outcomes read nothing at all. Recording them here
-        // keeps `next_batch` from walking a file list that cannot contribute.
-        let exhausted = table_handle.snapshot_id().is_none()
-            || table_handle.limit() == Some(0)
-            || effective_predicate.is_none();
-
-        if !exhausted {
-            let domain = table_handle
-                .read_domain()
-                .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
-            for file in &files {
-                if file.read_file.read_domain() != domain {
-                    return Err(corrupt(
-                        "planned Iceberg file belongs to another read observation",
-                    ));
-                }
-            }
-        }
         Ok(Self {
-            files,
-            next_file: 0,
-            pending: None,
-            closed: false,
-            exhausted,
-            effective_predicate,
+            open: None,
+            effective_predicate: table_handle.effective_predicate()?,
             projected_base_field_ids,
             identity_partition_source_field_ids: identity_partition_ids,
             partition_types,
@@ -229,18 +220,105 @@ impl IcebergSplitEnumerator {
             merge_adjacent_split_offsets: options.merge_adjacent_split_offsets,
             weight_parameters,
             profile: SplitSourceProfile::default(),
-            finish_expanded_file: table_handle.is_mv_refresh_input(),
         })
     }
 
-    pub(crate) fn for_prepared_source(
-        table_handle: &IcebergTableHandle,
-        files: Vec<IcebergPlannedDataFile>,
-        options: IcebergSplitEnumeratorOptions,
-    ) -> Result<Self, ConnectorError> {
-        let mut source = Self::try_new(table_handle, files, options)?;
-        source.finish_expanded_file = true;
-        Ok(source)
+    pub(crate) const fn profile(&self) -> SplitSourceProfile {
+        self.profile
+    }
+
+    /// Whether every range of the files taken so far was handed out.
+    pub(crate) const fn is_idle(&self) -> bool {
+        self.open.is_none()
+    }
+
+    /// Drop the ranges of the open file that were not handed out yet.
+    pub(crate) fn abandon_open_file(&mut self) {
+        self.open = None;
+    }
+
+    /// Cut up to `max_size` splits, taking another file whenever the open one
+    /// is used up. Fewer mean that `next_file` had no more to give.
+    pub(crate) fn cut(
+        &mut self,
+        max_size: usize,
+        dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
+        mut next_file: impl FnMut() -> Option<IcebergPlannedDataFile>,
+    ) -> Result<Vec<IcebergSplit>, ConnectorError> {
+        let mut produced = Vec::new();
+        while produced.len() < max_size {
+            if let Some(split) = self.next_split()? {
+                produced.push(split);
+                continue;
+            }
+            let Some(file) = next_file() else {
+                break;
+            };
+            self.take_file(file, dynamic_filter)?;
+        }
+        self.profile.splits_emitted = self
+            .profile
+            .splits_emitted
+            .saturating_add(u64::try_from(produced.len()).unwrap_or(u64::MAX));
+        Ok(produced)
+    }
+
+    fn next_split(&mut self) -> Result<Option<IcebergSplit>, ConnectorError> {
+        let Some((file, planned)) = self.open.as_mut() else {
+            return Ok(None);
+        };
+        let read_file = &file.read_file;
+        let (start, length) = planned
+            .ranges
+            .next(
+                &file.split_offsets,
+                read_file.size,
+                self.target_split_size,
+                self.merge_adjacent_split_offsets,
+            )
+            .expect("only files with remaining ranges are retained");
+        let split = IcebergSplit::try_new(IcebergSplitParams {
+            path: read_file.path.clone(),
+            start,
+            length,
+            file_size: read_file.size,
+            file_record_count: planned.file_record_count,
+            file_format: file.file_format,
+            partition_spec_id: planned.partition_spec_id,
+            partition_data_json: planned.partition_data_json.clone(),
+            deletes: planned.deletes.clone(),
+            file_statistics_domain: file.file_statistics_domain.clone(),
+            data_sequence_number: read_file.data_sequence_number,
+            file_first_row_id: read_file.first_row_id,
+            decryption_data: None,
+            split_weight: iceberg_split_weight(length, &planned.deletes, self.weight_parameters)?,
+            affinity_key: Some(planned.affinity_key.clone()),
+        })?;
+        if planned.ranges.is_finished() {
+            self.open = None;
+        }
+        Ok(Some(split))
+    }
+
+    /// Open the file unless its statistics exclude it.
+    fn take_file(
+        &mut self,
+        file: IcebergPlannedDataFile,
+        dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
+    ) -> Result<(), ConnectorError> {
+        self.profile.files_considered = self.profile.files_considered.saturating_add(1);
+        match self.file_pruning_decision(&file, dynamic_filter)? {
+            FilePruningDecision::Static => {}
+            FilePruningDecision::Dynamic => {
+                self.profile.files_pruned = self.profile.files_pruned.saturating_add(1);
+            }
+            FilePruningDecision::Keep => {
+                self.profile.files_expanded = self.profile.files_expanded.saturating_add(1);
+                let ranges = self.open_file_ranges(&file)?;
+                self.open = Some((file, ranges));
+            }
+        }
+        Ok(())
     }
 
     /// Decide whether frozen file statistics exclude a file, and distinguish
@@ -275,8 +353,10 @@ impl IcebergSplitEnumerator {
         Ok(FilePruningDecision::Keep)
     }
 
-    fn open_file_ranges(&self, index: usize) -> Result<PlannedFileRanges, ConnectorError> {
-        let file = &self.files[index];
+    fn open_file_ranges(
+        &self,
+        file: &IcebergPlannedDataFile,
+    ) -> Result<PlannedFileRanges, ConnectorError> {
         admit_readable_data_file(file)?;
         let read_file = &file.read_file;
         let partition_spec_id = read_file.partition_spec_id.ok_or_else(|| {
@@ -307,7 +387,6 @@ impl IcebergSplitEnumerator {
             FileRangeCursor::new(&file.split_offsets, read_file.size)
         };
         Ok(PlannedFileRanges {
-            index,
             partition_spec_id,
             file_record_count,
             partition_data_json,
@@ -396,7 +475,6 @@ fn admit_readable_data_file(file: &IcebergPlannedDataFile) -> Result<(), Connect
 /// or zero, to the file size.
 #[derive(Debug)]
 struct PlannedFileRanges {
-    index: usize,
     partition_spec_id: i32,
     file_record_count: i64,
     partition_data_json: String,
@@ -533,12 +611,58 @@ fn encode_partition_data_json(
         .to_json_string())
 }
 
+impl IcebergSplitEnumerator {
+    pub fn try_new(
+        table_handle: &IcebergTableHandle,
+        files: Vec<IcebergPlannedDataFile>,
+        options: IcebergSplitEnumeratorOptions,
+    ) -> Result<Self, ConnectorError> {
+        let cutter = SplitCutter::try_new(table_handle, options)?;
+        // Recording this here keeps `next_batch` from walking a file list that
+        // cannot contribute.
+        let exhausted = table_handle.reads_nothing()?;
+        if !exhausted {
+            let domain = table_handle
+                .read_domain()
+                .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
+            for file in &files {
+                if file.read_file.read_domain() != domain {
+                    return Err(corrupt(
+                        "planned Iceberg file belongs to another read observation",
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            files: files.into_iter(),
+            cutter,
+            closed: false,
+            exhausted,
+            finish_expanded_file: table_handle.is_mv_refresh_input(),
+        })
+    }
+
+    pub(crate) fn for_prepared_source(
+        table_handle: &IcebergTableHandle,
+        files: Vec<IcebergPlannedDataFile>,
+        options: IcebergSplitEnumeratorOptions,
+    ) -> Result<Self, ConnectorError> {
+        let mut source = Self::try_new(table_handle, files, options)?;
+        source.finish_expanded_file = true;
+        Ok(source)
+    }
+
+    fn delivered_every_file(&self) -> bool {
+        self.cutter.is_idle() && self.files.len() == 0
+    }
+}
+
 impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
     type Split = IcebergSplit;
     type Column = IcebergColumnHandle;
 
     fn profile_snapshot(&self) -> SplitSourceProfile {
-        self.profile
+        self.cutter.profile()
     }
 
     fn next_batch(
@@ -553,97 +677,31 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
             return Ok(ConnectorSplitBatch::finished());
         }
         if dynamic_filter.current_predicate().is_none() {
-            self.next_file = self.files.len();
+            self.files = Vec::new().into_iter();
             // Refresh can prune unopened files but must deliver all ranges
             // of a file whose first range was already assigned.
             if !self.finish_expanded_file {
-                self.pending = None;
+                self.cutter.abandon_open_file();
             }
         }
-
-        let mut produced = Vec::new();
-        while produced.len() < max_size {
-            if let Some(pending) = self.pending.as_mut() {
-                let file = &self.files[pending.index];
-                let read_file = &file.read_file;
-                let (start, length) = pending
-                    .ranges
-                    .next(
-                        &file.split_offsets,
-                        read_file.size,
-                        self.target_split_size,
-                        self.merge_adjacent_split_offsets,
-                    )
-                    .expect("only files with remaining ranges are retained");
-                produced.push(IcebergSplit::try_new(IcebergSplitParams {
-                    path: read_file.path.clone(),
-                    start,
-                    length,
-                    file_size: read_file.size,
-                    file_record_count: pending.file_record_count,
-                    file_format: file.file_format,
-                    partition_spec_id: pending.partition_spec_id,
-                    partition_data_json: pending.partition_data_json.clone(),
-                    deletes: pending.deletes.clone(),
-                    file_statistics_domain: file.file_statistics_domain.clone(),
-                    data_sequence_number: read_file.data_sequence_number,
-                    file_first_row_id: read_file.first_row_id,
-                    decryption_data: None,
-                    split_weight: iceberg_split_weight(
-                        length,
-                        &pending.deletes,
-                        self.weight_parameters,
-                    )?,
-                    affinity_key: Some(pending.affinity_key.clone()),
-                })?);
-                if pending.ranges.is_finished() {
-                    self.pending = None;
-                }
-                continue;
-            }
-            let index = self.next_file;
-            if index >= self.files.len() {
-                break;
-            }
-            self.next_file += 1;
-            self.profile.files_considered = self.profile.files_considered.saturating_add(1);
-            let ranges = {
-                let file = &self.files[index];
-                match self.file_pruning_decision(file, dynamic_filter)? {
-                    FilePruningDecision::Static => continue,
-                    FilePruningDecision::Dynamic => {
-                        self.profile.files_pruned = self.profile.files_pruned.saturating_add(1);
-                        continue;
-                    }
-                    FilePruningDecision::Keep => {}
-                }
-                self.profile.files_expanded = self.profile.files_expanded.saturating_add(1);
-                self.open_file_ranges(index)?
-            };
-            self.pending = Some(ranges);
-        }
-
-        let no_more_splits = self.pending.is_none() && self.next_file >= self.files.len();
-        self.profile.splits_emitted = self
-            .profile
-            .splits_emitted
-            .saturating_add(u64::try_from(produced.len()).unwrap_or(u64::MAX));
-        Ok(ConnectorSplitBatch::new(produced, no_more_splits))
+        let files = &mut self.files;
+        let produced = self.cutter.cut(max_size, dynamic_filter, || files.next())?;
+        Ok(ConnectorSplitBatch::new(
+            produced,
+            self.delivered_every_file(),
+        ))
     }
 
     fn is_finished(&self) -> bool {
-        self.closed
-            || self.exhausted
-            || (self.pending.is_none() && self.next_file >= self.files.len())
+        self.closed || self.exhausted || self.delivered_every_file()
     }
 
     /// Idempotent. A batch already returned by value cannot be retracted, so a
     /// caller that raced this close still owns the splits it was handed.
     fn close(&mut self) -> Result<(), ConnectorError> {
         self.closed = true;
-        self.pending = None;
-        self.files.clear();
-        self.next_file = 0;
+        self.cutter.abandon_open_file();
+        self.files = Vec::new().into_iter();
         Ok(())
     }
 }

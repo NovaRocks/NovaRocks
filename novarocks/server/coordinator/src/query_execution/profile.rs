@@ -283,6 +283,15 @@ impl ProfileTerminalBuilder {
         let node = RuntimeProfile::new("CoordinatorSplitAssignment".to_string());
         let common = node.child(COMMON_METRICS);
         for (name, value) in [
+            ("ConnectorManifestsSelected", profile.manifests_selected),
+            (
+                "ConnectorManifestsPrunedByStaticPredicate",
+                profile.manifests_pruned_static,
+            ),
+            (
+                "ConnectorManifestsPrunedByDynamicFilter",
+                profile.manifests_pruned_dynamic,
+            ),
             ("ConnectorFilesConsidered", profile.files_considered),
             ("ConnectorWholeFilesPruned", profile.files_pruned),
             ("ConnectorFilesExpanded", profile.files_expanded),
@@ -1302,6 +1311,9 @@ mod tests {
     fn profile_terminal_builder_adds_connector_split_assignment_facts() {
         let mut builder = ProfileTerminalBuilder::new();
         builder.apply_split_assignment_profile(SplitSourceProfile {
+            manifests_selected: 5,
+            manifests_pruned_static: 2,
+            manifests_pruned_dynamic: 1,
             files_considered: 7,
             files_pruned: 3,
             files_expanded: 4,
@@ -1321,6 +1333,13 @@ mod tests {
             .iter()
             .find(|node| node.name == COMMON_METRICS)
             .expect("common metrics");
+        for (name, value) in [
+            ("ConnectorManifestsSelected", 5),
+            ("ConnectorManifestsPrunedByStaticPredicate", 2),
+            ("ConnectorManifestsPrunedByDynamicFilter", 1),
+        ] {
+            assert_eq!(profile_counter(common, name), value, "{name}");
+        }
         assert_eq!(profile_counter(common, "ConnectorFilesConsidered"), 7);
         assert_eq!(profile_counter(common, "ConnectorWholeFilesPruned"), 3);
         assert_eq!(profile_counter(common, "ConnectorFilesExpanded"), 4);

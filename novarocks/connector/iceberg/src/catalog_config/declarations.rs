@@ -445,7 +445,7 @@ const RULES: &[Rule] = rules! {
     PLANNING_THREADS, ALL, Supported(Text), DerivedByOwner("Twice the coordinator cores"), Role(Fe),
         "Manifests read at a time for planning statistics, as a count or a multiple of the cores such as 2C";
     SPLIT_MANAGER_THREADS, ALL, Supported(Text), DerivedByOwner("Twice the coordinator cores, at most 32"), Role(Fe),
-        "Manifests read at a time when scans open, as a count or a multiple of the cores such as 2C";
+        "Manifests read at a time to find the files of scans, as a count or a multiple of the cores such as 2C";
     EXPIRE_SNAPSHOTS_MIN_RETENTION, ALL, Supported(Duration), Trino("7d"), Role(Fe),
         "Minimum snapshot expiration retention";
     REMOVE_ORPHAN_FILES_MIN_RETENTION, ALL, Supported(Duration), Trino("7d"), Role(Fe),
