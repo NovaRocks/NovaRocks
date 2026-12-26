@@ -181,6 +181,7 @@ pub(super) enum Check<'a> {
         execution: &'a str,
         backend: &'a str,
         delivered: &'a BTreeSet<(u32, u32)>,
+        root_only: bool,
     },
     Complete,
 }
@@ -207,6 +208,7 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
     let mut observations = Vec::new();
     let mut generation = None;
     let mut returned = None;
+    let mut terminal_at_return = BTreeSet::new();
     let mut current = Total::default();
     let mut selected = BTreeSet::new();
     let mut batches = BTreeSet::new();
@@ -231,6 +233,11 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
         if line.contains(markers::STATEMENT_USAGE_RETURNED) {
             observations.push(serde_json::json!({"source": "return", "total": direct}));
             ensure!(returned.replace(direct).is_none(), "repeated permit return");
+            terminal_at_return.extend(
+                tasks
+                    .iter()
+                    .filter_map(|(task, row)| row.terminal_cpu.map(|_| *task)),
+            );
             continue;
         }
         let (task, source, version, values) = sample(line)?;
@@ -362,6 +369,7 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
             execution,
             backend,
             delivered,
+            root_only,
         } => {
             let missing: Vec<_> = tasks
                 .iter()
@@ -372,12 +380,22 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
                 })
                 .collect();
             ensure!(
-                missing.len() == 1
-                    && !missing[0].1.stopped
-                    && missing[0].1.terminal_cpu.is_some()
-                    && released == expected,
-                "permit or logical terminal behind the stop barrier disagrees: {released:?} vs {expected:?}, {tasks:?}"
+                missing.len() == 1 && !missing[0].1.stopped,
+                "missing or unexpected held stop: {tasks:?}"
             );
+            let held = missing[0].0;
+            ensure!(
+                emitted.iter().any(|((task, source, _), sample)| {
+                    task == held && *source == "terminal" && sample.nanos.is_some()
+                }),
+                "held Task has no BE terminal CPU: {held:?}"
+            );
+            if root_only {
+                ensure!(
+                    tasks.len() == 1 && terminal_at_return.contains(held) && released == expected,
+                    "Root terminal or permit disagrees behind the stop barrier: {released:?} vs {expected:?}, {tasks:?}"
+                );
+            }
         }
         Check::Complete => ensure!(
             tasks.values().all(|row| row.stopped),

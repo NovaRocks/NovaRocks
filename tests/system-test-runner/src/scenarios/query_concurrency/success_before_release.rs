@@ -35,16 +35,31 @@ const SQL: &str = "SELECT sleep(1) FROM TABLE(sequence(1, 1))";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
+    RootOnly,
     Complete,
     Cutoff,
     Deadline,
     Lost,
 }
-const CASES: [Case; 4] = [Case::Complete, Case::Cutoff, Case::Deadline, Case::Lost];
+const CASES: [Case; 5] = [
+    Case::RootOnly,
+    Case::Complete,
+    Case::Cutoff,
+    Case::Deadline,
+    Case::Lost,
+];
 
 impl Case {
     fn statement(self) -> StatementSpec {
-        let mut query = spec(SQL);
+        // The ordered stream holds the last stop. For a distributed
+        // sequence that can be an upstream Task whose terminal need not
+        // reach the FE before success. Isolate the Root to force the
+        // required terminal and the withheld stop to name the same Task.
+        let mut query = spec(if self == Self::RootOnly {
+            "SELECT sleep(1)"
+        } else {
+            SQL
+        });
         if self == Self::Deadline {
             query.sql = format!("WITH SESSION query_max_run_time = '2s' {SQL}");
         }
@@ -311,6 +326,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                     execution: &stream.execution,
                     backend: &stream.backend,
                     delivered: &withheld,
+                    root_only: case == Case::RootOnly,
                 },
             )?;
             let detail = query.details.read(None)?.assert_success()?;
@@ -323,7 +339,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 state.diagnostic()
             ));
             match case {
-                Case::Complete => {
+                Case::RootOnly | Case::Complete => {
                     execute_follow_up_query(context)?;
                     let current = coordinator_state(context)?.workload.governance;
                     ensure!(
@@ -386,7 +402,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 stats["state"] == "FINISHED",
                 "success changed during settlement: {body}"
             );
-            if case == Case::Complete {
+            if matches!(case, Case::RootOnly | Case::Complete) {
                 statement_usage::verify(context, &selected.token, Check::Complete)?;
                 ensure!(
                     stats["physicalWrittenBytes"] == 0
