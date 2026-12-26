@@ -406,13 +406,11 @@ impl MaintenanceEngine {
             .planning_binding()
             .for_request(context.clone());
         let catalog = Arc::clone(self.runtime.novarocks_catalog());
-        let read_target = target.clone();
-        let observed = match catalog
-            .load_complete_metadata_for_read(read_target, binding, None)
+        let Ok(observed) = catalog
+            .load_complete_metadata_for_read(target.clone(), binding)
             .await
-        {
-            Ok(crate::catalog::CatalogMetadataLoad::Complete { base, .. }) => *base,
-            _ => return Ok(original),
+        else {
+            return Ok(original);
         };
         let Some(observation) = descriptor
             .attribution

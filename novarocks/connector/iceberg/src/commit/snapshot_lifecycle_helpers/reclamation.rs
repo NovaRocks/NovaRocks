@@ -33,7 +33,7 @@ use crate::catalog::object_deletion::{
     ObjectDeletion, delete_batch_size, original_storage_failure,
 };
 use crate::catalog::transaction::{CommitProof, MetadataPredecessorObservation};
-use crate::catalog::{CatalogCommitBase, CatalogMetadataLoad, CatalogTableName};
+use crate::catalog::{CatalogCommitBase, CatalogTableName};
 use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{FormatVersion, TableMetadata};
 use crate::metadata_context::IcebergMetadataContext;
@@ -193,12 +193,9 @@ async fn reclaim_round(
     {
         report.read_deadline = Some(context.deadline());
     }
-    let loaded = catalog
-        .load_complete_metadata_for_read(target, binding.clone(), None)
+    let base = catalog
+        .load_complete_metadata_for_read(target, binding.clone())
         .await?;
-    let CatalogMetadataLoad::Complete { base, .. } = loaded else {
-        return Err(corrupt("Unexpected conditional metadata response"));
-    };
     let uuid = proof
         .table_uuid
         .as_deref()
