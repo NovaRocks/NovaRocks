@@ -318,6 +318,39 @@ impl SystemAccessControl for FilePolicy {
 
 #[async_trait]
 impl ConnectorAccessControl for FilePolicy {
+    async fn get_row_filters(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+    ) -> AccessResult<Vec<PolicyExpression>> {
+        let rules = self.current().await?;
+        Ok(rules
+            .policies(subject, catalog, table)?
+            .and_then(|grants| grants.filter.clone())
+            .into_iter()
+            .collect())
+    }
+
+    async fn get_column_masks(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+        columns: &Names,
+    ) -> Result<ColumnMasks, ColumnMaskError> {
+        let rules = self.current().await?;
+        let Some(grants) = rules.policies(subject, catalog, table)? else {
+            return Ok(ColumnMasks::new());
+        };
+        Ok(grants
+            .masks
+            .iter()
+            .filter(|(name, _)| columns.contains(*name))
+            .map(|(name, mask)| (name.clone(), mask.clone()))
+            .collect())
+    }
+
     async fn check_catalog(
         &self,
         subject: &AccessSubject,
@@ -423,5 +456,100 @@ mod tests {
             .unwrap();
         assert_eq!(before, original);
         assert_eq!(after, original);
+    }
+
+    fn policy(system: bool, sql: &str, masked: bool) -> Arc<FilePolicy> {
+        let mut rules = crate::parse::parse(
+            &serde_json::json!({
+                "tables":[{"table":"orders","privileges":[]},{"privileges":["SELECT"]}]
+            }),
+            system,
+        )
+        .unwrap();
+        let grants = &mut rules.tables[0].1;
+        grants.filter = Some(PolicyExpression {
+            sql: sql.into(),
+            environment_user: None,
+        });
+        if masked {
+            grants.masks.insert(
+                "phone".into(),
+                PolicyExpression {
+                    sql: "NULL".into(),
+                    environment_user: Some("reader".into()),
+                },
+            );
+        }
+        Arc::new(FilePolicy {
+            config: FileConfig::new("rules", None, None).unwrap(),
+            reader: Arc::new(Local(AtomicBool::new(false))),
+            system,
+            state: Arc::new(Mutex::new(Snapshot {
+                rules: Arc::new(rules),
+                loaded: Instant::now(),
+                pending: None,
+            })),
+        })
+    }
+
+    #[tokio::test]
+    async fn expressions_merge_connector_first_and_duplicate_masks_fail_before_column_access() {
+        let user = AccessSubject::new("alice", vec![]).unwrap();
+        let table = TableName::new("sales", "orders");
+        let columns = Names::from(["phone".into()]);
+        for duplicate in [false, true] {
+            let connector = policy(false, "c", true);
+            let manager = AccessControlManager::new(
+                vec![policy(true, "s1", duplicate), policy(true, "s2", false)],
+                move |_| Ok(Some(connector.clone())),
+            )
+            .unwrap();
+            let filters = manager
+                .get_row_filters(&user, "lake", &table)
+                .await
+                .unwrap();
+            assert_eq!(
+                filters.iter().map(|f| f.sql.as_str()).collect::<Vec<_>>(),
+                ["c", "s1", "s2"]
+            );
+            let masks = manager
+                .get_column_masks(&user, "lake", &table, &columns)
+                .await;
+            if duplicate {
+                assert_eq!(
+                    masks,
+                    Err(ColumnMaskError::Duplicate {
+                        column: "phone".into()
+                    })
+                );
+            } else {
+                assert_eq!(
+                    masks.unwrap()["phone"].environment_user.as_deref(),
+                    Some("reader")
+                );
+            }
+            assert!(
+                manager
+                    .get_column_masks(&user, "lake", &table, &Names::from(["amount".into()]))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let info = TableName::new("information_schema", "orders");
+            assert!(
+                manager
+                    .get_row_filters(&user, "lake", &info)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                manager
+                    .get_column_masks(&user, "lake", &info, &columns)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 }

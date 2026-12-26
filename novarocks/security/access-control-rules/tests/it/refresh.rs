@@ -118,10 +118,18 @@ async fn source_errors_are_shared_and_never_grant_or_hide_results() {
     let mut filter = policy.filter_schemas(&user, "lake", Names::from(["sales".into()]));
     assert!(futures::poll!(&mut filter).is_pending());
     assert!(futures::poll!(&mut check).is_pending());
+    let table = TableName::new("sales", "orders");
+    let names = Names::from(["id".into()]);
+    let mut rows = policy.get_row_filters(&user, "lake", &table);
+    let mut masks = policy.get_column_masks(&user, "lake", &table, &names);
+    assert!(futures::poll!(&mut rows).is_pending());
+    assert!(futures::poll!(&mut masks).is_pending());
     *reader.bytes.lock().unwrap() = Err("HTTP request timed out".into());
     reader.permits.add_permits(1);
     let expected = AccessError::SourceUnavailable("HTTP request timed out".into());
     assert_eq!(filter.await, Err(expected.clone()));
+    assert_eq!(rows.await, Err(expected.clone()));
+    assert_eq!(masks.await, Err(ColumnMaskError::Access(expected.clone())));
     assert_eq!(check.await, Err(expected));
     assert_eq!(reader.calls(), 2);
     reader.publish(r#"{"schemas":[],"tables":[{"privileges":["bogus"]}]}"#);

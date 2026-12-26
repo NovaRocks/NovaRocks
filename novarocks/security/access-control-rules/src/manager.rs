@@ -91,6 +91,58 @@ impl SystemAccessControl for AccessControlManager {
 
 #[async_trait]
 impl ConnectorAccessControl for AccessControlManager {
+    async fn get_row_filters(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+    ) -> AccessResult<Vec<PolicyExpression>> {
+        // 484 composes expressions in connector-first order, unlike privilege checks.
+        let mut filters = match (self.connector)(catalog)? {
+            Some(policy) => policy.get_row_filters(subject, catalog, table).await?,
+            None => Vec::new(),
+        };
+        for system in &self.systems {
+            filters.extend(system.get_row_filters(subject, catalog, table).await?);
+        }
+        Ok(filters)
+    }
+
+    async fn get_column_masks(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+        columns: &Names,
+    ) -> Result<ColumnMasks, ColumnMaskError> {
+        let mut masks = match (self.connector)(catalog)? {
+            Some(policy) => {
+                policy
+                    .get_column_masks(subject, catalog, table, columns)
+                    .await?
+            }
+            None => ColumnMasks::new(),
+        };
+        for system in &self.systems {
+            for (column, mask) in system
+                .get_column_masks(subject, catalog, table, columns)
+                .await?
+            {
+                match masks.entry(column) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(mask);
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry) => {
+                        return Err(ColumnMaskError::Duplicate {
+                            column: entry.key().clone(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(masks)
+    }
+
     async fn check_catalog(
         &self,
         subject: &AccessSubject,
