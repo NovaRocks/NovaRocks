@@ -19,6 +19,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+pub mod deadlines;
 mod decision;
 mod planning;
 pub use decision::{

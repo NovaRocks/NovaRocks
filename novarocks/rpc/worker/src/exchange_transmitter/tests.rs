@@ -410,7 +410,9 @@ fn runtime_shutdown_drops_a_sleeping_retry_capture_before_its_activity() {
         crate::WorkerRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
     );
+    let supervisor = ExchangeGrantSupervisor::for_test();
     let transmitter = grpc_exchange_transmitter(
+        supervisor.launcher(),
         runtime,
         Duration::from_secs(1),
         #[cfg(novarocks_dev_controls)]
@@ -442,7 +444,9 @@ fn missing_frozen_sender_process_is_refused_before_tcp_dial() {
     frame.destination = novarocks_execution::runtime::endpoint::RuntimeEndpoint::from_socket_addr(
         listener.local_addr().unwrap(),
     );
+    let supervisor = ExchangeGrantSupervisor::for_test();
     let transmitter = grpc_exchange_transmitter(
+        supervisor.launcher(),
         crate::worker_test_support::test_worker_data_runtime(),
         Duration::from_secs(1),
         #[cfg(novarocks_dev_controls)]
@@ -488,7 +492,9 @@ fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit()
             stream.source().task().worker_process_id(),
         ))
         .unwrap();
+    let supervisor = ExchangeGrantSupervisor::for_test();
     let transmitter = grpc_exchange_transmitter(
+        supervisor.launcher(),
         runtime,
         Duration::from_secs(3),
         #[cfg(novarocks_dev_controls)]

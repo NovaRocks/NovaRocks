@@ -54,6 +54,7 @@ use novarocks_worker_execution::task_execution_observation::worker_task_executio
 use novarocks_worker_execution::worker_task_execution::{
     CompiledPackageCompiler, CompiledPackageInterpreter,
 };
+use novarocks_worker_rpc::exchange_transmitter::ExchangeGrantSupervisor;
 use novarocks_worker_rpc::static_package_admission::StaticPackageAdmission;
 use novarocks_worker_rpc::worker_node_ingress::WorkerNodeTaskIngress;
 use novarocks_worker_rpc::worker_rpc_service::WorkerRpcService;
@@ -232,6 +233,8 @@ pub struct WorkerApplicationHost {
     metrics_http_server: novarocks_node_management::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
     announce_task: WorkerAnnounceSupervisor,
+    scan_timer: novarocks_worker::ScanPreparationTimerService,
+    exchange_grants: ExchangeGrantSupervisor,
 }
 
 fn node_shutdown(handle: WorkerShutdownHandle) -> RequestNodeShutdown {
@@ -252,6 +255,7 @@ impl fmt::Debug for WorkerApplicationHost {
 }
 
 struct WorkerApplicationServices {
+    exchange_grants: ExchangeGrantSupervisor,
     catalog_manifest: Option<(CatalogManagementMode, Arc<CatalogManifest>)>,
     /// This process's immutable identity, minted once by the composition root
     /// below. Every owner that stamps or checks it reads this one value.
@@ -473,6 +477,7 @@ fn compose_worker_application_services(
         compiler,
         admission,
     } = static_plan_interpreter;
+    let exchange_grants = ExchangeGrantSupervisor::start(&coordination);
     let execution_host =
         novarocks_worker_execution::worker_task_execution::WorkerTaskExecutionHost::new(
             compiler,
@@ -482,6 +487,7 @@ fn compose_worker_application_services(
                     dyn novarocks_worker_execution::worker_task_execution::TaskNodeExecutionFacts,
                 >,
             novarocks_worker_rpc::exchange_transmitter::grpc_exchange_transmitter(
+                exchange_grants.launcher(),
                 data_runtime.clone(),
                 execution_runtime.exchange_flow_limits().transport_timeout(),
                 #[cfg(novarocks_dev_controls)]
@@ -548,6 +554,7 @@ fn compose_worker_application_services(
     }
     let task_execution_ingress: Arc<dyn TaskExecutionIngress> = task_execution_ingress;
     Ok(WorkerApplicationServices {
+        exchange_grants,
         catalog_manifest,
         worker_process_id,
         execution_runtime,
@@ -726,7 +733,8 @@ impl WorkerApplicationHost {
             }
         };
 
-        observe("grpc_listener", self.grpc_server.poll_failure())
+        observe("scan_preparation_timer", Ok(self.scan_timer.poll_failure()))
+            .or_else(|| observe("grpc_listener", self.grpc_server.poll_failure()))
             .or_else(|| {
                 observe(
                     "control_grpc_listener",
@@ -788,6 +796,8 @@ impl WorkerApplicationHost {
         let expired = || deadline.is_some_and(|at| std::time::Instant::now() >= at);
         if expired() {
             self.announce_task.request_stop();
+            self.scan_timer.request_stop();
+            self.exchange_grants.request_stop();
             std::mem::forget(self);
             return None;
         }
@@ -800,15 +810,21 @@ impl WorkerApplicationHost {
             .map_or(Ok(()), |session| session.close_role_and_join());
         if expired() {
             self.announce_task.request_stop();
+            self.scan_timer.request_stop();
+            self.exchange_grants.request_stop();
             std::mem::forget(self);
             return None;
         }
         let Some(announce_result) = self.announce_task.shutdown_before(deadline) else {
+            self.scan_timer.request_stop();
+            self.exchange_grants.request_stop();
             std::mem::forget(self);
             return None;
         };
         observe_shutdown("announce_joined");
         if expired() {
+            self.scan_timer.request_stop();
+            self.exchange_grants.request_stop();
             std::mem::forget(self);
             return None;
         }
@@ -817,6 +833,8 @@ impl WorkerApplicationHost {
             Some(&mut self.control_grpc_server),
         );
         if expired() {
+            self.scan_timer.request_stop();
+            self.exchange_grants.request_stop();
             std::mem::forget(self);
             return None;
         }
@@ -830,6 +848,18 @@ impl WorkerApplicationHost {
             );
         }
         let node_result = shutdown_worker(self.worker_node, &self.execution_runtime, deadline);
+        self.scan_timer.request_stop();
+        self.exchange_grants.request_stop();
+        let (Some(timer_result), Some(())) = (
+            self.scan_timer.shutdown_before(deadline),
+            self.exchange_grants.shutdown_before(deadline),
+        ) else {
+            // Keep both original owners through the process deadline. Drop is
+            // for an unbounded startup rollback, never for a timed-out join.
+            std::mem::forget((self.scan_timer, self.exchange_grants));
+            return None;
+        };
+        let node_result = combine_shutdown_results(node_result, timer_result);
         #[cfg(novarocks_dev_controls)]
         let node_result = combine_shutdown_results(controls_result, node_result);
         #[cfg(novarocks_dev_controls)]
@@ -967,10 +997,19 @@ impl WorkerApplicationHost {
                 WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
             })?;
         let readiness_runtime = data_runtime.clone();
+        let scan_timer = novarocks_worker::ScanPreparationTimerService::start(
+            local_memory.create_service_observation(),
+        )
+        .map_err(|error| {
+            WorkerApplicationError::new(
+                WorkerApplicationErrorKind::Start,
+                format!("start scan preparation timer: {error}"),
+            )
+        })?;
         let scan_stream_host = novarocks_worker::ScanStreamHost::new(
             scan_preparation_config,
             scan_stream_runtime,
-            local_memory.create_service_observation(),
+            scan_timer.scheduler(),
         );
         let services = compose_worker_application_services(
             data_runtime,
@@ -1349,6 +1388,8 @@ impl WorkerApplicationHost {
             metrics_http_server,
             process_descriptor,
             announce_task,
+            exchange_grants: services.exchange_grants,
+            scan_timer,
         })
     }
 }

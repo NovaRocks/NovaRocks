@@ -69,7 +69,7 @@ pub fn test_scan_stream_host() -> novarocks_worker::ScanStreamHost {
         std::sync::OnceLock::new();
     let memory =
         MEMORY.get_or_init(|| novarocks_memory::LocalMemoryManager::for_coordinator(64 << 20));
-    novarocks_worker::ScanStreamHost::new(
+    novarocks_worker::ScanStreamHost::for_test(
         novarocks_worker::ScanPreparationConfig::default(),
         test_scan_stream_runtime(),
         memory.create_service_observation(),

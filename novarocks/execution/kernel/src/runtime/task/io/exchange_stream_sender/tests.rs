@@ -2283,9 +2283,14 @@ fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
     group
         .publish(withdrawn, &ExchangeRetainedPayload::new(b"one".to_vec()))
         .unwrap();
+    let pending = transport.watches.lock().unwrap()[&withdrawn].clone();
     gates
         .close_destination_normally(destination_key(withdrawn))
         .unwrap();
+    pending.deliver(ExchangeGrantNotice::Refused(contract_failure()));
+    pending.fail(contract_failure());
+    assert!(!transport.watches.lock().unwrap().contains_key(&withdrawn));
+    assert!(group.failure().is_none());
     assert!(transport.calls.lock().unwrap()[0].stop.is_stopped());
     let demands_of_withdrawn = |transport: &Scripted| {
         let demands = transport.demands.lock().unwrap();
@@ -2588,4 +2593,30 @@ fn a_copied_watch_cannot_deliver_after_withdrawal() {
         ExchangeStreamSenderStatus::Stopped
     );
     assert!(transport.watches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_normal_gate_withdrawal_during_installation_keeps_the_original_task_healthy() {
+    let transport = Scripted::granting();
+    let ready = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *transport.installing.lock().unwrap() = Some((ready.clone(), resume.clone()));
+    let stream = stream_in_query(1, 1);
+    let (group, gates) = open_group(&[stream], transport.clone(), None);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            group
+                .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+                .unwrap();
+        });
+        ready.wait();
+        gates
+            .close_destination_normally(destination_key(stream))
+            .unwrap();
+        resume.wait();
+    });
+    assert!(group.failure().is_none());
+    assert!(group.is_idle());
+    assert!(transport.watches.lock().unwrap().is_empty());
+    assert!(transport.demands.lock().unwrap().is_empty());
 }

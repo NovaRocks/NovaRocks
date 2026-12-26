@@ -33,7 +33,10 @@ pub struct ExchangeTestHooks {
     pub faults: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
 }
 
+pub use crate::exchange_grant_subscription::{ExchangeGrantLauncher, ExchangeGrantSupervisor};
+
 pub fn grpc_exchange_transmitter(
+    launcher: ExchangeGrantLauncher,
     runtime: WorkerDataRuntime,
     send_timeout: Duration,
     #[cfg(novarocks_dev_controls)] test: Option<ExchangeTestHooks>,
@@ -41,6 +44,7 @@ pub fn grpc_exchange_transmitter(
     let grants = crate::exchange_grant_subscription::ExchangeGrantClients::new(
         runtime.clone(),
         send_timeout,
+        launcher,
     );
     Arc::new(GrpcExchangeFrameTransmitter {
         runtime,

@@ -264,6 +264,7 @@ impl GovernedStatementRegistration {
 pub enum QueryControlError {
     SessionIdentityExhausted,
     ClientQueryIdInUse,
+    Draining,
     ClientQueryCancelled,
     ClientQueryLifecycleUnavailable,
     UnknownSession,

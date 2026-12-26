@@ -175,6 +175,13 @@ impl TrinoQueryRegistry {
                 ClientQueryTime::now(),
             ) {
                 Ok(registration) => (Some(registration), None),
+                Err(novarocks_query::session_control::QueryControlError::Draining) => (
+                    None,
+                    Some(query_error_for_query(
+                        id.as_str(),
+                        TrinoErrorSource::CoordinatorDraining,
+                    )),
+                ),
                 Err(error) => (
                     None,
                     Some(registration_error(
@@ -384,6 +391,16 @@ impl TrinoQueryRegistry {
                     .claim_client_query(entry.registration(), ClientQueryTime::now())
                 {
                     ClientQueryStart::Claimed(claim) => claim,
+                    ClientQueryStart::Draining => {
+                        let error = query_error_for_query(
+                            entry.id.as_str(),
+                            TrinoErrorSource::CoordinatorDraining,
+                        );
+                        return Ok((
+                            registered_terminal(&self.control, entry, &mut state, error),
+                            true,
+                        ));
+                    }
                     ClientQueryStart::Cancelled => {
                         let error = original_cancellation_error(&self.control, entry)
                             .unwrap_or_else(|| {

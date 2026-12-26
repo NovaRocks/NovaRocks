@@ -59,6 +59,7 @@ pub enum AdmissionError {
     QueryQueueFull(ResourceGroup),
     Cancelled(CancellationReason),
     AlreadySubmitted,
+    DeadlineOverflow,
 }
 
 impl std::fmt::Display for AdmissionError {
@@ -72,6 +73,7 @@ impl std::fmt::Display for AdmissionError {
                 group.as_str()
             ),
             Self::Cancelled(reason) => write!(f, "Statement cancelled: {reason:?}"),
+            Self::DeadlineOverflow => f.write_str("Statement deadline exceeds the monotonic clock"),
             Self::AlreadySubmitted => f.write_str("Statement already submitted"),
         }
     }
@@ -92,7 +94,9 @@ impl FailureProjection for AdmissionError {
         let reason = |code| FailureReason::new(domain::WORKLOAD, NonZeroU16::new(code).unwrap());
         match self {
             Self::QueryQueueFull(_) => FailureFact::new(FailureClass::Resource, QUERY_QUEUE_FULL),
-            Self::InvalidConfig(_) => FailureFact::new(FailureClass::Invariant, reason(1)),
+            Self::DeadlineOverflow | Self::InvalidConfig(_) => {
+                FailureFact::new(FailureClass::Invariant, reason(1))
+            }
             Self::AlreadySubmitted => FailureFact::new(FailureClass::Invariant, reason(9)),
             Self::Closed => FailureFact::stop_observation(reason(2)),
             Self::Cancelled(_) => FailureFact::stop_observation(reason(6)),

@@ -178,7 +178,7 @@ pub use task_protocol_event::{
     TaskProtocolEvent,
 };
 
-pub use connector_preparation_flow::ScanPreparationTimer;
+pub use connector_preparation_flow::{ScanPreparationTimer, ScanPreparationTimerService};
 pub use connector_scan_runtime::{
     CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
     ConnectorReadDescriptor, ConnectorResourceBindingError, ConnectorScanRuntime,

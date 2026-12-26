@@ -454,6 +454,7 @@ impl ClientQueryClaim {
 }
 
 pub enum ClientQueryStart {
+    Draining,
     Claimed(ClientQueryClaim),
     Cancelled,
     Unavailable,
@@ -844,6 +845,8 @@ impl LiveQuery {
 }
 
 pub(super) struct ClientQueries {
+    closed: bool,
+    changed: tokio::sync::watch::Sender<()>,
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
     history: RecentClientQueries,
@@ -858,6 +861,8 @@ impl Default for ClientQueries {
 impl ClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
+            closed: false,
+            changed: tokio::sync::watch::Sender::new(()),
             brand: Arc::new(()),
             active: BTreeMap::new(),
             history: RecentClientQueries::new(config),
@@ -983,6 +988,32 @@ impl ClientQueries {
     }
 }
 
+impl QueryApplicationControl {
+    /// Serialize closure with both POST and first GET. A claim is visible
+    /// before a session exists and remains visible until protocol settlement.
+    pub fn close_client_claims(&self) {
+        let changed = {
+            let mut state = self.lock();
+            state.client_queries.closed = true;
+            state.client_queries.changed.clone()
+        };
+        changed.send_replace(());
+    }
+
+    pub fn subscribe_client_business(&self) -> tokio::sync::watch::Receiver<()> {
+        self.lock().client_queries.changed.subscribe()
+    }
+
+    pub fn claimed_client_queries(&self) -> usize {
+        self.lock()
+            .client_queries
+            .active
+            .values()
+            .filter(|live| live.claimed.is_some())
+            .count()
+    }
+}
+
 impl ClientQueryLifecyclePort for QueryApplicationControl {
     fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals {
         &self.rule_totals
@@ -997,6 +1028,9 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         time: ClientQueryTime,
     ) -> Result<ClientQueryRegistration, QueryControlError> {
         let mut state = self.lock();
+        if state.client_queries.closed {
+            return Err(QueryControlError::Draining);
+        }
         if state.by_client_query.contains_key(&id)
             || state.client_queries.reserve_unclaimed_identity(&id)
         {
@@ -1043,6 +1077,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         time: ClientQueryTime,
     ) -> ClientQueryStart {
         let mut state = self.lock();
+        let closed = state.client_queries.closed;
         let Some(query) = state.client_queries.live_for(registration) else {
             return ClientQueryStart::Unavailable;
         };
@@ -1052,7 +1087,13 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if query.claimed.is_some() {
             return ClientQueryStart::Unavailable;
         }
+        if closed {
+            return ClientQueryStart::Draining;
+        }
         query.claimed = Some(time);
+        let changed = state.client_queries.changed.clone();
+        drop(state);
+        changed.send_replace(());
         ClientQueryStart::Claimed(ClientQueryClaim(registration.clone()))
     }
 
@@ -1186,6 +1227,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .as_ref()
             .map(|decision| decision.rule_summaries())
             .unwrap_or_default();
+        let changed = queries.changed.clone();
         let released = queries
             .history
             .retain(live, conclusion.failure(), time, execution, rules);
@@ -1193,6 +1235,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if let Some(decision) = decision {
             decision.publish_settlement();
         }
+        changed.send_replace(());
         drop(released);
         Some(conclusion)
     }

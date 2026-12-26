@@ -60,6 +60,9 @@ use tonic::{Code, Status};
 use crate::WorkerDataRuntime;
 use crate::rpc_client::RpcClient;
 
+mod supervisor;
+pub use supervisor::{ExchangeGrantLauncher, ExchangeGrantSupervisor};
+
 // A publication work quantum, not a protocol limit on legal batch length.
 const PAGE: usize = 256;
 const RECONNECT_BACKOFF: Duration = Duration::from_millis(25);
@@ -497,6 +500,8 @@ struct ClientWatches {
 }
 
 struct ClientPeer {
+    #[cfg(test)]
+    interrupt: Notify,
     destination: RuntimeEndpoint,
     pair: ExchangeProcessPair,
     watches: Mutex<ClientWatches>,
@@ -599,6 +604,7 @@ impl ClientPeer {
 /// The generation counter belongs to this process-level client owner, rather
 /// than a peer entry: removing the last watch never resets a reconnect to 1.
 pub(crate) struct ExchangeGrantClients {
+    launcher: ExchangeGrantLauncher,
     runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,
@@ -606,8 +612,13 @@ pub(crate) struct ExchangeGrantClients {
 }
 
 impl ExchangeGrantClients {
-    pub(crate) fn new(runtime: WorkerDataRuntime, timeout: Duration) -> Arc<Self> {
+    pub(crate) fn new(
+        runtime: WorkerDataRuntime,
+        timeout: Duration,
+        launcher: ExchangeGrantLauncher,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            launcher,
             runtime,
             timeout,
             generations: Arc::new(AtomicU64::new(0)),
@@ -628,10 +639,6 @@ impl ExchangeGrantClients {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Peer subscriptions belong to the process-shared exchange service; see ADR-0218."
-    )]
     fn watch_peer(
         self: &Arc<Self>,
         destination: RuntimeEndpoint,
@@ -650,6 +657,7 @@ impl ExchangeGrantClients {
             .peers
             .lock()
             .unwrap_or_else(|_| corrupted_watch_table());
+        let stop = self.launcher.admission()?;
         let mut start = false;
         let peer = match peers.get(&pair.receiver) {
             Some(peer) if peer.destination != destination => {
@@ -659,11 +667,13 @@ impl ExchangeGrantClients {
             None => {
                 start = true;
                 let peer = Arc::new(ClientPeer {
+                    #[cfg(test)]
+                    interrupt: Notify::new(),
                     destination,
                     pair,
                     watches: Mutex::default(),
                     generation: AtomicU64::new(0),
-                    stop: StopSource::new(),
+                    stop,
                 });
                 peers.insert(pair.receiver, Arc::clone(&peer));
                 peer
@@ -712,15 +722,7 @@ impl ExchangeGrantClients {
             }
         });
         if start {
-            let runtime = self.runtime.clone();
-            let timeout = self.timeout;
-            let generations = Arc::clone(&self.generations);
-            let run = move || run_client(runtime, timeout, generations, peer);
-            let handle = self.runtime.handle();
-            match self.runtime.transport_memory_observation() {
-                Some(owner) => handle.spawn(AttributedFuture::new(owner.clone(), run)),
-                None => handle.spawn(run()),
-            };
+            self.launcher.submit(self, peer)?;
         }
         Ok(revoke)
     }
@@ -794,6 +796,22 @@ async fn reconnect_delay(peer: &ClientPeer) -> bool {
 /// against, so it never interrupts another query's grants. Only a lost
 /// connection starts a new generation.
 async fn run_client(
+    runtime: WorkerDataRuntime,
+    timeout: Duration,
+    generations: Arc<AtomicU64>,
+    peer: Arc<ClientPeer>,
+) {
+    #[cfg(test)]
+    tokio::select! {
+        biased;
+        _ = peer.interrupt.notified() => panic!("injected subscription exit"),
+        () = observe_peer(runtime, timeout, generations, peer.clone()) => {}
+    }
+    #[cfg(not(test))]
+    observe_peer(runtime, timeout, generations, peer).await;
+}
+
+async fn observe_peer(
     runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,

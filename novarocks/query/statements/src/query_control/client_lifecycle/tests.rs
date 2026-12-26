@@ -1729,3 +1729,29 @@ fn details_list_the_slowest_rules_and_history_keeps_all_of_them() {
         assert_eq!(kept.optimizer_rules, expected);
     }
 }
+
+#[test]
+fn first_claim_counts_before_session_and_only_until_settlement() {
+    let fixture = Fixture::new(None);
+    let a = fixture.post(None);
+    let b = fixture.post(None);
+    let mut changed = fixture.control.subscribe_client_business();
+    assert_eq!(fixture.control.claimed_client_queries(), 0);
+    let _claim = fixture.claim(&a);
+    assert!(changed.has_changed().unwrap());
+    changed.borrow_and_update();
+    fixture.control.close_client_claims();
+    assert!(changed.has_changed().unwrap());
+    changed.borrow_and_update();
+    assert!(matches!(
+        fixture.service.claim_client_query(&b, fixture.at(2)),
+        ClientQueryStart::Draining
+    ));
+    assert_eq!(fixture.control.claimed_client_queries(), 1);
+    fixture
+        .service
+        .settle_client_query(&a, ClientQueryConclusion::Finished, fixture.at(3))
+        .unwrap();
+    assert!(changed.has_changed().unwrap());
+    assert_eq!(fixture.control.claimed_client_queries(), 0);
+}

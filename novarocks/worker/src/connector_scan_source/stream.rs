@@ -512,6 +512,12 @@ impl Stream for ConnectorScanStream {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         let _context = this.shared.stream_host.runtime().enter();
+        if let Some(error) = this.flow.poll_failure(cx.waker()) {
+            return this.fail(ConnectorCallFailure::new(
+                ConnectorOperation::PrepareReader,
+                error,
+            ));
+        }
         loop {
             if this.ended || this.shared.scan_stop.is_stopped() {
                 return Poll::Ready(None);
