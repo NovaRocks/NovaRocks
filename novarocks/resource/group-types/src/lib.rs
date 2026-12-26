@@ -69,3 +69,10 @@ pub struct QueryPriority {
     pub value: i32,
     pub origin: PriorityOrigin,
 }
+
+impl QueryPriority {
+    pub const DEFAULT: Self = Self {
+        value: 1,
+        origin: PriorityOrigin::Default,
+    };
+}
