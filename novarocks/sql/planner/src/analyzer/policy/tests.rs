@@ -102,7 +102,7 @@ fn user_and_expression_raw_reads_remain_separate_after_aliasing() {
         Names::from(["k2".into()])
     );
     assert!(
-        matches!(&reads[1].context.subject,CheckSubject::Explicit(s) if s.user()=="policy_reader")
+        matches!(&reads[1].context.subject,CheckSubject::Explicit(s) if s.user().as_ref()=="policy_reader")
     );
 }
 

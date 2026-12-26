@@ -95,7 +95,7 @@ pub(crate) fn insert_policy(
         }
         let caller = crate::query_execution::completion_facts::caller_access(
             connector_context,
-            state.connector_control().access_control(),
+            state.connector_control_host().access_control(),
         )?
         .subject;
         Some(Arc::new(novarocks_sql::compiler::SqlInsertPolicy {

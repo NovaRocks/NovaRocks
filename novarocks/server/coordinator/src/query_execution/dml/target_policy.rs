@@ -46,7 +46,7 @@ pub(crate) async fn select(
     operation: Operation,
 ) -> Result<RelationPolicyFacts, DmlExecutionError> {
     let catalog = &target.catalog;
-    let policy = state.connector_control().access_control();
+    let policy = state.connector_control_host().access_control();
     if !policy
         .may_supply_policies(catalog)
         .map_err(|e| novarocks_sql::compiler::SqlCompileError::access(e, SYNTHETIC))?
@@ -54,7 +54,7 @@ pub(crate) async fn select(
         return Ok(Default::default());
     }
     let access = caller_access(context, policy)?;
-    let groups = state.connector_control().user_groups();
+    let groups = state.connector_control_host().user_groups();
     let reader = PolicyReader {
         access: &access,
         groups: groups.as_ref(),
