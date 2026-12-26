@@ -293,3 +293,58 @@ fn cluster_memory_d2_begins_at_business_failure_and_requires_strictly_more_than_
         Wait::Other
     );
 }
+
+#[test]
+fn cluster_memory_prepare_then_trigger_preserves_cross_rank_for_each_arrival_order() {
+    // B and C first contribute the second query's non-full reservations.
+    // A's actual trigger is the only point at which the policies diverge.
+    for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+        let mut a_full = false;
+        for arrival in order {
+            a_full |= arrival == 0;
+            let mut scores = Scores::default();
+            if a_full {
+                include(&mut scores, arrival == 0, 12, 13, &[(1, 8), (2, 5)]);
+            } else {
+                include(&mut scores, false, 12, 0, &[]);
+            }
+            for peer in [1, 2] {
+                include(&mut scores, arrival == peer, 12, 6, &[(2, 6)]);
+            }
+            assert_eq!(scores.full, usize::from(a_full));
+            assert_eq!(scores.queries[&id(2)].total, if a_full { 17 } else { 12 });
+            assert_eq!(winner(&scores, BLOCKED), (arrival == 0).then_some(id(1)));
+            assert_eq!(winner(&scores, ALL), (arrival == 0).then_some(id(2)));
+        }
+    }
+}
+
+#[test]
+fn cluster_memory_two_peers_at_equality_need_a_third_for_either_limit() {
+    for (user, total, expected) in [
+        (14, 22, Some(Reason::UserLimit(14))),
+        (22, 14, Some(Reason::TotalLimit(14))),
+        (22, 22, None),
+    ] {
+        for reports in [1, 2, 3] {
+            let mut scores = Scores::default();
+            for peer in 1..=reports {
+                let amount = if peer == 3 { 5 } else { 7 };
+                include(&mut scores, peer == reports, 12, amount, &[(1, amount)]);
+            }
+            let mut originals = Queries {
+                candidates: vec![candidate(1, user, total)],
+                ..Default::default()
+            };
+            let decision = arbitrate(&scores, BLOCKED, false, &mut originals);
+            if let Some(reason) = expected.filter(|_| reports == 3) {
+                assert!(matches!(decision, Decision::Limit));
+                assert_eq!(originals.submitted, [(id(1), reason)]);
+                assert_eq!(originals.traversals, [(Stage::Limit, vec![id(1)])]);
+            } else {
+                assert!(matches!(decision, Decision::NoTrigger));
+                assert!(originals.submitted.is_empty());
+            }
+        }
+    }
+}
