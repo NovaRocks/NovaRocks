@@ -200,7 +200,7 @@ enum FixtureObjectStore {
     },
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum FixtureStorageKind {
     Minio,
     NodeLocal,
@@ -236,17 +236,6 @@ struct OssRoleDirectories {
     coordinator: PathBuf,
     workers: [PathBuf; 3],
 }
-
-const EXCLUSIVE_REQUIRED_KEYS: [&str; 8] = [
-    "iceberg_rest_uri",
-    "iceberg_rest_warehouse",
-    "iceberg_rest_mv_uri",
-    "iceberg_rest_mv_warehouse",
-    "iceberg_test_warehouse",
-    "oss_endpoint",
-    "oss_ak",
-    "oss_sk",
-];
 
 const FIXTURE_HELPER_KEYS: [(&str, &str); 6] = [
     (
@@ -403,9 +392,29 @@ impl FixtureEndpoints {
         })
     }
 
-    pub(crate) fn missing_exclusive_keys(config: &RunnerConfig, mv_hook: bool) -> Vec<String> {
-        EXCLUSIVE_REQUIRED_KEYS
+    // An exclusive project has its own storage identity. Never complete a
+    // partial section with endpoints or credentials from the shared project.
+    pub(crate) fn exclusive_config(config: &RunnerConfig) -> RunnerConfig {
+        RunnerConfig {
+            path: config.path.clone(),
+            values: config.exclusive_fixture.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn missing_exclusive_keys(
+        config: &RunnerConfig,
+        storage: FixtureStorageKind,
+        mv_hook: bool,
+    ) -> Vec<String> {
+        FIXTURE_COMMON_KEYS
             .into_iter()
+            .chain(["iceberg_test_warehouse"])
+            .chain(
+                ["oss_ak", "oss_sk"]
+                    .into_iter()
+                    .filter(|_| storage == FixtureStorageKind::Minio),
+            )
             .chain(mv_hook.then_some("publication_hook_control_uri"))
             .filter(|key| {
                 config
@@ -418,39 +427,12 @@ impl FixtureEndpoints {
     }
 
     pub(crate) fn from_exclusive_fixture(config: &RunnerConfig) -> Result<Self> {
-        let missing = Self::missing_exclusive_keys(config, false);
+        let exclusive = Self::exclusive_config(config);
+        let missing = Self::missing_exclusive_keys(config, Self::storage_kind(&exclusive)?, false);
         anyhow::ensure!(missing.is_empty(), "missing {}", missing.join(", "));
-        let required = |key: &str| {
-            resolve_fixture_value(
-                &format!("exclusive_fixture.{key}"),
-                config.exclusive_fixture[key].clone(),
-                &|key| env::var(key).ok(),
-            )
-        };
-        let values = FIXTURE_COMMON_KEYS
-            .map(required)
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
-        let helper_environment = fixture_helper_environment(config, |key| {
-            Ok(config.exclusive_fixture.get(key).cloned())
-        })?;
-        Ok(Self {
-            values: values.try_into().expect("five endpoint keys"),
-            object_store: FixtureObjectStore::Static {
-                access_key: required("oss_ak")?,
-                secret_key: required("oss_sk")?,
-            },
-            region: "us-east-1".to_owned(),
-            path_style: "true".to_owned(),
-            metadata_name: "iceberg-test-data".to_owned(),
-            data_name: "iceberg-test-data".to_owned(),
-            generation: "v1".to_owned(),
-            oss_role_directories: None,
-            test_warehouse: Some(required("iceberg_test_warehouse")?),
-            helper_environment,
-            stock_rest: None,
-        }
-        .with_primary_rest_mv())
+        Ok(Self::from_runner_config(&exclusive)
+            .context("invalid exclusive_fixture")?
+            .with_primary_rest_mv())
     }
 
     pub(crate) fn exclusive_hook_control(config: &RunnerConfig) -> Result<String> {
@@ -651,17 +633,21 @@ impl FixtureEndpoints {
         ] {
             project_fixture_value(config, key, value);
         }
-        if let FixtureObjectStore::NodeLocal { native_endpoint } = &self.object_store {
-            project_fixture_value(config, "oss_native_endpoint", native_endpoint);
-        } else {
-            for key in NATIVE_OSS_KEYS {
-                for alias in [
-                    key.to_owned(),
-                    format!("env.{key}"),
-                    format!("env.oss.{key}"),
-                ] {
-                    config.values.remove(&alias);
-                }
+        // Remove aliases projected by a previous batch using a different store.
+        let obsolete: &[&str] =
+            if let FixtureObjectStore::NodeLocal { native_endpoint } = &self.object_store {
+                project_fixture_value(config, "oss_native_endpoint", native_endpoint);
+                &["oss_ak", "oss_sk", "oss_token", "oss_session_token"]
+            } else {
+                &NATIVE_OSS_KEYS
+            };
+        for &key in obsolete {
+            for alias in [
+                key.to_owned(),
+                format!("env.{key}"),
+                format!("env.oss.{key}"),
+            ] {
+                config.values.remove(&alias);
             }
         }
         let [rest, warehouse, rest_mv, rest_mv_warehouse, endpoint] = &self.values;
@@ -1557,6 +1543,49 @@ paimon_object_store_credential_generation = "v1"
             project_fixture_value(&mut config, key, value);
         }
         (directory, config)
+    }
+
+    #[test]
+    fn exclusive_oss_preserves_node_local_authority_without_borrowing_shared_values() {
+        let (_directory, cloud) = node_local_config();
+        let mut config = RunnerConfig {
+            path: cloud.path.clone(),
+            exclusive_fixture: cloud
+                .values
+                .into_iter()
+                .filter(|(key, _)| !key.contains('.'))
+                .collect(),
+            ..Default::default()
+        };
+        config.exclusive_fixture.extend(
+            [
+                ("iceberg_rest_uri", "http://127.0.0.1:29002"),
+                ("iceberg_rest_mv_uri", "http://127.0.0.1:29003"),
+                ("iceberg_test_warehouse", "s3://fixture/exclusive/test"),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned())),
+        );
+        let projection = FixtureEndpoints::from_exclusive_fixture(&config).unwrap();
+        assert!(projection.is_node_local());
+        project_fixture_value(&mut config, "oss_ak", "previous-batch");
+        let child = projection.project(&mut config);
+        assert!(fixture_config_value(&config, "oss_ak").unwrap().is_none());
+        assert_eq!(
+            child["NOVAROCKS_ICEBERG_REST_URI"],
+            "http://127.0.0.1:29003"
+        );
+        assert_eq!(
+            child["NOVAROCKS_ICEBERG_REST_STOCK_URI"],
+            "http://127.0.0.1:29002"
+        );
+        assert!(!child.contains_key("AWS_S3_SECRET_ACCESS_KEY"));
+        config
+            .exclusive_fixture
+            .insert("oss_ak".into(), "unexpected".into());
+        assert!(FixtureEndpoints::from_exclusive_fixture(&config).is_err());
+        config.exclusive_fixture.remove("oss_ak");
+        config.exclusive_fixture.remove("oss_native_endpoint");
+        assert!(FixtureEndpoints::from_exclusive_fixture(&config).is_err());
     }
 
     #[test]
