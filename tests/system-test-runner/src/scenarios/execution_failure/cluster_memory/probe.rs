@@ -189,7 +189,6 @@ impl Probe {
             crate::scenarios::warm_memory(context, "memory_a.ns.input", "row_no", rows)?;
             let anchor_base = self.loads().iter().map(Load::statements).sum::<usize>();
             let mut offset = 0;
-            let mut all = Ok(());
             for (trial, load) in self.loads().into_iter().enumerate() {
                 let count = load.statements();
                 // Use the original FE sequence, not a count of startup,
@@ -217,11 +216,9 @@ impl Probe {
                 } else {
                     self.exercise(check, context, intent, trial, &load, select, None)
                 };
-                all = combine(all, observed);
-                let convergence = await_resource_convergence(context, &baseline);
-                if convergence.is_err() {
-                    return combine(all, convergence);
-                }
+                // A failed window invalidates the remaining permissions.
+                // Do not start another load against a withdrawn observer.
+                combine(observed, await_resource_convergence(context, &baseline))?;
                 offset += count;
                 ensure!(
                     check.workers == processes(context)?,
@@ -232,7 +229,7 @@ impl Probe {
                     "follow-up changed"
                 );
             }
-            all
+            Ok(())
         })();
         for table in tables.into_iter().rev() {
             result = combine(
@@ -379,12 +376,15 @@ impl Probe {
         let mut clients: Vec<Client> = Vec::new();
         let mut participants = Vec::new();
         let origin = Instant::now();
+        let natural = load.name.starts_with("overlap") || load.name == "competition";
+        let window = (!natural).then(|| intent.probe_window(trial)).transpose()?;
         let mut result = self.run_positions(
             positions::Round {
                 check,
                 intent,
                 trial,
                 load,
+                window: window.as_ref(),
                 initial: &initial,
                 origin,
             },
@@ -396,6 +396,11 @@ impl Probe {
             &mut participants,
         );
         result = combine(result, control::finish(context, &mut participants));
+        if result.is_err()
+            && let Some(window) = window
+        {
+            result = combine(result, window.withdraw().map_err(Into::into));
+        }
         if matches!(load.name, "drain" | "drain-with-creates")
             && let Some(client) = clients.first()
         {

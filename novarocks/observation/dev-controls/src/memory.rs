@@ -86,6 +86,12 @@ impl ProbeWindow {
         }
     }
 
+    /// Give up the remaining permissions after a failed scenario. This
+    /// must also work before Drain completes or while a batch is in flight.
+    pub fn withdraw(&self) -> std::io::Result<()> {
+        std::fs::create_dir(self.directory.join("withdraw"))
+    }
+
     pub fn fail(&self, detail: &str) -> std::io::Result<()> {
         let pending = self.directory.join("failure.pending");
         std::fs::write(&pending, detail)?;
@@ -156,10 +162,21 @@ mod control {
 
         /// Called by the original manager at a round boundary, never waits for a request.
         pub fn poll_step(&mut self) -> Result<Option<ProbeStep>, String> {
-            if !self.active() || self.pending.is_some() {
+            if !self.active() {
                 return Ok(None);
             }
             let (grant, window) = &self.windows[0];
+            if window
+                .directory
+                .join("withdraw")
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                return Err("runner withdrew memory probe control".into());
+            }
+            if self.pending.is_some() {
+                return Ok(None);
+            }
             let step = window.plan.steps()[self.position];
             if !window
                 .path(step, "request")

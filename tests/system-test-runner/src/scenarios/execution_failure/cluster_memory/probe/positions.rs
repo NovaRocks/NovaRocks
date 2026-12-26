@@ -209,6 +209,7 @@ pub(super) struct Round<'a> {
     pub intent: &'a SqlIntentOwner,
     pub trial: usize,
     pub load: &'a Load,
+    pub window: Option<&'a novarocks_dev_controls::memory::ProbeWindow>,
     pub initial: &'a str,
     pub origin: Instant,
 }
@@ -230,11 +231,10 @@ impl Probe {
             trial,
             load,
             initial,
+            window,
             origin,
         } = round;
         let overlap = load.name.starts_with("overlap");
-        let natural = overlap || load.name == "competition";
-        let window = (!natural).then(|| intent.probe_window(trial)).transpose()?;
         let correction = load.name == "correction";
         let draining = self == Self::Drain && !correction;
         let node = usize::from(correction);
@@ -243,7 +243,7 @@ impl Probe {
         let source = context
             .handle()
             .be_current_log_contents(pool_drain::SOURCE)?;
-        if let Some(w) = &window {
+        if let Some(w) = window {
             control::step(context, w, trial, ProbeStep::Drain)?;
         }
         for index in 0..load.queries.len() {
@@ -343,7 +343,7 @@ impl Probe {
                 .push(json!({"event":"trigger","observed":events.len()}));
             control::step(
                 context,
-                window.as_ref().context("missing trigger grant")?,
+                window.context("missing trigger grant")?,
                 trial,
                 ProbeStep::Trigger,
             )?;
@@ -355,7 +355,7 @@ impl Probe {
             arbitration(context, h, initial, held, &ids)?;
         }
         control::finish(context, held)?;
-        if let Some(w) = &window {
+        if let Some(w) = window {
             control::step(context, w, trial, ProbeStep::Resume)?;
         }
         Ok(())

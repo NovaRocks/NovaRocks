@@ -460,6 +460,9 @@ impl Check {
             Ok(())
         })();
         result = combine(result, finish(context, &mut held));
+        if result.is_err() {
+            result = combine(result, window.withdraw().map_err(Into::into));
+        }
         let mut evidence = vec![];
         for (i, client) in clients.into_iter().enumerate() {
             let mut record = Value::Null;

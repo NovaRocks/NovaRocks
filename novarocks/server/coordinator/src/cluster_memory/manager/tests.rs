@@ -433,6 +433,17 @@ fn cluster_memory_probe_batch_never_replaces_a_slow_or_expired_call() {
 #[cfg(all(unix, novarocks_dev_controls))]
 #[tokio::test]
 async fn cluster_memory_role_permits_one_batch_then_natural_reads_and_disconnect_releases() {
+    exercise_probe_exit(false).await;
+}
+
+#[cfg(all(unix, novarocks_dev_controls))]
+#[tokio::test]
+async fn cluster_memory_withdrawal_skips_queued_trigger_and_restores_natural_reads() {
+    exercise_probe_exit(true).await;
+}
+
+#[cfg(all(unix, novarocks_dev_controls))]
+async fn exercise_probe_exit(withdraw: bool) {
     use crate::preparation_diagnostics::StatementObservationOwner;
     use novarocks_cluster_types::{
         InstallationNodeId, NodeVersion, testkit::coordinator_process_id,
@@ -455,7 +466,7 @@ async fn cluster_memory_role_permits_one_batch_then_natural_reads_and_disconnect
         grant_id: "observe".into(),
         parameters: serde_json::json!({"action":"observe","bearer_secret":"abcdefghijklmnopqrstuvwxyz0123456789"}),
     }];
-    let windows = [ProbePlan::PrepareAndTrigger, ProbePlan::Pause].map(|plan| {
+    let windows = [ProbePlan::PrepareAndTrigger, ProbePlan::Trigger].map(|plan| {
         let token = format!("participant-{plan:?}");
         let path = directory.path().join(&token);
         std::fs::create_dir(&path).unwrap();
@@ -565,10 +576,23 @@ async fn cluster_memory_role_permits_one_batch_then_natural_reads_and_disconnect
     assert_eq!(sampler.view.version, before + 1);
     assert!(windows[1].completed(Drain).unwrap());
     assert!(sampler.drained());
-    role.close_and_join().unwrap();
-    runner.end_and_join().unwrap();
-    assert!(tick(&mut sampler, &mut arbitration, &mut probes));
-    assert!(!windows[1].completed(Resume).unwrap());
+    if withdraw {
+        windows[1].request(Trigger).unwrap();
+        windows[1].withdraw().unwrap();
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert!(probes.is_none() && sampler.drained());
+        assert!(!windows[1].directory.join("Trigger.done").exists());
+        assert!(windows[1].completed(Trigger).is_err());
+        // The session remains connected. The next original tick is natural.
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        role.close_and_join().unwrap();
+        runner.end_and_join().unwrap();
+    } else {
+        role.close_and_join().unwrap();
+        runner.end_and_join().unwrap();
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert!(!windows[1].completed(Resume).unwrap());
+    }
     assert!(probes.is_none());
     assert_eq!(sampler.calls.len(), 1);
     complete(&mut sampler);
