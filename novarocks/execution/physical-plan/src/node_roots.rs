@@ -188,6 +188,11 @@ pub(crate) fn visit_node_roots(
                 for key in &call.order_by {
                     add(key.expr, Value, Port(0), work)?;
                 }
+                if let Some(frame) = &call.frame {
+                    for root in crate::window_frame_roots(frame) {
+                        add(root, Value, Port(0), work)?;
+                    }
+                }
             }
         }
         NodeKind::Values { rows } => {

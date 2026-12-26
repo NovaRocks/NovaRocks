@@ -325,11 +325,8 @@ fn compose_fragment_effects_observed(
                                 source,
                                 work,
                             )?;
-                            let request = author_physical_window_request_from_journal_observed(
-                                &entry,
-                                input.constants,
-                                work,
-                            )?;
+                            let request =
+                                author_physical_window_request_from_journal_observed(&entry, work)?;
                             let same = request.captured_decimal_overflow_policy()
                                 == Some(scope.decimal_overflow_policy);
                             work.step()?;

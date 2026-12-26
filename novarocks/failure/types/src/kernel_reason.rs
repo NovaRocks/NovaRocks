@@ -52,6 +52,8 @@ pub const INVALID_ARGUMENTS: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(60).unwrap());
 pub const UNSUPPORTED_TEMPORAL: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(61).unwrap());
+pub const INVALID_WINDOW_FRAME: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(63).unwrap());
 pub const TEMPORAL_INTERNAL: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(62).unwrap());
 /// A public HyperLogLog payload failed decoding or has incompatible precision.

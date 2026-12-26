@@ -47,7 +47,6 @@ use novarocks_functions::selected_copy::{checked_utf8_output_offset, list_from_s
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, KeyComparison, KeyRelation, PureCompileControl,
-    WindowFrameExclusion,
 };
 use novarocks_value_arrays::ValueFailure;
 use novarocks_value_arrays::hash_eq::{
@@ -132,14 +131,8 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
                 || aggregate.phase() != AggregateKernelPhase::Single
                 || aggregate.state_input_type().is_some()
                 || contract.options().ignore_nulls()
-                || contract
-                    .options()
-                    .frame()
-                    .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers)
             {
-                return Err(invalid(
-                    "tracked OVER requires its exact Single aggregate and full frame",
-                ));
+                return Err(invalid("tracked OVER requires its exact Single aggregate"));
             }
             let json_distinct = aggregate.distinct()
                 && self.array()
@@ -320,7 +313,7 @@ struct TrackedWindowPartition<S: Strategy> {
     saved: WindowVec<S::Saved>,
     saved_bytes: usize,
     prepared: Arc<PreparedTrackedWindow<S>>,
-    frames: WindowVec<WindowRowRange>,
+    frames: WindowVec<WindowFrameRows>,
     logical: WindowVec<WindowChannel>,
     order: WindowVec<WindowChannel>,
     geometry: WindowVec<usize>,
@@ -425,7 +418,7 @@ impl<S: Strategy> PreparedTrackedWindow<S> {
                 )?;
             }
             let mut frames = scratch(rows, &allocator)?;
-            for &frame in input.frames() {
+            for frame in input.retained_frames() {
                 frames.push(frame);
                 work.step()?;
             }
@@ -469,7 +462,7 @@ struct FrameScratch {
     rows: WindowVec<usize>,
     temporary: WindowVec<usize>,
     index: RawTable<KeyEntry, HostAggregateAllocator>,
-    last: Option<WindowRowRange>,
+    last: Option<WindowFrameRows>,
 }
 
 /// One installed JSON channel uses actual source coordinates so broadcast
@@ -552,6 +545,10 @@ impl WindowJsonKeys {
 }
 
 impl FrameScratch {
+    fn can_reuse(&self, frame: WindowFrameRows) -> bool {
+        !frame.has_exclusion() && self.last == Some(frame)
+    }
+
     fn new(allocator: &HostAggregateAllocator) -> Result<Self, KernelFailure> {
         Ok(Self {
             rows: scratch(0, allocator)?,
@@ -614,25 +611,27 @@ impl<'a> FrameRows<'a> {
 
     fn fill(
         &mut self,
-        frame: WindowRowRange,
+        frame: WindowFrameRows,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<usize, KernelFailure> {
         work.step()?;
-        if self.state.last == Some(frame) {
+        if self.state.can_reuse(frame) {
             return Ok(self.state.rows.len());
         }
-        let append = self.state.last.filter(|last| {
-            self.ordering.is_empty() && last.start == frame.start && last.end <= frame.end
-        });
-        let start = if let Some(last) = append {
-            last.end
+        let append =
+            super::append_from(self.state.last, frame).filter(|_| self.ordering.is_empty());
+        let start = if let Some(end) = append {
+            end
         } else {
             self.state.rows.clear();
             self.state.index.clear();
-            frame.start
+            frame.raw().start
         };
         let prefix = self.state.rows.len();
-        for row in start..frame.end {
+        for row in frame
+            .segments()
+            .flat_map(|segment| segment.start.max(start)..segment.end)
+        {
             work.step()?;
             if (!self.keys.is_empty() || self.json_keys.is_some()) && !self.insert_key(row, work)? {
                 continue;
@@ -883,7 +882,7 @@ impl TrackedWindowPartition<TrackedWindowOwner> {
         let mut last_checked = None;
         for &frame in &self.frames {
             work.step()?;
-            let same_frame = rows.state.last == Some(frame);
+            let same_frame = rows.state.can_reuse(frame);
             let prefix = rows.fill(frame, work)?;
             match &self.prepared.owner {
                 TrackedWindowOwner::Array(_) => {
@@ -1237,7 +1236,7 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
     fn retained_bytes(&self) -> usize {
         self.allocator.metadata_bytes()
             + self.body.remaining_bytes()
-            + self.frames.capacity() * size_of::<WindowRowRange>()
+            + self.frames.capacity() * size_of::<WindowFrameRows>()
             + (self.logical.capacity() + self.order.capacity()) * size_of::<WindowChannel>()
             + self.saved_bytes
             + self.saved.capacity() * size_of::<S::Saved>()

@@ -30,11 +30,10 @@ use crate::analysis::*;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 
 use super::functions::*;
-use super::helpers::{eval_const_i64, expr_display_name};
+use super::helpers::expr_display_name;
 use super::scope::AnalyzerScope;
 
-/// Ordinary aggregations inside OVER belong to the enclosing SELECT, even
-/// when the offset itself cannot yet be represented by a fixed WindowBound.
+/// Ordinary aggregations inside OVER belong to the enclosing SELECT, including offsets.
 fn window_inputs(spec: &ast::WindowSpecification) -> impl Iterator<Item = &ast::Expr> {
     spec.partition_by
         .iter()
@@ -105,9 +104,6 @@ pub(crate) fn unsupported_call_facts(call: &ast::FunctionCall) -> Option<&'stati
 }
 
 pub(crate) fn unsupported_window_frame_reason(frame: &ast::WindowFrame) -> Option<&'static str> {
-    if frame.exclusion != ast::WindowFrameExclusion::NoOthers {
-        return Some("window frame EXCLUDE is not supported");
-    }
     if !frame.measures.is_empty()
         || frame.after_match_skip_to.is_some()
         || frame.pattern_search_mode.is_some()
@@ -2032,6 +2028,19 @@ impl<'a> super::AnalyzerContext<'a> {
                 func.span,
             ));
         }
+        // Window diagnostics take precedence over argument and overload errors.
+        let analyzed_window = match func.window {
+            Some(window) => Some((
+                window,
+                match window {
+                    ast::Window::Reference(reference) => self.named_window(&reference.name)?,
+                    ast::Window::Specification(spec) => {
+                        self.analyze_window_spec(spec, scope, false)?
+                    }
+                },
+            )),
+            None => None,
+        };
         let mut name = analyzer_aggregate_alias(&original_name)
             .map(str::to_owned)
             .unwrap_or(original_name);
@@ -2437,7 +2446,7 @@ impl<'a> super::AnalyzerContext<'a> {
         };
 
         // Check for window function: func(...) OVER (...)
-        if let Some(window_type) = func.window {
+        if let Some((window_type, window)) = analyzed_window {
             let window_only = self.function_catalog.contains_window(&name);
             let (aggregate_binding, mut func_order_by) = if window_only {
                 (None, Vec::new())
@@ -2492,10 +2501,6 @@ impl<'a> super::AnalyzerContext<'a> {
             if let Some(call) = func.original {
                 self.validate_window_modifiers(call, aggregate_binding.is_some())?;
             }
-            let window = match window_type {
-                ast::Window::Reference(reference) => self.named_window(&reference.name)?,
-                ast::Window::Specification(spec) => self.analyze_window_spec(spec, scope, false)?,
-            };
             // Each projection or sort key rewrite drains its own collection.
             // Repeated uses of one definition share a placeholder identity.
             for info in window.subqueries.iter() {
@@ -2512,6 +2517,7 @@ impl<'a> super::AnalyzerContext<'a> {
             let mut window_frame = if window.frame_span.is_none() && !order_by.is_empty() {
                 Some(WindowFrame {
                     frame_type: WindowFrameType::Range,
+                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
                     start: WindowBound::UnboundedPreceding,
                     end: WindowBound::CurrentRow,
                 })
@@ -2614,7 +2620,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     aggregate_binding,
                     partition_by: (partition_by).into(),
                     order_by: (order_by).into(),
-                    window_frame,
+                    window_frame: window_frame.map(Into::into),
                     ignore_nulls,
                 },
                 value_type: result,
@@ -3134,6 +3140,11 @@ impl<'a> super::AnalyzerContext<'a> {
             self.check_control()?;
             let window = self.named_window(&definition.name)?;
             let spec = &definition.specification;
+            if let Some(frame) = &spec.window_frame {
+                for input in window.frame.iter().flat_map(WindowFrame::inputs) {
+                    self.check_grouped_window_inputs(input, keys, frame.span, true)?;
+                }
+            }
             for (key, syntax) in window.partition_by.iter().zip(&spec.partition_by) {
                 self.check_grouped_window_inputs(key, keys, syntax.span(), true)?;
             }
@@ -3260,22 +3271,41 @@ impl<'a> super::AnalyzerContext<'a> {
             let frame_type = match frame.units {
                 ast::WindowFrameUnits::Rows => WindowFrameType::Rows,
                 ast::WindowFrameUnits::Range => WindowFrameType::Range,
-                ast::WindowFrameUnits::Groups => {
-                    return Err(AnalyzeError::unsupported_expression(
-                        "GROUPS window frame is not supported",
-                        frame.span,
-                    ));
-                }
+                ast::WindowFrameUnits::Groups => WindowFrameType::Groups,
             };
-            let start = self.analyze_window_bound(&frame.start_bound, scope, definition)?;
-            let end = match &frame.end_bound {
-                Some(bound) => self.analyze_window_bound(bound, scope, definition)?,
-                None => Some(WindowBound::CurrentRow),
+            use ast::WindowFrameBound as Bound;
+            let end = frame.end_bound.as_ref();
+            if matches!(frame.start_bound, Bound::Following(None, _))
+                || matches!(end, Some(Bound::Preceding(None, _)))
+                || (matches!(frame.start_bound, Bound::CurrentRow(_))
+                    && matches!(end, Some(Bound::Preceding(..))))
+                || (matches!(frame.start_bound, Bound::Following(..))
+                    && !matches!(end, Some(Bound::Following(..))))
+            {
+                return Err(AnalyzeError::invalid_window_frame(
+                    "Window frame start cannot follow frame end",
+                    frame.span,
+                ));
+            }
+            let analyze =
+                |bound| self.analyze_window_bound(bound, scope, frame_type, &window.order_by);
+            let start = analyze(&frame.start_bound)?;
+            let end = end
+                .map(analyze)
+                .transpose()?
+                .unwrap_or(WindowBound::CurrentRow);
+            use novarocks_scalar_types::WindowFrameExclusion as Exclusion;
+            let exclusion = match frame.exclusion {
+                ast::WindowFrameExclusion::NoOthers => Exclusion::NoOthers,
+                ast::WindowFrameExclusion::CurrentRow => Exclusion::CurrentRow,
+                ast::WindowFrameExclusion::Group => Exclusion::Group,
+                ast::WindowFrameExclusion::Ties => Exclusion::Ties,
             };
-            window.frame = start.zip(end).map(|(start, end)| WindowFrame {
+            window.frame = Some(WindowFrame {
                 frame_type,
                 start,
                 end,
+                exclusion,
             });
         }
         Ok(window)
@@ -3285,42 +3315,142 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         bound: &ast::WindowFrameBound,
         scope: &AnalyzerScope,
-        definition: bool,
-    ) -> Result<Option<WindowBound>, AnalyzeError> {
-        use super::window_inputs::{DeferredOffset, unsupported_offset};
-        let (expr, constructor): (_, fn(i64) -> WindowBound) = match bound {
-            ast::WindowFrameBound::CurrentRow(_) => return Ok(Some(WindowBound::CurrentRow)),
-            ast::WindowFrameBound::Preceding(None, _) => {
-                return Ok(Some(WindowBound::UnboundedPreceding));
-            }
-            ast::WindowFrameBound::Following(None, _) => {
-                return Ok(Some(WindowBound::UnboundedFollowing));
-            }
-            ast::WindowFrameBound::Preceding(Some(expr), _) => (expr, WindowBound::Preceding),
-            ast::WindowFrameBound::Following(Some(expr), _) => (expr, WindowBound::Following),
+        units: WindowFrameType,
+        order: &[SortItem],
+    ) -> Result<WindowBound, AnalyzeError> {
+        use ast::{AstBox, WindowFrameBound as Bound};
+        use novarocks_scalar_types::{
+            OperatorFunction, TemporalType, WindowFrameOffset as Offset, is_numeric_value_type,
         };
-        if let Ok(value) = eval_const_i64(expr) {
-            return Ok(Some(constructor(value)));
+        let (expr, preceding) = match bound {
+            Bound::CurrentRow(_) => return Ok(WindowBound::CurrentRow),
+            Bound::Preceding(None, _) => return Ok(WindowBound::UnboundedPreceding),
+            Bound::Following(None, _) => return Ok(WindowBound::UnboundedFollowing),
+            Bound::Preceding(Some(expr), _) => (expr, true),
+            Bound::Following(Some(expr), _) => (expr, false),
+        };
+        let span = expr.span();
+        if units != WindowFrameType::Rows && order.is_empty() {
+            return Err(AnalyzeError::missing_order_by(
+                "Window frame with offset requires ORDER BY",
+                span,
+            ));
         }
-        let Some(state) = self
-            .grouping_scope
-            .borrow()
-            .clone()
-            // Named definitions are analyzed before we know whether the
-            // SELECT uses their aggregate expressions.
-            .filter(|state| definition || state.grouped.get())
-        else {
-            return Err(unsupported_offset(bound.span()));
+        if units == WindowFrameType::Range && order.len() != 1 {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidOrderBy,
+                "RANGE frame with offset requires exactly one sort item",
+                span,
+            ));
+        }
+        let value = self.analyze_expr(expr, scope)?;
+        let ty = &value.value_type;
+        let offset = if units != WindowFrameType::Range {
+            if !is_numeric_value_type(ty)
+                || !matches!(
+                    ty.data_type(),
+                    DataType::Int8
+                        | DataType::Int16
+                        | DataType::Int32
+                        | DataType::Int64
+                        | DataType::Decimal128(_, 0)
+                        | DataType::Decimal256(_, 0)
+                )
+            {
+                return Err(AnalyzeError::type_mismatch(
+                    "Window frame offset must be an exact numeric with scale 0",
+                    span,
+                ));
+            }
+            Offset::Count(AstBox::new(self.checked_frame_offset(value, true, span)?))
+        } else {
+            let key = &order[0];
+            let key_type = &key.expr.value_type;
+            let compatible = if is_numeric_value_type(key_type) {
+                is_numeric_value_type(ty)
+            } else {
+                (key_type.value_type().temporal().is_some()
+                    || matches!(
+                        key_type.data_type(),
+                        DataType::Date32 | DataType::Timestamp(..) | DataType::Time64(_)
+                    ))
+                    && matches!(ty.value_type().temporal(), Some(TemporalType::Interval(_)))
+            };
+            if !compatible {
+                return Err(AnalyzeError::type_mismatch(
+                    "RANGE frame offset is not compatible with the sort key",
+                    span,
+                ));
+            }
+            let value = self.checked_frame_offset(value, false, span)?;
+            let op = if preceding == key.asc {
+                OperatorFunction::Subtract
+            } else {
+                OperatorFunction::Add
+            };
+            let boundary = self
+                .analyze_binary_operator(op, key.expr.clone(), value, span)
+                .map_err(|e| e.at_type_mismatch(span))?;
+            let comparison_key =
+                self.coerce_common_value(key.expr.clone(), &boundary.value_type, span)?;
+            Offset::Range {
+                boundary: AstBox::new(boundary),
+                comparison_key: AstBox::new(comparison_key),
+            }
         };
-        // Both offsets must pass grouping checks before the fixed-frame
-        // capability error. validate_grouping_calls rejects every such frame.
-        let offset = DeferredOffset {
-            expr: self.analyze_expr(expr, scope)?,
-            expr_span: expr.span(),
-            bound_span: bound.span(),
+        Ok(if preceding {
+            WindowBound::Preceding(offset)
+        } else {
+            WindowBound::Following(offset)
+        })
+    }
+
+    fn checked_frame_offset(
+        &self,
+        value: TypedExpr,
+        count: bool,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        use novarocks_functions::{FunctionBindingRequest, FunctionId, FunctionResultType};
+        let name = if count {
+            "window_frame_distance"
+        } else {
+            "window_frame_offset"
         };
-        state.frame_offsets.borrow_mut().push(offset);
-        Ok(None)
+        let function = FunctionId::try_new(format!("builtin.scalar/{name}/v1"))
+            .expect("frozen frame projection identity");
+        let argument =
+            crate::analysis::function_argument(&value, self.constant_policy, self.control)
+                .map_err(AnalyzeError::function_binding)?;
+        let selected = self
+            .function_catalog
+            .resolve_trusted_scalar_binding(
+                &function,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &[argument],
+                    logical_argument_count: 1,
+                },
+                self.control,
+            )
+            .map_err(AnalyzeError::function_binding)
+            .map_err(|e| e.at_type_mismatch(span))?;
+        let binding = self.binding_finalizer().finish(selected, name, span)?;
+        let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+            return Err(AnalyzeError::internal(
+                "frame projection must return a scalar",
+            ));
+        };
+        Ok(TypedExpr {
+            value_type: result.clone(),
+            kind: ExprKind::FunctionCall {
+                volatility: binding.semantics.volatility,
+                name: name.to_string(),
+                binding,
+                args: vec![value].into(),
+                distinct: false,
+            },
+        })
     }
 
     // -----------------------------------------------------------------------

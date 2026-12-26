@@ -1999,19 +1999,11 @@ fn format_window_bound(bound: &novarocks_physical_plan::WindowBound) -> String {
             "UNBOUNDED PRECEDING".to_string()
         }
         novarocks_physical_plan::WindowBound::Preceding(expression) => {
-            format!(
-                "constant-reference(pool={}, ordinal={}) PRECEDING",
-                expression.pool.get(),
-                expression.ordinal
-            )
+            format!("{expression:?} PRECEDING")
         }
         novarocks_physical_plan::WindowBound::CurrentRow => "CURRENT ROW".to_string(),
         novarocks_physical_plan::WindowBound::Following(expression) => {
-            format!(
-                "constant-reference(pool={}, ordinal={}) FOLLOWING",
-                expression.pool.get(),
-                expression.ordinal
-            )
+            format!("{expression:?} FOLLOWING")
         }
         novarocks_physical_plan::WindowBound::UnboundedFollowing => {
             "UNBOUNDED FOLLOWING".to_string()

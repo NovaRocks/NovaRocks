@@ -213,6 +213,10 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidFunctionArgument
         } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_WINDOW_FRAME
+        {
+            K::InvalidWindowFrame
+        } else if self.fact().class() == FailureClass::Data
             && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_ARGUMENTS
         {
             K::InvalidArguments
@@ -512,6 +516,7 @@ pub enum SqlExecutionErrorKind {
     DivisionByZero,
     InvalidCastArgument,
     InvalidFunctionArgument,
+    InvalidWindowFrame,
     ExceededFunctionMemoryLimit,
     UnknownEpochTimeZone,
     InvalidArguments,
@@ -555,6 +560,7 @@ impl SqlExecutionErrorDescriptor {
             DivisionByZero => ("query.execution.division_by_zero", 1365, "22012"),
             InvalidCastArgument => ("query.execution.invalid_cast_argument", 1105, "HY000"),
             InvalidFunctionArgument => ("query.execution.invalid_function_argument", 1105, "HY000"),
+            InvalidWindowFrame => ("query.execution.invalid_window_frame", 1105, "HY000"),
             ExceededFunctionMemoryLimit => (
                 "query.execution.exceeded_function_memory_limit",
                 1105,
@@ -616,6 +622,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidCastArgument).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidFunctionArgument)
         .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidWindowFrame).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededFunctionMemoryLimit)
         .descriptor,
     ErrorCodeDescriptor {
@@ -654,6 +661,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         DivisionByZero,
         InvalidCastArgument,
         InvalidFunctionArgument,
+        InvalidWindowFrame,
         ExceededFunctionMemoryLimit,
         UnknownEpochTimeZone,
         InvalidArguments,
@@ -1234,7 +1242,7 @@ pub(crate) mod boundary_tests {
     }
 
     #[test]
-    fn temporal_value_errors_require_the_original_kernel_data_reason() {
+    fn temporal_and_window_errors_require_the_original_kernel_data_reason() {
         use novarocks_function_types::kernel_failure::{
             INVALID_ARGUMENTS, NUMERIC_OUT_OF_RANGE, TEMPORAL_INTERNAL, UNKNOWN_EPOCH_TIME_ZONE,
             UNSUPPORTED_TEMPORAL,
@@ -1250,6 +1258,10 @@ pub(crate) mod boundary_tests {
                 SqlExecutionErrorKind::UnknownEpochTimeZone,
             ),
             (INVALID_ARGUMENTS, SqlExecutionErrorKind::InvalidArguments),
+            (
+                novarocks_function_types::kernel_failure::INVALID_WINDOW_FRAME,
+                SqlExecutionErrorKind::InvalidWindowFrame,
+            ),
             (UNSUPPORTED_TEMPORAL, SqlExecutionErrorKind::Unsupported),
             (TEMPORAL_INTERNAL, SqlExecutionErrorKind::Unexpected),
             (

@@ -17,6 +17,7 @@
 
 use super::*;
 use arrow::datatypes::DataType;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_physical_plan::{ConstantPoolId, ConstantReference, ValueType};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
@@ -175,13 +176,17 @@ fn ordered_ids_case_and_lambda_vocabulary_are_not_canonicalized() {
             wire::window_bound::Kind::UnboundedPreceding(physical_control_v2::Empty {}),
         ),
         (
-            WindowBound::Preceding(ConstantReference {
-                pool: ConstantPoolId::new(0),
-                ordinal: 0,
+            WindowBound::Preceding(WindowFrameOffset::Count(RootOrdinal::new(0))),
+            wire::window_bound::Kind::PrecedingCountRoot(0),
+        ),
+        (
+            WindowBound::Preceding(WindowFrameOffset::Range {
+                boundary: RootOrdinal::new(0),
+                comparison_key: RootOrdinal::new(u32::MAX),
             }),
-            wire::window_bound::Kind::Preceding(wire::ConstantReference {
-                pool_id: Some(0),
-                row_ordinal: 0,
+            wire::window_bound::Kind::PrecedingRange(wire::WindowRangeOffset {
+                boundary_root: Some(0),
+                comparison_key_root: Some(u32::MAX),
             }),
         ),
         (
@@ -189,13 +194,17 @@ fn ordered_ids_case_and_lambda_vocabulary_are_not_canonicalized() {
             wire::window_bound::Kind::CurrentRow(physical_control_v2::Empty {}),
         ),
         (
-            WindowBound::Following(ConstantReference {
-                pool: ConstantPoolId::new(u32::MAX),
-                ordinal: u32::MAX,
+            WindowBound::Following(WindowFrameOffset::Count(RootOrdinal::new(u32::MAX))),
+            wire::window_bound::Kind::FollowingCountRoot(u32::MAX),
+        ),
+        (
+            WindowBound::Following(WindowFrameOffset::Range {
+                boundary: RootOrdinal::new(u32::MAX),
+                comparison_key: RootOrdinal::new(0),
             }),
-            wire::window_bound::Kind::Following(wire::ConstantReference {
-                pool_id: Some(u32::MAX),
-                row_ordinal: u32::MAX,
+            wire::window_bound::Kind::FollowingRange(wire::WindowRangeOffset {
+                boundary_root: Some(u32::MAX),
+                comparison_key_root: Some(0),
             }),
         ),
         (
@@ -225,19 +234,25 @@ fn ordered_ids_case_and_lambda_vocabulary_are_not_canonicalized() {
             ),
             (WindowFrameExclusion::Ties, wire::WindowFrameExclusion::Ties),
         ] {
-            let frame = window_frame(
-                &WindowFrame {
-                    units,
-                    start: WindowBound::CurrentRow,
-                    end: WindowBound::Following(ConstantReference {
-                        pool: ConstantPoolId::new(0),
-                        ordinal: 0,
-                    }),
-                    exclusion,
-                },
-                &mut work,
-            )
-            .unwrap();
+            let source = WindowFrame {
+                units,
+                start: WindowBound::CurrentRow,
+                end: WindowBound::Following(match units {
+                    WindowFrameUnits::Range => WindowFrameOffset::Range {
+                        boundary: RootOrdinal::new(0),
+                        comparison_key: RootOrdinal::new(1),
+                    },
+                    _ => WindowFrameOffset::Count(RootOrdinal::new(0)),
+                }),
+                exclusion,
+            };
+            let frame = window_frame(&source, &mut work).unwrap();
+            use prost::Message;
+            let decoded = wire::WindowFrame::decode(frame.encode_to_vec().as_slice()).unwrap();
+            assert_eq!(
+                crate::physical_expression_v2::decode_window_frame(&decoded).unwrap(),
+                source
+            );
             assert_eq!(
                 (frame.units, frame.exclusion),
                 (wire_units as i32, wire_exclusion as i32)

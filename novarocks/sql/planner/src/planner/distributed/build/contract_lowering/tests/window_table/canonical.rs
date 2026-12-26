@@ -393,14 +393,19 @@ fn canonical_window_cv_order_and_frame_remain_independent_ordered_channels() {
         assert_eq!(function_order_by[0].direction, SortDirection::Descending);
         assert_eq!(function_order_by[0].null_ordering, NullOrdering::First);
         let Some(ContractWindowFrame {
-            start: ContractWindowBound::Preceding(offset),
+            start:
+                ContractWindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(root)),
             end: ContractWindowBound::CurrentRow,
             ..
         }) = frame
         else {
             panic!("original ROWS frame");
         };
-        assert!(receipt.arguments().iter().all(|id| !matches!(receipt.definitions().definition(*id).unwrap().kind, ContractExprKind::Constant(reference) if reference == *offset)));
+        let offset_def = receipt.definitions().root_definition(*root).unwrap();
+        assert!(!receipt.arguments().contains(&offset_def.id));
+        let ContractExprKind::Constant(ref offset) = offset_def.kind else {
+            panic!("distance literal")
+        };
         assert_eq!(
             receipt
                 .reference_constant(*offset, work)?

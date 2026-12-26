@@ -473,15 +473,21 @@ message WindowFrame {
   WindowBound end = 3;
   WindowFrameExclusion exclusion = 4;
 }
+message WindowRangeOffset {
+  optional uint32 boundary_root = 1;
+  optional uint32 comparison_key_root = 2;
+}
 message WindowBound {
-  reserved 2, 4;
-  reserved "preceding_expr_id", "following_expr_id";
+  reserved 2, 4, 6, 7;
+  reserved "preceding_expr_id", "following_expr_id", "preceding", "following";
   oneof kind {
     novarocks.physical_control_v2.Empty unbounded_preceding = 1;
-    novarocks.call_request.ConstantReference preceding = 6;
     novarocks.physical_control_v2.Empty current_row = 3;
-    novarocks.call_request.ConstantReference following = 7;
     novarocks.physical_control_v2.Empty unbounded_following = 5;
+    uint32 preceding_count_root = 8;
+    uint32 following_count_root = 9;
+    WindowRangeOffset preceding_range = 10;
+    WindowRangeOffset following_range = 11;
   }
 }
 enum WindowFrameUnits {

@@ -372,6 +372,10 @@ pub(super) fn remap_scalar(
             let partition_by =
                 candidate_or_none!(remap_scalar_vec(arena, partition_by, bindings, control)?);
             let order_by = candidate_or_none!(remap_sort_keys(arena, order_by, bindings, control)?);
+            let mut window_frame = window_frame;
+            for root in window_frame.iter_mut().flat_map(|f| f.inputs_mut()) {
+                *root = candidate_or_none!(remap_scalar(arena, *root, bindings, control)?);
+            }
             Some(arena.intern_observed(
                 ScalarNode::WindowCall {
                     name,

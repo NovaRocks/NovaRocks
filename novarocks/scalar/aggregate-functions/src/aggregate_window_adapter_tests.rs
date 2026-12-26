@@ -30,7 +30,8 @@ use arrow_schema::DataType;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
-    SemanticParameters, ValueLogicalType, WindowBound, WindowFrame, WindowFrameUnits,
+    SemanticParameters, ValueLogicalType, WindowBound, WindowFrame, WindowFrameExclusion,
+    WindowFrameUnits,
 };
 use std::{num::NonZeroUsize, sync::Mutex, time::Duration};
 
@@ -164,7 +165,7 @@ impl Fixture {
     }
     fn try_window(
         &self,
-        frame: Option<WindowFrame<u64>>,
+        frame: Option<WindowFrame<()>>,
         ignore_nulls: bool,
         distinct: bool,
         control: &dyn PureCompileControl,
@@ -226,7 +227,7 @@ fn ranges(values: &[(usize, usize)]) -> Vec<WindowRowRange> {
         .collect()
 }
 
-/// One peer group covering the partition: the adapter reads only frames.
+/// One peer group covering the partition.
 fn whole(rows: usize) -> Vec<WindowRowRange> {
     if rows == 0 {
         Vec::new()
@@ -729,6 +730,62 @@ fn refusal(result: Result<Arc<dyn PreparedWindowKernel>, FunctionSpecializationF
     }
 }
 
+fn excluding(exclusion: WindowFrameExclusion, end: WindowBound<()>) -> WindowFrame<()> {
+    WindowFrame {
+        units: WindowFrameUnits::Rows,
+        start: WindowBound::UnboundedPreceding,
+        end,
+        exclusion,
+    }
+}
+
+#[test]
+fn inline_sum_rebuilds_after_a_real_exclusion_and_after_the_upper_bound_retreats() {
+    let values = int64s(&[Some(1), Some(2), Some(4), Some(8), Some(16), Some(32)]);
+    let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
+    let full = [(0, 6); 6];
+    for (exclusion, end, frames, expected) in [
+        (
+            WindowFrameExclusion::Group,
+            WindowBound::UnboundedFollowing,
+            full,
+            [None; 6],
+        ),
+        (
+            WindowFrameExclusion::CurrentRow,
+            WindowBound::UnboundedFollowing,
+            full,
+            [Some(62), Some(61), Some(59), Some(55), Some(47), Some(31)],
+        ),
+        (
+            WindowFrameExclusion::Ties,
+            WindowBound::UnboundedFollowing,
+            full,
+            [Some(1), Some(2), Some(4), Some(8), Some(16), Some(32)],
+        ),
+        (
+            WindowFrameExclusion::CurrentRow,
+            WindowBound::Preceding(()),
+            [(0, 1), (0, 2), (0, 3), (0, 3), (0, 1), (0, 4)],
+            [None, Some(1), Some(3), Some(7), Some(1), Some(15)],
+        ),
+    ] {
+        let window = fixture
+            .try_window(
+                Some(excluding(exclusion, end)),
+                false,
+                false,
+                &CompileControl::default(),
+            )
+            .unwrap();
+        let output = run_window(&window, &values, &ranges(&frames)).unwrap();
+        assert_eq!(
+            output.as_any().downcast_ref::<Int64Array>().unwrap(),
+            &Int64Array::from(expected.to_vec())
+        );
+    }
+}
+
 #[test]
 fn unsupported_aggregate_over_shapes_are_refused_by_name() {
     let control = CompileControl::default();
@@ -742,16 +799,6 @@ fn unsupported_aggregate_over_shapes_are_refused_by_name() {
     assert_eq!(
         refusal(min.try_window(None, false, true, &control)),
         "aggregate OVER DISTINCT has no window adapter"
-    );
-    let ties = WindowFrame {
-        units: WindowFrameUnits::Rows,
-        start: WindowBound::UnboundedPreceding,
-        end: WindowBound::CurrentRow,
-        exclusion: novarocks_scalar_types::WindowFrameExclusion::Ties,
-    };
-    assert_eq!(
-        refusal(min.try_window(Some(ties), false, false, &control)),
-        "aggregate OVER frame exclusion is unsupported"
     );
     // The scalar aggregate and OVER path share each exact installed owner.
     let catalog = &sum.catalog;
@@ -1071,15 +1118,16 @@ fn tracked_window(
     order: &[EvaluatedArgument<'_>],
     distinct: bool,
 ) -> Arc<dyn PreparedWindowKernel> {
-    tracked_window_with_first_argument(name, logical, order, distinct, None)
+    tracked_window_with_options(name, logical, order, distinct, None, None)
 }
 
-fn tracked_window_with_first_argument(
+fn tracked_window_with_options(
     name: &str,
     logical: &[EvaluatedArgument<'_>],
     order: &[EvaluatedArgument<'_>],
     distinct: bool,
     first_argument: Option<&FunctionValueType>,
+    frame: Option<WindowFrame<()>>,
 ) -> Arc<dyn PreparedWindowKernel> {
     let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
     let control = CompileControl::default();
@@ -1157,7 +1205,7 @@ fn tracked_window_with_first_argument(
                 arguments: ScopedRelationalEffects::pure_value(context),
                 options: AggregateWindowPreparationOptions {
                     aggregate: options,
-                    window: WindowCallOptions::try_new(None, false, &control).unwrap(),
+                    window: WindowCallOptions::try_new(frame, false, &control).unwrap(),
                 },
             },
             &control,
@@ -1188,6 +1236,194 @@ fn begin_tracked(
         host,
         &control,
     )
+}
+
+#[test]
+fn approx_set_rebuilds_prefix_when_the_excluded_row_changes() {
+    let source = int64s(&[Some(2), Some(2), Some(3), Some(4), Some(4)]);
+    let logical = [EvaluatedArgument::Column(&source)];
+    let frames = ranges(&[(0, 3), (0, 3), (0, 3), (0, 5), (0, 5)]);
+    let fixture = Fixture::new(
+        "approx_set",
+        nullable(&source),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let kernel = fixture
+        .try_window(
+            Some(excluding(
+                WindowFrameExclusion::CurrentRow,
+                WindowBound::Following(()),
+            )),
+            false,
+            false,
+            &CompileControl::default(),
+        )
+        .unwrap();
+    let host = Arc::new(TrackedHost::default());
+    let mut partition = begin_tracked(kernel, &logical, &[], &frames, host.clone()).unwrap();
+    let control = Control::default();
+    let output = partition.evaluate(Selection::all(5), 5, &control).unwrap();
+    let sketches = output
+        .values()
+        .as_any()
+        .downcast_ref::<arrow_array::BinaryArray>()
+        .unwrap();
+    // Excluding the only 3 must drop its register. Extending the frame
+    // restores that register even though one of the two 4s is excluded.
+    let counts = sketches
+        .iter()
+        .map(|v| public_hll::PublicHll::cardinality_bytes(v.unwrap(), |_| Ok(())).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [2, 2, 1, 3, 3]);
+    drop(output);
+    partition.finish(&control).unwrap();
+    drop(partition);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn bitwise_fold_rebuilds_distinct_keys_after_exclusion_and_recovery() {
+    let source = int64s(&[Some(2), Some(3), Some(2), Some(4), Some(8)]);
+    let logical = [EvaluatedArgument::Column(&source)];
+    let frames = ranges(&[(0, 1), (0, 2), (0, 3), (0, 3), (0, 4)]);
+    let fixture = Fixture::new(
+        "bitwise_xor_agg",
+        nullable(&source),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let kernel = fixture
+        .try_window(
+            Some(excluding(
+                WindowFrameExclusion::CurrentRow,
+                WindowBound::Preceding(()),
+            )),
+            false,
+            true,
+            &CompileControl::default(),
+        )
+        .unwrap();
+    let host = Arc::new(TrackedHost::default());
+    let mut partition = begin_tracked(kernel, &logical, &[], &frames, host.clone()).unwrap();
+    let control = Control::default();
+    let output = partition.evaluate(Selection::all(5), 5, &control).unwrap();
+    assert_eq!(
+        output
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap(),
+        &Int64Array::from(vec![None, Some(2), Some(1), Some(1), Some(5)])
+    );
+    drop(output);
+    partition.finish(&control).unwrap();
+    drop(partition);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn max_by_excludes_ties_in_whole_invocation_coordinates() {
+    let source = int64s(&[Some(3), Some(1), Some(9), Some(5)]);
+    let logical = [EvaluatedArgument::Column(&source); 2];
+    let kernel = tracked_window_with_options(
+        "max_by",
+        &logical,
+        &[],
+        false,
+        None,
+        Some(excluding(
+            WindowFrameExclusion::Ties,
+            WindowBound::UnboundedFollowing,
+        )),
+    );
+    let partitions = ranges(&[(0, 2), (2, 4)]);
+    let frames = ranges(&[(0, 2), (0, 2), (2, 4), (2, 4)]);
+    let control = Control::default();
+    let full =
+        FullWindowInvocationInput::try_new(kernel.contract(), 4, &logical, &[], &control).unwrap();
+    let input =
+        WindowInvocationInput::try_new(full, &partitions, &partitions, &frames, &control).unwrap();
+    let host = Arc::new(TrackedHost::default());
+    let mut invocation = WindowEvaluationInvocation::begin(
+        kernel.clone(),
+        input,
+        WindowInvocationContext::complete_invocation(0),
+        Some(host.clone()),
+        &control,
+    )
+    .unwrap();
+    let carrier = invocation.complete_carrier(&control).unwrap();
+    assert_eq!(
+        carrier
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap(),
+        source.as_any().downcast_ref::<Int64Array>().unwrap()
+    );
+    invocation.finish(&control).unwrap();
+    drop(invocation);
+    drop(carrier);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn tracked_array_distinct_orders_retained_rows_and_replays_sparse_selection() {
+    use arrow_array::ListArray;
+    let source = int64s(&[Some(4), Some(1), Some(1), Some(2), Some(3), Some(6)]);
+    let logical = [EvaluatedArgument::Column(&source)];
+    let frames = ranges(&[(0, 1), (0, 5), (0, 5), (0, 5), (0, 5), (0, 6)]);
+    let kernel = tracked_window_with_options(
+        "array_agg",
+        &logical,
+        &logical,
+        true,
+        None,
+        Some(excluding(
+            WindowFrameExclusion::CurrentRow,
+            WindowBound::Following(()),
+        )),
+    );
+    let host = Arc::new(TrackedHost::default());
+    let mut partition = begin_tracked(kernel, &logical, &logical, &frames, host.clone()).unwrap();
+    let control = Control::default();
+    let expected: [&[i64]; 6] = [
+        &[],
+        &[1, 2, 3, 4],
+        &[1, 2, 3, 4],
+        &[1, 3, 4],
+        &[1, 2, 4],
+        &[1, 2, 3, 4],
+    ];
+    for selected in [&[0, 1, 2, 3, 4, 5][..], &[0, 3, 5], &[1, 4, 5]] {
+        let output = partition
+            .evaluate(
+                Selection::try_sparse(6, selected).unwrap(),
+                selected.len(),
+                &control,
+            )
+            .unwrap();
+        let arrays = output
+            .values()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        for (i, &row) in selected.iter().enumerate() {
+            assert_eq!(arrays.is_null(i), expected[row].is_empty());
+            let values = arrays.value(i);
+            assert_eq!(
+                values
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .as_ref(),
+                expected[row]
+            );
+        }
+    }
+    partition.finish(&control).unwrap();
+    drop(partition);
+    assert_eq!(host.live(), 0);
 }
 
 #[test]
@@ -1365,7 +1601,7 @@ fn tracked_array_distinct_json_keeps_the_first_actual_value_in_each_frame() {
     ]));
     let logical = [EvaluatedArgument::Column(&source)];
     let frames = ranges(&[(0, 1), (0, 2), (1, 3), (2, 4), (3, 5), (4, 5)]);
-    let kernel = tracked_window_with_first_argument("array_agg", &logical, &[], true, Some(&json));
+    let kernel = tracked_window_with_options("array_agg", &logical, &[], true, Some(&json), None);
     let host = Arc::new(TrackedHost::default());
     let mut partition = begin_tracked(kernel, &logical, &[], &frames, Arc::clone(&host)).unwrap();
     let control = Control::default();

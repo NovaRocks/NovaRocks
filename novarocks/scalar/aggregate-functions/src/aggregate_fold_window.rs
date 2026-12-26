@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Fold contiguous frames in their original order. Only final values
+//! Fold retained segments in their original order. Only final values
 //! survive setup. DISTINCT keys and scratch are released with the fold.
 
 use allocator_api2::vec::Vec as HostVec;
@@ -25,7 +25,6 @@ use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use novarocks_functions::position_order::scratch;
 use novarocks_functions::*;
-use novarocks_scalar_types::WindowFrameExclusion;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
@@ -89,14 +88,8 @@ pub(super) fn prepare_window<K: FoldWindow>(
         .is_some_and(|source| Arc::ptr_eq(source, kernel.contract()))
         || kernel.contract().phase() != AggregateKernelPhase::Single
         || contract.options().ignore_nulls()
-        || contract
-            .options()
-            .frame()
-            .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers)
     {
-        return Err(invalid(
-            "aggregate window requires its exact Single call and contiguous frames",
-        ));
+        return Err(invalid("aggregate window requires its exact Single call"));
     }
     Ok(Arc::new(Window { kernel, contract }))
 }
@@ -182,20 +175,25 @@ impl<K: FoldWindow> Window<K> {
             let mut state = self
                 .kernel
                 .create_state_with_allocator(Some(host), control)?;
-            let mut seen = WindowRowRange { start: 0, end: 0 };
-            for &frame in input.frames() {
-                // Extend cumulative and peer frames without re-reading old rows.
-                // A changed lower bound invalidates even keys previously skipped.
-                if frame.start != seen.start || frame.end < seen.end {
-                    self.kernel.reset(&mut state, work)?;
-                    seen.end = frame.start;
-                }
-                for row in seen.end..frame.end {
-                    self.kernel
-                        .accumulate(&mut state, &update, row, work, control)?;
+            let mut previous = None;
+            for frame in input.retained_frames() {
+                let start = match super::aggregate_window_adapter::append_from(previous, frame) {
+                    Some(end) => end,
+                    None => {
+                        if previous.is_some() {
+                            self.kernel.reset(&mut state, work)?;
+                        }
+                        frame.raw().start
+                    }
+                };
+                for segment in frame.segments() {
+                    for row in segment.start.max(start)..segment.end {
+                        self.kernel
+                            .accumulate(&mut state, &update, row, work, control)?;
+                    }
                 }
                 values.push(self.kernel.output(&state));
-                seen = frame;
+                previous = Some(frame);
                 work.step()?;
             }
             Ok(Box::new(Partition {

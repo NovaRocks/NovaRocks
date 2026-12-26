@@ -2379,8 +2379,8 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
     // Preserve the original source addresses; Fragment owns frame-value semantics.
     call.frame = Some(p::WindowFrame {
         units: p::WindowFrameUnits::Groups,
-        start: p::WindowBound::Preceding(reference(u32::MAX, 1)),
-        end: p::WindowBound::Following(reference(u32::MAX, 2)),
+        start: p::WindowBound::Preceding(p::WindowFrameOffset::Count(RootOrdinal::new(0))),
+        end: p::WindowBound::Following(p::WindowFrameOffset::Count(RootOrdinal::new(2))),
         exclusion: p::WindowFrameExclusion::Ties,
     });
     let mut function = call.binding.clone();
@@ -2429,20 +2429,10 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
                 Some(wire::WindowFrame {
                     units: wire::WindowFrameUnits::Groups as i32,
                     start: Some(wire::WindowBound {
-                        kind: Some(wire::window_bound::Kind::Preceding(
-                            wire::ConstantReference {
-                                pool_id: Some(u32::MAX),
-                                row_ordinal: 1
-                            }
-                        ))
+                        kind: Some(wire::window_bound::Kind::PrecedingCountRoot(0)),
                     }),
                     end: Some(wire::WindowBound {
-                        kind: Some(wire::window_bound::Kind::Following(
-                            wire::ConstantReference {
-                                pool_id: Some(u32::MAX),
-                                row_ordinal: 2
-                            }
-                        ))
+                        kind: Some(wire::window_bound::Kind::FollowingCountRoot(2)),
                     }),
                     exclusion: wire::WindowFrameExclusion::Ties as i32,
                 })
@@ -2470,6 +2460,47 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
             )
             .unwrap();
             assert_eq!(received, node);
+            use wire::window_bound::Kind as Bound;
+            for bad_root in [
+                Bound::FollowingCountRoot(99),
+                Bound::FollowingRange(wire::WindowRangeOffset {
+                    boundary_root: Some(99),
+                    comparison_key_root: Some(0),
+                }),
+                Bound::FollowingRange(wire::WindowRangeOffset {
+                    boundary_root: Some(0),
+                    comparison_key_root: Some(99),
+                }),
+            ] {
+                let mut broken = sent.clone();
+                let wire::physical_node::Kind::Window(payload) = broken.kind.as_mut().unwrap()
+                else {
+                    unreachable!()
+                };
+                payload.calls[0]
+                    .frame
+                    .as_mut()
+                    .unwrap()
+                    .end
+                    .as_mut()
+                    .unwrap()
+                    .kind = Some(bad_root);
+                c.arm(None);
+                assert!(matches!(
+                    decode_relational_node(
+                        &broken,
+                        read,
+                        functions,
+                        aggregates,
+                        binding_limits(),
+                        SOURCE,
+                        limits(),
+                    ),
+                    Err(Error::InvalidShape(
+                        "relational expression is absent from original receiving namespace"
+                    ))
+                ));
+            }
             for missing in [None, Some(99)] {
                 let mut broken = sent.clone();
                 let wire::physical_node::Kind::Window(payload) = broken.kind.as_mut().unwrap()

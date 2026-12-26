@@ -21,18 +21,6 @@ use crate::analysis::{ExprKind, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use novarocks_sql_parser::Span;
 
-/// The current execution frame supports only constant offsets. Keep the
-/// original typed dependencies until the SELECT's grouping keys are resolved.
-pub(super) struct DeferredOffset {
-    pub expr: TypedExpr,
-    pub expr_span: Span,
-    pub bound_span: Span,
-}
-
-pub(super) fn unsupported_offset(span: Span) -> AnalyzeError {
-    AnalyzeError::invalid_argument("window frame offset must be a constant integer", span)
-}
-
 impl AnalyzerContext<'_> {
     /// Follow the selected inputs, stopping at ordinary aggregates and at
     /// subqueries. A complete grouping expression can itself be an input.
@@ -76,6 +64,7 @@ impl AnalyzerContext<'_> {
                 function_order_by,
                 partition_by,
                 order_by,
+                window_frame,
                 ..
             } => {
                 for input in crate::analysis::window_group_inputs(
@@ -83,6 +72,7 @@ impl AnalyzerContext<'_> {
                     function_order_by,
                     partition_by,
                     order_by,
+                    window_frame.as_deref(),
                 ) {
                     self.check_grouped_window_inputs(input, keys, span, true)?;
                 }
@@ -149,23 +139,6 @@ impl AnalyzerContext<'_> {
             | ExprKind::Constant(_) => {}
         }
         Ok(())
-    }
-
-    pub(super) fn check_frame_offsets(
-        &self,
-        offsets: &[DeferredOffset],
-        keys: &[TypedExpr],
-        grouped: bool,
-    ) -> Result<(), AnalyzeError> {
-        let Some(first) = offsets.first() else {
-            return Ok(());
-        };
-        if grouped {
-            for offset in offsets {
-                self.check_grouped_window_inputs(&offset.expr, keys, offset.expr_span, true)?;
-            }
-        }
-        Err(unsupported_offset(first.bound_span))
     }
 }
 

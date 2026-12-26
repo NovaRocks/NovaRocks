@@ -28,24 +28,21 @@ use crate::{
 use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionKind, FunctionValueType, PureCompileControl, WindowBound,
-    WindowFrame, WindowFrameUnits,
+    WindowFrame,
 };
 use std::sync::Arc;
 
-/// Immutable prepared frame options for the currently supported integer
-/// offsets. None preserves the absence of an explicit frame; it is never
-/// replaced here by a default frame. RANGE offsets require a distinct exact
-/// implementation and are rejected, rather than guessed as row counts.
-/// GROUPS and exclusions are preserved vocabulary, not a capability promise.
+/// Absence of an explicit frame remains distinct from the default.
+/// Frame inputs are evaluated by the operator, independently of function arguments.
 /// The exact installed specializer must check supported frame and NULL options.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowCallOptions {
-    frame: Option<WindowFrame<u64>>,
+    frame: Option<WindowFrame<()>>,
     ignore_nulls: bool,
 }
 impl WindowCallOptions {
     pub fn try_new(
-        frame: Option<WindowFrame<u64>>,
+        frame: Option<WindowFrame<()>>,
         ignore_nulls: bool,
         control: &dyn PureCompileControl,
     ) -> Result<Self, KernelFailure> {
@@ -58,17 +55,7 @@ impl WindowCallOptions {
             {
                 return Err(invalid("window frame start follows its end"));
             }
-            for bound in [frame.start, frame.end] {
-                if let WindowBound::Preceding(offset) | WindowBound::Following(offset) = bound {
-                    if offset == 0 {
-                        return Err(invalid("zero window offset requires CURRENT ROW"));
-                    }
-                    if frame.units == WindowFrameUnits::Range {
-                        return Err(invalid("RANGE offset has no exact prepared implementation"));
-                    }
-                }
-                work.step().map_err(compile_failure)?;
-            }
+            work.step().map_err(compile_failure)?;
         }
         work.finish().map_err(compile_failure)?;
         Ok(Self {
@@ -76,20 +63,20 @@ impl WindowCallOptions {
             ignore_nulls,
         })
     }
-    pub const fn frame(&self) -> Option<&WindowFrame<u64>> {
+    pub const fn frame(&self) -> Option<&WindowFrame<()>> {
         self.frame.as_ref()
     }
     pub const fn ignore_nulls(&self) -> bool {
         self.ignore_nulls
     }
 }
-fn bound_position(bound: WindowBound<u64>) -> i128 {
+fn bound_position(bound: WindowBound<()>) -> u8 {
     match bound {
-        WindowBound::UnboundedPreceding => i128::MIN,
-        WindowBound::Preceding(offset) => -i128::from(offset),
-        WindowBound::CurrentRow => 0,
-        WindowBound::Following(offset) => i128::from(offset),
-        WindowBound::UnboundedFollowing => i128::MAX,
+        WindowBound::UnboundedPreceding => 0,
+        WindowBound::Preceding(()) => 1,
+        WindowBound::CurrentRow => 2,
+        WindowBound::Following(()) => 3,
+        WindowBound::UnboundedFollowing => 4,
     }
 }
 

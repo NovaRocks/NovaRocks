@@ -943,13 +943,20 @@ fn write_window_frame(frame: &ast::WindowFrame, out: &mut DisplayOutput<'_, '_>)
         ast::WindowFrameUnits::Range => "RANGE ",
         ast::WindowFrameUnits::Groups => "GROUPS ",
     })?;
-    let Some(end) = &frame.end_bound else {
-        return write_window_bound(&frame.start_bound, out);
-    };
-    out.append("BETWEEN ")?;
-    write_window_bound(&frame.start_bound, out)?;
-    out.append(" AND ")?;
-    write_window_bound(end, out)
+    if let Some(end) = &frame.end_bound {
+        out.append("BETWEEN ")?;
+        write_window_bound(&frame.start_bound, out)?;
+        out.append(" AND ")?;
+        write_window_bound(end, out)?;
+    } else {
+        write_window_bound(&frame.start_bound, out)?;
+    }
+    out.append(match frame.exclusion {
+        ast::WindowFrameExclusion::NoOthers => "",
+        ast::WindowFrameExclusion::Group => " EXCLUDE GROUP",
+        ast::WindowFrameExclusion::CurrentRow => " EXCLUDE CURRENT ROW",
+        ast::WindowFrameExclusion::Ties => " EXCLUDE TIES",
+    })
 }
 
 fn write_window_bound(bound: &ast::WindowFrameBound, out: &mut DisplayOutput<'_, '_>) -> Display {

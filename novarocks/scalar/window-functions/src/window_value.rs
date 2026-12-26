@@ -23,7 +23,7 @@ use novarocks_functions::kernel_control::{internal, invalid, invalid_function_ar
 use novarocks_functions::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
-    WindowCallContract, WindowKernelPartition, WindowPartitionInput, WindowRowRange,
+    WindowCallContract, WindowFrameRows, WindowKernelPartition, WindowPartitionInput,
 };
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
@@ -89,13 +89,14 @@ fn copy_plan(
 fn frame_addresses(
     input: WindowPartitionInput<'_>,
     work: &mut EvaluationCheckpoints<'_>,
-    mut select: impl FnMut(usize, WindowRowRange) -> Result<Option<usize>, KernelFailure>,
+    mut select: impl FnMut(usize, WindowFrameRows) -> Result<Option<usize>, KernelFailure>,
 ) -> Result<Vec<Option<u64>>, KernelFailure> {
     let source = input.full_input().logical_arguments()[0];
-    let mut addresses = reserve(input.frames().len(), work)?;
-    for (row, &frame) in input.frames().iter().enumerate() {
+    let frames = input.retained_frames();
+    let mut addresses = reserve(frames.len(), work)?;
+    for (row, frame) in frames.enumerate() {
         // An empty original frame takes precedence over an invalid offset.
-        let target = if frame.start == frame.end {
+        let target = if frame.raw().start == frame.raw().end {
             None
         } else {
             select(row, frame)?
@@ -133,11 +134,16 @@ fn edge_addresses(
         }
     }
     frame_addresses(input, work, |_, frame| {
+        let mut segments = frame.segments();
         Ok(match (first, ignore) {
-            (true, false) => Some(frame.start),
-            (false, false) => Some(frame.end - 1),
-            (true, true) => nearest[rows - 1 - frame.start].filter(|row| *row < frame.end),
-            (false, true) => nearest[frame.end - 1].filter(|row| *row >= frame.start),
+            (true, false) => segments.next().map(|s| s.start),
+            (false, false) => segments.next_back().map(|s| s.end - 1),
+            (true, true) => {
+                segments.find_map(|s| nearest[rows - 1 - s.start].filter(|row| *row < s.end))
+            }
+            (false, true) => segments
+                .rev()
+                .find_map(|s| nearest[s.end - 1].filter(|row| *row >= s.start)),
         })
     })
 }
@@ -177,18 +183,28 @@ fn nth_addresses(
         if n < 1 {
             return Err(invalid_function_argument("Offset must be at least 1"));
         }
-        if n as u64 > (frame.end - frame.start) as u64 {
+        let Ok(mut index) = usize::try_from(n - 1) else {
             return Ok(None);
+        };
+        // Each segment contributes its retained length, or the length of
+        // the corresponding slice in the ordered non-NULL index.
+        for segment in frame.segments() {
+            if ignore {
+                let first = positions.partition_point(|position| *position < segment.start);
+                let end = positions.partition_point(|position| *position < segment.end);
+                if let Some(&row) = positions[first..end].get(index) {
+                    return Ok(Some(row));
+                }
+                index -= end - first;
+            } else {
+                let len = segment.end - segment.start;
+                if index < len {
+                    return Ok(Some(segment.start + index));
+                }
+                index -= len;
+            }
         }
-        let index = (n - 1) as usize;
-        if !ignore {
-            return Ok(Some(frame.start + index));
-        }
-        let first = positions.partition_point(|position| *position < frame.start);
-        Ok(positions[first..]
-            .get(index)
-            .copied()
-            .filter(|row| *row < frame.end))
+        Ok(None)
     })
 }
 

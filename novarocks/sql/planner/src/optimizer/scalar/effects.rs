@@ -209,6 +209,7 @@ fn definition_effects(
         ScalarNode::WindowCall {
             args,
             order_by,
+            window_frame,
             function_order_by,
             partition_by,
             ..
@@ -216,6 +217,7 @@ fn definition_effects(
             args.iter()
                 .copied()
                 .chain(partition_by.iter().copied())
+                .chain(window_frame.iter().flat_map(|f| f.inputs()).copied())
                 .chain(
                     order_by
                         .iter()

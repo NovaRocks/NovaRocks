@@ -454,12 +454,20 @@ fn expression(
                     out.append(" ")?;
                 }
                 out.append(match frame.frame_type {
+                    query_ir::WindowFrameType::Groups => "GROUPS BETWEEN ",
                     query_ir::WindowFrameType::Rows => "ROWS BETWEEN ",
                     query_ir::WindowFrameType::Range => "RANGE BETWEEN ",
                 })?;
                 bound(&frame.start, out)?;
                 out.append(" AND ")?;
                 bound(&frame.end, out)?;
+                use novarocks_scalar_types::WindowFrameExclusion as Exclusion;
+                out.append(match frame.exclusion {
+                    Exclusion::NoOthers => "",
+                    Exclusion::Group => " EXCLUDE GROUP",
+                    Exclusion::Ties => " EXCLUDE TIES",
+                    Exclusion::CurrentRow => " EXCLUDE CURRENT ROW",
+                })?;
             }
             out.append(")")
         }
@@ -669,13 +677,41 @@ fn bound(
         query_ir::WindowBound::UnboundedPreceding => out.append("UNBOUNDED PRECEDING"),
         query_ir::WindowBound::UnboundedFollowing => out.append("UNBOUNDED FOLLOWING"),
         query_ir::WindowBound::CurrentRow => out.append("CURRENT ROW"),
-        query_ir::WindowBound::Preceding(value) => {
-            out.append(&value.to_string())?;
-            out.append(" PRECEDING")
-        }
-        query_ir::WindowBound::Following(value) => {
-            out.append(&value.to_string())?;
-            out.append(" FOLLOWING")
+        query_ir::WindowBound::Preceding(value) | query_ir::WindowBound::Following(value) => {
+            // Display the SQL distance rather than the hidden validation
+            // call or the comparison key's copy of the bound arithmetic.
+            use novarocks_scalar_types::WindowFrameOffset;
+            let mut offset: &TypedExpr = match value {
+                WindowFrameOffset::Count(value) => value,
+                WindowFrameOffset::Range { boundary, .. } => match &boundary.kind {
+                    ExprKind::FunctionCall { args, .. } if args.len() == 2 => &args[1],
+                    _ => boundary,
+                },
+            };
+            while let ExprKind::Cast {
+                expr,
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
+                ..
+            } = &offset.kind
+            {
+                offset = expr;
+            }
+            if let ExprKind::FunctionCall { binding, args, .. } = &offset.kind
+                && matches!(
+                    binding.function_id.as_str(),
+                    "builtin.scalar/window_frame_offset/v1"
+                        | "builtin.scalar/window_frame_distance/v1"
+                )
+                && let [original] = args.as_slice()
+            {
+                offset = original;
+            }
+            expression(offset, false, out)?;
+            out.append(if matches!(bound, query_ir::WindowBound::Preceding(_)) {
+                " PRECEDING"
+            } else {
+                " FOLLOWING"
+            })
         }
     }
 }

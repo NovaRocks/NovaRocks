@@ -39,8 +39,16 @@ pub(super) fn build_window_and_project(
     let has_window = project_items.iter().any(|item| has_window_call(&item.expr));
     if has_window {
         let mut output_columns = plan_output_columns(&input)?;
-        let (window_exprs, rewritten_items) =
+        let input_width = output_columns.len();
+        let (mut window_exprs, rewritten_items) =
             extract_window_calls(&project_items, &mut output_columns, factory);
+        let input = project_window_inputs(
+            input,
+            &mut window_exprs,
+            &mut output_columns,
+            input_width,
+            factory,
+        )?;
         // The analytic operator requires input sorted by (partition_by, order_by).
         // Insert a Sort node before the Window node using the first window
         // function's sort keys.  When window functions have different
@@ -133,6 +141,124 @@ fn dedup_project_item_output_ids(
         seen.insert(item.output_column_id);
     }
     Ok(project_items)
+}
+
+/// Sort, peer detection and RANGE arithmetic must all read the same
+/// evaluation, even for a volatile key. Assign a fresh slot per occurrence.
+fn project_window_inputs(
+    input: LogicalPlanNode,
+    windows: &mut [WindowExpr],
+    output: &mut Vec<OutputColumn>,
+    input_width: usize,
+    factory: &mut ColumnRefFactory,
+) -> Result<LogicalPlanNode, String> {
+    let mut computed = Vec::new();
+    let mut project_input = |key: &mut TypedExpr, label: &str| {
+        let name = format!("__window_{label}_{}", computed.len());
+        let column_id = factory.create(None, name.clone(), key.value_type.clone());
+        let projected = TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id,
+                qualifier: None,
+                column: name.clone(),
+            },
+            value_type: key.value_type.clone(),
+        };
+        computed.push(ProjectItem {
+            expr: std::mem::replace(key, projected),
+            output_name: name,
+            output_column_id: column_id,
+        });
+    };
+    for window in windows {
+        for key in window
+            .partition_by
+            .iter_mut()
+            .chain(window.order_by.iter_mut().map(|item| &mut item.expr))
+        {
+            if matches!(key.kind, ExprKind::ColumnRef { .. }) {
+                continue;
+            }
+            project_input(key, "key");
+        }
+        if let Some(frame) = &mut window.window_frame {
+            for bound in [&mut frame.start, &mut frame.end] {
+                let (WindowBound::Preceding(offset) | WindowBound::Following(offset)) = bound
+                else {
+                    continue;
+                };
+                if let novarocks_scalar_types::WindowFrameOffset::Range {
+                    boundary,
+                    comparison_key,
+                } = offset
+                {
+                    let [key] = window.order_by.as_slice() else {
+                        return Err("missing RANGE key".into());
+                    };
+                    let ExprKind::FunctionCall { args, .. } = &mut boundary.kind else {
+                        return Err("missing RANGE arithmetic".into());
+                    };
+                    let [left, distance] = &mut args[..] else {
+                        return Err("expected two RANGE operands".into());
+                    };
+                    // A strict arithmetic call can skip its second argument when
+                    // the sort key is NULL. Validate the offset independently so
+                    // even a NULL peer group observes invalid frame distances.
+                    project_input(distance, "distance");
+                    replace_range_key(left, &key.expr)?;
+                    replace_range_key(comparison_key, &key.expr)?;
+                }
+            }
+        }
+    }
+    if computed.is_empty() {
+        return Ok(input);
+    }
+    let mut items = output[..input_width]
+        .iter()
+        .map(|column| ProjectItem {
+            expr: TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: column.column_id,
+                    qualifier: None,
+                    column: column.name.clone(),
+                },
+                value_type: column.value_type.clone(),
+            },
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+        })
+        .collect::<Vec<_>>();
+    output.splice(
+        input_width..input_width,
+        computed.iter().map(|item| OutputColumn {
+            column_id: item.output_column_id,
+            name: item.output_name.clone(),
+            value_type: item.expr.value_type.clone(),
+            is_internal: true,
+        }),
+    );
+    items.extend(computed);
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items,
+            output_qualifier: None,
+        }),
+        vec![input],
+        None,
+    ))
+}
+
+/// Preserve the independently selected coercion of each key use.
+fn replace_range_key(mut operand: &mut TypedExpr, key: &TypedExpr) -> Result<(), String> {
+    while operand.value_type != key.value_type {
+        let ExprKind::Cast { expr, .. } = &mut operand.kind else {
+            return Err("unexpected RANGE key coercion".into());
+        };
+        operand = expr;
+    }
+    *operand = key.clone();
+    Ok(())
 }
 
 fn logical_plan_satisfies_window_ordering(
@@ -340,7 +466,7 @@ fn rewrite_window_calls(
                 aggregate_binding: aggregate_binding.clone(),
                 partition_by: partition_by.clone().into_inner(),
                 order_by: order_by.clone().into_inner(),
-                window_frame: window_frame.clone(),
+                window_frame: window_frame.as_deref().cloned(),
                 result_type: expr.value_type.data_type().clone(),
                 output_name: win_output_name.clone(),
                 output_column_id,

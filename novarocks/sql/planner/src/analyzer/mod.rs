@@ -688,7 +688,6 @@ struct GroupingAnalysis {
     resolved_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
     grouped: std::cell::Cell<bool>,
     windows: std::cell::RefCell<std::collections::HashMap<String, resolve_expr::ResolvedWindow>>,
-    frame_offsets: std::cell::RefCell<Vec<window_inputs::DeferredOffset>>,
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
@@ -907,7 +906,6 @@ impl<'a> AnalyzerContext<'a> {
                     resolved_keys: std::cell::RefCell::new(None),
                     grouped: std::cell::Cell::new(false),
                     windows: std::cell::RefCell::default(),
-                    frame_offsets: std::cell::RefCell::new(Vec::new()),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
                     select_items: std::cell::RefCell::new(None),
@@ -1043,7 +1041,6 @@ impl<'a> AnalyzerContext<'a> {
             *state.resolved_keys.borrow_mut() = Some(keys.clone());
             keys
         };
-        self.check_frame_offsets(&state.frame_offsets.borrow(), &keys, state.grouped.get())?;
         let mut calls = state.calls.borrow().clone();
         for call in &mut calls {
             call.columns.clear();

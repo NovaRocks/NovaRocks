@@ -457,29 +457,28 @@ pub(crate) fn function_argument(
 }
 
 /// Inputs read from the current grouping scope, including a call's original
-/// ordering until it is pruned. Fixed frame bounds contain no expressions.
+/// ordering until it is pruned. Frame projections read the same post-grouping scope.
 pub(crate) fn window_group_inputs<'a>(
     args: &'a [TypedExpr],
     function_order_by: &'a [SortItem],
     partition_by: &'a [TypedExpr],
     order_by: &'a [SortItem],
+    frame: Option<&'a WindowFrame>,
 ) -> impl Iterator<Item = &'a TypedExpr> {
-    args.iter().chain(partition_by).chain(
-        function_order_by
-            .iter()
-            .chain(order_by)
-            .map(|sort| &sort.expr),
-    )
-}
-
-fn converse_window_bound(bound: &WindowBound) -> WindowBound {
-    match bound {
-        WindowBound::UnboundedPreceding => WindowBound::UnboundedFollowing,
-        WindowBound::UnboundedFollowing => WindowBound::UnboundedPreceding,
-        WindowBound::Preceding(value) => WindowBound::Following(*value),
-        WindowBound::Following(value) => WindowBound::Preceding(*value),
-        WindowBound::CurrentRow => WindowBound::CurrentRow,
-    }
+    args.iter()
+        .chain(partition_by)
+        .chain(
+            function_order_by
+                .iter()
+                .chain(order_by)
+                .map(|sort| &sort.expr),
+        )
+        .chain(
+            frame
+                .into_iter()
+                .flat_map(WindowFrame::inputs)
+                .map(|e| &**e),
+        )
 }
 
 /// Only the selected first/last pair has a proven converse. The caller
@@ -492,7 +491,8 @@ pub(crate) fn normalize_window_for_execution(
     let frame = window_frame.as_mut()?;
     if order_by.is_empty()
         || !matches!(frame.end, WindowBound::UnboundedFollowing)
-        || matches!(frame.start, WindowBound::UnboundedPreceding)
+        || !matches!(frame.start, WindowBound::CurrentRow)
+        || frame.exclusion != novarocks_scalar_types::WindowFrameExclusion::NoOthers
     {
         return None;
     }
@@ -505,10 +505,8 @@ pub(crate) fn normalize_window_for_execution(
         item.asc = !item.asc;
         item.nulls_first = !item.nulls_first;
     }
-    (frame.start, frame.end) = (
-        converse_window_bound(&frame.end),
-        converse_window_bound(&frame.start),
-    );
+    frame.start = WindowBound::UnboundedPreceding;
+    frame.end = WindowBound::CurrentRow;
     Some(converse)
 }
 
@@ -730,7 +728,7 @@ pub enum ExprKind {
         aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
         partition_by: AstVec<TypedExpr>,
         order_by: AstVec<SortItem>,
-        window_frame: Option<WindowFrame>,
+        window_frame: Option<AstBox<WindowFrame>>,
         /// `IGNORE NULLS` modifier for value window functions.
         /// `false` means default (RESPECT NULLS).
         ignore_nulls: bool,

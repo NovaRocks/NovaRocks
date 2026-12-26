@@ -173,7 +173,7 @@ impl Fixture {
         }
     }
 }
-fn options(frame: Option<WindowFrame<u64>>, ignore: bool) -> WindowCallOptions {
+fn options(frame: Option<WindowFrame<()>>, ignore: bool) -> WindowCallOptions {
     WindowCallOptions::try_new(frame, ignore, &CompileControl::default()).unwrap()
 }
 fn geometry<'a>(
@@ -838,7 +838,7 @@ fn original_contract_geometry_and_host_capacity_are_required_without_replacement
         WindowCallOptions::try_new(
             Some(WindowFrame {
                 units: WindowFrameUnits::Range,
-                start: WindowBound::Preceding(1),
+                start: WindowBound::Following(()),
                 end: WindowBound::CurrentRow,
                 exclusion: WindowFrameExclusion::NoOthers,
             }),

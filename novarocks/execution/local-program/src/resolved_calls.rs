@@ -28,7 +28,7 @@ use crate::SlotId;
 use crate::creation::{ProgramCreation, ProgramCreationFailure};
 use crate::{
     ProgramNodeId, ProgramNodeKind, StaticAggregateCall, StaticLayout, StaticWindowFunction,
-    WindowBoundary, WindowFrame, WindowFunctionKind, WindowType,
+    WindowFrame, WindowFunctionKind,
 };
 use novarocks_functions::{
     AggregateCallContract, AggregateKernelPhase, FunctionCallContract, PreparedAggregateHandle,
@@ -38,8 +38,7 @@ use novarocks_functions::{
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, ValueSchemaCreationScope, ValueTypeError, ValueTypeStorageLifetime,
-    WindowBound, WindowFrameExclusion, WindowFrameUnits,
-    arrow_data_types_exact_with_profile_observed,
+    WindowBound, WindowFrameExclusion, arrow_data_types_exact_with_profile_observed,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -832,19 +831,27 @@ fn validate_window(
     if source.ignore_nulls != contract.options().ignore_nulls() {
         return Err(ProgramResolvedCallsError::WrongWindow);
     }
-    let frame = source.frame.as_ref().map(convert_frame).transpose()?;
+    let frame = source.frame.as_ref().map(WindowFrame::shape);
     let prepared = matches!(source.kind, WindowFunctionKind::Prepared { .. });
     let frame_matches = match (contract.options().frame(), frame.as_ref()) {
         (Some(expected), Some(actual)) => expected == actual,
         (None, None) => !prepared,
         (None, Some(actual)) => {
             prepared
+                && actual.exclusion == WindowFrameExclusion::NoOthers
                 && [actual.start, actual.end].iter().all(|bound| {
                     !matches!(bound, WindowBound::Preceding(_) | WindowBound::Following(_))
                 })
         }
         (Some(_), None) => false,
     };
+    if let Some(frame) = &source.frame {
+        for root in frame.roots() {
+            let ty = crate::unit_refs::root_type(units, root)
+                .ok_or(ProgramResolvedCallsError::TypeMismatch)?;
+            check_argument_root(units, root, ty, work)?;
+        }
+    }
     if !frame_matches {
         return Err(ProgramResolvedCallsError::WrongWindow);
     }
@@ -911,42 +918,6 @@ fn validate_window(
         contract.result_type().data_type(),
         work,
     )
-}
-
-fn convert_frame(
-    frame: &WindowFrame,
-) -> Result<novarocks_scalar_types::WindowFrame<u64>, ProgramResolvedCallsError> {
-    fn bound(bound: WindowBoundary) -> Result<WindowBound<u64>, ProgramResolvedCallsError> {
-        match bound {
-            WindowBoundary::CurrentRow => Ok(WindowBound::CurrentRow),
-            WindowBoundary::Preceding(0) | WindowBoundary::Following(0) => {
-                Ok(WindowBound::CurrentRow)
-            }
-            WindowBoundary::Preceding(offset) => u64::try_from(offset)
-                .map(WindowBound::Preceding)
-                .map_err(|_| ProgramResolvedCallsError::WrongWindow),
-            WindowBoundary::Following(offset) => u64::try_from(offset)
-                .map(WindowBound::Following)
-                .map_err(|_| ProgramResolvedCallsError::WrongWindow),
-        }
-    }
-    Ok(novarocks_scalar_types::WindowFrame {
-        units: match frame.window_type {
-            WindowType::Rows => WindowFrameUnits::Rows,
-            WindowType::Range => WindowFrameUnits::Range,
-        },
-        start: frame
-            .start
-            .map(bound)
-            .transpose()?
-            .unwrap_or(WindowBound::UnboundedPreceding),
-        end: frame
-            .end
-            .map(bound)
-            .transpose()?
-            .unwrap_or(WindowBound::UnboundedFollowing),
-        exclusion: WindowFrameExclusion::NoOthers,
-    })
 }
 
 /// Keys identify the exact borrowed layout object, never a schema digest or

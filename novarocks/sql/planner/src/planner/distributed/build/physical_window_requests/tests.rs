@@ -67,11 +67,10 @@ fn loan<'a>(owner: &'a SqlAuthoredPhysicalPlan) -> CheckedWindowLogicalSourceEnt
 }
 fn run<'a>(
     entry: &CheckedWindowLogicalSourceEntry<'a>,
-    pools: &ConstantPools,
     control: &dyn PureCompileControl,
 ) -> Result<AuthoredPhysicalWindowRequest<'a>, PhysicalWindowRequestError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
-    let result = author_physical_window_request_from_journal_observed(entry, pools, &mut work);
+    let result = author_physical_window_request_from_journal_observed(entry, &mut work);
     if matches!(&result, Err(PhysicalWindowRequestError::Control(_))) {
         return result;
     }
@@ -112,9 +111,9 @@ fn all_emission_prefixes(emission: &OriginalWindowEmission<'_>) {
         }
     }
 }
-fn all_prefixes(entry: &CheckedWindowLogicalSourceEntry<'_>, pools: &ConstantPools, success: bool) {
+fn all_prefixes(entry: &CheckedWindowLogicalSourceEntry<'_>, success: bool) {
     let baseline = Control::default();
-    assert_eq!(run(entry, pools, &baseline).is_ok(), success);
+    assert_eq!(run(entry, &baseline).is_ok(), success);
     let expected = baseline.trace.into_inner().unwrap();
     assert!(expected.len() >= 2);
     for at in 0..expected.len() {
@@ -128,7 +127,7 @@ fn all_prefixes(entry: &CheckedWindowLogicalSourceEntry<'_>, pools: &ConstantPoo
                 refusal: Some((at, cause.clone())),
             };
             assert!(
-                matches!(run(entry, pools, &control), Err(PhysicalWindowRequestError::Control(actual)) if actual == cause)
+                matches!(run(entry, &control), Err(PhysicalWindowRequestError::Control(actual)) if actual == cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), expected[..=at]);
         }
@@ -165,7 +164,7 @@ fn real_sql_window_journal_borrows_original_box_selection_constraint_and_policie
         );
         let entry = loan(&owner);
         let canonical = entry.canonical_operational();
-        let actual = run(&entry, owner.plan().constants(), &Control::default()).unwrap();
+        let actual = run(&entry, &Control::default()).unwrap();
         assert!(std::ptr::eq(actual.source(), entry.source()));
         assert!(std::ptr::eq(
             actual.request().arguments,
@@ -185,6 +184,66 @@ fn real_sql_window_journal_borrows_original_box_selection_constraint_and_policie
         );
         if sql.contains("LEAD") {
             assert!(constant(&actual.request().arguments[0]).is_none());
+        }
+    }
+}
+
+#[test]
+fn partitioned_window_keeps_local_ordering_after_pruning_the_first_call() {
+    // Removing the unused window changes the ordering required from the
+    // child. A new ordering on that child must preserve its distribution.
+    for function in [
+        "ROW_NUMBER() OVER (PARTITION BY order_key ORDER BY order_key+1)",
+        "MIN(order_key) OVER (PARTITION BY order_key ORDER BY order_key+1 RANGE 1 PRECEDING)",
+    ] {
+        let sql = format!(
+            "SELECT 1 FROM (SELECT COUNT(*) OVER (PARTITION BY order_key) AS unused,
+             {function} AS rn FROM orders) t WHERE rn <= 2"
+        );
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Aggregate, Window, Numeric, Conversion, Value],
+            &sql,
+        );
+        let entry = loan(&owner);
+        run(&entry, &Control::default()).unwrap();
+    }
+}
+
+#[test]
+fn window_journal_frame_projections_follow_the_call_without_changing_its_arguments() {
+    use novarocks_physical_plan::{WindowFrameExclusion, window_frame_roots};
+    for (sql, expected, exclusion) in [
+        (
+            "SELECT MIN(order_key) OVER (ORDER BY order_key GROUPS BETWEEN order_key PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM orders",
+            2,
+            WindowFrameExclusion::CurrentRow,
+        ),
+        (
+            "SELECT MIN(order_key) OVER (ORDER BY order_key+1 RANGE BETWEEN 1 PRECEDING AND 2 FOLLOWING EXCLUDE GROUP) FROM orders",
+            4,
+            WindowFrameExclusion::Group,
+        ),
+        (
+            "SELECT MIN(order_key) OVER (ORDER BY order_key DESC RANGE BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM orders",
+            2,
+            WindowFrameExclusion::Ties,
+        ),
+    ] {
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Aggregate, Window, Numeric, Conversion],
+            sql,
+        );
+        let entry = loan(&owner);
+        let actual = run(&entry, &Control::default()).unwrap();
+        let source = entry.source();
+        assert_eq!(actual.request().arguments.len(), 1);
+        let frame = source.frame.as_ref().unwrap();
+        assert_eq!(frame.exclusion, exclusion);
+        assert_eq!(actual.window.frame(), Some(&frame.shape()));
+        let roots = window_frame_roots(frame).collect::<Vec<_>>();
+        assert_eq!(roots.len(), expected);
+        for (i, root) in roots.into_iter().enumerate() {
+            assert_eq!(root.get(), source.arguments[0].get() + 1 + i as u32);
         }
     }
 }
@@ -264,7 +323,7 @@ fn window_journal_nonzero_cv_and_order_share_original_pool_and_frame_author() {
             authored.window.frame(),
             Some(&novarocks_scalar_types::WindowFrame {
                 units: WindowFrameUnits::Rows,
-                start: novarocks_scalar_types::WindowBound::Preceding(2),
+                start: novarocks_scalar_types::WindowBound::Preceding(()),
                 end: novarocks_scalar_types::WindowBound::CurrentRow,
                 exclusion: WindowFrameExclusion::NoOthers
             })
@@ -301,7 +360,7 @@ fn window_journal_computed_none_and_original_typed_null_remain_distinct() {
         let (plan, _) = window_fixture(vec![argument], vec![]);
         let owner = finish(&plan);
         let entry = loan(&owner);
-        let authored = run(&entry, owner.plan().constants(), &Control::default()).unwrap();
+        let authored = run(&entry, &Control::default()).unwrap();
         if is_null {
             let original = constant(&entry.captured().request().arguments[0]).unwrap();
             let retained = constant(&authored.request().arguments[0]).unwrap();
@@ -334,11 +393,11 @@ fn window_journal_computed_none_and_original_typed_null_remain_distinct() {
 #[test]
 fn window_journal_small_success_and_wrong_lifecycle_preserve_every_first_cause() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
-        installed![Aggregate],
+        installed![Aggregate, Window],
         "SELECT MIN(order_key) OVER (ORDER BY order_key ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM orders",
     );
     let entry = loan(&owner);
-    all_prefixes(&entry, owner.plan().constants(), true);
+    all_prefixes(&entry, true);
     let scalar_owner = crate::compiler::compile_authored_aggregate_for_test(
         installed![Numeric],
         "SELECT ABS(order_key) FROM orders",

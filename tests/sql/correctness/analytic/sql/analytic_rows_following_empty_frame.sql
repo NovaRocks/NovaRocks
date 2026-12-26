@@ -49,3 +49,10 @@ SELECT
     ) AS cnt_follow
 FROM ${case_db}.t_analytic_rows_following_empty_frame
 ORDER BY grp, ts;
+
+SELECT ts,
+       nth_value(ts,1) OVER w AS head_ts, last_value(v) IGNORE NULLS OVER w AS tail_v,
+       count(*) OVER w AS n
+FROM ${case_db}.t_analytic_rows_following_empty_frame
+WINDOW w AS (PARTITION BY grp ORDER BY ts ROWS BETWEEN 1 PRECEDING AND (4-ts) FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY ts;

@@ -58,7 +58,9 @@ fn count_value_and_count_window_follow_plain_dictionary_equivalence() {
             Some(&source),
             0,
             4,
-            [(0, 4), (0, 1), (1, 3), (3, 4)].into_iter(),
+            [(0, 4), (0, 1), (1, 3), (3, 4)]
+                .into_iter()
+                .map(std::iter::once),
             &mut |count| {
                 output.push(count);
                 Ok::<(), &'static str>(())
@@ -88,7 +90,7 @@ fn bare_null_values_contribute_zero_and_count_star_reads_only_rows() {
         None,
         0,
         3,
-        [(0, 3); 3].into_iter(),
+        [(0, 3); 3].into_iter().map(std::iter::once),
         &mut |count| {
             output.push(count);
             Ok::<(), &'static str>(())

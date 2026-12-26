@@ -19,6 +19,7 @@
 //! Observation, source references and complete frame semantics belong to the caller.
 
 use super::ExpressionCodecError;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 
@@ -57,18 +58,23 @@ pub(crate) fn decode_window_exclusion(
     })
 }
 
-fn decode_constant(
-    value: &wire::ConstantReference,
-) -> Result<p::ConstantReference, ExpressionCodecError> {
-    Ok(p::ConstantReference {
-        pool: p::ConstantPoolId::new(
+fn decode_range(
+    value: &wire::WindowRangeOffset,
+) -> Result<p::WindowFrameOffset, ExpressionCodecError> {
+    Ok(p::WindowFrameOffset::Range {
+        boundary: RootOrdinal::new(
             value
-                .pool_id
-                .ok_or_else(|| shape("window constant pool is absent"))?,
+                .boundary_root
+                .ok_or_else(|| shape("window RANGE boundary root is absent"))?,
         ),
-        ordinal: value.row_ordinal,
+        comparison_key: RootOrdinal::new(
+            value
+                .comparison_key_root
+                .ok_or_else(|| shape("window RANGE comparison key root is absent"))?,
+        ),
     })
 }
+
 pub(crate) fn decode_window_bound(
     bound: &wire::WindowBound,
 ) -> Result<p::WindowBound, ExpressionCodecError> {
@@ -80,9 +86,15 @@ pub(crate) fn decode_window_bound(
             .ok_or_else(|| shape("window bound kind is absent"))?
         {
             K::UnboundedPreceding(_) => p::WindowBound::UnboundedPreceding,
-            K::Preceding(value) => p::WindowBound::Preceding(decode_constant(value)?),
+            K::PrecedingCountRoot(root) => {
+                p::WindowBound::Preceding(p::WindowFrameOffset::Count(RootOrdinal::new(*root)))
+            }
+            K::PrecedingRange(value) => p::WindowBound::Preceding(decode_range(value)?),
             K::CurrentRow(_) => p::WindowBound::CurrentRow,
-            K::Following(value) => p::WindowBound::Following(decode_constant(value)?),
+            K::FollowingCountRoot(root) => {
+                p::WindowBound::Following(p::WindowFrameOffset::Count(RootOrdinal::new(*root)))
+            }
+            K::FollowingRange(value) => p::WindowBound::Following(decode_range(value)?),
             K::UnboundedFollowing(_) => p::WindowBound::UnboundedFollowing,
         },
     )

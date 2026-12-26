@@ -721,11 +721,19 @@ fn all_variants_round_trip_and_dedup() {
                 aggregate_binding: None,
                 partition_by: (vec![col(10, DataType::Utf8)]).into(),
                 order_by: (vec![sort(col(11, DataType::Int64), true, false)]).into(),
-                window_frame: Some(WindowFrame {
-                    frame_type: WindowFrameType::Rows,
-                    start: WindowBound::Preceding(1),
-                    end: WindowBound::CurrentRow,
-                }),
+                window_frame: Some(
+                    WindowFrame {
+                        frame_type: WindowFrameType::Rows,
+                        exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+                        start: WindowBound::Preceding(
+                            novarocks_scalar_types::WindowFrameOffset::Count(
+                                novarocks_sql_parser::ast::AstBox::new(lit_int(1)),
+                            ),
+                        ),
+                        end: WindowBound::CurrentRow,
+                    }
+                    .into(),
+                ),
                 ignore_nulls: true,
             },
             DataType::Int64,

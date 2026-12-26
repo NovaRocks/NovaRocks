@@ -27,9 +27,7 @@ use novarocks_functions::{
     PreparedWindowKernel, SelectedValues, Selection, WindowCallContract, WindowKernelPartition,
     WindowPartitionInput,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompilePhase, PureCompileControl, WindowFrameExclusion,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Debug)]
@@ -59,14 +57,6 @@ pub(super) fn prepare(
             return Err(invalid(
                 "COUNT OVER requires its exact Single non-DISTINCT aggregate without function ORDER",
             ));
-        }
-        let unsupported = contract
-            .options()
-            .frame()
-            .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers);
-        work.step().map_err(compile_failure)?;
-        if unsupported {
-            return Err(invalid("COUNT OVER frame exclusion is unsupported"));
         }
         // IGNORE NULLS is deliberately not a separate COUNT rule: the original
         // analytic COUNT ignores that option and the aggregate skips NULL input.
@@ -167,7 +157,9 @@ impl PreparedWindowKernel for PreparedCountWindow {
                 source,
                 0,
                 rows,
-                input.frames().iter().map(|frame| (frame.start, frame.end)),
+                input
+                    .retained_frames()
+                    .map(|frame| frame.segments().map(|r| (r.start, r.end))),
                 &mut |value| {
                     counts.push(value);
                     Ok(())

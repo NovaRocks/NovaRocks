@@ -25,9 +25,8 @@ use novarocks_function_types::{FunctionArgument, json_path::JsonPathSourceFact};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, FunctionValueType};
 use std::fmt;
 
-/// Preserve every actual pool address used by expressions, original call
-/// requests or window bounds. Identity is sparse
-/// namespace identity, even when two keys loan the same checked backing.
+/// Preserve every actual pool address used by expressions and original call
+/// requests. Sparse keys remain distinct even when they share checked backing.
 pub fn project_fragment_constants_observed(
     pools: &ConstantPools,
     fragment: &crate::Fragment,
@@ -36,16 +35,6 @@ pub fn project_fragment_constants_observed(
     let mut projected = ConstantPools::empty();
     visit_typed_constant_references_observed(fragment, work, |reference, expected, work| {
         let value = pools.resolve_observed(reference, expected, work)?;
-        work.flush()?;
-        if !projected.entries().contains_key(&reference.pool) {
-            projected.insert(reference.pool, value.pool().clone())?;
-        }
-        work.step()?;
-        work.flush()?;
-        Ok(())
-    })?;
-    visit_window_constant_references_in(fragment, work, |reference, work| {
-        let value = pools.resolve_source_observed(reference, work)?;
         work.flush()?;
         if !projected.entries().contains_key(&reference.pool) {
             projected.insert(reference.pool, value.pool().clone())?;
@@ -242,97 +231,12 @@ pub(crate) fn validate_fragment_constants_in(
         }
         Ok(())
     })?;
-    for node in fragment.nodes().values() {
-        work.step()?;
-        if let crate::NodeKind::Window(spec) = &node.kind {
-            for call in &spec.calls {
-                work.step()?;
-                if let Some(frame) = &call.frame {
-                    validate_window_constants(pools, frame, work)?;
-                }
-            }
-        }
-    }
-    visit_window_constant_references_in(fragment, work, |reference, work| {
-        let value = pools.resolve_source_observed(reference, work)?;
-        if require_closed {
-            work.flush()?;
-            used.insert(reference.pool);
-            work.step()?;
-            work.flush()?;
-        }
-        drop(value);
-        Ok(())
-    })?;
     if require_closed && used.len() != pools.entries().len() {
         return Err(ConstantReferenceError::UnusedPools);
     }
     Ok(())
 }
 
-/// Read the original window-bound constant through its admitted source type.
-/// Checked references retain the existing exact non-null I64/U64 rules;
-/// The caller owns entry and the ordinary/success footer. Originating control
-/// or resource failures return without an additional observation.
-pub fn window_offset_observed(
-    pools: &ConstantPools,
-    reference: ConstantReference,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<u64>, ConstantReferenceError> {
-    work.step()?;
-    let value = pools.resolve_source_observed(reference, work)?;
-    let ty = value.value_type();
-    if ty.nullable() || ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
-        return Err(ConstantReferenceError::InvalidConsumer(
-            "window constant offset must be an exact non-null physical integer",
-        ));
-    }
-    let offset = match ty.data_type() {
-        arrow_schema::DataType::UInt64 => value.try_u64()?,
-        arrow_schema::DataType::Int64 => {
-            value.try_i64()?.and_then(|value| u64::try_from(value).ok())
-        }
-        _ => None,
-    };
-    if offset.is_none() || offset == Some(0) {
-        return Err(ConstantReferenceError::InvalidConsumer(
-            "window constant offset must be a non-negative non-null exact I64/U64; zero requires CURRENT ROW",
-        ));
-    }
-    Ok(offset)
-}
-fn validate_window_constants(
-    pools: &ConstantPools,
-    frame: &crate::WindowFrame,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), ConstantReferenceError> {
-    let mut offsets = [None, None];
-    for (index, bound) in [&frame.start, &frame.end].into_iter().enumerate() {
-        work.step()?;
-        if let crate::WindowBound::Preceding(id) | crate::WindowBound::Following(id) = bound {
-            offsets[index] = window_offset_observed(pools, *id, work)?;
-        }
-    }
-    let ordered = match (&frame.start, &frame.end, offsets) {
-        (
-            crate::WindowBound::Preceding(_),
-            crate::WindowBound::Preceding(_),
-            [Some(start), Some(end)],
-        ) => start >= end,
-        (
-            crate::WindowBound::Following(_),
-            crate::WindowBound::Following(_),
-            [Some(start), Some(end)],
-        ) => start <= end,
-        _ => true,
-    };
-    if !ordered {
-        return Err(ConstantReferenceError::InvalidConsumer(
-            "window frame start follows its end after comparing exact constant offsets",
-        ));
-    }
-    Ok(())
-}
 pub(crate) fn validate_plan_constants_observed(
     plan: &crate::PhysicalPlan,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -386,13 +290,6 @@ fn validate_plan_constants_core(
             work.flush()?;
             Ok(())
         })?;
-        visit_window_constant_references_in(fragment, work, |reference, work| {
-            work.flush()?;
-            used.insert(reference.pool);
-            work.step()?;
-            work.flush()?;
-            Ok(())
-        })?;
     }
     if used.len() != plan.constants().entries().len() {
         return Err(ConstantReferenceError::UnusedPools);
@@ -402,32 +299,3 @@ fn validate_plan_constants_core(
 
 #[cfg(test)]
 mod tests;
-
-fn visit_window_constant_references_in(
-    fragment: &crate::Fragment,
-    work: &mut CompileCheckpoints<'_>,
-    mut visit: impl FnMut(
-        ConstantReference,
-        &mut CompileCheckpoints<'_>,
-    ) -> Result<(), ConstantReferenceError>,
-) -> Result<(), ConstantReferenceError> {
-    for node in fragment.nodes().values() {
-        work.step()?;
-        if let crate::NodeKind::Window(spec) = &node.kind {
-            for call in &spec.calls {
-                if let Some(frame) = &call.frame {
-                    for bound in [&frame.start, &frame.end] {
-                        work.step()?;
-                        if let crate::WindowBound::Preceding(reference)
-                        | crate::WindowBound::Following(reference) = bound
-                        {
-                            visit(*reference, work)?;
-                        }
-                    }
-                }
-                work.step()?;
-            }
-        }
-    }
-    Ok(())
-}

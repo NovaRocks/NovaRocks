@@ -541,8 +541,8 @@ pub struct AggregateCall {
     pub output: ValueId,
 }
 
-/// One real relational window call. Its scalar parameters belong to this
-/// node's unit; frame offsets retain their original checked constant addresses.
+/// The node's expression unit owns arguments, internal ORDER BY and frame
+/// roots in that order. Only the first two contribute to the call signature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowCallSpec {
     pub binding: novarocks_expression_types::BoundFunction,
@@ -1146,6 +1146,9 @@ impl NodeKind {
                 for call in &spec.calls {
                     output.extend(call.arguments.iter().copied());
                     output.extend(call.order_by.iter().map(|item| item.expr));
+                    if let Some(frame) = &call.frame {
+                        output.extend(crate::window_frame_roots(frame));
+                    }
                 }
             }
             Self::Values { rows } => {

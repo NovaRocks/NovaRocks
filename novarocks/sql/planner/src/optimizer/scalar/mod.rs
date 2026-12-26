@@ -159,7 +159,7 @@ pub(crate) enum ScalarNode {
         aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
         partition_by: Vec<ScalarId>,
         order_by: Vec<SortKey>,
-        window_frame: Option<WindowFrame>,
+        window_frame: Option<WindowFrame<ScalarId>>,
         ignore_nulls: bool,
     },
     Lambda {

@@ -375,7 +375,7 @@ fn sort_order_and_both_partition_modes_keep_original_port_and_field_order() {
     }
 }
 #[test]
-fn window_partitions_order_and_real_call_arguments_keep_scalar_roots_only() {
+fn window_frame_roots_follow_each_calls_arguments_and_internal_order() {
     use EvaluationDemand::*;
     use RootScope::*;
     check(
@@ -388,7 +388,12 @@ fn window_partitions_order_and_real_call_arguments_keep_scalar_roots_only() {
                     distinct: false,
                     arguments: Box::default(),
                     order_by: Box::default(),
-                    frame: None,
+                    frame: Some(WindowFrame {
+                        units: WindowFrameUnits::Groups,
+                        start: WindowBound::CurrentRow,
+                        end: WindowBound::Following(WindowFrameOffset::Count(r(11))),
+                        exclusion: WindowFrameExclusion::Ties,
+                    }),
                     ignore_nulls: false,
                     aggregate_binding: None,
                     output: v(0),
@@ -398,7 +403,18 @@ fn window_partitions_order_and_real_call_arguments_keep_scalar_roots_only() {
                     distinct: false,
                     arguments: Box::new([r(2), r(7)]),
                     order_by: Box::new([key(5), key(8)]),
-                    frame: None,
+                    frame: Some(WindowFrame {
+                        units: WindowFrameUnits::Range,
+                        start: WindowBound::Preceding(WindowFrameOffset::Range {
+                            boundary: r(13),
+                            comparison_key: r(10),
+                        }),
+                        end: WindowBound::Following(WindowFrameOffset::Range {
+                            boundary: r(12),
+                            comparison_key: r(4),
+                        }),
+                        exclusion: WindowFrameExclusion::NoOthers,
+                    }),
                     ignore_nulls: false,
                     aggregate_binding: None,
                     output: v(1),
@@ -409,12 +425,48 @@ fn window_partitions_order_and_real_call_arguments_keep_scalar_roots_only() {
         &[
             (9, Value, Port(0)),
             (3, Value, Port(0)),
+            (11, Value, Port(0)),
             (2, Value, Port(0)),
             (7, Value, Port(0)),
             (5, Value, Port(0)),
             (8, Value, Port(0)),
+            (13, Value, Port(0)),
+            (10, Value, Port(0)),
+            (12, Value, Port(0)),
+            (4, Value, Port(0)),
         ],
     );
+}
+#[test]
+fn window_frame_root_walk_preserves_each_control_refusal() {
+    use crate::testkit::call_requests::{
+        CAUSES, Control as WalkControl, PHASE, ordered_window_fragment,
+    };
+    let fragment = ordered_window_fragment();
+    let node = &fragment.nodes()[&fragment.root()];
+    let run = |control: &WalkControl| {
+        let mut work = CompileCheckpoints::try_new(control, PHASE)?;
+        let mut roots = Vec::new();
+        visit_node_roots(node, &mut work, |requirement, work| {
+            roots.push(requirement.root);
+            work.flush()
+        })?;
+        work.finish()?;
+        Ok::<_, CompileControlError>(roots)
+    };
+    let success = WalkControl::default();
+    assert_eq!(run(&success).unwrap(), [r(0), r(1), r(2), r(3)]);
+    let trace = success.trace.lock().unwrap().clone();
+    for cause in CAUSES {
+        for at in 1..=trace.len() {
+            let control = WalkControl {
+                stop: Some((at, cause.clone())),
+                ..WalkControl::default()
+            };
+            assert_eq!(run(&control), Err(cause.clone()));
+            assert_eq!(*control.trace.lock().unwrap(), trace[..at]);
+        }
+    }
 }
 #[test]
 fn values_keep_actual_row_and_cell_order_including_empty_outer_rows() {
