@@ -64,8 +64,9 @@ SELECT order_key, region, amount FROM orders_projection ORDER BY order_key;
 CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存数据、标准 `refresh-state` 与私有发布记录。定义版本和源端点均未变化时，普通 REFRESH 返回 0 且不提交。源端点推进但结果净零时，REFRESH 仍发布新水位。
 
 成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。
-刷新用所有者的权限读取基表，发起刷新的用户只需要物化视图的刷新权。创建或替换的用户就是所有者。权限配置见[所有者和刷新权限](../../security/access.md#物化视图的所有者和刷新权限)。
-由外部按依赖顺序显式刷新。下游读取上游已有且可服务的发布。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
+创建或替换物化视图的用户成为所有者。刷新时先检查执行用户对目标的刷新权，再从该用户开始逐层检查源对象权限。定义直接引用基表时，刷新账号必须能读所用列。权限配置见[所有者和刷新权限](../../security/access.md#物化视图的所有者和刷新权限)。
+
+由外部按依赖顺序显式刷新。刷新下游时，即使基表已有新数据，仍可复用符合上游定义版本的可服务结果，此时权限检查止于上游的输出列。需要展开上游时，继续检查定义。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
 重启和升级参见[物化视图刷新、启动与升级](../../administration/mv-management-continuation.md)。
 
 ## 判断一次刷新做了什么
@@ -92,7 +93,7 @@ WHEN STALE FAIL
 AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 ```
 
-语句按自己的开始时刻比较宽限，时间起点为适用发布的刷新开始时刻。超过宽限后，`INLINE` 展开当前定义，`FAIL` 返回 `VIEW_IS_STALE`。使用文件规则时，存储结果可用只检查读者，`INLINE` 展开还要检查所有者能否把基表数据提供给别人，因此过期后可能返回 `PERMISSION_DENIED`。版本不符也适用点名读取的宽限，但透明改写只使用版本相符的候选。`SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值；改列注释保留策略。
+语句按自己的开始时刻比较宽限，时间起点为适用发布的刷新开始时刻。超过宽限后，`INLINE` 展开当前定义，`FAIL` 返回 `VIEW_IS_STALE`。使用文件规则时，存储结果可用只检查读者，`INLINE` 展开时按[视图规则](../../security/access.md#物化视图的所有者和刷新权限)逐层检查。因此过期后可能返回 `PERMISSION_DENIED`。版本不符也适用点名读取的宽限，但透明改写只使用版本相符的候选。`SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值；改列注释保留策略。
 
 是否改写还取决于候选定义、版本、列绑定、查询语义和允许的时效。非零宽限内，直接写基表名也可能读到上次发布，见[四行与五行的对照](#有宽限时为什么直查也只有四行)。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
 

@@ -13,13 +13,17 @@ partially-supersedes:
   - id: ADR-0369
     scope: "Replace the reserved refresh entry and the retained materialized view restriction in ruling 1. Preserve nested view checks, delegated grants and owner transfers."
     link: "ADR-0369-authorize-view-bodies-in-their-execution-context.md"
+partially-superseded-by:
+  - id: ADR-0406
+    scope: "The refresh identity in ruling 1 and all of ruling 2. Preserve authorization on every analysis, creation, reads, transfers, private tables and rewrite checks."
+    link: "ADR-0406-authorize-materialized-view-refreshes-as-the-caller.md"
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-23 and 2026-12-24, materialized view owners, refresh identity and ownerless views"
 code-anchors:
-  - "novarocks/server/coordinator/src/query_execution/mv_assembly/refresh_preparation/definition_access.rs (definition_owner, check_definition_access)"
+  - "novarocks/server/coordinator/src/query_execution/mv_assembly/refresh_preparation/definition_access.rs (require_target_owner, check_definition_access)"
   - "novarocks/server/coordinator/src/query_execution/mv_assembly/refresh_preparation/pure_reader.rs (capture_visible_refresh_analysis)"
-  - "novarocks/server/coordinator/src/query_execution/completion_facts.rs (check_refresh_access_record)"
+  - "novarocks/server/coordinator/src/query_execution/completion_facts.rs (check_access_record)"
   - "novarocks/server/coordinator/src/query/mv_action/control/source/public_ddl.rs (check_transfer)"
   - "novarocks/connector/iceberg/src/catalog_control/catalog_mutation/view_authorization.rs (transfer_materialized)"
 ---

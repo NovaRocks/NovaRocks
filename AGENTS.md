@@ -294,8 +294,10 @@ SQL client
   经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
   同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
   见 [ADR-0369](docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)。
-  物化视图的每次刷新分析都在 `query_execution/mv_assembly/refresh_preparation/definition_access.rs`
-  按所有者检查，存储结果可用的读取只检查读者。见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
+  物化视图的刷新分析入口是 `query_execution/mv_assembly/refresh_preparation/pure_reader.rs`
+  的 `capture_visible_refresh_analysis`。每轮分析从执行用户及其提交时的组开始逐层检查，
+  见 [ADR-0406](docs/adr/ADR-0406-authorize-materialized-view-refreshes-as-the-caller.md)。
+  存储结果可用时的查询只检查读者，见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
