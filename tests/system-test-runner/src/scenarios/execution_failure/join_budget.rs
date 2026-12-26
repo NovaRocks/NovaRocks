@@ -214,6 +214,7 @@ struct Build {
     node: u64,
     prefix: Option<u64>,
     retained_bytes: u64,
+    retained_before_limit: u64,
     closed: BTreeMap<u64, u64>,
 }
 
@@ -249,7 +250,11 @@ impl Build {
         let bytes = value(line, "builder_bytes")
             .context("missing build memory")?
             .parse::<i64>()?;
-        self.retained_bytes = self.retained_bytes.max(bytes.max(0) as u64);
+        let bytes = bytes.max(0) as u64;
+        self.retained_bytes = self.retained_bytes.max(bytes);
+        if peak < original.limit && value(line, "closing") == Some("false") {
+            self.retained_before_limit = self.retained_before_limit.max(bytes);
+        }
         if value(line, "closing") == Some("true") {
             ensure!(
                 self.closed.insert(slot, rows).is_none(),
@@ -268,8 +273,13 @@ impl Build {
         );
         if let Some(identity) = failed {
             ensure!(
-                self.task == identity && self.retained_bytes > 0,
-                "rejecting Task {identity} lacked positive custody by its own {JOIN_CONSUMER}"
+                // The wide partitioned JOIN shares a per-node account with
+                // both scan Tasks. Whichever next allocates can report the
+                // refusal. Require positive original build custody *before*
+                // crossing the limit, never just a closing sample. The
+                // narrow index case additionally targets the builder Task.
+                (!case.narrow_keys || self.task == identity) && self.retained_before_limit > 0,
+                "rejecting Task {identity} lacks original pre-limit {JOIN_CONSUMER} custody on this Worker"
             );
         }
         if healthy && self.prefix.is_some() {
@@ -359,6 +369,12 @@ impl Original<'_> {
             .iter()
             .map(|(stage, id)| format!("{query}/stage-{stage}/task-{id}@{process}"))
             .collect::<BTreeSet<_>>();
+        if let Some(failed) = self.failed {
+            ensure!(
+                prepared.contains(failed),
+                "rejecting Task {failed} was not prepared for this execution on {process}"
+            );
+        }
         let original = Capture {
             prepared: &prepared,
             generation,
@@ -417,9 +433,13 @@ impl Original<'_> {
             );
         }
         Ok(Evidence {
-            role: json!({"work_release":release,"build_captures":lines,"prefix_peak_bytes":build.prefix.unwrap_or(peak),"largest_build_unit_bytes":largest_unit}),
+            role: json!({"work_release":release,"rejecting_task":self.failed,"build_task":build.task,"builder_bytes_before_limit":build.retained_before_limit,"build_captures":lines,"prefix_peak_bytes":build.prefix.unwrap_or(peak),"largest_build_unit_bytes":largest_unit}),
             captured: build.prefix.is_some(),
-            retained_bytes: build.retained_bytes,
+            retained_bytes: if self.failed.is_some() {
+                build.retained_before_limit
+            } else {
+                build.retained_bytes
+            },
             closed_rows: build.closed.values().sum(),
         })
     }
@@ -532,14 +552,32 @@ mod tests {
         let mut build = Build::default();
         build.observe(&line, &source).unwrap();
         build.check(case, case.budget.build, None, true).unwrap();
+        assert!(
+            build
+                .check(case, case.budget.build, Some("original"), false)
+                .is_err()
+        );
+        let active = line.replace("closing=true", "closing=false");
+        build.observe(&active, &source).unwrap();
         build
             .check(case, case.budget.build, Some("original"), false)
             .unwrap();
+        build
+            .check(case, case.budget.build, Some("peer"), false)
+            .unwrap();
+        let narrow = &super::super::JOIN_CASES[1];
         assert!(
             build
-                .check(case, case.budget.build, Some("peer"), false)
+                .check(narrow, narrow.budget.build, Some("peer"), false)
                 .is_err()
         );
+        let mut late = Build::default();
+        late.observe(
+            &active.replace("peak_bytes=100", &format!("peak_bytes={}", case.high_limit)),
+            &source,
+        )
+        .unwrap();
+        assert_eq!(late.retained_before_limit, 0);
         for invalid in [
             line.replace("generation=12", "generation=99"),
             line.replace("original", "outsider"),
