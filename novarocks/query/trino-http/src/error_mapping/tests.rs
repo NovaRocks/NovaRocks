@@ -236,6 +236,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.expression_not_constant" => "EXPRESSION_NOT_CONSTANT",
         "sql.admit.invalid_parameter_usage" => "INVALID_PARAMETER_USAGE",
         "sql.analyze.function_not_aggregate" => "FUNCTION_NOT_AGGREGATE",
+        "sql.analyze.invalid_row_filter" => "INVALID_ROW_FILTER",
+        "sql.analyze.invalid_column_mask" => "INVALID_COLUMN_MASK",
         "sql.analyze.expression_not_scalar" => "EXPRESSION_NOT_SCALAR",
         "sql.analyze.expression_not_in_distinct" => "EXPRESSION_NOT_IN_DISTINCT",
         "sql.analyze.nested_window" => "NESTED_WINDOW",

@@ -27,6 +27,10 @@ macro_rules! unrestricted_catalog {
     ($policy:ty) => {
         #[async_trait]
         impl ConnectorAccessControl for $policy {
+            fn may_supply_policies(&self, _catalog: &str) -> AccessResult<bool> {
+                Ok(false)
+            }
+
             async fn check_catalog(
                 &self,
                 _: &AccessSubject,
@@ -295,6 +299,10 @@ impl SystemAccessControl for ReadOnly {
 
 #[async_trait]
 impl ConnectorAccessControl for ReadOnly {
+    fn may_supply_policies(&self, _catalog: &str) -> AccessResult<bool> {
+        Ok(false)
+    }
+
     async fn check_catalog(
         &self,
         subject: &AccessSubject,

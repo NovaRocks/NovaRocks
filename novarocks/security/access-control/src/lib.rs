@@ -219,6 +219,12 @@ impl UserGroups for NoUserGroups {
 
 #[async_trait]
 pub trait ConnectorAccessControl: Send + Sync {
+    /// False only for implementations that can never return a row filter or
+    /// a mask. Empty or refreshable policies still require a normal lookup.
+    fn may_supply_policies(&self, _catalog: &str) -> AccessResult<bool> {
+        Ok(true)
+    }
+
     /// Independent lookups, like check_catalog. The caller retains the expressions
     /// selected for this occurrence, not an implementation-specific policy version.
     async fn get_row_filters(

@@ -91,6 +91,18 @@ impl SystemAccessControl for AccessControlManager {
 
 #[async_trait]
 impl ConnectorAccessControl for AccessControlManager {
+    fn may_supply_policies(&self, catalog: &str) -> AccessResult<bool> {
+        for system in &self.systems {
+            if system.may_supply_policies(catalog)? {
+                return Ok(true);
+            }
+        }
+        match (self.connector)(catalog)? {
+            Some(connector) => connector.may_supply_policies(catalog),
+            None => Ok(false),
+        }
+    }
+
     async fn get_row_filters(
         &self,
         subject: &AccessSubject,

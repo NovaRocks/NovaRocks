@@ -4523,6 +4523,10 @@ mod tests {
 mod catalog_qualification;
 mod completion;
 mod completion_catalog;
+pub(crate) use completion_catalog::policies::{BoundPolicy, PolicyOccurrence, PolicyParent};
+pub use completion_catalog::policies::{
+    PolicyBindings, RelationPolicyFacts, RelationPolicyRequest, SelectedPolicy,
+};
 mod completion_driver;
 mod completion_predicate;
 pub(crate) mod root_output;
