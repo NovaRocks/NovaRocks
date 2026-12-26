@@ -129,9 +129,12 @@ pub(crate) fn check(roles: &[(&str, u64)], copies: u64) -> Result<Value> {
     let cpus = std::thread::available_parallelism().ok();
     let storage = output("/bin/df", &["-Pk", "."])?;
     check_headroom(required, available, &readings)?;
-    Ok(
-        json!({"available":available,"copies":copies,"roles":roles,"required":required,"memory":readings,"storage":storage,"available_parallelism":cpus}),
-    )
+    Ok(json!({
+        "budget_scope": "declared_inputs",
+        "available": available, "copies": copies, "roles": roles,
+        "required": required, "memory": readings, "storage": storage,
+        "available_parallelism": cpus
+    }))
 }
 
 #[cfg(test)]

@@ -445,6 +445,7 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 - `--memory-trial warm` 在同一集群先完成一次读取和资源收束。`--memory-trial pair` 在两个独立集群运行同一成员，保留 `left/`、`right/` 和父级 `memory-pair.json`。父级要求两侧原工作均在运行并再次确认，任一侧失败都保留双方结果。CTE 查询限额成员尚未提供这两个模式。
 - `--memory-high second` 只用于单独的 `pool-arbitration`，交换两条语句的增长量。不能与预热或成对运行合用。
 - `--measure-pool-reclaim` 只用于 `pool-arbitration`，核对同一 Worker 双等待期间的真实回收。`--measure-process-rise` 只用于 `process-memory`，核对首次提交后第三条原工作的实占净增、第二次取样及进程驻留量上升。两项均依赖真实分配器。启动前检查本机和容器余量。触页前按尚未分配的物理页和描述符重新核算。双集群须双方到达同一阶段，父进程按两份用量核算后才允许启动。检查不预留内存，其他进程仍可能消耗余量。
+- `memory-inputs.json` 的 `budget_scope=declared_inputs` 只计声明的输入。排空报告的 `drain_budget.scope=observed_window` 限于同一次原等待。首个 Unit 在选中时的实际占用必须在竞争预算内，提交时还要核对原接收容量。单次结果不能证明所有分批方式或全机常驻开销，专项须另核静态上界。
 - 在 `memory-*.json` 中分别检查 `failure`、原观察与 `physical_coverage`。只有 `covered` 且执行、结果、退出和清理均成功才能计为专项通过。`not-covered` 表示联合条件未出现，空值不能证明覆盖。日常仲裁通过不能推出物理联合条件成立。
 
 设计与开销见 [ADR-0406](../../docs/adr/ADR-0406-control-memory-tests-at-original-work-boundaries.md)。

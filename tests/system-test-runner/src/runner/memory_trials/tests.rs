@@ -123,3 +123,52 @@ fn neither_worker_starts_if_the_pair_disagrees_or_exceeds_the_combined_budget() 
         assert!(!started.load(Ordering::Acquire));
     }
 }
+
+#[test]
+fn the_parent_checks_both_pending_allocations_once_before_either_starts() {
+    use std::sync::atomic::AtomicUsize;
+
+    for available in [8191, 8192] {
+        let ready = AtomicUsize::new(0);
+        let started = AtomicUsize::new(0);
+        let mut checks = 0;
+        let mut history = vec![];
+        let result = paired_with_headroom(
+            |peer| {
+                peer.bound(Duration::from_secs(10))?;
+                peer.overlap("slow", deadline(), || Ok(()))?;
+                ready.fetch_add(1, Ordering::SeqCst);
+                peer.before_pages("slow", 4096, deadline())?;
+                started.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            &mut history,
+            |bytes, copies| {
+                checks += 1;
+                assert_eq!(ready.load(Ordering::SeqCst), 2);
+                assert_eq!(started.load(Ordering::SeqCst), 0);
+                assert_eq!((bytes, copies), (4096, 2));
+                ensure!(bytes * copies <= available, "insufficient pair headroom");
+                Ok(json!({"required":bytes*copies}))
+            },
+        );
+        assert_eq!(checks, 1);
+        if available == 8192 {
+            result.unwrap();
+            assert_eq!(started.load(Ordering::SeqCst), 2);
+            assert!(
+                history
+                    .iter()
+                    .any(|row| row["page_headroom"]["required"] == 8192)
+            );
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("insufficient pair headroom")
+            );
+            assert_eq!(started.load(Ordering::SeqCst), 0);
+        }
+    }
+}

@@ -466,9 +466,18 @@ impl Probe {
         }
         let intervals =
             (matches!(self, Self::Process { .. })).then(|| process_memory::intervals(&h));
-        let evidence = json!({"name":load.name,"physical_coverage":coverage.map(|hit| if hit {"covered"}else{"not-covered"}),"process_intervals":intervals,"clients":h.clients,"timeline":h.timeline,"independent_reads":h.samples,
+        let mut evidence = json!({"name":load.name,"physical_coverage":coverage.map(|hit| if hit {"covered"}else{"not-covered"}),"process_intervals":intervals,"clients":h.clients,"timeline":h.timeline,"independent_reads":h.samples,
             "coordinator_rounds":h.decisions,"conclusions":h.conclusions,"cycles":h.cycles,"events":h.events,
             "failure":result.as_ref().err().map(|e|format!("{e:#}"))});
+        if self == Self::Drain && node == 0 {
+            evidence["drain_budget"] = json!({
+                "scope": "observed_window",
+                "unit_bytes": UNIT_BYTES,
+                "branch_bytes": budget::WINDOW / 3,
+                "pool_bytes": check.pools[0],
+                "recovery_capacity_exclusive": 6 * UNIT_BYTES,
+            });
+        }
         combine(
             result,
             write_artifact(context, &format!("memory-{}.json", load.name), &evidence),

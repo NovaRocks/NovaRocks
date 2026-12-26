@@ -209,7 +209,12 @@ impl Order {
     }
 }
 
-fn coordinate(rx: Receiver<Event>, history: &mut Vec<Value>, origin: Instant) -> Result<()> {
+fn coordinate(
+    rx: Receiver<Event>,
+    history: &mut Vec<Value>,
+    origin: Instant,
+    mut page_headroom: impl FnMut(u64, u64) -> Result<Value>,
+) -> Result<()> {
     let mut order = Order::default();
     loop {
         let a = match rx.recv().context("memory children disconnected")? {
@@ -247,7 +252,7 @@ fn coordinate(rx: Receiver<Event>, history: &mut Vec<Value>, origin: Instant) ->
                 Instant::now() < a.deadline.min(b.deadline),
                 "paired page deadline"
             );
-            let host = resources::pending_pages(bytes, 2)?;
+            let host = page_headroom(bytes, 2)?;
             history.push(json!({"step":a.step,"page_headroom":host}));
         }
         let now = Instant::now();
@@ -262,6 +267,14 @@ fn coordinate(rx: Receiver<Event>, history: &mut Vec<Value>, origin: Instant) ->
 }
 
 fn paired(run: impl Fn(Peer) -> Result<()> + Sync, history: &mut Vec<Value>) -> Result<()> {
+    paired_with_headroom(run, history, resources::pending_pages)
+}
+
+fn paired_with_headroom(
+    run: impl Fn(Peer) -> Result<()> + Sync,
+    history: &mut Vec<Value>,
+    page_headroom: impl FnMut(u64, u64) -> Result<Value>,
+) -> Result<()> {
     let origin = Instant::now();
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -286,7 +299,7 @@ fn paired(run: impl Fn(Peer) -> Result<()> + Sync, history: &mut Vec<Value>) -> 
             })
         });
         drop(tx);
-        let parent = coordinate(rx, history, origin);
+        let parent = coordinate(rx, history, origin, page_headroom);
         if parent.is_err() {
             stop.store(true, Ordering::Release);
         }

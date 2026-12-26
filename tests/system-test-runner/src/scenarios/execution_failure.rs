@@ -321,7 +321,7 @@ impl Scenario for ResourceRecoveryPolicy {
             .max()
             .context("missing JOIN cases")?;
         Ok(vec![
-            ("Worker JOIN inputs and builds", BACKENDS as u64 * local),
+            ("Worker JOIN per-node limits", BACKENDS as u64 * local),
             ("wide input before partitioning", 6 * 2048 * 2048),
         ])
     }
