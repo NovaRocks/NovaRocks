@@ -74,14 +74,25 @@ def verify_work_disk(requested, disks):
     return disk
 
 
-def captured_image(ecs, region, candidate):
-    system_tools(candidate)
-    rows = ecs.call('DescribeImages', RegionId=region, ImageId=candidate['image_id'],
+def image_mappings(ecs, region, image_id):
+    rows = ecs.call('DescribeImages', RegionId=region, ImageId=image_id,
                     ImageOwnerAlias='self')['Images']['Image']
     if (len(rows) != 1 or tuple(rows[0].get(k) for k in ('ImageId', 'ImageOwnerAlias', 'Architecture', 'Status'))
-            != (candidate['image_id'], 'self', 'x86_64', 'Available')):
+            != (image_id, 'self', 'x86_64', 'Available')):
         raise ValueError('image is not the available self-owned amd64 capture')
-    mappings = rows[0]['DiskDeviceMappings']['DiskDeviceMapping']
+    return rows[0]['DiskDeviceMappings']['DiskDeviceMapping']
+
+
+def system_image(ecs, region, image_id, size):
+    mappings = image_mappings(ecs, region, image_id)
+    if (len(mappings) != 1 or mappings[0].get('Type') != 'system'
+            or not 0 < int(mappings[0]['Size']) <= size):
+        raise ValueError('independent work disks require a system-only image that fits the template')
+
+
+def captured_image(ecs, region, candidate):
+    system_tools(candidate)
+    mappings = image_mappings(ecs, region, candidate['image_id'])
     disks = candidate['disks']
     if (sum(d.get('Type') == 'system' for d in disks) != 1 or any(d.get('Type') not in ('system', 'data') for d in disks)
             or len({d['Device'] for d in disks}) != len(disks) or len({d['SnapshotId'] for d in disks}) != len(disks)
@@ -112,7 +123,7 @@ def restored_data_disks(expected, captured):
     return attached
 
 
-def make_binding(launch, candidate, selected):
+def make_binding(launch, candidate, selected, *, independent=False):
     separate = system_tools(candidate)
     system = next(d for d in candidate['disks'] if d['Type'] == 'system')
     size = launch.get('SystemDisk.Size') or (launch.get('SystemDisk') or {}).get('Size')
@@ -120,7 +131,11 @@ def make_binding(launch, candidate, selected):
     if not launch.get('InstanceType') or not size or int(size) < system['Size'] or not category:
         raise ValueError('target instance type and system disk must accommodate the captured image')
     expected = (launch.get('DataDisks') or {}).get('DataDisk', [])
-    if separate:
+    if independent:
+        if not separate or expected:
+            raise ValueError('independent disks require a system-only image and a compute-only template')
+        attached = []
+    elif separate:
         attached = [work_disk(expected)]
     else:
         attached = restored_data_disks(expected, [disk for disk in candidate['disks'] if disk['Type'] == 'data'])
@@ -142,7 +157,7 @@ def verify_attached(bound, disks, *, selected_work_disk=None):
             or system[0].get('ImageId') not in (None, '', bound['image_id'])
             or system[0].get('SourceSnapshotId') not in (None, '', expected['SnapshotId'])):
         raise ValueError('actual system disk differs from the verified image mapping and target template')
-    if bound.get('storage_layout') == SYSTEM_TOOLS:
+    if bound.get('storage_layout') == SYSTEM_TOOLS and bound['data_disks']:
         return verify_work_disk(selected_work_disk or work_disk(bound['data_disks']), disks)
     data = [d for d in disks if d['Type'] == 'data']
     if len(data) != len(bound['data_disks']):
@@ -164,6 +179,11 @@ def verify_release(config, release, template, base_image, preparation_sha, bound
     if not release or any(release.get(k) != v for k, v in expected.items()):
         raise ValueError('image and fixed template have no matching qualified release record')
     qualification = release.get('qualification', {})
+    if bound and bound.get('storage_layout') == SYSTEM_TOOLS and not bound['data_disks']:
+        disk = qualification.get('disk', {})
+        if (disk.get('state') != 'retained' or disk.get('delete_with_instance') is not False
+                or not re.fullmatch('d-[A-Za-z0-9-]+', disk.get('disk_id', ''))):
+            raise ValueError('system-only qualification requires independent disk release evidence')
     if bound and qualification.get('binding_sha256') != expected['binding_sha256']:
         raise ValueError('qualification is for another numeric target or image capture')
     archive = qualification.get('archive', {})

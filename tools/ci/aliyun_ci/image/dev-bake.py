@@ -30,7 +30,7 @@ import subprocess
 import tomllib
 
 
-IMAGES = ('iceberg-rest-oss', 'iceberg-spark-oss', 'rest-mv-oss')
+IMAGES = ('iceberg-rest-oss', 'rest-mv-oss')
 SYSTEM_TOOLS = 'system-tools'
 WORKER_DISK = Path('/srv/novarocks-dev')
 DISK_RECORD = Path('/etc/novarocks-dev/storage.json')
@@ -127,13 +127,17 @@ def prepare(source, sha, user, home):
         raise ValueError('trusted preparation source must reside on non-captured root-owned tmpfs')
     clean_tool_builder(home)
     profile = source / 'tools/dev/profiles/aliyun-ubuntu24-amd64.json'
-    prepared = json.loads(output([source / 'tools/dev/linux-env.sh', 'prepare', '--user', user,
-                                  '--profile', profile, '--oss-image-inputs']))
+    # Ubuntu may mount the builder's /run tmpfs with noexec.
+    prepared = json.loads(output(['/bin/sh', source / 'tools/dev/linux-env.sh', 'prepare', '--user', user,
+                                  '--profile', profile, '--oss-image-inputs', '--default-ci']))
     channel = tomllib.loads((source / 'rust-toolchain.toml').read_text())['toolchain']['channel']
     def as_user(*args):
         return account_command(user, home, 'env', 'RUSTUP_TOOLCHAIN=' + channel, *args)
     store = home / '.cache/novarocks'
     receipt = json.loads((store / 'linux-env/oss-image-inputs.json').read_bytes())
+    # A fresh REST-MV build also records its intermediate service base.
+    if set(receipt['derived_images']) - {'rest-mv'} != set(IMAGES):
+        raise ValueError('development image requires exactly the default OSS REST inputs')
     runtime = {}
     for name in IMAGES:
         built = receipt['derived_images'][name]
@@ -170,9 +174,12 @@ def prepare(source, sha, user, home):
         raise ValueError('CI runner setup found on the development image builder')
     versions = {name: as_user(*cmd) for name, cmd in {
         'rustc': ('rustc','--version'), 'cargo': ('cargo','--version'), 'nextest': ('cargo','nextest','--version'),
+        'cargo-deny': ('cargo','deny','--version'), 'cargo-machete': ('cargo','machete','--version'),
         'cc': ('cc','-dumpfullversion'), 'cmake': ('cmake','--version'), 'ninja': ('ninja','--version'),
         'docker': ('docker','version','--format','{{.Server.Version}}'), 'sdk_python': (sdk,'--version')}.items()}
     result = {'schema': 1, 'os': 'ubuntu-24.04', 'architecture': 'x86_64', 'preparation_sha': sha,
+              'build_tools': json.loads(as_user('/usr/bin/python3', '-I',
+                  source / 'tools/ci/aliyun_ci/instance/dev_build.py', 'tools')),
               'profile': profile.name, 'storage_layout': SYSTEM_TOOLS, 'user': user, 'home': str(home), 'uid': account.pw_uid,
               'gid': account.pw_gid, 'docker_gid': grp.getgrnam('docker').gr_gid,
               'images': runtime, 'sdk_python': str(sdk), 'pip_check': pip, 'versions': versions, 'mounts': mounts,

@@ -778,7 +778,8 @@
         "docker/iceberg-rest/aliyun-credentials/runtime-jars.txt",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsCredentialsProvider.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsSource.java",
-        "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsV1CredentialsProvider.java",
+        "docker/iceberg-rest/aliyun-credentials/src/spark/main/java/org/novarocks/fixture/auth/AliyunEcsV1CredentialsProvider.java",
+        "docker/iceberg-rest/aliyun-credentials/src/spark/test/java/org/novarocks/fixture/auth/SparkProviderContractTest.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/RestLauncher.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/SessionCredentialSource.java",
         "docker/iceberg-rest/aliyun-credentials/src/test/java/org/novarocks/fixture/auth/ProviderContractTest.java",
@@ -804,8 +805,7 @@
         "jaxb-api-2.3.0.jar",
         "jaxb-core-2.3.0.jar",
         "jaxb-impl-2.3.0.jar",
-        "iceberg-aws-bundle-1.11.0.jar",
-        "aws-java-sdk-bundle-1.12.262.jar"
+        "iceberg-aws-bundle-1.11.0.jar"
       ],
       "build_args": {
         "SERVICE_KIND": "rest",
@@ -836,7 +836,8 @@
         "docker/iceberg-rest/aliyun-credentials/runtime-jars.txt",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsCredentialsProvider.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsSource.java",
-        "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsV1CredentialsProvider.java",
+        "docker/iceberg-rest/aliyun-credentials/src/spark/main/java/org/novarocks/fixture/auth/AliyunEcsV1CredentialsProvider.java",
+        "docker/iceberg-rest/aliyun-credentials/src/spark/test/java/org/novarocks/fixture/auth/SparkProviderContractTest.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/RestLauncher.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/SessionCredentialSource.java",
         "docker/iceberg-rest/aliyun-credentials/src/test/java/org/novarocks/fixture/auth/ProviderContractTest.java",
@@ -897,7 +898,8 @@
         "docker/iceberg-rest/aliyun-credentials/runtime-jars.txt",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsCredentialsProvider.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsSource.java",
-        "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/AliyunEcsV1CredentialsProvider.java",
+        "docker/iceberg-rest/aliyun-credentials/src/spark/main/java/org/novarocks/fixture/auth/AliyunEcsV1CredentialsProvider.java",
+        "docker/iceberg-rest/aliyun-credentials/src/spark/test/java/org/novarocks/fixture/auth/SparkProviderContractTest.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/RestLauncher.java",
         "docker/iceberg-rest/aliyun-credentials/src/main/java/org/novarocks/fixture/auth/SessionCredentialSource.java",
         "docker/iceberg-rest/aliyun-credentials/src/test/java/org/novarocks/fixture/auth/ProviderContractTest.java",
@@ -923,8 +925,7 @@
         "jaxb-api-2.3.0.jar",
         "jaxb-core-2.3.0.jar",
         "jaxb-impl-2.3.0.jar",
-        "iceberg-aws-bundle-1.11.0.jar",
-        "aws-java-sdk-bundle-1.12.262.jar"
+        "iceberg-aws-bundle-1.11.0.jar"
       ],
       "build_args": {
         "SERVICE_KIND": "rest",

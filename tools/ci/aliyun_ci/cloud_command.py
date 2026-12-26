@@ -80,6 +80,7 @@ def observe(config, ecs, command):
     terminal = row.get('InvocationStatus') in TERMINAL
     output = base64.b64decode(row.get('Output', ''), validate=True).decode() if terminal else None
     return {'terminal': terminal, 'status': row.get('InvocationStatus'), 'exit_code': row.get('ExitCode'),
+            'error_code': row.get('ErrorCode'),
             'invoke_id': invocation, 'instance_id': instance, 'dropped': row.get('Dropped', 0), 'output': output}
 
 

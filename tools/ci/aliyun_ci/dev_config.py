@@ -52,9 +52,26 @@ def read_public_key(path):
 
 def validate_development(data):
     data = dict(data)
+    if 'work_disk' in data:
+        disk = data.pop('work_disk')
+        keys = ('zone_id', 'category', 'performance_level', 'size_gib', 'snapshots')
+        if isinstance(disk, dict) and 'snapshot_image' in disk:
+            keys += ('snapshot_image',)
+        fields(disk, keys, 'work_disk')
+        positive(disk['size_gib'], 'work_disk.size_gib')
+        if (not isinstance(disk['zone_id'], str) or not isinstance(data.get('region'), str)
+                or not re.fullmatch(re.escape(data['region']) + r'-[a-z0-9]+', disk['zone_id'])
+                or (disk['category'], disk['performance_level']) != ('cloud_essd', 'PL0')):
+            raise ValueError('work_disk requires a zone in the deployment region and ESSD PL0')
+        if type(disk['snapshots']) is not bool:
+            raise ValueError('work_disk.snapshots must be a boolean')
+    else:
+        disk = None
     overrides = data.pop('launch_overrides', {})
-    if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name'}:
+    if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name', 'spot_strategy'}:
         raise ValueError('unknown development launch override')
+    if 'spot_strategy' in overrides and (not disk or overrides['spot_strategy'] != 'NoSpot'):
+        raise ValueError('only independent compute may explicitly override spot_strategy with NoSpot')
     if any(not isinstance(v, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', v) for v in overrides.values()):
         raise ValueError('invalid development launch override')
     fields(data, ('execution_kind', 'deployment_id', 'repository', 'account_id', 'region',
@@ -92,6 +109,16 @@ def validate_development(data):
         raise ValueError('template mode must be cold or prebaked')
     if (template['mode'] == 'cold') != (template['image_id'] == data['base_image_id']):
         raise ValueError('cold requires the official base image and prebaked requires a derived image')
+    if disk and disk['snapshots']:
+        if template['mode'] != 'prebaked':
+            raise ValueError('work_disk.snapshots requires a prebaked image with verified build tools')
+        image = disk.get('snapshot_image')
+        fields(image, ('image_id', 'preparation_sha', 'home', 'build_tools'), 'work_disk.snapshot_image')
+        if (image['image_id'] != template['image_id'] or image['preparation_sha'] != data['preparation_sha']
+                or not isinstance(image['build_tools'], dict) or not image['build_tools']):
+            raise ValueError('snapshot build tools must match the configured image and preparation commit')
+    elif disk and 'snapshot_image' in disk:
+        raise ValueError('work_disk.snapshot_image requires snapshot reuse')
     ssh = data['ssh']
     if not isinstance(ssh, dict) or not {'user', 'home'} <= set(ssh):
         raise ValueError('ssh requires a development account and its absolute home')
@@ -129,4 +156,6 @@ def validate_development(data):
     if sum(duration.values()) < 30:
         raise ValueError('cloud auto release requires at least 30 minutes')
     data['launch_overrides'] = overrides
+    if disk:
+        data['work_disk'] = disk
     return DeploymentConfig(json.loads(json.dumps(data)))

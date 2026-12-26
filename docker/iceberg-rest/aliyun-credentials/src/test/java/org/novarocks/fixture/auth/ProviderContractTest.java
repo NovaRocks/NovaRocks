@@ -20,20 +20,19 @@ package org.novarocks.fixture.auth;
 import com.aliyun.credentials.models.CredentialModel;
 import com.aliyun.credentials.provider.EcsRamRoleCredentialProvider;
 import com.aliyun.credentials.provider.RefreshResult;
-import com.amazonaws.auth.AWSSessionCredentials;
 import java.util.Map;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 
 /** Offline adapter contract tests; no metadata address is contacted. */
 public final class ProviderContractTest {
-  private static void check(boolean condition, String message) {
+  static void check(boolean condition, String message) {
     if (!condition) {
       throw new AssertionError(message);
     }
   }
 
-  private static final class RotatingProvider extends EcsRamRoleCredentialProvider {
-    private int fetches;
+  static final class RotatingProvider extends EcsRamRoleCredentialProvider {
+    int fetches;
 
     @SuppressWarnings("deprecation")
     RotatingProvider() {
@@ -71,18 +70,6 @@ public final class ProviderContractTest {
     } catch (IllegalStateException expected) {
       // Closing the adapter closes its source and prevents later acquisitions.
     }
-
-    RotatingProvider officialV1 = new RotatingProvider();
-    try (AliyunEcsV1CredentialsProvider adapter =
-        new AliyunEcsV1CredentialsProvider(new AliyunEcsSource(officialV1))) {
-      for (int generation = 1; generation <= 2; generation++) {
-        AWSSessionCredentials value = (AWSSessionCredentials) adapter.getCredentials();
-        check(value.getAWSAccessKeyId().equals("id-" + generation), "AWSv1 key generation");
-        check(value.getAWSSecretKey().equals("secret-" + generation), "AWSv1 secret generation");
-        check(value.getSessionToken().equals("token-" + generation), "AWSv1 token generation");
-      }
-    }
-    check(officialV1.fetches == 2, "AWSv1 must delegate renewal to the official provider");
 
     try {
       AliyunEcsCredentialsProvider.create(Map.of());

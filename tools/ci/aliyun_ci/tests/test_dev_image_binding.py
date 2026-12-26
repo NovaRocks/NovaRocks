@@ -17,18 +17,203 @@
 
 """A hardware template and an image capture have independent, proof-carrying identities."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from aliyun_ci import dev_cloud as cloud, dev_image, dev_image_binding as binding, dev_storage
+from aliyun_ci import dev_cloud as cloud, dev_image, dev_image_binding as binding, dev_snapshot, dev_storage
 from aliyun_ci.config import validate_config
+from aliyun_ci.instance import dev_build
+from aliyun_ci.ports import APIError
+from .test_dev_disk import Compute
+from .test_dev_snapshot import ECS as SnapshotIndex, VOLUME, enable_snapshots, example, native
 from .test_dev_task import ECS, NOW, OFFICIAL, Store, config
+
+
+class StorageReceiptTests(unittest.TestCase):
+    @staticmethod
+    def invoke(script, guard=''):
+        # Cloud Assistant supplies a single combined output stream.
+        command = dev_storage.storage_command('e30=', script, guard)
+        return subprocess.run(['sh', '-c', command], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+
+    def test_success_keeps_only_the_json_receipt_and_failure_keeps_the_diagnostic(self):
+        diagnostic = 'import os; os.write(2, b"filesystem diagnostic\\n")\n'
+        success = self.invoke(diagnostic + 'print(\'{"unmounted": true}\')')
+        self.assertEqual(success.returncode, 0, success.stdout)
+        self.assertEqual(json.loads(success.stdout), {'unmounted': True})
+        failure = self.invoke(diagnostic + 'raise SystemExit(7)')
+        self.assertEqual(failure.returncode, 7)
+        self.assertIn('filesystem diagnostic', failure.stdout)
+
+    def test_a_missing_filesystem_cannot_reenter_initialization_on_replacement(self):
+        guard = 'blkid() { return 2; }\n' + dev_storage.recovery_guard('d-retained', VOLUME)
+        result = self.invoke('print("unexpected initialization")', guard)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('unexpected initialization', result.stdout)
+
+
+class TaskStore(Store):
+    """Only the task journal is available to this controller."""
+
+    def get(self, key):
+        assert '/dev-tasks/' in key, key
+        return super().get(key)
+
+    def put(self, key, data, *, write_once):
+        assert '/dev-tasks/' in key, key
+        return super().put(key, data, write_once=write_once)
+
+    def list(self, prefix):
+        assert '/dev-tasks/' in prefix, prefix
+        return super().list(prefix)
+
+
+class SnapshotBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.repo / 'Cargo.toml').write_text('[profile.dev]\nincremental = true\n')
+        (self.repo / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.100.1"\n')
+        git = ['git', '-C', self.repo]
+        subprocess.run([*git, 'init', '-q'], check=True)
+        subprocess.run([*git, 'add', '.'], check=True)
+        subprocess.run([*git, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                        'commit', '-qm', 'Build inputs'], check=True)
+        self.sha = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+        data = config().data
+        data['work_disk'] = example()['work_disk']
+        data['template'].update(mode='prebaked', image_id='m-bound')
+        enable_snapshots(data)
+        self.cfg = validate_config(data)
+        self.api, self.index, self.store = Compute(self.cfg), SnapshotIndex(self.cfg), TaskStore()
+        self.api.launch['ImageId'] = OFFICIAL
+        self.mappings = [dict(Type='system', Device='/dev/xvda', Size=40, SnapshotId='s-system')]
+        image = data['work_disk']['snapshot_image']
+        def call(action, **params):
+            if action == 'DescribeImages':
+                self.assertEqual((params['ImageId'], params['ImageOwnerAlias']), ('m-bound', 'self'))
+                return dict(Images=dict(Image=[dict(ImageId='m-bound', ImageOwnerAlias='self', Architecture='x86_64',
+                                                    Status='Available', DiskDeviceMappings=dict(DiskDeviceMapping=self.mappings))]))
+            if action in ('ListTagResources', 'DescribeSnapshots'):
+                return self.index.call(action, **params)
+            return Compute.call(self.api, action, **params)
+        self.api.call = call
+        self.build = dev_build.candidate(self.repo, self.sha, image, image['home'])
+        record = dict(compatibility=self.build, source=dict(sha='e' * 40))
+        tags = dev_snapshot.snapshot_tags(self.cfg, 'x' * 128, record, 'a' * 64, VOLUME)
+        self.index.rows['s-ready'] = dict(SnapshotId='s-ready', RegionId=self.cfg['region'], SnapshotType='user',
+                                          SourceDiskType='data', SourceDiskId='d-published', SourceDiskSize='150',
+                                          CreationTime='2026-12-26T00:00:00Z', Available=True, Status='accomplished',
+                                          Tags=native(dict(tags, Status='published')))
+
+    def open(self, task, size=None):
+        return cloud.open_attempt(self.cfg, self.store, task, False, lambda: NOW, ecs=self.api,
+                                  source=self.repo, sha=self.sha, data_disk_size_gib=size)
+
+    def test_direct_image_launch_and_replacement_only_use_the_task_journal(self):
+        cfg = validate_config(dict(self.cfg.data, work_disk=example()['work_disk']))
+        opening = cloud.open_attempt(cfg, self.store, 'direct', False, lambda: NOW, ecs=self.api)
+        def allocate(attempt):
+            return cloud.allocate(cfg, self.api, self.store, attempt, Mock(observer='station', marks={}),
+                                  lambda: NOW, lambda _: None)['InstanceId']
+        first = allocate(opening)
+        self.api.call('DeleteInstance', InstanceId=first)
+        closed = dict(compute='released', instance_id=first, attempt=1, disk=dict(disk_id='d-retained'))
+        replacement = cloud.replacement(cfg, self.api, self.store, opening, closed, lambda: NOW)
+        self.assertNotEqual(allocate(replacement), first)
+        self.assertEqual([r['ImageId'] for r in self.api.calls_for('RunInstances')], ['m-bound', 'm-bound'])
+        self.assertEqual(len(self.api.calls_for('CreateDisk')), 1)
+        self.assertFalse(self.index.calls)
+
+    def test_direct_image_cannot_supply_an_extra_disk(self):
+        self.mappings.append(dict(Type='data', Device='/dev/xvdb', Size=80, SnapshotId='s-extra'))
+        with self.assertRaisesRegex(ValueError, 'system-only'):
+            self.open('extra')
+        self.assertFalse(self.api.calls_for('CreateDisk'))
+        self.assertFalse(self.api.calls_for('RunInstances'))
+
+    def test_snapshot_tool_inputs_belong_to_the_requested_image_and_preparation(self):
+        for change in ({'image_id': 'm-wrong'}, {'preparation_sha': 'c' * 40}):
+            disk = self.cfg['work_disk']
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'snapshot build tools'):
+                validate_config(dict(self.cfg.data, work_disk=dict(disk, snapshot_image=dict(disk['snapshot_image'], **change))))
+
+    def test_selection_freezes_original_snapshot_before_create_and_delivers_pinned_probe(self):
+        opening = self.open('fresh', 200)
+        request = opening['work_disk']
+        self.assertEqual((request['uuid'], request['SnapshotId'], request['Size']), (VOLUME, 's-ready', 200))
+        self.assertEqual(request['selection']['key'], self.build['key'])
+        self.assertNotIn('image_binding', opening)
+        self.assertFalse(self.api.calls_for('CreateDisk'))
+        self.index.rows.clear()
+        self.assertEqual(self.open('fresh'), opening)
+        self.assertEqual(len(self.index.history('ListTagResources')), 1)
+        instance = cloud.allocate(self.cfg, self.api, self.store, opening, Mock(observer='initial', marks={}),
+                                  lambda: NOW, lambda _: None)
+        self.assertEqual(self.api.calls_for('CreateDisk')[0]['SnapshotId'], 's-ready')
+        execute = Mock(return_value='{"prepared":true}')
+        def pinned(command):
+            sha, path = command[-1].split(':')
+            self.assertEqual(sha, opening['preparation_sha'])
+            return (Path(__file__).resolve().parents[4] / path).read_bytes()
+        context = dict(opening, original_disk_id='d-retained', volume=None)
+        with patch.object(dev_storage.subprocess, 'check_output', side_effect=pinned):
+            dev_storage.prepare_guest(self.cfg, self.api, context, instance['InstanceId'], execute)
+        command, _ = execute.call_args.args
+        self.assertLessEqual(len(base64.b64encode(command.encode())), 24 * 1024)
+        payload = json.loads(base64.b64decode(command.split('/usr/bin/python3 -I - ', 1)[1].split(' ', 1)[0]))
+        self.assertEqual(payload['snapshot'], request['selection'])
+        self.assertEqual(payload['disk']['DiskId'], 'd-retained')
+        self.assertEqual(payload['initial_uuid'], VOLUME)
+
+    def test_empty_disk_decision_is_frozen_before_creation(self):
+        small = self.open('small', 80)['work_disk']
+        self.assertNotIn('SnapshotId', small)
+        self.assertNotEqual(small['uuid'], VOLUME)
+        self.assertEqual(small['selection']['reason'], 'insufficient_capacity')
+        self.index.rows.clear()
+        missing = self.open('missing')['work_disk']
+        self.assertEqual(missing['selection'], dict(source='empty', reason='no_match', key=self.build['key']))
+        self.assertNotIn('SnapshotId', missing)
+        self.assertFalse(self.api.calls_for('CreateDisk'))
+
+    def test_concurrent_controllers_honor_the_first_frozen_selection(self):
+        barrier = threading.Barrier(2)
+        snapshot = dev_snapshot.select(self.cfg, self.api, self.build, 150)
+        missing = dict(source='empty', reason='no_match', key=self.build['key'])
+        def choose(*args):
+            return [snapshot, missing][barrier.wait(timeout=10)]
+        with patch.object(dev_snapshot, 'select', side_effect=choose), ThreadPoolExecutor(max_workers=2) as pool:
+            left, right = pool.map(self.open, ('concurrent', 'concurrent'))
+        self.assertEqual(left, right)
+        self.assertIn(left['work_disk']['selection'], (snapshot, missing))
+        self.assertEqual(self.open('concurrent'), left)
+
+    def test_reconcile_a_refusal_before_reselecting_with_the_original_capacity(self):
+        opening = self.open('recover', 200)
+        self.api.refuse = APIError('InvalidSnapshotId.NotFound')
+        with patch.object(cloud, 'close_snapshot_refusal', side_effect=InterruptedError()), self.assertRaises(InterruptedError):
+            cloud.allocate(self.cfg, self.api, self.store, opening, Mock(observer='first', marks={}),
+                           lambda: NOW, lambda _: None)
+        self.assertEqual(cloud.latest(self.cfg, self.store, 'recover'), (opening, None))
+        with self.assertRaisesRegex(ValueError, 'still advertises'):
+            self.open('recover')
+        self.assertEqual(cloud.latest(self.cfg, self.store, 'recover')[1]['disk']['state'], 'snapshot_gone')
+        self.index.rows.clear()
+        new = self.open('recover')
+        self.assertEqual((new['attempt'], new['disk_owner'], new['work_disk']['Size']), (2, 2, 200))
+        self.assertEqual(new['work_disk']['selection']['reason'], 'no_match')
+        self.assertEqual(len(self.api.calls_for('CreateDisk')), 1)
+        self.assertFalse(self.api.calls_for('RunInstances'))
 
 
 class TargetCloud(ECS):

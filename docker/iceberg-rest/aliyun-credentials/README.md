@@ -31,13 +31,16 @@ ignore an independently supplied `CLASSPATH`.
 ## Offline build and functional checks
 
 The fixture input lock supplies the 18 runtime jars selected by
-`runtime-jars.txt`, plus the already locked Iceberg AWS and AWS SDK v1 bundles
-used for compilation. The input lock owns URLs and content hashes. Building or
+`runtime-jars.txt` and the Iceberg AWS bundle for compilation. Only Spark builds
+the Hadoop S3A adapter and requires the AWS SDK v1 bundle. The REST and REST-MV
+images compile and test the v2 adapter alone. The input lock owns URLs and content hashes. Building or
 running this directory does not invoke Maven or download dependencies.
 
 ```bash
 bash docker/iceberg-rest/aliyun-credentials/build.sh \
-  "$VERIFIED_ARTIFACT_DIRECTORY" "$NEW_OUTPUT_DIRECTORY" --test
+  "$VERIFIED_ARTIFACT_DIRECTORY" "$NEW_REST_OUTPUT_DIRECTORY" rest --test
+bash docker/iceberg-rest/aliyun-credentials/build.sh \
+  "$VERIFIED_ARTIFACT_DIRECTORY" "$NEW_SPARK_OUTPUT_DIRECTORY" spark --test
 python3 -m unittest discover \
   -s docker/iceberg-rest/aliyun-credentials/tests -p 'test_*.py' -v
 ```

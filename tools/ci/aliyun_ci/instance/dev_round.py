@@ -40,11 +40,13 @@ import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from aliyun_ci.instance.dev_privileged import unit_name
 from aliyun_ci.instance.dev_workload import Workload, read_json, write_json
+from aliyun_ci.instance.dev_build import workspace
+from aliyun_ci import dev_regression as regression
 
 
 FIELDS = ('task', 'attempt', 'round', 'sha')
 ARCHIVE_FILES = ('request.json', 'source-verified.json', 'platform.json', 'fixture.json', 'sdk-probe.json', 'image-reuse.json',
-                 'artifacts.json', 'server-build-info.json', 'runner-build-info.json', 'workload.log',
+                 'artifacts.json', 'build.json', 'server-build-info.json', 'runner-build-info.json', 'workload.log',
                  'events.jsonl', 'verified-steps.jsonl', 'results.jsonl', 'end.json')
 
 
@@ -68,7 +70,7 @@ def lock(path, *, nonblocking=False):
 
 
 def unit_state(request):
-    result = subprocess.run(['systemctl', 'show', '--property=LoadState,ActiveState,SubState', unit_name(request)],
+    result = subprocess.run(['systemctl', 'show', '--property=LoadState,ActiveState,SubState,MainPID', unit_name(request)],
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
 
@@ -82,7 +84,7 @@ def status(directory, request):
         end = read_json(directory / 'end.json')
         return {**identity(request), 'state': 'terminal', 'end': end, 'unit': properties}
     elif properties.get('LoadState') == 'not-found' and not (directory / 'start.json').exists():
-        state = 'not_started'
+        state = 'cancelled_before_start' if (directory / 'cancelled.json').exists() else 'not_started'
     else:
         state = 'unknown'
     return {**identity(request), 'state': state, 'unit': properties}
@@ -95,6 +97,8 @@ def privileged(directory, name):
 
 def start(directory, request):
     with lock(directory / '.start.lock'):
+        if (directory / 'cancelled.json').exists():
+            raise RuntimeError('original request was cancelled before launch')
         if (directory / 'start.json').exists():
             result = status(directory, request)
             if result['state'] == 'unknown':
@@ -108,6 +112,10 @@ def start(directory, request):
 def cancel(directory, request):
     with lock(directory / '.start.lock'):
         original = status(directory, request)
+        if original['state'] == 'not_started' and request['test'] == 'regression':
+            # The controller may have recorded dispatch before systemd-run arrived.
+            write_json(directory / 'cancelled.json', identity(request))
+            return status(directory, request)
         if original['state'] != 'running':
             return original
         privileged(directory, 'cancel')
@@ -120,6 +128,10 @@ def cancel(directory, request):
 
 
 def work(directory, request):
+    managed = request['test'] == 'regression'
+    if managed:
+        regression.check_request(request)
+
     def event(kind, **details):
         with (directory / 'events.jsonl').open('a') as out:
             row = packet(request, kind, **details, guest_monotonic_ns=time.monotonic_ns(),
@@ -127,11 +139,15 @@ def work(directory, request):
             out.write(json.dumps(row, sort_keys=True) + '\n')
 
     def stopped(signum, _frame):
+        # systemd delivers TERM to the entire cgroup. Let the worker wait for
+        # the script's real exit and independent cleanup report.
+        if managed and not workload.writers_exited:
+            return
         raise InterruptedError(f'round received signal {signum}')
 
+    workload = Workload(request, directory, event)
     signal.signal(signal.SIGTERM, stopped)
     signal.signal(signal.SIGINT, stopped)
-    workload = Workload(request, directory, event)
     with lock(directory.parent.parent / '.worker.lock', nonblocking=True):
         if (directory / 'end.json').exists():
             raise RuntimeError('round has already exited')
@@ -139,9 +155,9 @@ def work(directory, request):
         with (directory / 'workload.log').open('xb') as logs:
             workload.log = logs
             try:
-                event('guest_start')
-                workload.execute()
-                code = 0
+                with workspace(Path.home()):
+                    event('guest_start')
+                    code = workload.execute() or 0
             except InterruptedError:
                 workload.cleanup = 'unknown'
                 workload.writers_exited = False
@@ -151,6 +167,12 @@ def work(directory, request):
                 logs.write(traceback.format_exc().encode())
         end = packet(request, 'end', exit_code=code, sql=workload.sql, cleanup=workload.cleanup,
                      writers_exited=workload.writers_exited, sdk_probe=workload.sdk_probe)
+        if managed:
+            end.update(test='regression', request_id=request['request_id'], input_sha256=request['input_sha256'],
+                       script_exit=getattr(workload, 'script_exit', None), native=getattr(workload, 'native', None),
+                       cleanup_sha256=getattr(workload, 'cleanup_digest', None))
+            if not end['native']:
+                end.update(writers_exited=False, cleanup='unknown')
         write_json(directory / 'end.json', end)
     return code
 
@@ -184,6 +206,8 @@ def observe(directory, request):
             offsets = {'events.jsonl': 0, 'verified-steps.jsonl': 0}
             send(packet(request, 'ready'))
             while True:
+                if (directory / 'cancelled.json').exists():
+                    raise RuntimeError('original request was cancelled before launch')
                 finished = (directory / 'end.json').is_file()
                 for filename in offsets:
                     rows, offsets[filename] = read_lines(directory / filename, offsets[filename])
@@ -212,9 +236,16 @@ def collect(directory, request):
         if not archive.exists():
             temporary = directory / '.evidence.tar.gz.tmp'
             # All archives use stable headers, exact original contents and relative names.
-            files = [directory / name for name in ARCHIVE_FILES]
+            managed = request.get('test') == 'regression'
+            if managed:
+                end = read_json(directory / 'end.json')
+                regression.check_end(request, end)
+                allowed = regression.PUBLIC if end.get('native') else {'request.json', 'end.json'}
+                files = [directory / name for name in sorted(allowed)]
+            else:
+                files = [directory / name for name in ARCHIVE_FILES]
             failures = directory / 'failures'
-            if failures.is_dir() and not failures.is_symlink():
+            if not managed and failures.is_dir() and not failures.is_symlink():
                 files.extend(sorted(failures.rglob('*')))
             with temporary.open('wb') as raw, gzip.GzipFile(fileobj=raw, filename='', mode='wb', mtime=0) as gz:
                 with tarfile.open(fileobj=gz, mode='w|') as out:
