@@ -55,6 +55,7 @@ pub(super) fn bind_field_uses(
         })
         .collect::<Result<_, MvApplicationError>>()?;
     Ok(ViewBindingFacts {
+        policy_applied: false,
         view_uuid: target.view_uuid,
         reset_operation_id: target.reset_operation_id,
         uses,

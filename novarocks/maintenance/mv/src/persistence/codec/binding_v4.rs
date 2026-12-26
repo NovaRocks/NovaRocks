@@ -10,6 +10,7 @@ use crate::persistence::identity::FieldIdentity;
 
 pub(super) fn encode_view(value: &ViewBindingFacts) -> proto::ViewBindingFacts {
     proto::ViewBindingFacts {
+        policy_applied: Some(value.policy_applied),
         view_uuid: value.view_uuid.map(|uuid| uuid.to_vec()),
         reset_operation_id: value.reset_operation_id.map(|operation| operation.to_vec()),
         uses: value.uses.iter().map(encode_use).collect(),
@@ -21,6 +22,7 @@ pub(super) fn decode_view(
     value: proto::ViewBindingFacts,
 ) -> Result<ViewBindingFacts, PersistenceCodecError> {
     Ok(ViewBindingFacts {
+        policy_applied: required(value.policy_applied, "binding.view.policy_applied")?,
         view_uuid: value.view_uuid.map(fixed_bytes).transpose()?,
         reset_operation_id: value.reset_operation_id.map(fixed_bytes).transpose()?,
         uses: value
@@ -342,6 +344,7 @@ mod tests {
             }
         };
         binding.view = Some(ViewBindingFacts {
+            policy_applied: false,
             view_uuid: Some([9; 16]),
             reset_operation_id: Some([11; 16]),
             uses: vec![

@@ -1237,6 +1237,8 @@ fn keyed_view_from_fixture(
         versions = published_versions(&public, &f.interpretation, versions, &inputs).unwrap();
     }
     let publication = KeyedPublicationDocument {
+        policy_sources: Vec::new(),
+        policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
         refresh_state: published.then(|| {
             fixture_refresh_state(
                 &versions.binding_document,
@@ -1385,6 +1387,7 @@ mod view_document_tests {
         }
         let source = &binding.occurrences[0];
         binding.view = Some(ViewBindingFacts {
+            policy_applied: false,
             view_uuid: Some([9; 16]),
             reset_operation_id: None,
             uses: vec![BoundFieldUse {

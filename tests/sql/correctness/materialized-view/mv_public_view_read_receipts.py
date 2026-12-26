@@ -194,15 +194,16 @@ def compare_publication(stage, uri, namespace, name, directory):
     version, root, encoded = head["summary"][PUBLICATION].split(".")
     assert version == "2" and root == s["properties"]["novarocks.doc.v2.root.novarocks.mv"]
     payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-    if payload[0] == 4:
-        assert len(payload) == 33
+    assert payload[-2:] == b"\x10\x01"
+    if payload[0] == 6:
+        assert len(payload) == 35
         state, = states
         current["state"] = receipt("tables", state)
         t = current["state"]["metadata"]
         state_snapshot = int.from_bytes(payload[17:25], "big", signed=True)
         assert state_snapshot == t["current-snapshot-id"] == t["refs"]["main"]["snapshot-id"]
     else:
-        assert payload[0] == 3 and len(payload) == 25 and not states
+        assert payload[0] == 5 and len(payload) == 27 and not states
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"{stage}.json").open("x", encoding="utf-8") as stream:

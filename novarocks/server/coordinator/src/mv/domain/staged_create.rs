@@ -417,6 +417,8 @@ impl AdmittedMvPublication {
             definition_revision: versions.definition_revision(),
             interpretation_revision: versions.interpretation_revision(),
             inputs: inputs.inputs().to_vec(),
+            policy_sources: inputs.policy_sources().to_vec(),
+            policy_freshness: inputs.policy_freshness(),
             logical_result_rows,
             state_snapshot: aggregate_state.map(|state| state.snapshot_id),
         };

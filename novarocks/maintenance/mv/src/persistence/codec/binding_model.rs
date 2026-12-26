@@ -28,6 +28,8 @@ pub struct BindingDocument {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewBindingFacts {
+    /// Provenance of the bound content, independent of definition identity.
+    pub policy_applied: bool,
     pub view_uuid: Option<[u8; 16]>,
     pub reset_operation_id: Option<[u8; 16]>,
     pub uses: Vec<BoundFieldUse>,
@@ -268,6 +270,7 @@ impl BindingDocument {
             // document revision. Changing a source snapshot alone does not
             // change the resolution of expressions.
             let mut sources = super::binding_v4::encode_view(view);
+            sources.policy_applied = None;
             sources.view_uuid = None;
             sources.reset_operation_id = None;
             resolution.bytes(&sources.encode_to_vec());
