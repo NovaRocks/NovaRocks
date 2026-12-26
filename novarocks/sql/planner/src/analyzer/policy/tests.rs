@@ -30,6 +30,15 @@ fn inspect(
     filters: &[&str],
     masks: &[(&str, &str)],
 ) -> Result<(ResolvedQuery, Vec<AccessRecord>), SqlCompileError> {
+    inspect_with_reader(sql, filters, masks, true)
+}
+
+fn inspect_with_reader(
+    sql: &str,
+    filters: &[&str],
+    masks: &[(&str, &str)],
+    also_protect_reader: bool,
+) -> Result<(ResolvedQuery, Vec<AccessRecord>), SqlCompileError> {
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
     let mut step = SqlCapturedCatalogPreparation::try_new(
         query.clone(),
@@ -44,7 +53,9 @@ fn inspect(
         for need in step.needs() {
             if let Some(request) = need.policy_request() {
                 let mut answer = RelationPolicyFacts::default();
-                if request.relation.table == "t1" {
+                if request.relation.table == "t1"
+                    && (also_protect_reader || request.context.subject == CheckSubject::Statement)
+                {
                     let selected = |text: &str| SelectedPolicy {
                         sql: text.to_owned(),
                         subject: Some(reader.clone()),
@@ -169,4 +180,47 @@ fn invalid_policy_or_type_fails_before_pruning() {
         panic!("unread mask still has to type-check")
     };
     assert_eq!(error.kind(), TypeMismatch);
+}
+
+#[test]
+fn a_policy_reader_can_revisit_the_table_without_entering_the_callers_filter() {
+    let (_, reads) = inspect_with_reader(
+        "SELECT k1 FROM t1",
+        &["EXISTS (SELECT 1 FROM t1 other WHERE other.k2 = t1.k1)"],
+        &[],
+        false,
+    )
+    .unwrap();
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[0].context.subject, CheckSubject::Statement);
+    assert_eq!(
+        reads[0].relation().unwrap().columns,
+        Names::from(["k1".into()])
+    );
+    for (record, column) in reads[1..].iter().zip(["k1", "k2"]) {
+        assert!(matches!(
+            &record.context.subject,
+            CheckSubject::Explicit(reader) if reader.user().as_ref() == "policy_reader"
+        ));
+        assert_eq!(
+            record.relation().unwrap().columns,
+            Names::from([column.into()])
+        );
+    }
+}
+
+#[test]
+fn independent_references_do_not_share_the_filters_raw_access() {
+    let (_, reads) = inspect(
+        "SELECT a.k1, b.v1 FROM t1 a JOIN t1 b ON a.k1 = b.k1",
+        &["k2 IS NOT NULL"],
+        &[],
+    )
+    .unwrap();
+    let columns = |i: usize| reads[i].relation().unwrap().columns.clone();
+    assert_eq!(reads.len(), 4);
+    assert_eq!(columns(0), Names::from(["k1".into()]));
+    assert_eq!(columns(1), Names::from(["k2".into()]));
+    assert_eq!(columns(2), Names::from(["k1".into(), "v1".into()]));
+    assert_eq!(columns(3), Names::from(["k2".into()]));
 }

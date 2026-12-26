@@ -96,7 +96,7 @@ class Client:
         rows, columns, pages = [], [], 0
         while True:
             check(page["id"] == initial, "query id changed")
-            if self.probe.stage.startswith("view-"):
+            if self.probe.stage.startswith(("view-", "g4-")):
                 # Keep SQL results verbatim, excluding continuation capabilities and
                 # server failure stacks. Never persist HTTP request headers.
                 record = {k: page[k] for k in ("id", "data", "columns", "updateType", "updateCount")
