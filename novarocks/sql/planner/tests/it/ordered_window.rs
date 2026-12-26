@@ -153,3 +153,30 @@ fn inherited_and_trailing_order_keys_share_the_named_projection() {
         .collect();
     assert_eq!(windows, [2]);
 }
+
+#[test]
+fn volatile_order_keys_share_only_the_original_named_occurrence() {
+    for (sql, expected) in [
+        (
+            "SELECT row_number() OVER w, rank() OVER w2 FROM fixture.source WINDOW w AS (ORDER BY random()), w2 AS (w)",
+            vec![2],
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY random()), rank() OVER (ORDER BY random()) FROM fixture.source",
+            vec![1, 1],
+        ),
+    ] {
+        let source = compile(sql);
+        let calls: Vec<_> = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|f| f.nodes().values())
+            .filter_map(|node| match &node.kind {
+                NodeKind::Window(w) => Some(w.calls.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, expected, "{sql}");
+    }
+}
