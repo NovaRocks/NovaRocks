@@ -172,6 +172,7 @@ code-anchors:
 - [ADR-0365](ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）（Root 编码与续写由 ADR-0393 更新）
 
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）
+- [ADR-0408](ADR-0408-preserve-numeric-histogram-compaction-across-window-frames.md) — 数值直方图怎样逐帧保留压缩结果（active）
 - [ADR-0403](ADR-0403-preserve-qdigest-input-domains-and-snapshot-time-dependent-window-results.md) — QDigest 怎样保留输入域，带衰减的合并窗口怎样保持布局和输出一致（active）
 - [ADR-0405](ADR-0405-preserve-tdigest-merge-inputs-and-batch-interpolation.md) — TDigest 怎样保留外来摘要参数与整行插值行为（active）
 - [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除调用内排序前怎样保留分组行数并独立判定阶段合并（active，部分替代 ADR-0274，规则 3 和移动帧代价由 ADR-0406 更新）
@@ -487,6 +488,7 @@ code-anchors:
 - [ADR-0374](ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md) — SQL 补全按请求身份和语义校验，MV 在核验后按身份去重（active，部分替代 ADR-0338 第 4 条）
 - [ADR-0369](ADR-0369-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，刷新入口与物化视图限制由 ADR-0398 替代）
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）
+- [ADR-0408](ADR-0408-preserve-numeric-histogram-compaction-across-window-frames.md) — 数值直方图怎样逐帧保留压缩结果（active）
 - [ADR-0403](ADR-0403-preserve-qdigest-input-domains-and-snapshot-time-dependent-window-results.md) — QDigest 怎样保留输入域，带衰减的合并窗口怎样保持布局和输出一致（active）
 - [ADR-0405](ADR-0405-preserve-tdigest-merge-inputs-and-batch-interpolation.md) — TDigest 怎样保留外来摘要参数与整行插值行为（active）
 - [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除调用内排序前怎样保留分组行数并独立判定阶段合并（active，部分替代 ADR-0274，规则 3 和移动帧代价由 ADR-0406 更新）

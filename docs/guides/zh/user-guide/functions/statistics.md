@@ -356,6 +356,23 @@ FROM summary;
 
 估算严格低于给定值的权重占比。上例中只有 2 小于 7，计入的权重为 1，总权重为 5。查询值超出摘要范围或摘要为空时返回 NULL。
 
+### `numeric_histogram`
+
+<!-- doc:function -->
+
+`numeric_histogram(buckets, x[, weight]) → map(real, real)` 或 `map(double, double)`
+
+把数值分到至多 `buckets` 个桶中。每个键表示桶中心，值表示该桶的权重之和。REAL 输入返回 REAL 键和值，DOUBLE 输入返回 DOUBLE 键和值。建议整组使用同一个 BIGINT 桶数，至少为 2。可选的 DOUBLE 权重默认为 1。任一参数为 NULL 时跳过该行。没有有效输入时返回 NULL。
+
+```sql
+SELECT element_at(numeric_histogram(2, x, w), 7e0) AS weight
+FROM (VALUES (7e0, 0.5e0), (7e0, 2e0)) AS t(x, w);
+```
+
+两条观测落在同一中心，查询返回 `2.5`。零权重和负权重也参与计算。需要合并相邻桶时，权重抵消可能产生非有限的中心或导致计算失败。
+
+直方图是近似结果。分片和合并顺序会影响桶中心。累计窗口从上一帧已经压缩的桶继续计算。即使看到相同的原始行，它也可能与一次性分组的结果不同。
+
 ### `approx_most_frequent`
 
 <!-- doc:function -->
