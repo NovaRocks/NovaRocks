@@ -175,6 +175,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `sql-case:materialized-view/mv_show_create`
 - `sql-case:materialized-view/mv_show_metadata_shape`
 - `sql-case:materialized-view/system_materialized_views`
+- `sql-case:optimizer/optimizer_rule_stats_dist`
 - `sql-case:sql-reject/iceberg_object_lookup`
 - `sql-case:sql-reject/metadata_admission`
 - `sql-case:sql-reject/system_catalog_contract`
@@ -1457,8 +1458,13 @@ Plan inspection and general optimizer decisions visible in the plan
 - `sql-case:optimizer/explain_logical`
 - `sql-case:optimizer/join_projection_reordering_dist`
 - `sql-case:optimizer/join_reordering_dist`
+- `sql-case:optimizer/planning_estimates_dist`
 - `sql-case:optimizer/union_distinct_to_aggregate`
 - `sql-case:optimizer/window_ordering_reuses_child_sort`
+
+**SQL secondary**
+
+- `sql-case:optimizer/optimizer_rule_stats_dist`
 
 ### `optimizer.predicate`
 
@@ -2416,6 +2422,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/analytic_test_window_pre_agg_with_rank`
 - `sql-case:analytic/analytic_test_window_with_null_child`
 - `sql-case:analytic/b9_window_contract`
+- `sql-case:analytic/nth_value`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`

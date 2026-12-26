@@ -736,7 +736,7 @@ SELECT LEAD(json_parse(c25), 3) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 163
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LEAD(json_parse(c25), 5, -1) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 164
@@ -747,7 +747,7 @@ SELECT LEAD(json_parse(c25) , 3) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${cas
 
 -- query 166
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LEAD(json_parse(c25) , 5, -1) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 167
@@ -759,7 +759,7 @@ SELECT LEAD(json_parse(c25), 3) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${c
 
 -- query 169
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LEAD(json_parse(c25), 5, -1) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 170
@@ -770,7 +770,7 @@ SELECT LEAD(json_parse(c25) , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) 
 
 -- query 172
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LEAD(json_parse(c25) , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 173
@@ -877,7 +877,7 @@ SELECT LAG(json_parse(c25), 3) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 204
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LAG(json_parse(c25), 5, -1) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 205
@@ -888,7 +888,7 @@ SELECT LAG(json_parse(c25) , 3) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case
 
 -- query 207
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LAG(json_parse(c25) , 5, -1) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 208
@@ -900,7 +900,7 @@ SELECT LAG(json_parse(c25), 3) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${ca
 
 -- query 210
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LAG(json_parse(c25), 5, -1) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 211
@@ -911,7 +911,7 @@ SELECT LAG(json_parse(c25) , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) A
 
 -- query 213
 -- An INTEGER default cannot bind to the JSON window value.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,1
 SELECT LAG(json_parse(c25) , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 214

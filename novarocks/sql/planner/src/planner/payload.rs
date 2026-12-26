@@ -412,8 +412,7 @@ pub(crate) struct WindowExpr {
     /// are rebound by id and downstream binding consumes the populated field.
     #[allow(dead_code)]
     pub output_column_id: crate::column_id::ColumnId,
-    /// `IGNORE NULLS` modifier. Currently honored by first_value / last_value
-    /// / lead / lag; ignored for other window functions.
+    /// `IGNORE NULLS` modifier for value window functions.
     pub ignore_nulls: bool,
 }
 

@@ -125,6 +125,7 @@ pub(super) fn installed_catalog() -> PureEngineFunctionCatalog {
         ("percent_rank", FunctionKind::Window),
         ("first_value", FunctionKind::Window),
         ("last_value", FunctionKind::Window),
+        ("nth_value", FunctionKind::Window),
         ("ntile", FunctionKind::Window),
         ("lead", FunctionKind::Window),
         ("lag", FunctionKind::Window),

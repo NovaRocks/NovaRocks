@@ -248,6 +248,37 @@ fn window_call_occurrences_retire_and_their_arguments_become_window_input_roots(
 }
 
 #[test]
+fn nth_value_preserves_both_inputs_and_the_original_suffix() {
+    let mut nth = Call::window("nth_value", &[Arg::Column(X), Arg::Column(1)]).framed(
+        WindowFrameUnits::Rows,
+        WindowBound::CurrentRow,
+        WindowBound::UnboundedFollowing,
+    );
+    nth.ignore_nulls = true;
+    let program = try_compile(
+        FUNCTIONS.relational_metadata(),
+        &Shape {
+            ordered: true,
+            partitioned: true,
+            calls: vec![nth],
+        },
+    )
+    .unwrap();
+    let (_, ProgramNodeKind::Analytic { functions, .. }) = analytic(&program) else {
+        panic!("expected an analytic node")
+    };
+    let call = &functions[0];
+    assert!(matches!(call.kind, WindowFunctionKind::Prepared { .. }));
+    assert_eq!(call.args.len(), 2);
+    assert_ne!(call.args[0], call.args[1]);
+    assert!(call.ignore_nulls);
+    assert_eq!(
+        call.frame,
+        frame(WindowType::Rows, Some(WindowBoundary::CurrentRow), None)
+    );
+}
+
+#[test]
 fn a_frameless_call_without_order_by_frames_the_whole_partition() {
     let program = try_compile(
         FUNCTIONS.relational_metadata(),

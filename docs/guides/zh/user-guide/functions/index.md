@@ -446,6 +446,7 @@
 | [`normal_cdf`](math.md#normal_cdf) | scalar | `double, double, double` | `double` |
 | [`normalize`](strings.md#normalize) | scalar | `varchar(x), varchar(y)` | `varchar` |
 | [`now`](datetime.md#now) | scalar | — | `timestamp(3) with time zone` |
+| [`nth_value`](window.md#nth_value) | window | `T, bigint` | `T` |
 | [`ntile`](window.md#ntile) | window | `bigint` | `bigint` |
 | [`nullif`](../sql-language/predicates.md#nullif) | scalar | `T, T` | `T` |
 

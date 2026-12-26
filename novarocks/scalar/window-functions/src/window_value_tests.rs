@@ -16,11 +16,13 @@
 // under the License.
 
 use arrow_array::{
-    Array, ArrayRef, DictionaryArray, Float64Array, Int8Array, Int32Array, StringArray,
+    Array, ArrayRef, DictionaryArray, Float64Array, Int8Array, Int32Array, Int64Array, StringArray,
     StringViewArray, StructArray, types::Int8Type,
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
+use novarocks_failure_types::FailureProjection;
+use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::kernel_control::{internal, invalid};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
@@ -35,7 +37,10 @@ use std::{
 };
 
 const NAMES: [&str; 2] = ["first_value", "last_value"];
-const ARGUMENT_USES: [Option<ExpressionUseId>; 1] = [Some(ExpressionUseId::new(11))];
+const ARGUMENT_USES: [Option<ExpressionUseId>; 2] = [
+    Some(ExpressionUseId::new(11)),
+    Some(ExpressionUseId::new(12)),
+];
 #[derive(Default)]
 struct CompileControl {
     trace: Mutex<Vec<(CompilePhase, u32)>>,
@@ -76,7 +81,7 @@ impl KernelEvaluationControl for Control {
         }
     }
     fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("FIRST/LAST never waits")
+        panic!("value windows never wait")
     }
 }
 fn causes() -> [KernelFailure; 7] {
@@ -106,17 +111,23 @@ struct Fixture {
 impl Fixture {
     fn new(name: &str, source: FunctionValueType, policy: DecimalOverflowPolicy) -> Self {
         let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::WindowFunctions]);
-        let arguments = vec![FunctionArgument::Value {
+        let mut arguments = vec![FunctionArgument::Value {
             value_type: source,
             constant: None,
         }];
+        if name == "nth_value" {
+            arguments.push(FunctionArgument::Value {
+                value_type: FunctionValueType::new(DataType::Int64, true),
+                constant: None,
+            });
+        }
         let resolved = catalog
             .resolve_bound_user(
                 name,
                 FunctionKind::Window,
                 FunctionBindingRequest {
                     arguments: &arguments,
-                    logical_argument_count: 1,
+                    logical_argument_count: arguments.len(),
                     expected_result_type: None,
                 },
                 &CompileControl::default(),
@@ -134,13 +145,15 @@ impl Fixture {
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
             context: (context()).into(),
-            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&ARGUMENT_USES),
+            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(
+                &ARGUMENT_USES[..self.arguments.len()],
+            ),
             function_id: &self.function,
             kind: FunctionKind::Window,
             selected: &self.selected,
             request: FunctionBindingRequest {
                 arguments: &self.arguments,
-                logical_argument_count: 1,
+                logical_argument_count: self.arguments.len(),
                 expected_result_type: None,
             },
             environment: &[],
@@ -231,7 +244,163 @@ fn expected(name: &str, ignore: bool) -> [Option<i32>; 6] {
         ("first_value", true) => [None, Some(10), Some(10), Some(30), Some(40), None],
         ("last_value", false) => [None, Some(10), Some(30), Some(40), None, None],
         ("last_value", true) => [None, Some(10), Some(30), Some(40), Some(40), None],
-        _ => unreachable!("two actual installed names"),
+        _ => unreachable!("expected an edge value window"),
+    }
+}
+
+#[test]
+fn nth_value_syntax_preserves_t_and_selects_only_integer_offsets() {
+    let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::WindowFunctions]);
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        novarocks_scalar_types::ValueLogicalType::Json,
+    )
+    .unwrap();
+    let source = FunctionArgument::Value {
+        value_type: json.clone(),
+        constant: None,
+    };
+    let offset = |data_type| FunctionArgument::Value {
+        value_type: FunctionValueType::new(data_type, true),
+        constant: None,
+    };
+    let resolve = |arguments: &[FunctionArgument]| {
+        catalog.resolve_window_syntax_binding(
+            "nth_value",
+            FunctionBindingRequest {
+                arguments,
+                logical_argument_count: arguments.len(),
+                expected_result_type: None,
+            },
+            &CompileControl::default(),
+        )
+    };
+    for data_type in [
+        DataType::Null,
+        DataType::Int8,
+        DataType::Int16,
+        DataType::Int32,
+        DataType::Int64,
+    ] {
+        let binding = resolve(&[source.clone(), offset(data_type)]).unwrap();
+        assert_eq!(binding.function_id.as_str(), "builtin.window/nth_value/v1");
+        assert_eq!(
+            binding.selected.argument_types[0],
+            FunctionArgumentType::Value(json.clone())
+        );
+        assert_eq!(
+            binding.selected.argument_types[1],
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Int64, true))
+        );
+        assert_eq!(
+            binding.selected.result_type,
+            FunctionResultType::Scalar(json.with_nullable(true).unwrap())
+        );
+    }
+    for arguments in [
+        vec![source.clone()],
+        vec![source.clone(), offset(DataType::Decimal128(1, 0))],
+        vec![source.clone(), offset(DataType::Float64)],
+        vec![source.clone(), offset(DataType::Int64), source],
+    ] {
+        assert!(matches!(
+            resolve(&arguments),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
+}
+
+#[test]
+fn nth_value_uses_current_row_offset_and_both_frame_bounds_across_batches() {
+    // (value, ordinal, frame start, frame end, RESPECT, IGNORE)
+    let cases = [
+        (None, Some(1), 0, 1, None, None),
+        (Some(5), Some(1), 0, 2, None, Some(5)),
+        (None, Some(1), 1, 3, Some(5), Some(5)),
+        (Some(7), Some(2), 2, 4, Some(7), None),
+        (Some(9), Some(2), 2, 5, Some(7), Some(9)),
+        (Some(11), None, 3, 6, None, None),
+        (Some(13), Some(i64::MAX), 4, 7, None, None),
+        (Some(15), Some(0), 7, 7, None, None),
+        (Some(17), Some(2), 5, 9, Some(13), Some(13)),
+    ];
+    let values: ArrayRef = Arc::new(Int32Array::from_iter(cases.iter().map(|r| r.0)));
+    let offsets: ArrayRef = Arc::new(Int64Array::from_iter(cases.iter().map(|r| r.1)));
+    let arguments = [
+        EvaluatedArgument::Column(&values),
+        EvaluatedArgument::Column(&offsets),
+    ];
+    let peers = [WindowRowRange {
+        start: 0,
+        end: cases.len(),
+    }];
+    let frames = cases.map(|(_, _, start, end, _, _)| WindowRowRange { start, end });
+    let fixture = Fixture::new(
+        "nth_value",
+        ty(&values, true),
+        DecimalOverflowPolicy::ReportError,
+    );
+    for ignore in [false, true] {
+        let hand = cases.map(|case| if ignore { case.5 } else { case.4 });
+        let prepared = fixture
+            .prepare(options(ignore), &CompileControl::default())
+            .unwrap();
+        let mut part = WindowEvaluationPartition::begin(
+            prepared.clone(),
+            geometry(&prepared, &arguments, &peers, &frames),
+            &Control::default(),
+        )
+        .unwrap();
+        assert!(part.retained_bytes().unwrap() <= part.retained_upper_bound());
+        for rows in [&[0, 2, 4, 6, 8][..], &[1, 3, 5, 7][..]] {
+            let selection = Selection::try_sparse(cases.len(), rows).unwrap();
+            let output = part
+                .evaluate(selection, rows.len(), &Control::default())
+                .unwrap();
+            assert_eq!(
+                ints(&output),
+                rows.iter().map(|&row| hand[row]).collect::<Vec<_>>()
+            );
+        }
+        part.finish(&Control::default()).unwrap();
+    }
+}
+
+#[test]
+fn nth_value_validates_nonempty_frames_before_skipping_nulls_or_emitting_output() {
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![None, None]));
+    let fixture = Fixture::new(
+        "nth_value",
+        ty(&values, true),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let peers = [WindowRowRange { start: 0, end: 2 }];
+    let frames = [
+        WindowRowRange { start: 0, end: 0 },
+        WindowRowRange { start: 0, end: 2 },
+    ];
+    for ignore in [true, false] {
+        let prepared = fixture
+            .prepare(options(ignore), &CompileControl::default())
+            .unwrap();
+        for invalid in [0, -1, i64::MIN] {
+            let offsets: ArrayRef = Arc::new(Int64Array::from(vec![0, invalid]));
+            let arguments = [
+                EvaluatedArgument::Column(&values),
+                EvaluatedArgument::Column(&offsets),
+            ];
+            let error = prepared
+                .clone()
+                .begin_partition(
+                    geometry(&prepared, &arguments, &peers, &frames),
+                    &Control::default(),
+                )
+                .err()
+                .expect("nonempty frame with invalid ordinal must fail in setup");
+            assert_eq!(error.failure_fact().reason(), INVALID_FUNCTION_ARGUMENT);
+            assert!(error.to_string().contains("Offset must be at least 1"));
+        }
     }
 }
 
@@ -438,14 +607,21 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
     let values =
         novarocks_functions::test_value_ingress::array_for_binding(&values, &ty(&values, true))
             .unwrap();
-    let arguments = [EvaluatedArgument::Column(&values)];
+    let offsets: ArrayRef = Arc::new(Int64Array::from(vec![2, 0, 1]));
     let peers = [WindowRowRange { start: 0, end: 3 }];
     let frames = [
         WindowRowRange { start: 0, end: 3 },
         WindowRowRange { start: 1, end: 1 },
         WindowRowRange { start: 2, end: 3 },
     ];
-    for name in NAMES {
+    for name in ["first_value", "last_value", "nth_value"] {
+        let mut arguments = vec![EvaluatedArgument::Column(&values)];
+        let signature = if name == "nth_value" {
+            arguments.push(EvaluatedArgument::Column(&offsets));
+            "(any<T>,i64)->any<T>"
+        } else {
+            "(any<T>)->any<T>"
+        };
         let fixture = Fixture::new(name, ty(&values, true), DecimalOverflowPolicy::ReportError);
         let options = options(true);
         let fresh = fixture
@@ -467,7 +643,7 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
                 kind: FunctionKind::Window,
                 implementation: PureImplementationDeclaration {
                     overload: FunctionOverloadId::try_new(format!(
-                        "builtin.window/{name}/(any<T>)->any<T>"
+                        "builtin.window/{name}/{signature}"
                     ))
                     .unwrap(),
                     implementation: PureImplementationId::try_new(format!(
@@ -545,10 +721,11 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
             DataType::Struct(vec![Arc::new(Field::new("other", DataType::Int32, false))].into()),
             true,
         );
-        let wrong = [FunctionArgument::Value {
+        let mut wrong = fixture.arguments.clone();
+        wrong[0] = FunctionArgument::Value {
             value_type: drift,
             constant: None,
-        }];
+        };
         let mut input = fixture.input();
         input.request.arguments = &wrong;
         assert!(
@@ -730,10 +907,14 @@ fn wide_original_null_scan_addresses_and_take_cross_real_quantum_with_sampled_fi
             .map(|row| (row != 0).then_some(row))
             .collect::<Vec<_>>(),
     ));
-    let arguments = [EvaluatedArgument::Column(&values)];
+    let offset: ArrayRef = Arc::new(Int64Array::from(vec![319]));
     let peers = [WindowRowRange { start: 0, end: 320 }];
     let frames = vec![WindowRowRange { start: 0, end: 320 }; 320];
-    for name in NAMES {
+    for name in ["first_value", "last_value", "nth_value"] {
+        let mut arguments = vec![EvaluatedArgument::Column(&values)];
+        if name == "nth_value" {
+            arguments.push(EvaluatedArgument::Scalar(&offset));
+        }
         let fixture = Fixture::new(name, ty(&values, true), DecimalOverflowPolicy::OutputNull);
         let prepared = fixture
             .prepare(options(true), &CompileControl::default())

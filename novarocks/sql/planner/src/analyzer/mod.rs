@@ -81,7 +81,7 @@ mod mv_sketch_accuracy;
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast;
 
-use crate::analyze_error::AnalyzeError;
+use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::catalog::PlannerTableProvider;
 use crate::column_id::ColumnId;
 
@@ -687,6 +687,7 @@ struct GroupingAnalysis {
     from_scope: std::cell::RefCell<Option<AnalyzerScope>>,
     resolved_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
     grouped: std::cell::Cell<bool>,
+    windows: std::cell::RefCell<std::collections::HashMap<String, resolve_expr::ResolvedWindow>>,
     frame_offsets: std::cell::RefCell<Vec<window_inputs::DeferredOffset>>,
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
@@ -869,7 +870,7 @@ impl<'a> AnalyzerContext<'a> {
         let state = select
             .map(|select| -> Result<_, AnalyzeError> {
                 let repeat = self.extract_repeat_from_group_by(select)?;
-                let keys = if let Some(spec) = &repeat {
+                let keys: Vec<_> = if let Some(spec) = &repeat {
                     spec.all_group_by_exprs
                         .iter()
                         .map(|expr| (*expr).clone())
@@ -881,6 +882,21 @@ impl<'a> AnalyzerContext<'a> {
                         .cloned()
                         .collect()
                 };
+                self.reject_windows(
+                    select.selection.iter(),
+                    AnalyzeErrorKind::ExpressionNotScalar,
+                    "WHERE clause cannot contain window functions",
+                )?;
+                self.reject_windows(
+                    keys.iter(),
+                    AnalyzeErrorKind::ExpressionNotScalar,
+                    "GROUP BY clause cannot contain window functions",
+                )?;
+                self.reject_windows(
+                    select.having.iter(),
+                    AnalyzeErrorKind::NestedWindow,
+                    "HAVING clause cannot contain window functions",
+                )?;
                 Ok(std::rc::Rc::new(GroupingAnalysis {
                     select,
                     keys,
@@ -890,6 +906,7 @@ impl<'a> AnalyzerContext<'a> {
                     from_scope: std::cell::RefCell::new(None),
                     resolved_keys: std::cell::RefCell::new(None),
                     grouped: std::cell::Cell::new(false),
+                    windows: std::cell::RefCell::default(),
                     frame_offsets: std::cell::RefCell::new(Vec::new()),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
@@ -1026,7 +1043,7 @@ impl<'a> AnalyzerContext<'a> {
             *state.resolved_keys.borrow_mut() = Some(keys.clone());
             keys
         };
-        self.check_frame_offsets(&state.frame_offsets.borrow(), &keys)?;
+        self.check_frame_offsets(&state.frame_offsets.borrow(), &keys, state.grouped.get())?;
         let mut calls = state.calls.borrow().clone();
         for call in &mut calls {
             call.columns.clear();
@@ -1761,6 +1778,29 @@ impl<'a> AnalyzerContext<'a> {
         self.analyze_select_after_from(select, from, scope, group_by_override)
     }
 
+    /// Definitions use input columns, even if the only reference appears in
+    /// ORDER BY where SELECT aliases are also visible. Only referenced
+    /// windows can introduce implicit grouping.
+    fn analyze_select_inputs(
+        &self,
+        select: &ast::Select,
+        scope: &AnalyzerScope,
+        has_group_by: bool,
+    ) -> Result<bool, AnalyzeError> {
+        let state = self.grouping_scope.borrow().clone().expect("SELECT scope");
+        *state.from_scope.borrow_mut() = Some(scope.clone());
+        state.enabled.set(true);
+        self.analyze_window_definitions(&select.windows, scope)?;
+        let grouped = has_group_by
+            || self.select_has_aggregate_functions(&select.projection)
+            || select
+                .having
+                .as_ref()
+                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+        state.grouped.set(grouped);
+        Ok(grouped)
+    }
+
     #[inline(never)]
     fn analyze_select_after_from(
         &self,
@@ -1787,20 +1827,8 @@ impl<'a> AnalyzerContext<'a> {
                 )
             })?,
         };
-        // --- Detect aggregation ---
-        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
-        let has_aggregation = !group_by_exprs.is_empty()
-            || has_agg_in_select
-            || select
-                .having
-                .as_ref()
-                .is_some_and(|expr| self.expr_contains_aggregate(expr));
-
-        if let Some(state) = self.grouping_scope.borrow().as_ref() {
-            *state.from_scope.borrow_mut() = Some(scope.clone());
-            state.grouped.set(has_aggregation);
-            state.enabled.set(true);
-        }
+        let has_aggregation =
+            self.analyze_select_inputs(select, &scope, !group_by_exprs.is_empty())?;
         // --- SELECT list (before GROUP BY so ordinals can reuse its items) ---
         let (projection, mut output_columns) =
             self.analyze_projection(&select.projection, &scope)?;
@@ -1855,6 +1883,11 @@ impl<'a> AnalyzerContext<'a> {
                         ));
                     }
                 };
+                self.reject_windows(
+                    std::iter::once(select_expr),
+                    AnalyzeErrorKind::ExpressionNotScalar,
+                    "GROUP BY clause cannot contain window functions",
+                )?;
                 if self.expr_contains_aggregate(select_expr) {
                     return Err(AnalyzeError::invalid_argument(
                         format!("GROUP BY position {pos} cannot reference an aggregate expression"),
@@ -1898,6 +1931,7 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         if has_aggregation {
+            self.check_grouped_window_definitions(&select.windows, &group_by)?;
             for item in &projection {
                 self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
             }
