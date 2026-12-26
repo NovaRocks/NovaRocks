@@ -1411,9 +1411,7 @@ impl AttemptReady {
             execution_id,
             artifacts: None,
             schedule: None,
-            feedback: Arc::new(
-                RuntimeFilterFeedbackState::new(execution_id, Default::default()).unwrap(),
-            ),
+            feedback: Arc::new(RuntimeFilterFeedbackState::empty(execution_id)),
             split_assignment_plan: Some(plan),
             closed_split_remainder: None,
             credential_leases: None,

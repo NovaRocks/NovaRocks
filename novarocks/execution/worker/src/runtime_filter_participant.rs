@@ -34,8 +34,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
-    RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
-    RuntimeFilterSessionRef,
+    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
+    RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
 
@@ -143,28 +143,28 @@ impl WorkerRuntimeFilterParticipantFactory {
     }
 }
 
-/// Indexed once per install. A missing publication permits any carrier.
+/// Index the authorized producer bindings by their original local task.
 #[derive(Default)]
 struct InstalledTaskBindings {
     by_task: BTreeMap<UniqueId, BTreeSet<u32>>,
-    feedback_carriers: Option<BTreeSet<UniqueId>>,
+    feedback: BTreeMap<UniqueId, Vec<RuntimeFilterBindingId>>,
 }
 
 impl InstalledTaskBindings {
     fn new(install: &BackendParticipantInstall) -> Self {
         let mut index = Self::default();
         for channel in install.channels().values() {
-            let mut carriers = channel
-                .coordinator_feedback_publication()
-                .map(|_| index.feedback_carriers.get_or_insert_default());
             if let Some(producer) = channel.producer() {
                 let id = producer.contract().binding_id();
+                if let Some(publication) = channel.coordinator_feedback_publication() {
+                    index
+                        .feedback
+                        .entry(publication.task_key())
+                        .or_default()
+                        .push(id);
+                }
                 for &task in producer.expected_tasks() {
                     index.by_task.entry(task).or_default().insert(id.get());
-                    // A scan may terminate before the producer can publish its domain.
-                    if let Some(tasks) = carriers.as_mut() {
-                        tasks.insert(task);
-                    }
                 }
             }
             for (id, consumer) in channel.consumers() {
@@ -172,9 +172,6 @@ impl InstalledTaskBindings {
                     index.by_task.entry(task).or_default().insert(id.get());
                 }
             }
-        }
-        if let Some(required) = install.required_scope_feedback_task() {
-            index.feedback_carriers = Some(BTreeSet::from([required]));
         }
         index
     }
@@ -392,11 +389,11 @@ impl RuntimeFilterParticipant {
             .unwrap_or_default()
     }
 
-    pub(crate) fn admits_coordinator_feedback_carrier(&self, task_key: UniqueId) -> bool {
-        self.bindings
-            .feedback_carriers
-            .as_ref()
-            .is_none_or(|tasks| tasks.contains(&task_key))
+    pub(crate) fn feedback_bindings(
+        &self,
+        task_key: UniqueId,
+    ) -> Option<&[RuntimeFilterBindingId]> {
+        self.bindings.feedback.get(&task_key).map(Vec::as_slice)
     }
 
     /// The session of a fragment whose program binds exactly `bindings`.
@@ -606,8 +603,12 @@ impl RuntimeFilterParticipant {
     /// The attempt owner installs a weak egress only after control attachment.
     /// A participant never owns that queue, so lifecycle retirement cannot form
     /// a query-retention cycle through a background feedback publisher.
-    pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
-        self.state.set_coordinator_feedback_sink(sink);
+    pub(crate) fn set_coordinator_feedback_sink(
+        &self,
+        bindings: &[RuntimeFilterBindingId],
+        sink: Weak<dyn WorkerCoordinatorFeedbackSink>,
+    ) {
+        self.state.set_coordinator_feedback_sink(bindings, sink);
     }
 
     #[allow(

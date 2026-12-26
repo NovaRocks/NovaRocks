@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_cluster_types::UniqueId;
+#[cfg(test)]
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot,
 };
@@ -18,8 +20,7 @@ use crate::query_execution::attempt_initialization::DeferredScopeBinding;
 use crate::query_execution::split_assignment::ScanNodeKey;
 
 use super::install_encoder::{
-    CoordinatorRuntimeFilterFeedbackDeclaration, CoordinatorRuntimeFilterFeedbackPublisherSlot,
-    CoordinatorRuntimeFilterFeedbackWaitEligibility,
+    CoordinatorRuntimeFilterFeedbackDeclaration, CoordinatorRuntimeFilterFeedbackWaitEligibility,
 };
 
 mod required_scope;
@@ -36,25 +37,14 @@ struct ChannelState {
     contract_digest: [u8; 32],
     max_encoded_domain_bytes: usize,
     data_type: arrow::datatypes::DataType,
-    publishers: BTreeMap<u32, CoordinatorRuntimeFilterFeedbackPublisherSlot>,
+    publisher: TaskIdentity,
     scan_bindings: BTreeSet<(ScanNodeKey, u32)>,
     wait_eligible: bool,
     content_demand: bool,
     required_scope_scans: BTreeSet<ScanNodeKey>,
     required_scope_observers: Vec<Arc<RequiredScopeFeedback>>,
     required_scope_outcome: Option<bool>,
-    required_scope_task: Option<TaskIdentity>,
-    /// Which authorized publishers reported that they will never produce a
-    /// usable domain for this channel.
-    ///
-    /// The set, not the reasons. Only its size is ever read -- a channel is
-    /// terminal once every any-of publisher has closed -- and the two carriers
-    /// cannot say the same thing about *why*: the task carrier's envelope has
-    /// one unavailable kind where the control stream had four reasons. Keeping
-    /// a reason here would mean one carrier storing a value it invented, so
-    /// the reason stays where it is produced, in the backend's own log.
-    unavailable: BTreeSet<u32>,
-    winner: Option<Vec<u8>>,
+    terminal: Option<TaskFeedbackOutcome>,
 }
 
 /// A query-owned feedback admission gate without process-global registration.
@@ -80,18 +70,41 @@ pub(crate) enum InitialSplitFeedbackWait {
 }
 
 impl RuntimeFilterFeedbackState {
+    pub(crate) fn empty(execution_id: QueryExecutionId) -> Self {
+        Self {
+            execution_id,
+            state: Mutex::default(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(
         execution_id: QueryExecutionId,
         declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
     ) -> Result<Self, String> {
-        Ok(Self {
-            execution_id,
-            state: Mutex::new(FeedbackState {
-                closed: false,
-                channels: channel_states(declaration, |_| None)?,
-                pending_scope_observers: BTreeMap::new(),
-            }),
-        })
+        let state = Self::empty(execution_id);
+        let manifest = declaration
+            .channels()
+            .map(|c| {
+                (
+                    c.publisher.task_key,
+                    state.test_task(c.publisher.worker_process_id),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        state.configure(declaration, |key| manifest.get(&key).copied())?;
+        Ok(state)
+    }
+
+    #[cfg(test)]
+    fn test_task(&self, process: WorkerProcessId) -> TaskIdentity {
+        use novarocks_execution_types::{StageId, TaskId};
+        TaskIdentity::new(
+            self.execution_id,
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            process,
+        )
     }
 
     /// Create the original attempt initializer's deferred source endpoint. The
@@ -201,7 +214,7 @@ impl RuntimeFilterFeedbackState {
                 continue;
             };
             complete &= channel.is_terminal();
-            let Some(encoded) = channel.winner.as_deref() else {
+            let Some(encoded) = channel.domain() else {
                 continue;
             };
             let Ok(domain) = RuntimeFilterFeedbackDomain::decode(
@@ -271,7 +284,7 @@ impl RuntimeFilterFeedbackState {
                 continue;
             }
             pending |= !channel.is_terminal();
-            let Some(encoded) = channel.winner.as_deref() else {
+            let Some(encoded) = channel.domain() else {
                 continue;
             };
             if matches!(
@@ -321,22 +334,13 @@ impl RuntimeFilterFeedbackState {
         );
     }
 
-    /// Admits one publisher's terminal feedback as the task carrier delivers it.
-    ///
-    /// It presents the same authorization facts as the control-stream carrier,
-    /// with one difference that is a property of the carrier rather than a
-    /// relaxation: the task path is keyed by the backend process that actually
-    /// ran the producing task. A `TaskIdentity` names that process, so the
-    /// declared publisher slot is found *by* it instead of being named on the
-    /// wire and then checked against it. There is no way to claim another
-    /// process's slot, because the claim never travels.
     #[cfg(test)]
     pub(crate) fn admit_task_feedback(
         &self,
         feedback: &TaskRuntimeFilterFeedback,
         publisher_process: WorkerProcessId,
     ) -> Result<RuntimeFilterFeedbackAdmission, String> {
-        self.admit_feedback_from(feedback, publisher_process, None)
+        self.admit_task_feedback_from(feedback, self.test_task(publisher_process))
             .map_err(|error| error.to_string())
     }
 
@@ -345,42 +349,10 @@ impl RuntimeFilterFeedbackState {
         feedback: &TaskRuntimeFilterFeedback,
         publisher: TaskIdentity,
     ) -> Result<RuntimeFilterFeedbackAdmission, FeedbackAdmissionError> {
-        self.admit_feedback_from(feedback, publisher.worker_process_id(), Some(publisher))
-    }
-
-    fn admit_feedback_from(
-        &self,
-        feedback: &TaskRuntimeFilterFeedback,
-        publisher_process: WorkerProcessId,
-        publisher: Option<TaskIdentity>,
-    ) -> Result<RuntimeFilterFeedbackAdmission, FeedbackAdmissionError> {
         if feedback.query_id() != self.execution_id.query_id() {
             return Ok(RuntimeFilterFeedbackAdmission::IgnoredForeignQuery);
         }
-        self.admit_terminal(
-            &TerminalFeedbackFacts {
-                channel_id: feedback.channel_id(),
-                deployment_epoch: feedback.deployment_epoch(),
-                contract_digest: feedback.contract_digest(),
-                publisher_process,
-                publisher,
-            },
-            match feedback.outcome() {
-                TaskFeedbackOutcome::CanonicalDomain(encoded) => {
-                    TerminalFeedback::CanonicalDomain(encoded.as_slice())
-                }
-                TaskFeedbackOutcome::Unavailable => TerminalFeedback::Unavailable,
-            },
-        )
-    }
-
-    /// The one admission core both carriers reach.
-    fn admit_terminal(
-        &self,
-        facts: &TerminalFeedbackFacts<'_>,
-        outcome: TerminalFeedback<'_>,
-    ) -> Result<RuntimeFilterFeedbackAdmission, FeedbackAdmissionError> {
-        if facts.deployment_epoch != self.execution_id.attempt_id().get() {
+        if feedback.deployment_epoch() != self.execution_id.attempt_id().get() {
             return Err(FeedbackAdmissionError::ForeignAttempt);
         }
         let mut state = self.state.lock().expect("runtime filter feedback state");
@@ -389,24 +361,16 @@ impl RuntimeFilterFeedbackState {
         }
         let channel = state
             .channels
-            .get_mut(&facts.channel_id)
+            .get_mut(&feedback.channel_id())
             .ok_or("runtime filter feedback channel is not declared for this attempt")?;
-        if facts.contract_digest != channel.contract_digest {
+        if *feedback.contract_digest() != channel.contract_digest {
             return Err(FeedbackAdmissionError::ContractDigest);
         }
-        let participant_id = channel
-            .publishers
-            .values()
-            .find(|slot| slot.worker_process_id == facts.publisher_process)
-            .ok_or("runtime filter feedback publisher is not authorized")?
-            .participant_id;
-        if let Some(expected) = channel.required_scope_task {
-            if facts.publisher != Some(expected) {
-                return Err(
-                    "required aggregate group scope publisher is not the original producer task"
-                        .into(),
-                );
-            }
+        if channel.publisher != publisher {
+            return Err("runtime filter feedback publisher is not authorized for this task".into());
+        }
+        let outcome = feedback.outcome();
+        if !channel.required_scope_scans.is_empty() {
             let present = decode_presence(outcome, channel.max_encoded_domain_bytes)?;
             if let Some(previous) = channel.required_scope_outcome {
                 return if previous == present {
@@ -420,8 +384,8 @@ impl RuntimeFilterFeedbackState {
             let attempt = self.execution_id.attempt_id();
             tracing::info!(
                 execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), attempt.get()),
-                task = %expected,
-                channel = facts.channel_id,
+                task = %publisher,
+                channel = feedback.channel_id(),
                 present,
                 "{}",
                 novarocks_observation_markers::MV_AGGREGATE_SCOPE_RESOLVED,
@@ -433,35 +397,23 @@ impl RuntimeFilterFeedbackState {
             }
             return Ok(RuntimeFilterFeedbackAdmission::Applied);
         }
-        match outcome {
-            TerminalFeedback::CanonicalDomain(encoded) => {
-                RuntimeFilterFeedbackDomain::decode(
-                    encoded,
-                    &channel.data_type,
-                    channel.max_encoded_domain_bytes,
-                )
-                .map_err(|error| error.to_string())?;
-                match &channel.winner {
-                    Some(existing) if existing.as_slice() == encoded => {
-                        Ok(RuntimeFilterFeedbackAdmission::Applied)
-                    }
-                    Some(_) => Err(
-                        "runtime filter feedback terminal domain conflicts with first winner"
-                            .into(),
-                    ),
-                    None => {
-                        channel.winner = Some(encoded.to_vec());
-                        Ok(RuntimeFilterFeedbackAdmission::Applied)
-                    }
-                }
-            }
-            TerminalFeedback::Unavailable => {
-                if channel.winner.is_none() {
-                    channel.unavailable.insert(participant_id);
-                }
+        if let Some(previous) = &channel.terminal {
+            return if previous == outcome {
                 Ok(RuntimeFilterFeedbackAdmission::Applied)
-            }
+            } else {
+                Err("runtime filter feedback conflicts with the terminal outcome".into())
+            };
         }
+        if let TaskFeedbackOutcome::CanonicalDomain(encoded) = outcome {
+            RuntimeFilterFeedbackDomain::decode(
+                encoded,
+                &channel.data_type,
+                channel.max_encoded_domain_bytes,
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        channel.terminal = Some(outcome.clone());
+        Ok(RuntimeFilterFeedbackAdmission::Applied)
     }
 }
 
@@ -496,26 +448,6 @@ impl std::fmt::Display for FeedbackAdmissionError {
     }
 }
 
-/// The fences one terminal feedback must clear.
-///
-/// There is no publisher name here. The retired control stream let a carrier
-/// declare a participant slot, which then had to be checked against the
-/// process it had authenticated; the task carrier names no slot at all, so the
-/// authenticated process is the only way a slot is ever selected.
-struct TerminalFeedbackFacts<'a> {
-    channel_id: u32,
-    deployment_epoch: u64,
-    contract_digest: &'a [u8],
-    publisher_process: WorkerProcessId,
-    publisher: Option<TaskIdentity>,
-}
-
-/// What one publisher says is final for one channel.
-enum TerminalFeedback<'a> {
-    CanonicalDomain(&'a [u8]),
-    Unavailable,
-}
-
 use novarocks_coordinator_rpc::reads::TaskFeedbackOutcome;
 pub use novarocks_coordinator_rpc::reads::TaskRuntimeFilterFeedback;
 
@@ -525,15 +457,10 @@ fn channel_states(
 ) -> Result<BTreeMap<u32, ChannelState>, String> {
     let mut channels = BTreeMap::new();
     for channel in declaration.channels() {
-        let required_scope_task = channel
-            .required_scope_task_key
-            .map(|key| {
-                resolve_task(key)
-                    .ok_or("required aggregate group scope lacks its exact original producer task")
-            })
-            .transpose()?;
-        if required_scope_task.is_none() != channel.required_scope_scans.is_empty() {
-            return Err("required aggregate group scope publisher and scans disagree".into());
+        let publisher = resolve_task(channel.publisher.task_key)
+            .ok_or("runtime filter feedback lacks its original producer task")?;
+        if publisher.worker_process_id() != channel.publisher.worker_process_id {
+            return Err("runtime filter feedback task belongs to a different process".into());
         }
         let data_type = if channel.required_scope_scans.is_empty() {
             let Some(binding) = channel.scan_bindings().first() else {
@@ -550,9 +477,7 @@ fn channel_states(
             }
             binding.data_type.clone()
         } else {
-            if !matches!(channel.publishers(), [slot] if required_scope_task
-                .is_some_and(|task| task.worker_process_id() == slot.worker_process_id))
-                || !channel.scan_bindings().is_empty()
+            if !channel.scan_bindings().is_empty()
                 || channel.content_demand
                 || !matches!(
                     channel.wait_eligibility(),
@@ -573,12 +498,7 @@ fn channel_states(
                 max_encoded_domain_bytes: usize::try_from(channel.max_encoded_domain_bytes())
                     .map_err(|_| "runtime filter feedback domain budget exceeds usize")?,
                 data_type,
-                publishers: channel
-                    .publishers()
-                    .iter()
-                    .copied()
-                    .map(|slot| (slot.participant_id, slot))
-                    .collect(),
+                publisher,
                 scan_bindings: channel
                     .scan_bindings()
                     .iter()
@@ -597,9 +517,7 @@ fn channel_states(
                 required_scope_scans: channel.required_scope_scans.clone(),
                 required_scope_observers: Vec::new(),
                 required_scope_outcome: None,
-                required_scope_task,
-                unavailable: BTreeSet::new(),
-                winner: None,
+                terminal: None,
             },
         );
     }
@@ -608,7 +526,13 @@ fn channel_states(
 
 impl ChannelState {
     fn is_terminal(&self) -> bool {
-        self.winner.is_some() || self.unavailable.len() == self.publishers.len()
+        self.terminal.is_some() || self.required_scope_outcome.is_some()
+    }
+    fn domain(&self) -> Option<&[u8]> {
+        match &self.terminal {
+            Some(TaskFeedbackOutcome::CanonicalDomain(bytes)) => Some(bytes),
+            _ => None,
+        }
     }
 }
 
@@ -783,7 +707,7 @@ mod tests {
 
     use super::super::install_encoder::{
         CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackPublisherOwner,
-        CoordinatorRuntimeFilterFeedbackScanBinding,
+        CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
     };
     use super::*;
 
@@ -801,11 +725,12 @@ mod tests {
                 channel_id: 7,
                 contract_digest: [9; 32],
                 max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    task_key: novarocks_cluster_types::UniqueId::new(5, 7),
                     participant_id: 5,
                     worker_process_id: process,
                     owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                }],
+                },
                 scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                     fragment_id: 2,
                     plan_node_id: 17,
@@ -814,7 +739,6 @@ mod tests {
                 }],
                 content_demand: false,
                 required_scope_scans: BTreeSet::new(),
-                required_scope_task_key: None,
                 wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
         ])
@@ -835,8 +759,8 @@ mod tests {
         let mut channel = declaration(process).channels().next().unwrap().clone();
         channel.scan_bindings.clear();
         channel.required_scope_scans.insert(scan);
-        channel.required_scope_task_key = Some(key);
-        channel.publishers[0].owner = CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource;
+        channel.publisher.task_key = key;
+        channel.publisher.owner = CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource;
 
         let state = RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap();
         let _original_binding = state.bind_required_scope(7, scan).unwrap();
@@ -871,6 +795,59 @@ mod tests {
             state.state.lock().unwrap().channels[&7].required_scope_outcome,
             Some(false)
         );
+    }
+
+    #[test]
+    fn optional_unavailability_never_resolves_required_scope_on_the_same_worker() {
+        use novarocks_execution_types::{StageId, TaskId};
+        let execution = execution_id();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let scan = ScanNodeKey::new(2, 17);
+        for task in [1, 2] {
+            let state = RuntimeFilterFeedbackState::empty(execution);
+            let _binding = state.bind_required_scope(7, scan).unwrap();
+            let mut required = declaration(process).channels().next().unwrap().clone();
+            let mut optional = required.clone();
+            required.publisher.owner = CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource;
+            required.scan_bindings.clear();
+            required.required_scope_scans.insert(scan);
+            optional.channel_id = 8;
+            let original = state.test_task(process);
+            let carrier = TaskIdentity::new(
+                execution,
+                StageId::new(1).unwrap(),
+                TaskId::new(task).unwrap(),
+                process,
+            );
+            optional.publisher.task_key = UniqueId::new(5, 6 + task as i64);
+            let key = required.publisher.task_key;
+            state
+                .configure(
+                    CoordinatorRuntimeFilterFeedbackDeclaration::new([required, optional]).unwrap(),
+                    |id| Some(if id == key { original } else { carrier }),
+                )
+                .unwrap();
+            let mut envelope = task_envelope(execution, 8, [9; 32], Vec::new());
+            envelope.kind = novarocks_proto::filter::RuntimeFilterEnvelopeKind::Unavailable as i32;
+            state
+                .admit_task_feedback_from(
+                    &TaskRuntimeFilterFeedback::parse(&envelope).unwrap(),
+                    carrier,
+                )
+                .unwrap();
+            assert!(
+                state.state.lock().unwrap().channels[&7]
+                    .required_scope_outcome
+                    .is_none()
+            );
+            state
+                .admit_task_feedback_from(&boolean_presence(execution, [true]), original)
+                .unwrap();
+            assert_eq!(
+                state.state.lock().unwrap().channels[&7].required_scope_outcome,
+                Some(true)
+            );
+        }
     }
 
     fn boolean_presence(
@@ -961,65 +938,38 @@ mod tests {
         let conflict = state
             .admit_task_feedback(&conflicting, process)
             .expect_err("a distinct terminal domain cannot replace the winner");
-        assert!(conflict.contains("conflicts with first winner"));
+        assert!(conflict.contains("conflicts with the terminal outcome"));
 
         let state = state.state.lock().expect("feedback state");
-        assert_eq!(state.channels[&7].winner.as_deref(), Some(first.as_slice()));
+        assert_eq!(state.channels[&7].domain(), Some(first.as_slice()));
         assert!(state.channels[&7].is_terminal());
     }
 
     #[test]
-    fn unavailable_is_fail_open_only_after_all_anyof_publishers_close() {
-        use novarocks_proto::filter;
-
-        let execution_id = execution_id();
-        let first = novarocks_cluster_types::testkit::worker_process_id();
-        let second = novarocks_cluster_types::testkit::worker_process_id();
-        let declaration = CoordinatorRuntimeFilterFeedbackDeclaration::new([
-            CoordinatorRuntimeFilterFeedbackChannel {
-                channel_id: 7,
-                contract_digest: [9; 32],
-                max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![
-                    CoordinatorRuntimeFilterFeedbackPublisherSlot {
-                        participant_id: 5,
-                        worker_process_id: first,
-                        owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                    },
-                    CoordinatorRuntimeFilterFeedbackPublisherSlot {
-                        participant_id: 6,
-                        worker_process_id: second,
-                        owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                    },
-                ],
-                scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
-                    fragment_id: 2,
-                    plan_node_id: 17,
-                    binding_id: 7,
-                    data_type: DataType::Int64,
-                }],
-                content_demand: false,
-                required_scope_scans: BTreeSet::new(),
-                required_scope_task_key: None,
-                wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
-            },
-        ])
-        .expect("valid declaration");
-        let state = RuntimeFilterFeedbackState::new(execution_id, declaration).expect("state");
-        let mut envelope = task_envelope(execution_id, 7, [9; 32], Vec::new());
-        envelope.kind = filter::RuntimeFilterEnvelopeKind::Unavailable as i32;
-        let feedback = TaskRuntimeFilterFeedback::parse(&envelope).expect("a legal envelope");
-
-        state
-            .admit_task_feedback(&feedback, first)
-            .expect("first unavailable is admitted");
-        assert!(!state.state.lock().expect("state").channels[&7].is_terminal());
-        state
-            .admit_task_feedback(&feedback, second)
-            .expect("second unavailable is admitted");
-        let state = state.state.lock().expect("state");
-        assert!(state.channels[&7].winner.is_none());
-        assert!(state.channels[&7].is_terminal());
+    fn only_the_selected_task_can_end_a_channel_as_unavailable() {
+        use novarocks_execution_types::{StageId, TaskId};
+        let execution = execution_id();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let state = RuntimeFilterFeedbackState::new(execution, declaration(process)).unwrap();
+        let scan = ScanNodeKey::new(2, 17);
+        let mut envelope = task_envelope(execution, 7, [9; 32], Vec::new());
+        envelope.kind = novarocks_proto::filter::RuntimeFilterEnvelopeKind::Unavailable as i32;
+        let report = TaskRuntimeFilterFeedback::parse(&envelope).unwrap();
+        let other = TaskIdentity::new(
+            execution,
+            StageId::new(1).unwrap(),
+            TaskId::new(2).unwrap(),
+            process,
+        );
+        assert!(state.admit_task_feedback_from(&report, other).is_err());
+        assert!(state.is_initial_wait_blocked(scan, [7]));
+        state.admit_task_feedback(&report, process).unwrap();
+        state.admit_task_feedback(&report, process).unwrap();
+        assert!(!state.is_initial_wait_blocked(scan, [7]));
+        let changed =
+            TaskRuntimeFilterFeedback::parse(&task_envelope(execution, 7, [9; 32], exact(41)))
+                .unwrap();
+        assert!(state.admit_task_feedback(&changed, process).is_err());
     }
 
     #[test]
@@ -1037,7 +987,7 @@ mod tests {
             .expect("closed state drops late feedback");
         let state = state.state.lock().expect("feedback state");
         assert!(state.closed);
-        assert!(state.channels[&7].winner.is_none());
+        assert!(state.channels[&7].domain().is_none());
     }
 
     fn task_envelope(
@@ -1080,17 +1030,13 @@ mod tests {
             let state = RuntimeFilterFeedbackState::new(execution, declaration(process)).unwrap();
             let feedback = TaskRuntimeFilterFeedback::parse(&invalid).unwrap();
             assert_eq!(
-                state.admit_feedback_from(&feedback, process, None),
+                state.admit_task_feedback_from(&feedback, state.test_task(process)),
                 Err(expected)
             );
             {
                 let locked = state.state.lock().unwrap();
                 let channel = &locked.channels[&7];
-                assert!(
-                    channel.winner.is_none()
-                        && channel.unavailable.is_empty()
-                        && !channel.is_terminal()
-                );
+                assert!(channel.domain().is_none() && !channel.is_terminal());
             }
             let good = TaskRuntimeFilterFeedback::parse(&valid).unwrap();
             assert_eq!(
@@ -1098,19 +1044,14 @@ mod tests {
                 Ok(RuntimeFilterFeedbackAdmission::Applied)
             );
             assert_eq!(
-                state.state.lock().unwrap().channels[&7].winner,
-                Some(exact(41))
+                state.state.lock().unwrap().channels[&7].domain(),
+                Some(exact(41).as_slice())
             );
         }
     }
 
     #[test]
     fn the_task_carrier_is_authorized_by_the_process_that_ran_the_producing_task() {
-        // The task carrier names no participant slot on the wire, so the slot
-        // is found *by* the backend process the task identity already fences.
-        // That is the same authorization fact the control stream presented; it
-        // just cannot be claimed, because the claim never travels. A process
-        // that declares no publisher for the channel is refused.
         let execution_id = execution_id();
         let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration(process))
@@ -1136,7 +1077,7 @@ mod tests {
         );
         assert!(
             state.state.lock().expect("state").channels[&7]
-                .winner
+                .domain()
                 .is_none()
         );
 
@@ -1147,9 +1088,7 @@ mod tests {
             RuntimeFilterFeedbackAdmission::Applied
         );
         assert_eq!(
-            state.state.lock().expect("state").channels[&7]
-                .winner
-                .as_deref(),
+            state.state.lock().expect("state").channels[&7].domain(),
             Some(domain.as_slice())
         );
 
@@ -1184,10 +1123,6 @@ mod tests {
     fn an_unavailable_task_envelope_closes_the_channel_without_a_domain() {
         use novarocks_proto::filter;
 
-        // The carrier has one unavailable kind where the control stream had
-        // four reasons. Nothing reads the reason, so the fact that survives is
-        // the one that matters: this publisher will never produce a usable
-        // domain, which makes an any-of channel terminal.
         let execution_id = execution_id();
         let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration(process))
@@ -1201,7 +1136,7 @@ mod tests {
             .admit_task_feedback(&feedback, process)
             .expect("an unavailable channel is admitted");
         let locked = state.state.lock().expect("state");
-        assert!(locked.channels[&7].winner.is_none());
+        assert!(locked.channels[&7].domain().is_none());
         assert!(locked.channels[&7].is_terminal());
     }
 
@@ -1241,11 +1176,12 @@ mod tests {
                 channel_id: 7,
                 contract_digest: [9; 32],
                 max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    task_key: novarocks_cluster_types::UniqueId::new(5, 7),
                     participant_id: 5,
                     worker_process_id: first,
                     owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                }],
+                },
                 scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                     fragment_id: 2,
                     plan_node_id: 17,
@@ -1254,18 +1190,18 @@ mod tests {
                 }],
                 content_demand: false,
                 required_scope_scans: BTreeSet::new(),
-                required_scope_task_key: None,
                 wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
             CoordinatorRuntimeFilterFeedbackChannel {
                 channel_id: 8,
                 contract_digest: [8; 32],
                 max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    task_key: novarocks_cluster_types::UniqueId::new(6, 8),
                     participant_id: 6,
                     worker_process_id: second,
                     owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                }],
+                },
                 scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                     fragment_id: 2,
                     plan_node_id: 17,
@@ -1274,7 +1210,6 @@ mod tests {
                 }],
                 content_demand: false,
                 required_scope_scans: BTreeSet::new(),
-                required_scope_task_key: None,
                 wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
         ])

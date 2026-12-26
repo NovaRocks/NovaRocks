@@ -160,6 +160,8 @@ message RuntimeFilterCoordinatorFeedbackPublication {
   bool publish_empty_content_demand = 4;
   // Required Boolean membership from one local R build task. No artifact routes.
   bool required_scope_presence = 5;
+  // Original local producer task selected by the coordinator.
+  novarocks.common.UniqueId task_key = 6;
 }
 
 // The TypeDesc supplies the expression/value type required by the shared plan

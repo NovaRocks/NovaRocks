@@ -278,6 +278,7 @@ mod tests {
 
     fn publication() -> WorkerCoordinatorFeedbackPublication {
         WorkerCoordinatorFeedbackPublication::new(
+            novarocks_cluster_types::UniqueId::new(1, 4),
             BackendMaterializationOwner::Aggregator,
             [9; 32],
             64 * 1024,

@@ -83,11 +83,12 @@ impl Fixture {
                 channel_id: 7,
                 contract_digest: [9; 32],
                 max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    task_key: novarocks_cluster_types::UniqueId::new(5, 7),
                     participant_id: 5,
                     worker_process_id: process,
                     owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                }],
+                },
                 scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                     fragment_id: 2,
                     plan_node_id: 17,
@@ -96,7 +97,6 @@ impl Fixture {
                 }],
                 content_demand: false,
                 required_scope_scans: Default::default(),
-                required_scope_task_key: None,
                 wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
         ])

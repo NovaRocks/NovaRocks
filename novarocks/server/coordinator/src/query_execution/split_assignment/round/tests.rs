@@ -228,11 +228,12 @@ fn runtime_filter_content_demand_delays_the_original_target_split_source() {
                     channel_id: 13,
                     contract_digest: [9; 32],
                     max_encoded_domain_bytes: 1024,
-                    publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                        task_key: novarocks_cluster_types::UniqueId::new(5, 7),
                         participant_id: 1,
                         worker_process_id: process,
                         owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                    }],
+                    },
                     scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                         fragment_id: 1,
                         plan_node_id: 7,
@@ -242,7 +243,6 @@ fn runtime_filter_content_demand_delays_the_original_target_split_source() {
                     wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
                     content_demand: true,
                     required_scope_scans: std::collections::BTreeSet::new(),
-                    required_scope_task_key: None,
                 },
             ])
             .unwrap(),

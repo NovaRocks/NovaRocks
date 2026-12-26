@@ -27,7 +27,7 @@ use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackD
 use crate::query_execution::attempt_initialization::{AttemptScopePresence, ScopePresence};
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
-use super::TerminalFeedback;
+use super::TaskFeedbackOutcome;
 
 enum Observation {
     Pending,
@@ -86,10 +86,10 @@ impl AttemptScopePresence for RequiredScopeFeedback {
 }
 
 pub(super) fn decode_presence(
-    outcome: TerminalFeedback<'_>,
+    outcome: &TaskFeedbackOutcome,
     budget: usize,
 ) -> Result<bool, String> {
-    let TerminalFeedback::CanonicalDomain(encoded) = outcome else {
+    let TaskFeedbackOutcome::CanonicalDomain(encoded) = outcome else {
         return Err("required aggregate group scope reported unavailable".into());
     };
     let decoded = RuntimeFilterFeedbackDomain::decode(encoded, &DataType::Boolean, budget)
@@ -127,7 +127,7 @@ mod tests {
         for (values, expected) in [(vec![], false), (vec![true], true)] {
             let bytes = encoded(values, false);
             assert_eq!(
-                decode_presence(TerminalFeedback::CanonicalDomain(&bytes), BUDGET),
+                decode_presence(&TaskFeedbackOutcome::CanonicalDomain(bytes.clone()), BUDGET),
                 Ok(expected)
             );
         }
@@ -138,8 +138,11 @@ mod tests {
             RuntimeFilterFeedbackDomain::All.encode(BUDGET).unwrap(),
             vec![0],
         ] {
-            assert!(decode_presence(TerminalFeedback::CanonicalDomain(&bytes), BUDGET).is_err());
+            assert!(
+                decode_presence(&TaskFeedbackOutcome::CanonicalDomain(bytes.clone()), BUDGET)
+                    .is_err()
+            );
         }
-        assert!(decode_presence(TerminalFeedback::Unavailable, BUDGET).is_err());
+        assert!(decode_presence(&TaskFeedbackOutcome::Unavailable, BUDGET).is_err());
     }
 }

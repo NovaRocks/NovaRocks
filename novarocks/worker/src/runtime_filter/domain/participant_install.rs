@@ -52,6 +52,7 @@ enum WorkerCoordinatorFeedbackMode {
 /// Sealed authority for one terminal Coordinator feedback publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerCoordinatorFeedbackPublication {
+    task_key: UniqueId,
     publisher_owner: BackendMaterializationOwner,
     contract_digest: [u8; 32],
     max_encoded_domain_bytes: usize,
@@ -60,6 +61,7 @@ pub struct WorkerCoordinatorFeedbackPublication {
 
 impl WorkerCoordinatorFeedbackPublication {
     pub fn new(
+        task_key: UniqueId,
         publisher_owner: BackendMaterializationOwner,
         contract_digest: [u8; 32],
         max_encoded_domain_bytes: usize,
@@ -68,11 +70,16 @@ impl WorkerCoordinatorFeedbackPublication {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
         }
         Ok(Self {
+            task_key,
             publisher_owner,
             contract_digest,
             max_encoded_domain_bytes,
             mode: WorkerCoordinatorFeedbackMode::Optional,
         })
+    }
+
+    pub const fn task_key(&self) -> UniqueId {
+        self.task_key
     }
 
     pub const fn publisher_owner(&self) -> BackendMaterializationOwner {
@@ -337,7 +344,9 @@ impl BackendChannelInstall {
         };
         let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
         let producer = self.producer.as_ref().ok_or(invalid)?;
-        if schema.digest() != publication.contract_digest() {
+        if !producer.expected_tasks().contains(&publication.task_key())
+            || schema.digest() != publication.contract_digest()
+        {
             return Err(invalid);
         }
         if publication.publishes_exact_empty_membership()
@@ -405,7 +414,6 @@ pub struct BackendParticipantInstall {
     local_participant_id: u32,
     channels: BTreeMap<RuntimeFilterChannelId, BackendChannelInstall>,
     routing: BackendRoutingShard,
-    required_scope_feedback_task: Option<UniqueId>,
 }
 
 impl BackendParticipantInstall {
@@ -416,42 +424,32 @@ impl BackendParticipantInstall {
         routing: BackendRoutingShard,
     ) -> Result<Self, BackendParticipantInstallError> {
         let mut by_id = BTreeMap::new();
-        let mut required_scope_feedback_task = None;
-        let mut has_optional_feedback = false;
+
         let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
         for channel in channels {
             if let Some(publication) = channel.coordinator_feedback_publication() {
-                if publication.publishes_required_scope_presence() {
-                    let producer = channel.producer().ok_or(invalid)?;
-                    let task = *producer.expected_tasks().first().ok_or(invalid)?;
-                    if required_scope_feedback_task.replace(task).is_some()
-                        || routing.participant() != participant
-                        || routing.local_participant_id() != local_participant_id
-                        || !routing.is_exclusive_local_producer(
-                            channel.channel_id(),
-                            producer.contract().binding_id(),
-                            task,
-                        )
-                    {
-                        return Err(invalid);
-                    }
-                } else {
-                    has_optional_feedback = true;
+                let producer = channel.producer().ok_or(invalid)?;
+                if routing.participant() != participant
+                    || routing.local_participant_id() != local_participant_id
+                    || !routing.permits_feedback(
+                        channel.channel_id(),
+                        producer.contract().binding_id(),
+                        publication.task_key(),
+                        publication.publishes_required_scope_presence(),
+                    )
+                {
+                    return Err(invalid);
                 }
             }
             if by_id.insert(channel.channel_id(), channel).is_some() {
                 return Err(BackendParticipantInstallError::DuplicateChannel);
             }
         }
-        if required_scope_feedback_task.is_some() && has_optional_feedback {
-            return Err(invalid);
-        }
         Ok(Self {
             participant,
             local_participant_id,
             channels: by_id,
             routing,
-            required_scope_feedback_task,
         })
     }
 
@@ -465,10 +463,6 @@ impl BackendParticipantInstall {
     pub const fn channels(&self) -> &BTreeMap<RuntimeFilterChannelId, BackendChannelInstall> {
         &self.channels
     }
-    pub const fn required_scope_feedback_task(&self) -> Option<UniqueId> {
-        self.required_scope_feedback_task
-    }
-
     pub const fn routing(&self) -> &BackendRoutingShard {
         &self.routing
     }

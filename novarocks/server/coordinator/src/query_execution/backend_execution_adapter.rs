@@ -1197,10 +1197,7 @@ impl ProductionManifestAttemptProjection {
         let schedule = prepared
             .schedule_from_manifest(manifest)
             .map_err(projection_failure)?;
-        let feedback = Arc::new(
-            RuntimeFilterFeedbackState::new(execution, Default::default())
-                .map_err(|error| projection_message(error.to_string()))?,
-        );
+        let feedback = Arc::new(RuntimeFilterFeedbackState::empty(execution));
         let timeout_ms = self.options.runtime_options().query_max_run_time_ms();
         let deadline = match cancellation.deadline() {
             Some(deadline) => deadline.into_std(),
@@ -1374,13 +1371,14 @@ impl ProductionManifestAttemptProjection {
         )
         .map_err(projection_failure)?;
         let feedback_declaration = deployment.feedback_declaration().clone();
+        let tasks_by_key = manifest
+            .tasks()
+            .iter()
+            .map(|task| (task.task_key(), task.identity()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         feedback
             .configure(feedback_declaration.clone(), |key| {
-                manifest
-                    .tasks()
-                    .iter()
-                    .find(|task| task.task_key() == key)
-                    .map(|task| task.identity())
+                tasks_by_key.get(&key).copied()
             })
             .map_err(projection_message)?;
         let deployment = scheduled

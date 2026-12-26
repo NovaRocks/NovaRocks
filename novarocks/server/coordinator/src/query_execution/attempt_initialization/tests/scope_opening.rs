@@ -352,16 +352,16 @@ async fn verify_opening(end: End, nodes: &[i32]) {
                     channel_id: CHANNEL,
                     contract_digest: DIGEST,
                     max_encoded_domain_bytes: DOMAIN_BYTES as u64,
-                    publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                        task_key: producer_key,
                         participant_id: 1,
                         worker_process_id: process,
                         owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                    }],
+                    },
                     scan_bindings: Vec::new(),
                     wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
                     content_demand: false,
                     required_scope_scans: probes.keys().copied().collect(),
-                    required_scope_task_key: Some(producer_key),
                 },
             ])
             .unwrap(),
