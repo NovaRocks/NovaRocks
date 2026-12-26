@@ -19,6 +19,7 @@
 -- 1. Lock in physical ordering reuse for standalone window planning.
 -- 2. A child Sort that already provides the required ORDER BY for a
 --    non-partitioned window must not be wrapped in another equivalent Sort.
+-- query 1
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT SUM(v) OVER (ORDER BY id NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_sum
 FROM (

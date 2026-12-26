@@ -23,18 +23,21 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic rows with NULL values.
 -- 3. Compute window counts and assert ordered output.
+-- query 1
 CREATE TABLE ${case_db}.t_analytic_count_window_nulls (
     grp VARCHAR(10),
     ts INT,
     v INT
 ) WITH (format_version = 3);
 
+-- query 2
 INSERT INTO ${case_db}.t_analytic_count_window_nulls VALUES
     ROW('A', 1, 10),
     ROW('A', 2, NULL),
     ROW('A', 3, 30),
     ROW('B', 1, NULL);
 
+-- query 3
 SELECT
     grp,
     ts,

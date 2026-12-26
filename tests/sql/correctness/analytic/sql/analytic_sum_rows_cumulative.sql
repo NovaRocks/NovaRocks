@@ -23,12 +23,14 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic rows per partition.
 -- 3. Compute cumulative SUM and assert ordered output.
+-- query 1
 CREATE TABLE ${case_db}.t_analytic_sum_rows_cumulative (
     grp VARCHAR(10),
     ts INT,
     v INT
 ) WITH (format_version = 3);
 
+-- query 2
 INSERT INTO ${case_db}.t_analytic_sum_rows_cumulative VALUES
     ROW('A', 1, 2),
     ROW('A', 2, 3),
@@ -36,6 +38,7 @@ INSERT INTO ${case_db}.t_analytic_sum_rows_cumulative VALUES
     ROW('B', 1, 4),
     ROW('B', 2, 6);
 
+-- query 3
 SELECT
     grp,
     ts,
