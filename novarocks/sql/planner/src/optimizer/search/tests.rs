@@ -458,7 +458,7 @@ fn scan_with_gather_uses_enforcer() {
         .get(&(gid, PhysicalPropertySet::gather()))
         .unwrap();
     // Scan provides Any, Gather requires Gather -> needs enforcer.
-    assert!(winner.enforcers.first().is_some());
+    assert!(!winner.enforcers.is_empty());
 }
 
 #[test]
@@ -1228,7 +1228,7 @@ fn equivalent_columns_only_satisfy_join_requests_in_either_cache_order() {
         for (required, exchange) in order {
             ctx.optimize_group(&memo, root, &required).unwrap();
             let w = &ctx.winners[&(root, required.clone())];
-            assert_eq!(w.enforcers.first().is_some(), exchange, "{required:?}");
+            assert_eq!(!w.enforcers.is_empty(), exchange, "{required:?}");
             let actual = if exchange {
                 required
             } else {
@@ -1363,7 +1363,7 @@ fn reversed_join_key_positions_need_an_exchange() {
     let mut ctx = SearchContext::new_for_test(empty_stats_input());
     let required = hash_request(&[11, 10], HashSource::ShuffleJoin);
     ctx.optimize_group(&memo, left, &required).unwrap();
-    assert!(ctx.winners[&(left, required)].enforcers.first().is_some());
+    assert!(!ctx.winners[&(left, required)].enforcers.is_empty());
 }
 
 mod distribution_policy;

@@ -41,10 +41,8 @@ use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 /// Extract the best optimizer physical operator tree from the Memo.
 ///
 /// Walks the winner map starting from `root_group` with `required` properties.
-/// For each winner, if it has an enforcer, an enforcer OptimizedOperatorNode is
-/// created wrapping the recursive extraction with the enforcer's child props.
-/// Otherwise, the winner's physical expression is used directly with children
-/// extracted according to the child properties recorded by search.
+/// Extract the physical expression with its recorded children, then apply
+/// each enforcement step in the order priced by search.
 pub(crate) fn extract_best(
     memo: &mut Memo,
     root_group: GroupId,

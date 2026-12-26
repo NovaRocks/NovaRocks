@@ -406,13 +406,11 @@ impl<'a> SearchContext<'a> {
 
                 let mut actual_output = provided;
                 let mut steps = Vec::new();
-                let mut layout = required.clone();
-                layout.ordering = super::property::OrderingSpec::Any;
-                if actual_output.satisfies_in_group(&layout, group.logical_props.as_ref()) {
-                    layout.distribution = actual_output.distribution.clone();
-                }
-                layout.ordering = required.ordering.clone();
-                let kinds = super::derive::needed_enforcers(&layout, &actual_output);
+                let kinds = super::derive::needed_enforcers(
+                    required,
+                    &actual_output,
+                    group.logical_props.as_ref(),
+                );
                 if !kinds.is_empty() {
                     let group_stats = stats_for_group(
                         &memo.groups[group_id],

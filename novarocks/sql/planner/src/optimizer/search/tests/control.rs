@@ -264,7 +264,7 @@ fn successful_controlled_search_keeps_cost_ties_enforcers_and_infeasibility() {
     let gather = PhysicalPropertySet::gather();
     let gathered = search.optimize_group(&memo, group, &gather).unwrap();
     assert!(gathered.is_finite());
-    assert!(search.winners[&(group, gather)].enforcers.first().is_some());
+    assert!(!search.winners[&(group, gather)].enforcers.is_empty());
     let mut logical_search = SearchContext::new(stats(), CostOptions::default(), &control);
     assert!(
         logical_search

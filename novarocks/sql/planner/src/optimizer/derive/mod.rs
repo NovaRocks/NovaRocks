@@ -317,9 +317,13 @@ pub(crate) fn derive_required_alternatives(
 pub(crate) fn needed_enforcers(
     required: &PhysicalPropertySet,
     provided: &PhysicalPropertySet,
+    group: Option<&super::memo::LogicalProperties>,
 ) -> Vec<EnforcerKind> {
     let mut enforcers = Vec::new();
-    if !provided.distribution.satisfies(&required.distribution) {
+    if provided.satisfies(required) {
+        return enforcers;
+    }
+    if !provided.distribution_satisfies_in_group(required, group) {
         enforcers.push(EnforcerKind::Distribution(required.distribution.clone()));
     }
     let exchanged;

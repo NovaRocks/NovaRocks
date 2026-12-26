@@ -1595,3 +1595,82 @@ fn extraction_reports_unmatched_comparisons_and_missing_replacements_at_the_key_
         bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap_err();
     assert!(err.to_string().contains("comparison for partition key 0"));
 }
+
+#[test]
+fn window_extraction_sorts_the_full_prefix_after_the_exchange() {
+    let (mut memo, root, mut winners, gather, original) = make_enforced_limit_winner_for_test();
+    let mut winner = winners.remove(&(root, gather)).unwrap();
+    let exchanged = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
+        ordering: OrderingSpec::Any,
+    };
+    let required = PhysicalPropertySet {
+        ordering: OrderingSpec::Required(
+            [9, 10, 11]
+                .map(|id| crate::optimizer::property::SortKey {
+                    column: ColumnId(id),
+                    asc: true,
+                    nulls_first: id != 11,
+                })
+                .to_vec(),
+        ),
+        distribution: exchanged.distribution.clone(),
+    };
+    for group in &mut memo.groups {
+        group.logical_props = Some(crate::optimizer::memo::LogicalProperties::new(
+            [9, 10, 11]
+                .map(|id| output_column_for_test(id, "key", true))
+                .to_vec(),
+            1.0,
+        ));
+    }
+    winner.enforcers[0].kind = EnforcerKind::Distribution(exchanged.distribution.clone());
+    winner.enforcers[0].cost_estimate.network_cost = 19.;
+    winner.enforcers.push(EnforcerInfo {
+        child_props: exchanged.clone(),
+        kind: EnforcerKind::Sort(required.ordering.clone()),
+        cost_estimate: crate::optimizer::statistics::CostEstimate {
+            cpu_cost: 7.,
+            ..Default::default()
+        },
+    });
+    winner.output = required.clone();
+    winners.insert((root, required.clone()), winner);
+    let sort = extract_group(
+        &mut memo,
+        root,
+        &required,
+        &winners,
+        crate::optimizer::test_optimizer_control(),
+        false,
+        2,
+    )
+    .unwrap();
+    let Operator::PhysicalSort(op) = &sort.op else {
+        panic!("expected sort")
+    };
+    assert_eq!(op.items.len(), 3);
+    assert_eq!(op.analytic_partition_exprs.len(), 2);
+    assert_eq!(sort.execution_props.output_property, required);
+    assert_eq!(
+        sort.execution_props.child_output_properties,
+        [exchanged.clone()]
+    );
+    assert_eq!(
+        sort.explain_stats.cost_estimate.as_ref().unwrap().cpu_cost,
+        7.
+    );
+    let exchange = &sort.children[0];
+    assert!(matches!(exchange.op, Operator::PhysicalDistribution(_)));
+    assert_eq!(exchange.execution_props.output_property, exchanged);
+    assert_eq!(exchange.execution_props.child_output_properties, [original]);
+    assert_eq!(
+        exchange
+            .explain_stats
+            .cost_estimate
+            .as_ref()
+            .unwrap()
+            .network_cost,
+        19.
+    );
+}
