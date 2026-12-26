@@ -303,9 +303,10 @@ class BindingTests(unittest.TestCase):
         evt = {'kind': 'verified_step', 'step': 3, 'suite': 'iceberg-rest-object-store',
                'case': 'object_store_read_write_delete', 'query_id': 'original', 'row_count': 3,
                'columns': ['id','value'], 'column_types': ['integer','varchar'],
-               'rows': [['1','alpha'], ['2','beta'], ['3','gamma']],
-               **{k: request[k] for k in ('task','attempt','round','sha')}}
-        end = {'exit_code': 0, 'sdk_probe': 'passed', 'sql': 'passed', 'cleanup': 'passed', 'writers_exited': True}
+               'rows': [['1','alpha'], ['2','beta'], ['3','gamma']]}
+        identity = {k: request[k] for k in ('task','attempt','round','sha')}
+        end = {**identity, 'exit_code': 0, 'sdk_probe': 'passed', 'sql': 'passed', 'cleanup': 'passed',
+               'writers_exited': True}
         probe = {'uri': request['qualification_probe_uri'], 'sha256': '0'*64,
                  **{k: {'ok': True} for k in ('put','get','delete')}, 'stat': {'ok': True, 'status': 404, 'exists': False}}
         image = {k: self.candidate[k] for k in ('uid','gid','sdk_python','home')}
@@ -318,7 +319,8 @@ class BindingTests(unittest.TestCase):
         output = io.BytesIO()
         with tarfile.open(fileobj=output, mode='w:gz') as archive:
             for key, content in {**{k: json.dumps(v).encode() for k, v in files.items()}, 'workload.log': b'',
-                                 'events.jsonl': json.dumps(evt).encode()+b'\n' if q3 else b''}.items():
+                                 'events.jsonl': json.dumps({**identity, 'kind': 'sql_exit'}).encode()+b'\n',
+                                 'verified-steps.jsonl': (json.dumps(evt).encode()+b'\n') * q3}.items():
                 entry = tarfile.TarInfo(key)
                 entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
@@ -326,7 +328,7 @@ class BindingTests(unittest.TestCase):
         reference = {'key': self.cfg['oss']['prefix']+'/dev-tasks/'+request['task']+'/evidence.tar.gz',
                      'sha256': hashlib.sha256(payload).hexdigest()}
         self.store.put(reference['key'], payload, write_once=True)
-        return {'archive': 'verified', 'evidence': reference, 'passed': True, 'instance_id': instance, 'sha': self.sha}
+        return {**identity, 'archive': 'verified', 'evidence': reference, 'passed': True, 'instance_id': instance}
 
     def qualify(self, *, q3=True):
         identifier = 'i-qualifier-' + str(self.cfg['template']['version'])
@@ -390,6 +392,19 @@ class BindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'verified OSS query result'):
             self.qualify(q3=False)
         self.assertFalse(any(k.endswith('/qualified.json') for k in self.store.values))
+
+    def test_duplicate_query_results_cannot_qualify_the_image(self):
+        self.register()
+        with self.assertRaisesRegex(ValueError, 'verified OSS query result'):
+            self.qualify(q3=2)
+
+    def test_result_from_another_round_cannot_qualify_the_image(self):
+        self.register()
+        _, target = self.select()
+        run = self.archive(target, 'i-qualifier')
+        archive = self.store.get(run['evidence']['key'])
+        with self.assertRaisesRegex(ValueError, 'different request'):
+            dev_image.qualification_proof(archive, self.candidate, dict(run, round=2), target)
 
     def test_image_free_numeric_template_does_not_assign_an_ecs_base_to_an_import(self):
         self.api.templates[5]['ImageId'] = ''
