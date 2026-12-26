@@ -120,11 +120,13 @@ def import_bundle(bundle, manifest, destination, *, reuse=False):
         destination.mkdir(mode=0o750, parents=True, exist_ok=False)
         _git(destination, 'init', '--quiet')
     _git(destination, 'bundle', 'verify', str(bundle))
-    _git(destination, 'fetch', '--quiet', '--no-tags', str(bundle), 'HEAD')
-    if _git(destination, 'rev-parse', 'FETCH_HEAD^{commit}').decode().strip() != manifest['sha']:
+    if _git(destination, 'bundle', 'list-heads', str(bundle), 'HEAD').decode().split() != [manifest['sha'], 'HEAD']:
         raise ValueError('source bundle HEAD differs from the requested commit')
-    # A redundant checkout changes logs/HEAD, a build identity input.
+    # An exact hit must not rewrite FETCH_HEAD or logs/HEAD, a build identity input.
     if current != manifest['sha']:
+        _git(destination, 'fetch', '--quiet', '--no-tags', str(bundle), 'HEAD')
+        if _git(destination, 'rev-parse', 'FETCH_HEAD^{commit}').decode().strip() != manifest['sha']:
+            raise ValueError('fetched source differs from the verified bundle HEAD')
         _git(destination, '-c', 'core.hooksPath=/dev/null', 'checkout', '--no-overwrite-ignore', '--quiet', '--detach', manifest['sha'])
     if _identity(destination) != (manifest['sha'], manifest['tree']):
         raise ValueError('imported source commit/tree differs')
@@ -136,6 +138,8 @@ def import_bundle(bundle, manifest, destination, *, reuse=False):
         if relative.is_absolute() or '..' in relative.parts or relative.parts[0] == '.git':
             raise ValueError('invalid source member path')
         path = destination / row['path']
+        if path.is_symlink() != (row['mode'] == '120000'):
+            raise ValueError(f"checked out source type differs: {row['path']}")
         data = os.fsencode(os.readlink(path)) if row['mode'] == '120000' else path.read_bytes()
         if len(data) != row['size'] or hashlib.sha256(data).hexdigest() != row['sha256']:
             raise ValueError(f"checked out source differs: {row['path']}")

@@ -81,7 +81,7 @@ class SourceBundleTests(unittest.TestCase):
         bundle = self.root / 'carrier/source.bundle'
         dest = self.root / 'checkout'
         source_bundle.import_bundle(bundle, manifest, dest)
-        inputs = [dest / 'one.txt', dest / '.git/logs/HEAD']
+        inputs = [dest / 'one.txt', dest / '.git/HEAD', dest / '.git/FETCH_HEAD', dest / '.git/logs/HEAD']
         before = [(path.stat().st_mtime_ns, path.read_bytes()) for path in inputs]
         source_bundle.import_bundle(bundle, manifest, dest, reuse=True)
         self.assertEqual(before, [(path.stat().st_mtime_ns, path.read_bytes()) for path in inputs])
@@ -91,6 +91,30 @@ class SourceBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'untracked'):
             source_bundle.import_bundle(bundle, manifest, dest, reuse=True)
         self.assertEqual('uncommitted', (dest / 'pending').read_text())
+
+    def test_direct_switch_to_new_candidate_updates_reflog_without_touching_unchanged_files(self):
+        original = source_bundle.create(self.repo, self.root / 'original')
+        dest = self.root / 'checkout'
+        source_bundle.import_bundle(self.root / 'original/source.bundle', original, dest)
+        unchanged = dest / 'run.sh'
+        os.utime(unchanged, ns=(1600000000000000000,) * 2)
+        before = unchanged.stat().st_mtime_ns
+        log = dest / '.git/logs/HEAD'
+        prior = log.read_bytes()
+        (self.repo / 'one.txt').write_text('second candidate')
+        self.git('commit', '-qam', 'Change a single file')
+        candidate = source_bundle.create(self.repo, self.root / 'candidate')
+        bundle = self.root / 'candidate/source.bundle'
+        with self.assertRaisesRegex(ValueError, 'bundle HEAD'):
+            source_bundle.import_bundle(bundle, dict(original, bundle_sha256=candidate['bundle_sha256']),
+                                        dest, reuse=True)
+        self.assertEqual(log.read_bytes(), prior)
+        result = source_bundle.import_bundle(bundle, candidate, dest, reuse=True)
+        self.assertEqual((result['sha'], result['tree']), (candidate['sha'], candidate['tree']))
+        self.assertEqual((dest / 'one.txt').read_text(), 'second candidate')
+        self.assertEqual(unchanged.stat().st_mtime_ns, before)
+        self.assertTrue(log.read_bytes().startswith(prior))
+        self.assertIn((original['sha'] + ' ' + candidate['sha']).encode(), log.read_bytes()[len(prior):])
 
     def test_dirty_or_wrong_sha_is_rejected_before_creating_carrier(self):
         for dirty in ('tracked', 'untracked'):

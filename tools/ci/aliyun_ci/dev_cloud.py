@@ -100,11 +100,44 @@ def check_size_choice(opening, requested):
         raise ValueError('requested data disk size differs from the original attempt; use a new task or close this attempt')
 
 
-def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, data_disk_size_gib=None):
+def close_snapshot_refusal(config, oss, opening, refusal, now):
+    """Close only this original attempt, even if another station has already moved on."""
+    from .dev_task import Actions, missing_result
+    actions = Actions(config, oss, opening)
+    issued = optional(oss, actions.root + '/disk-issued.json')
+    fence = elect(oss, actions.root + '/allocation.json',
+                  dict(state='cancelled', controller=issued['observer'], token=opening['token']))
+    if fence['state'] != 'cancelled' or fence['token'] != opening['token']:
+        raise ValueError('a compute request already owns the original attempt')
+    rounds = []
+    for action in actions.reserve_close(released=True)[:-1]:
+        base = actions.base(action['slot'])
+        dispatch = elect(oss, base + '/dispatch.json', dict(state='cancelled', observer=action['observer']))
+        if dispatch['state'] != 'cancelled':
+            raise ValueError('snapshot refusal conflicts with an issued round')
+        result = missing_result(actions, action, opening, None, 'not_started')
+        if result['state'] != 'not_started' or not result['writers_exited']:
+            raise ValueError('snapshot refusal conflicts with an active round')
+        facts = {k: result[k] for k in ('round', 'sha', 'sql', 'archive', 'cleanup', 'writers_exited')}
+        rounds.append(dict(facts, result_key=base + '/result.json'))
+    receipt = dict(schema=1, task=opening['task'], attempt=opening['attempt'], instance_id=None, state='closed',
+                   compute='released', allocation='not_requested', archive='not_run', rounds=rounds,
+                   released_at=timestamp(now()), disk=refusal)
+    closed = elect(oss, actions.root + '/closed.json', receipt)
+    if closed.get('disk') != refusal or closed['compute'] != 'released' or closed['instance_id'] is not None:
+        raise ValueError('original snapshot attempt was not closed with its refusal')
+
+
+def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, data_disk_size_gib=None,
+                 source=None, sha=None):
     if data_disk_size_gib is not None:
         positive(data_disk_size_gib, 'data disk size in GiB')
     purpose = 'image-builder' if builder else 'development'
     opening, closed = latest(config, oss, task)
+    if opening and not closed and 'disk_owner' in opening:
+        if refusal := dev_disk.snapshot_refusal(config, ecs, oss, opening):
+            close_snapshot_refusal(config, oss, opening, refusal, now)
+            closed = optional(oss, attempt_root(config, opening) + '/closed.json')
     if opening and not closed:
         if opening['purpose'] != purpose or bool(qualifier) != opening['qualify']:
             raise ValueError('open attempt has a different development or image purpose')
@@ -113,7 +146,12 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
             raise ValueError('finish dev-resume before submitting a new round')
         return opening
     if opening and 'disk_owner' in opening:
-        raise ValueError('retained task already exists; use dev-resume with the original disk')
+        if (builder or opening['qualify'] != bool(qualifier) or closed.get('instance_id') is not None
+                or closed.get('disk', {}).get('state') != 'snapshot_gone'
+                or closed['disk'] != dev_disk.snapshot_refusal(config, ecs, oss, opening)):
+            raise ValueError('retained task already exists; use dev-resume with the original disk')
+        check_size_choice(opening, data_disk_size_gib)
+        data_disk_size_gib = opening['data_disk_size_gib']
     if closed and closed.get('compute') != 'released':
         raise ValueError('previous ECS release is unconfirmed')
     number = opening['attempt'] + 1 if opening else 1
@@ -154,7 +192,21 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
             opening['image_binding'] = bound
         opening['disk_owner'] = number
         opening['record_build'] = True
-        disk = dev_disk.select(opening, settings, data_disk_size_gib)
+        selection = None
+        if settings.get('snapshots'):
+            from . import dev_snapshot
+            from .instance import dev_build
+            if not source or not re.fullmatch('[0-9a-f]{40}', sha or '') or ecs is None:
+                raise ValueError('snapshot selection requires the committed candidate and ECS inventory')
+            image = optional(oss, image_binding.image_root(config, opening['template']['image_id']) + '/candidate.json')
+            if not image or image_binding.digest(image) != opening['image_binding']['candidate_sha256']:
+                raise ValueError('snapshot lookup requires the original bound development image')
+            compatibility = dev_build.candidate(source, sha, image, opening['ssh']['home'])
+            selection = dev_snapshot.select(config, ecs, compatibility, data_disk_size_gib or settings['size_gib'])
+            if (closed and selection['source'] == 'snapshot'
+                    and closed.get('disk', {}).get('snapshot_id') == selection['snapshot_id']):
+                raise ValueError('snapshot inventory still advertises the rejected snapshot')
+        disk = dev_disk.select(opening, settings, data_disk_size_gib, selection=selection)
     elif opening['template']['mode'] == 'cold':
         if ecs is None:
             raise ValueError('opening a cold development attempt requires its numeric template disk configuration')

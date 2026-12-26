@@ -79,6 +79,9 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
         args['layout'] = binding.SYSTEM_TOOLS
     if 'disk_owner' in opening:
         args.update(volume=opening['volume'], initial_uuid=opening['work_disk']['uuid'])
+        if 'SnapshotId' in opening['work_disk']:
+            args.update(snapshot=opening['work_disk']['selection'], preparation_sha=opening['preparation_sha'],
+                        first_attempt=opening['attempt'] == opening['disk_owner'])
     if unmount:
         if 'disk_owner' not in opening or not opening['volume']:
             raise ValueError('unmount requires the original retained volume receipt')
@@ -86,11 +89,21 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
     repo = Path(__file__).resolve().parents[3]
     script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
                                       + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
+    if 'snapshot' in args and args['volume'] is None:
+        # Run the original preparation's tool probe as the developer before exposing any cache.
+        probe = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
+                                         + ':tools/ci/aliyun_ci/instance/dev_build.py'])
+        script = f'BUILD_PROBE = {probe!r}\n' + script
     payload = base64.b64encode(json.dumps(args).encode()).decode()
     if 'disk_owner' in opening:
         compressed = base64.b64encode(gzip.compress(script.encode())).decode()
         script = f"import base64, gzip\nexec(gzip.decompress(base64.b64decode('{compressed}')))"
-    result = execute_command('set -eu\n/usr/bin/python3 -I - ' + shlex.quote(payload)
+    guard = ''
+    if unmount:
+        from .instance.dev_build import reservation
+        guard = ('exec 8<' + shlex.quote(args['home']) + '\nflock -nx 8\n'
+                 + 'test ! -e ' + shlex.quote(str(reservation(int(args['volume']['uid'])))) + '\n')
+    result = execute_command('set -eu\n' + guard + '/usr/bin/python3 -I - ' + shlex.quote(payload)
                              + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n',
                              'unmount-storage' if unmount else 'task-storage')
     return {'disks': disks, 'layout': json.loads(result)}

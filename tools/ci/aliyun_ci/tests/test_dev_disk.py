@@ -17,8 +17,10 @@
 
 """Request, observe and reconnect an independent ECS disk."""
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import timedelta
 import json
 from pathlib import Path
 import threading
@@ -29,7 +31,8 @@ from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_cloud as cloud, dev_disk, dev_image_binding as binding
 from aliyun_ci.config import validate_config
-from aliyun_ci.dev_task import resume_dev, close_dev, status_dev
+from aliyun_ci.dev_task import Actions, resume_dev, close_dev, status_dev
+from aliyun_ci.ports import APIError
 from .test_dev_task import ECS, NOW, Store, config
 
 
@@ -38,6 +41,8 @@ class Compute(ECS):
         super().__init__(cfg)
         self.lock = threading.RLock()
         self.disk = None
+        self.refuse = None
+        self.publication = 'idle'
         self.lost = set()
         self.launch = {'ZoneId': 'cn-beijing-f', 'VSwitchId': 'vsw-original',
                        'SecurityGroupId': 'sg-test', 'RamRoleName': cfg['instance_ram_role'],
@@ -62,6 +67,14 @@ class Compute(ECS):
                     instance['SpotStrategy'] = params['SpotStrategy']
                 instance['VpcAttributes'] = {'VSwitchId': 'vsw-original'}
                 return reply
+            if action == 'RunCommand':
+                assert b'novarocks-dev-publishing-' in base64.b64decode(params['CommandContent'])
+                return dict(InvokeId='check-publish')
+            if action == 'DescribeInvocationResults':
+                assert params['InvokeId'] == 'check-publish'
+                row = dict(InstanceId=params['InstanceId'], InvokeId=params['InvokeId'], InvocationStatus='Success',
+                           ExitCode=0, Output=base64.b64encode(self.publication.encode()).decode())
+                return dict(Invocation=dict(InvocationResults=dict(InvocationResult=[row])))
             if action == 'StopInstance':
                 self.calls.append((action, params))
                 assert params['ForceStop'] is False
@@ -87,8 +100,11 @@ class Compute(ECS):
                     rows.append(self.disk)
                 return {'TotalCount': len(rows), 'Disks': {'Disk': deepcopy(rows)}}
             if action == 'CreateDisk':
-                assert not self.disk
-                self.disk = {k: params[k] for k in ('RegionId', 'ZoneId', 'Category', 'PerformanceLevel', 'Size')}
+                assert not self.disk and 'Category' not in params
+                if self.refuse:
+                    raise self.refuse
+                self.disk = {k: params[k] for k in ('RegionId', 'ZoneId', 'PerformanceLevel', 'Size')}
+                self.disk.update(Category=params['DiskCategory'], SourceSnapshotId=params.get('SnapshotId'))
                 self.disk.update(DiskId='d-retained', Type='data', InstanceId='', Status='Available', DeleteWithInstance=False,
                                  Tags={'Tag': [dict(TagKey=t['Key'], TagValue=t['Value']) for t in params['Tag']]})
             else:
@@ -132,6 +148,71 @@ class DiskTests(unittest.TestCase):
         root = cloud.attempt_root(self.cfg, opening)
         self.assertEqual(cloud.optional(self.oss, root + '/disk.json')['disk_id'], 'd-retained')
         self.assertEqual(cloud.optional(self.oss, root + '/running-disks.json')['disk_id'], 'd-retained')
+
+    def select_snapshot(self):
+        proposal = self.opening()
+        self.oss = Store()
+        selection = dict(source='snapshot', reason='selected', snapshot_id='s-frozen', size_gib=80,
+                         uuid=proposal['work_disk']['uuid'], key='f' * 64)
+        proposal['work_disk'] = dev_disk.select(proposal, self.value['work_disk'], 150, selection=selection)
+        return cloud.elect(self.oss, cloud.attempt_root(self.cfg, proposal) + '/open.json', proposal)
+
+    def test_snapshot_request_recovers_lost_responses_without_reselection(self):
+        opening = self.select_snapshot()
+        self.ecs.lost = {'CreateDisk', 'AttachDisk'}
+        self.allocate('original')
+        self.allocate('reconnect')
+        request, = self.ecs.calls_for('CreateDisk')
+        self.assertEqual((request['DiskCategory'], request['SnapshotId'], request['Size']),
+                         ('cloud_essd', 's-frozen', 150))
+        self.assertEqual(request['ClientToken'], opening['work_disk']['ClientToken'])
+        self.ecs.disk['SourceSnapshotId'] = 's-wrong'
+        with self.assertRaisesRegex(ValueError, 'source'):
+            dev_disk.ensure(self.cfg, self.ecs, self.oss, opening, 'second', lambda: NOW, None)
+        self.assertFalse(self.ecs.calls_for('ListTagResources'))
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+
+    def test_only_definite_create_disk_snapshot_refusal_closes_the_exact_attempt(self):
+        opening = self.select_snapshot()
+        actions = Actions(self.cfg, self.oss, opening)
+        action = actions.submit_round(dict(kind='round', key='fetch', explicit_key=True, sha='1' * 40, tree='2' * 40,
+                                           test='rust', rust_filter=None, observer='first', bundle_sha256='3' * 64))
+        self.ecs.refuse = APIError('InvalidSnapshotId.NotFound')
+        with self.assertRaises(dev_disk.SnapshotGone):
+            self.allocate('first')
+        self.assertEqual(actions.result(action)['state'], 'not_started')
+        self.assertEqual(actions.result(action)['archive'], 'not_run')
+        self.assertEqual(list(actions.rows())[-1]['kind'], 'close')
+        original, closed = cloud.latest(self.cfg, self.oss, opening['task'])
+        self.assertEqual(original, opening)
+        self.assertEqual(closed['compute'], 'released')
+        self.assertEqual(closed['disk']['state'], 'snapshot_gone')
+        self.assertEqual(closed['disk']['snapshot_id'], 's-frozen')
+        self.assertFalse(self.ecs.calls_for('RunInstances') or self.ecs.calls_for('DeleteInstance'))
+        self.ecs.refuse = None
+        retry = self.opening()
+        self.assertEqual(retry['attempt'], 2)
+        self.assertNotEqual(retry['work_disk']['ClientToken'], opening['work_disk']['ClientToken'])
+        # A late observer of the first submission cannot close the new attempt.
+        with self.assertRaises(dev_disk.SnapshotGone):
+            dev_disk.ensure(self.cfg, self.ecs, self.oss, original, 'late', lambda: NOW, None)
+        self.assertEqual(cloud.latest(self.cfg, self.oss, opening['task']), (retry, None))
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+
+    def test_snapshot_permission_or_unknown_outcome_never_elects_another_disk(self):
+        for error in (APIError('Forbidden'), TimeoutError(), APIError('InvalidSnapshotId.NotReady')):
+            with self.subTest(error=error):
+                self.oss, self.ecs = Store(), Compute(self.cfg)
+                opening = self.select_snapshot()
+                self.ecs.refuse = error
+                for failure in (type(error), TimeoutError):
+                    with self.assertRaises(failure):
+                        dev_disk.ensure(self.cfg, self.ecs, self.oss, opening, 'first',
+                                        lambda: NOW + timedelta(days=1), None)
+                    self.ecs.refuse = APIError('InvalidSnapshotId.NotFound')
+                self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+                self.assertEqual(cloud.latest(self.cfg, self.oss, opening['task']), (opening, None))
+                self.assertIsNone(dev_disk.snapshot_refusal(self.cfg, self.ecs, self.oss, opening))
 
     def test_on_demand_is_explicit_scoped_and_checked_against_the_actual_instance(self):
         self.value['launch_overrides']['spot_strategy'] = 'NoSpot'

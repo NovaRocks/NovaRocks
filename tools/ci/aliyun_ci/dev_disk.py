@@ -29,14 +29,25 @@ from .plan import parse_time
 from .ports import APIError
 
 
-def select(opening, settings, size):
+class SnapshotGone(APIError):
+    """Only an unambiguous CreateDisk refusal can end an attempt without a disk."""
+
+
+def select(opening, settings, size, *, selection=None):
     # Both the initialization UUID and the create token are elected in open.json.
     token = hashlib.sha256(('work-disk-' + opening['token']).encode()).hexdigest()
     tags = {k: opening['tags'][k] for k in ('deployment', 'repository', 'dev_task')}
     tags.update(purpose='development-work', disk_request=token)
-    return {'ZoneId': settings['zone_id'], 'Size': size or settings['size_gib'],
-            'Category': settings['category'], 'PerformanceLevel': settings['performance_level'],
-            'ClientToken': token, 'tags': tags, 'uuid': str(uuid.uuid4()), 'source': 'empty'}
+    request = {'ZoneId': settings['zone_id'], 'Size': size or settings['size_gib'],
+               'Category': settings['category'], 'PerformanceLevel': settings['performance_level'],
+               'ClientToken': token, 'tags': tags, 'source': 'empty'}
+    if selection is not None:
+        request.update(selection=selection, source=selection['source'])
+    if request['source'] == 'snapshot':
+        request.update(SnapshotId=selection['snapshot_id'], uuid=selection['uuid'])
+    else:
+        request['uuid'] = str(uuid.uuid4())
+    return request
 
 
 def root(config, opening):
@@ -108,6 +119,28 @@ def available(disk):
                 and not (disk.get('Attachments') or {}).get('Attachment'))
 
 
+def snapshot_refusal(config, ecs, oss, opening):
+    """Reconcile a refusal with the single disk submission and current inventory."""
+    request = opening['work_disk']
+    if 'SnapshotId' not in request or opening['attempt'] != opening['disk_owner']:
+        return None
+    prefix = root(config, opening)
+    refusal = cloud.optional(oss, prefix + '/disk-refusal.json')
+    if refusal is None:
+        return None
+    issued = cloud.optional(oss, prefix + '/disk-issued.json')
+    if (not issued or not issued.get('submission') or issued['token'] != request['ClientToken']
+            or refusal != dict(issued, snapshot_id=request['SnapshotId'], code='InvalidSnapshotId.NotFound')):
+        raise ValueError('snapshot refusal differs from the original disk submission')
+    fence = cloud.optional(oss, prefix + '/allocation.json')
+    if ((fence and (fence['state'] != 'cancelled' or fence['token'] != opening['token']))
+            or any(cloud.optional(oss, prefix + '/' + name + '.json') is not None
+                   for name in ('disk-created', 'disk', 'instance'))
+            or inventory(ecs, opening) or cloud.find_claim(config, ecs, opening)):
+        raise ValueError('cannot replace a snapshot request with outstanding resources')
+    return dict(state='snapshot_gone', request=issued['token'], snapshot_id=request['SnapshotId'], code=refusal['code'])
+
+
 def ensure(config, ecs, oss, opening, observer, now, sleep):
     saved = original(config, oss, opening)
     if saved:
@@ -118,22 +151,32 @@ def ensure(config, ecs, oss, opening, observer, now, sleep):
     prefix = root(config, opening)
     request = opening['work_disk']
     key = prefix + '/disk-issued.json'
-    owner = cloud.elect(oss, key, {'observer': observer, 'token': request['ClientToken']})
+    # A reconnect (even by the same observer) may only reconcile an unknown outcome.
+    submission = dict(observer=observer, token=request['ClientToken'], submission=uuid.uuid4().hex)
+    owner = cloud.elect(oss, key, submission)
     if owner['token'] != request['ClientToken']:
         raise ValueError('competing work disk request')
-    if owner['observer'] == observer and not inventory(ecs, opening):
-        params = {k: request[k] for k in ('ZoneId', 'Size', 'Category', 'PerformanceLevel', 'ClientToken', 'SnapshotId')
+    if owner == submission and not inventory(ecs, opening):
+        params = {k: request[k] for k in ('ZoneId', 'Size', 'PerformanceLevel', 'ClientToken', 'SnapshotId')
                   if k in request}
+        params['DiskCategory'] = request['Category']
         try:
             result = ecs.call('CreateDisk', RegionId=opening['region'], Tag=tag_query(request['tags']), **params)
-            oss.put(prefix + '/disk-created.json', cloud.encode({'disk_id': result['DiskId']}), write_once=True)
         except (ConnectionError, TimeoutError):
             pass
         except APIError as exc:
-            if exc.code not in UNKNOWN:
+            if exc.code == 'InvalidSnapshotId.NotFound' and 'SnapshotId' in request:
+                refused = dict(submission, snapshot_id=request['SnapshotId'], code=exc.code)
+                oss.put(prefix + '/disk-refusal.json', cloud.encode(refused), write_once=True)
+            elif exc.code not in UNKNOWN:
                 raise
+        else:
+            oss.put(prefix + '/disk-created.json', cloud.encode({'disk_id': result['DiskId']}), write_once=True)
     # A lost response or competing controller can only adopt the original tagged volume.
     while now() < parse_time(opening['deadline']):
+        if refusal := snapshot_refusal(config, ecs, oss, opening):
+            cloud.close_snapshot_refusal(config, oss, opening, refusal, now)
+            raise SnapshotGone(refusal['code'], 'the selected build snapshot disappeared before disk creation')
         disk = inventory(ecs, opening)
         created = cloud.optional(oss, prefix + '/disk-created.json')
         if disk and created and created['disk_id'] != disk['DiskId']:
@@ -199,6 +242,8 @@ def verify_attached(opening, disks, disk_id):
 def disposition(config, ecs, oss, opening):
     saved = original(config, oss, opening)
     if not saved:
+        if refusal := snapshot_refusal(config, ecs, oss, opening):
+            return refusal
         return {'state': 'unconfirmed', 'request': opening['work_disk']['ClientToken']}
     disk = inventory(ecs, opening, saved['disk_id'])
     facts = {'disk_id': saved['disk_id'], 'zone_id': opening['work_disk']['ZoneId']}
@@ -220,6 +265,8 @@ def release_compute(config, ecs, oss, opening, identifier, instance, timeline, n
     attempt = cloud.attempt_root(config, opening)
     saved = original(config, oss, opening)
     if not saved:
+        if not instance and not identifier and (refusal := snapshot_refusal(config, ecs, oss, opening)):
+            return refusal
         if cloud.optional(oss, root(config, opening) + '/disk-issued.json'):
             raise ValueError('resolve original disk issuance before closing')
         raise ValueError('cannot close without a disk receipt; resolve the original request')
