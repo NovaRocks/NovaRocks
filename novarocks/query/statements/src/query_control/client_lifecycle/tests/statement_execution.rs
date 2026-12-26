@@ -1544,7 +1544,6 @@ async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() 
             WorkloadConfig {
                 query_concurrency_limit: 1,
                 waiting_limit: 1,
-                ..WorkloadConfig::default()
             },
         );
         let first = fixture.post(None);
