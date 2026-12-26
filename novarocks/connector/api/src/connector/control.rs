@@ -871,8 +871,7 @@ pub trait ConnectorControlResolver: Send + Sync {
     ) -> Result<ConnectorControlPlanningPin, ConnectorError>;
 }
 
-/// Lifecycle port owned by the coordinator composition root. Core may register
-/// or retire a logical control generation, but it never owns the registry.
+/// Read capabilities for the coordinator-owned control generations.
 pub trait ConnectorControlRegistry:
     ConnectorControlResolver
     + ConnectorCatalogMutationResolver
@@ -882,9 +881,6 @@ pub trait ConnectorControlRegistry:
     + ConnectorCleanupMaintenanceResolver
     + ConnectorStatisticsResolver
 {
-    fn register(&self, binding: ConnectorControlBinding) -> Result<(), ConnectorError>;
-
-    fn retire_current(&self, catalog_name: &CatalogName) -> Result<(), ConnectorError>;
 }
 
 /// Keeps one control generation live from metadata/planning until the caller

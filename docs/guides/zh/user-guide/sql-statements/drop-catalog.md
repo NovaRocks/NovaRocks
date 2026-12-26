@@ -31,6 +31,12 @@ DROP CATALOG [ IF EXISTS ] name [ RESTRICT ]
 
 `IF EXISTS` 用于处理名称已不存在的情况。当前拒绝 CASCADE。静态配置要按各角色的部署流程修改，不能用本命令代替。删除登记不会替你检查湖上所有对象是否已清理。
 
+开发模式下，内置目录 `system` 和 `default_catalog` 均不可删除，带 `IF EXISTS` 也会返回 `NOT_SUPPORTED`。已经绑定旧目录的查询可以继续使用原实例。
+
+## 重发的风险
+
+每条 DROP 都按取得变更锁时的名字选择目录。如果第一次请求已生效，其他会话随后重建了同名目录，再次执行会删除新目录。即使带 `IF EXISTS` 也一样。看到 `do_not_retry=true` 时不要重试。缺少该标记也不能证明重试安全，先核对第一次执行的结果和当前目录身份。
+
 ## 示例
 
 只删除 [CREATE CATALOG](create-catalog.md) 示例建立的开发目录。

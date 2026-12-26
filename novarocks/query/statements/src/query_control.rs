@@ -4883,6 +4883,96 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }
     #[tokio::test]
+    async fn command_transfer_fills_missing_effect_from_the_original_decision() {
+        use crate::api::{PublicationFacts, StatementExternalEffectDisposition::*};
+        use crate::session::StatementOutputShape;
+        use crate::session_control::{
+            StatementActionReady, StatementActionValue, StatementCommandCompletion,
+        };
+        use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Stage {
+            Unopened,
+            Opened,
+            Authorized,
+            Observed,
+            FrozenBeforeObservation,
+            BranchDelete,
+        }
+        use Stage::*;
+        for (stage, expected) in [
+            (Unopened, None),
+            (Opened, Some(KnownUncommitted)),
+            (Authorized, Some(CommitUnknown)),
+            (Observed, Some(KnownCommitted)),
+            (FrozenBeforeObservation, Some(CommitUnknown)),
+            (BranchDelete, Some(KnownCommitted)),
+        ] {
+            let control = Arc::new(QueryApplicationControl::default());
+            let service = QueryControlService::new(control.clone());
+            let (workload, capacity) = local_workload();
+            let owner = original_local_statement(&control, &service, &workload, 7).await;
+            let decision = owner.decision();
+            if stage != Unopened {
+                let operation = decision.operation().unwrap();
+                if stage != Opened {
+                    assert!(operation.authorize());
+                }
+                if stage == FrozenBeforeObservation {
+                    decision.freeze().unwrap();
+                }
+                if matches!(stage, Observed | FrozenBeforeObservation | BranchDelete) {
+                    operation.observe(
+                        PublicationFacts {
+                            disposition: Some(KnownCommitted),
+                            confirmed_deletion: false,
+                        },
+                        true,
+                    );
+                }
+            }
+            let (completion, shape) = if stage == BranchDelete {
+                (
+                    StatementCommandCompletion::no_count(),
+                    StatementOutputShape::Rows,
+                )
+            } else {
+                (
+                    StatementCommandCompletion::empty(),
+                    StatementOutputShape::Empty,
+                )
+            };
+            let mut ready =
+                StatementActionReady::new(Ok(StatementActionValue::Ok(completion)), owner);
+            ready.prepare_completion(
+                shape,
+                ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: false,
+                    variant_binary: false,
+                    number: false,
+                }),
+            );
+            let mut output = None;
+            StatementActionReady::transfer_protocol_in(&mut Some(ready), &mut output).unwrap();
+            let output = output.unwrap();
+            assert_eq!(output.external_effect_disposition(), expected, "{stage:?}");
+            let crate::protocol_delivery::QuerySessionOutput::GovernedCompletion(result) = output
+            else {
+                panic!("expected original command completion at {stage:?}")
+            };
+            let (actual, rows, mut protocol) = result.into_parts_with_rows();
+            assert_eq!(actual, completion);
+            assert_eq!(rows.is_some(), stage == BranchDelete);
+            drop(rows);
+            let _ = protocol.complete();
+            assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+        }
+    }
+
+    #[tokio::test]
     async fn post_transfer_failures_retain_original_effect_cause_and_last_window_alias() {
         use crate::api::StatementExternalEffectDisposition;
         use crate::session_control::{
@@ -4927,6 +5017,9 @@ mod tests {
             slot.install(service.clone()).unwrap();
             let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
             let token = owner.as_ref().unwrap().token();
+            // The action already collected a stronger effect. Transferring
+            // its result must not replace it with this uncommitted operation.
+            let _uncommitted = owner.as_ref().unwrap().decision().operation().unwrap();
             let mut action: Option<Box<dyn GovernedStatementAction>> =
                 Some(Box::new(OriginalCompletion(completion, effect)));
             let mut wait = None;

@@ -2199,7 +2199,7 @@ mod partition_planning_tests {
                 ))
                 .unwrap();
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
-        host.register(binding).unwrap();
+        novarocks_catalog::test_support::register_binding(&host, binding).unwrap();
         let planning = host.acquire_current(&instance).unwrap();
         let ports = {
             let trc_catalog =

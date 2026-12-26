@@ -44,39 +44,22 @@ impl CatalogServiceMaterializer<'_> {
             } else {
                 SystemTableBinding::Catalog(relation.catalog.clone())
             };
-            let observation = if relation.catalog == SYSTEM_CATALOG
-                || relation.catalog == DEFAULT_CATALOG
-            {
-                None
-            } else {
-                match self.require_catalog_admission(&relation.catalog) {
-                    Ok(observation) => {
-                        if self
-                            .service
-                            .registry()
-                            .read()
-                            .expect("catalog service declaration registry")
-                            .require_catalog(&relation.catalog)
-                            .is_err()
-                        {
+            let observation =
+                if relation.catalog == SYSTEM_CATALOG || relation.catalog == DEFAULT_CATALOG {
+                    None
+                } else {
+                    match self.require_catalog_admission(&relation.catalog) {
+                        Ok(observation) => observation,
+                        Err(CatalogResolutionError::Missing { .. }) => {
                             return CatalogRelationFact::system_table(
                                 need,
                                 Err(SystemTableLookupError::CatalogNotFound),
                             )
                             .map_err(|error| SqlCompileError::InvalidRequest(error.to_string()));
                         }
-                        observation
+                        Err(error) => return Err(error.into_compile()),
                     }
-                    Err(CatalogResolutionError::Missing { .. }) => {
-                        return CatalogRelationFact::system_table(
-                            need,
-                            Err(SystemTableLookupError::CatalogNotFound),
-                        )
-                        .map_err(|error| SqlCompileError::InvalidRequest(error.to_string()));
-                    }
-                    Err(error) => return Err(error.into_compile()),
-                }
-            };
+                };
             let declared = match registry.declare(&binding, &relation.namespace, &relation.table) {
                 SystemTableLookup::Declared(declaration) => Ok(declaration),
                 SystemTableLookup::UnknownSchema => Err(SystemTableLookupError::SchemaNotFound),

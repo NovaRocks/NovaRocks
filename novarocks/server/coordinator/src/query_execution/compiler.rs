@@ -665,8 +665,11 @@ impl novarocks_connector_api::connector::ConnectorStatisticsResolver
 }
 
 #[cfg(test)]
-impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnectorControlRegistry {
-    fn register(
+impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnectorControlRegistry {}
+
+#[cfg(test)]
+impl TestConnectorControlRegistry {
+    pub(crate) fn register(
         &self,
         binding: novarocks_connector_api::connector::ConnectorControlBinding,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
@@ -692,31 +695,6 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
         }
         active.insert(catalog_name, Arc::new(binding));
         Ok(())
-    }
-
-    fn retire_current(
-        &self,
-        catalog_name: &novarocks_connector_types::CatalogName,
-    ) -> Result<(), novarocks_connector_types::ConnectorError> {
-        let removed = self
-            .active
-            .lock()
-            .map_err(|_| {
-                novarocks_connector_types::ConnectorError::new(
-                    novarocks_connector_types::ConnectorErrorKind::Internal,
-                    "test connector control registry lock poisoned",
-                )
-            })?
-            .remove(catalog_name);
-        removed.map(|_| ()).ok_or_else(|| {
-            novarocks_connector_types::ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::NotFound,
-                format!(
-                    "connector control instance `{}` is not active",
-                    catalog_name.as_str()
-                ),
-            )
-        })
     }
 }
 

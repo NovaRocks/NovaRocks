@@ -78,7 +78,7 @@ impl CatalogServiceMaterializer<'_> {
             return fact.map_err(crate::mv::domain::application::MvApplicationError::from_compile);
         }
         let relation = need.relation();
-        let observation = self.original_catalog_admission(&relation.catalog)?;
+        self.original_catalog_admission(&relation.catalog)?;
         let key = QueryRelationRequestKey::from_need(need)
             .map_err(crate::mv::domain::application::MvApplicationError::from_compile)?;
         let result = if let Some(memo) = self.cached_relation(&key) {
@@ -102,12 +102,7 @@ impl CatalogServiceMaterializer<'_> {
             .await;
             self.retain_relation_observation(need, key, observed)
         };
-        let admission = self.original_catalog_admission(&relation.catalog).and_then(|current| {
-            if current == observation { Ok(()) } else {
-                Err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error(
-                    "catalog generation changed while acquiring its planning pin"))
-            }
-        });
+        let admission = self.original_catalog_admission(&relation.catalog);
         let fact = result.map_err(original_relation_error)?;
         admission?;
         if let (Some(storage), novarocks_sql::compiler::CatalogRelationOutcome::View(definition)) =
@@ -344,9 +339,21 @@ impl CatalogServiceMaterializer<'_> {
         SqlCompileError,
     > {
         let catalog = identity.catalog_name.as_str();
+        // An index hit is only a candidate. Respect an existing binding
+        // without fixing this name for the statement on a speculative read.
         let observation = self
-            .require_catalog_admission(catalog)
+            .catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)
             .map_err(CatalogResolutionError::into_compile)?;
+        if let Some(current) = &observation
+            && self
+                .bindings
+                .bound_catalog(&identity.catalog_name)
+                .is_some()
+        {
+            self.bindings
+                .bind_catalog(current)
+                .map_err(|error| SqlCompileError::Compilation(error.into()))?;
+        }
         let (controls, context) = self.loader.connector_read_context().ok_or_else(|| {
             SqlCompileError::Compilation("no connector context for MV verification".into())
         })?;
@@ -712,7 +719,7 @@ impl CatalogServiceMaterializer<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -762,22 +769,15 @@ mod tests {
         answers: Vec<novarocks_catalog::CatalogAdmission>,
         calls: AtomicUsize,
     }
+    pub(in crate::catalog_application) fn catalog_admissions(
+        answers: Vec<novarocks_catalog::CatalogAdmission>,
+    ) -> impl novarocks_catalog::CatalogApplicationPort {
+        ObservedCatalogAdmission {
+            answers,
+            calls: AtomicUsize::new(0),
+        }
+    }
     impl novarocks_catalog::CatalogApplicationPort for ObservedCatalogAdmission {
-        fn create_catalog(
-            &self,
-            _: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            unreachable!("catalog mutation is not part of admission")
-        }
-        fn drop_catalog(
-            &self,
-            _: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            unreachable!("catalog mutation is not part of admission")
-        }
         fn admit_catalog(
             &self,
             _: &novarocks_connector_types::CatalogName,

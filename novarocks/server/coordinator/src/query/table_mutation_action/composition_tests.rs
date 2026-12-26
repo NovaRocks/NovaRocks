@@ -30,7 +30,7 @@ use crate::query_execution::{
     internal_result_cpu::InternalResultCpuOwner,
 };
 use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
-use novarocks_catalog::ConnectorControlHost;
+use novarocks_catalog::{ConnectorControlHost, test_support};
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
@@ -169,7 +169,7 @@ impl Fixture {
                 ))
             })
             .unwrap();
-            host.register_role_binding(binding).unwrap();
+            test_support::register_role_binding(&host, binding).unwrap();
         } else {
             let factory = IcebergConnectorFactory::new(resources);
             let request = ConnectorControlFactoryRequest::try_new(
@@ -181,8 +181,11 @@ impl Fixture {
             .with_catalog_properties(catalog_properties.clone())
             .unwrap();
             let binding = factory.create_control(request).unwrap().into_binding();
-            host.register(binding.with_catalog_properties(catalog_properties).unwrap())
-                .unwrap();
+            test_support::register_binding(
+                &host,
+                binding.with_catalog_properties(catalog_properties).unwrap(),
+            )
+            .unwrap();
         }
         // Real Connector setup precedes this statement's Root admission. It is
         // not counted as the Table Action's execution or resource evidence.
@@ -534,9 +537,13 @@ impl Fixture {
     }
     fn retire_current(&mut self) {
         assert!(!self.retired);
-        self.host.retire_current(&self.key.catalog_name).unwrap();
+        test_support::retire_current(&self.host, &self.key.catalog_name).unwrap();
         self.retired = true;
         assert!(self.host.acquire_current(&self.key.catalog_name).is_err());
+    }
+    fn assert_original_generation_retained(&self) {
+        assert!(self.binding_weak.upgrade().is_some());
+        assert!(self.metadata_weak.upgrade().is_some());
     }
     async fn close(mut self, mut action: Action, cancelled: bool) {
         assert!(action.delivered);
@@ -552,10 +559,7 @@ impl Fixture {
         if !self.retired {
             self.retire_current();
         }
-        assert!(
-            self.host.take_ready_retires().unwrap().is_empty(),
-            "original Source still owns its actual lease"
-        );
+        self.assert_original_generation_retained();
         let mut residual = None;
         action.handoff_residual_in(&mut residual).unwrap();
         tokio::time::timeout(
@@ -571,9 +575,6 @@ impl Fixture {
     }
 
     async fn close_retired_resources(mut self, cancelled: bool) {
-        let retires = self.host.take_ready_retires().unwrap();
-        assert_eq!(retires.len(), 1);
-        assert_eq!(retires[0].key, self.key);
         assert!(self.binding_weak.upgrade().is_none());
         assert!(self.metadata_weak.upgrade().is_none());
         self.planning.as_ref().unwrap().close().await.unwrap();
@@ -726,7 +727,7 @@ async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_release
             .connector_call_exited()
     );
     fixture.retire_current();
-    assert!(fixture.host.take_ready_retires().unwrap().is_empty());
+    fixture.assert_original_generation_retained();
     let result = fixture.finish_action(&mut action).await.unwrap();
     assert!(matches!(
         result,

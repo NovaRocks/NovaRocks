@@ -209,7 +209,9 @@ SQL client
   两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
-  FE 不开本地数据库。开发目录发布、进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
+  开发目录在 `novarocks/catalog/service/src/service/development.rs` 物化一次再切换控制代，DROP 按锁内当前名字撤销。
+  `QueryTableBindingStore` 按目录名核对同一句各轮的代次，已绑定的读者保留原代，见 [ADR-0412](docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md)。
+  FE 不开本地数据库。进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
 
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。

@@ -5,6 +5,9 @@ domain: [catalog-attachment, frontend-state-families, frontend-durable-records, 
 status: active
 supersedes: [ADR-0114, ADR-0122, ADR-0143]
 superseded-by: null
+partially-superseded-by: [ADR-0412]
+partially-superseded-scope:
+  ADR-0412: "Development catalogs publish after materialization under rule 2."
 partially-supersedes:
   - id: ADR-0140
     scope: "Retire the StateStore contract and conformance crates. General provider and test isolation still apply."
@@ -23,8 +26,7 @@ provenance:
   - "discussion: 2026-12-17 Catalog publication and retirement of generic frontend storage"
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/1488"
 code-anchors:
-  - "novarocks/catalog/service/src/application.rs (CatalogMutationReceipt)"
-  - "novarocks/catalog/service/src/service.rs (create_development_catalog, drop_development_catalog)"
+  - "novarocks/catalog/service/src/service/development.rs (create_development_catalog, drop_development_catalog)"
   - "novarocks/catalog/service/src/desired_state/dev_memory.rs (DevMemoryCatalogSource)"
   - "novarocks/connector/iceberg/src/role_binding.rs (materialize_control_blocking)"
 ---
@@ -38,12 +40,12 @@ code-anchors:
 | 事实 | 来源与寿命 |
 |---|---|
 | 生产目录与凭据 | FE 和 BE 从各自的角色文件装载。每个角色用本地凭据建立实例。 |
-| 开发动态目录 | `DevMemoryCatalogSource` 随 FE 进程创建。删除后重建同名目录会得到新的来源身份和版本。 |
+| 开发动态目录 | `DevMemoryCatalogSource` 为本进程准备候选定义，已发布记录由控制代当前表保存。删除后重建同名目录会得到新的来源身份和版本。 |
 | 配置与代际 | 同一来源条目可以换配置。`source_entry_id` 只识别来源，读取还要持有准确版本的绑定。 |
 | 物化视图 | Iceberg 保存公开定义、私有表和已发布结果。FE 在使用时回湖核验，重启后从空的改写索引开始。 |
 
-`create_development_catalog` 先发布内存定义，再等待装载。因此即使用户收到装载错误，定义也可能已经存在。
-`drop_development_catalog` 按观察到的句柄删除，在同一临界区确认生效并退役投影。已有读取继续使用原代际。
+按 [ADR-0412](ADR-0412-publish-development-catalogs-after-materialization.md)，`create_development_catalog` 在本地物化成功后才发布完整实例，确认物化失败时可改正并同名重发。
+`drop_development_catalog` 删除取得 DDL 锁时该名字指向的代次。已经完成绑定的读取继续使用原代。
 两个操作都不需要通用数据库提供提交历史。
 
 ## 考虑过的选项
@@ -55,7 +57,7 @@ code-anchors:
 ## 裁决
 
 1. **按来源恢复。** 移除通用 StateStore API、运行时、测试库和 SQLite、MySQL、FoundationDB 后端。角色继续拒绝旧配置键，不探测、迁移或删除旧库。旧数据由原持有人保管。
-2. **按生效点报告。** 原语句在变更前授权。`CatalogMutationReceipt` 在内存定义实际改变时记录提交并报告一次已提交观察。后续装载失败仍返回原错误，保留已生效事实。未提交标记不能证明执行退出。湖上提交由原 Connector 核实。
+2. **按生效点报告。** 开发目录先发布定义再装载的约定由 [ADR-0412](ADR-0412-publish-development-catalogs-after-materialization.md) 取代。目录服务在切换控制代前取得原语句授权，切换后立即报告实际效果，再释放 DDL 锁并通知新建或释放旧代。未提交标记不能证明执行退出。湖上提交由原 Connector 核实。
 3. **按原定义绑定。** 工厂核对 Provider 和实例归属，角色继续使用原类型化属性。不得从运行时默认值或请求中的干扰属性重建定义。
 4. **按服务验证寿命。** 取消 FE 状态族清单、持久前缀登记和扫描。统计缓存验证来源修订，本地视图验证新进程不可见，DML 验证发布与收尾，BE 拓扑验证到期与换代。原 ADR-0114 在此指 `ADR-0114-closed-frontend-state-family-manifest.md`。
 

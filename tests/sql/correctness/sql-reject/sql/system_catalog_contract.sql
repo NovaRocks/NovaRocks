@@ -55,7 +55,7 @@ INSERT INTO system.metadata.materialized_views SELECT * FROM system.metadata.mat
 DROP CATALOG system;
 
 -- query 9
--- @expect_trino_error=ALREADY_EXISTS,USER_ERROR
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE CATALOG system USING iceberg
 WITH (
     "iceberg.catalog.type" = 'rest',

@@ -39,7 +39,7 @@ use crate::catalog_application::query_catalog::{CatalogServiceSource, QueryCatal
 use crate::catalog_application::resolver::{CatalogAdmission, ResolvedTableTarget};
 use crate::catalog_application::statement::{
     CatalogDropContext, CatalogMutationContext, execute_create_database_statement,
-    execute_drop_catalog_statement, execute_drop_database_statement, execute_drop_table_statement,
+    execute_drop_database_statement, execute_drop_table_statement,
     lower_semantic_iceberg_schema_change,
 };
 use novarocks_catalog::{CatalogApplicationPort, CatalogCreateCommand};
@@ -227,20 +227,6 @@ impl CatalogCommandExecutor {
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<StatementResult, CommandError> {
         match command {
-            CatalogSqlCommand::CreateCatalog(command) => {
-                let command = lower_semantic_create_catalog(command)?;
-                novarocks_catalog::validate_catalog_create_name(&command.catalog_name).map_err(
-                    |error| {
-                        CommandError::from_failure_cause(
-                            novarocks_failure_types::SharedFailureCause::new(error),
-                        )
-                    },
-                )?;
-                self.execute_create_catalog(command)
-            }
-            CatalogSqlCommand::DropCatalog { name, if_exists } => {
-                execute_drop_catalog_statement(self, name, *if_exists)
-            }
             CatalogSqlCommand::CreateDatabase {
                 name,
                 if_not_exists,
@@ -277,7 +263,9 @@ impl CatalogCommandExecutor {
             CatalogSqlCommand::TruncateTable { .. } => {
                 Err(("TRUNCATE belongs to the DML lifecycle executor".to_string()).into())
             }
-            CatalogSqlCommand::ShowCreateTable { .. }
+            CatalogSqlCommand::CreateCatalog(_)
+            | CatalogSqlCommand::DropCatalog { .. }
+            | CatalogSqlCommand::ShowCreateTable { .. }
             | CatalogSqlCommand::CreateTable(_)
             | CatalogSqlCommand::AlterIcebergTable(_) => {
                 Err(("catalog command belongs to a dedicated semantic adapter".to_string()).into())
@@ -318,21 +306,6 @@ impl CatalogCommandExecutor {
                     .into(),
             ),
         }
-    }
-
-    fn execute_create_catalog(
-        &self,
-        command: CatalogCreateCommand,
-    ) -> Result<StatementResult, CommandError> {
-        let application = self.catalog_application.as_ref().ok_or_else(|| {
-            "catalog statements require a configured coordinator catalog application".to_string()
-        })?;
-        application.create_catalog(command).map_err(|error| {
-            CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
-        })?;
-        Ok(StatementResult::Ok)
     }
 }
 

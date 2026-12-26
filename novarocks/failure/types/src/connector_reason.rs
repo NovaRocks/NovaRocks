@@ -103,11 +103,18 @@ pub const DDL_NOT_SUPPORTED: FailureReason =
 pub const DDL_SCHEMA_NOT_EMPTY: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(72).unwrap());
 
+/// A catalog already occupies the name requested by CREATE CATALOG.
+pub const DDL_CATALOG_ALREADY_EXISTS: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(73).unwrap());
+
 #[derive(Debug)]
 pub enum CatalogDdlFailure {
     RelationNotFound(String),
     RelationAlreadyExists(String),
+    /// Complete public diagnostic for the missing catalog name.
     CatalogNotFound(String),
+    /// Complete public diagnostic for the conflicting catalog name.
+    CatalogAlreadyExists(String),
     ColumnNotFound(String),
     DropMaterializedViewNotFound(String),
     MaterializedViewAlreadyExists(String),
@@ -121,6 +128,7 @@ impl std::fmt::Display for CatalogDdlFailure {
             Self::RelationNotFound(detail)
             | Self::RelationAlreadyExists(detail)
             | Self::CatalogNotFound(detail)
+            | Self::CatalogAlreadyExists(detail)
             | Self::ColumnNotFound(detail)
             | Self::DropMaterializedViewNotFound(detail)
             | Self::MaterializedViewAlreadyExists(detail)
@@ -139,6 +147,7 @@ impl FailureProjection for CatalogDdlFailure {
             Self::RelationNotFound(_) => DDL_RELATION_NOT_FOUND,
             Self::RelationAlreadyExists(_) => DDL_RELATION_ALREADY_EXISTS,
             Self::CatalogNotFound(_) => DDL_CATALOG_NOT_FOUND,
+            Self::CatalogAlreadyExists(_) => DDL_CATALOG_ALREADY_EXISTS,
             Self::ColumnNotFound(_) => DDL_COLUMN_NOT_FOUND,
             Self::DropMaterializedViewNotFound(_) => DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
             Self::MaterializedViewAlreadyExists(_) => DDL_MATERIALIZED_VIEW_ALREADY_EXISTS,

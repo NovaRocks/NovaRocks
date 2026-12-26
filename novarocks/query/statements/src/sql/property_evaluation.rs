@@ -176,7 +176,18 @@ pub fn prepare_trino_create_catalog(
             "CREATE CATALOG USING requires an undelimited connector name",
         ));
     }
-    let connector_name = copy_string(&statement.connector_name.value, control)?;
+    let connector = &statement.connector_name.value;
+    if !connector.starts_with(|c: char| c.is_ascii_lowercase())
+        || !connector
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(QueryServiceError::new(
+            QueryServiceErrorKind::InvalidValue,
+            "CREATE CATALOG USING requires a connector name matching [a-z][a-z0-9_]*",
+        ));
+    }
+    let connector_name = copy_string(connector, control)?;
     // COMMENT is a syntax fact. The catalog creation owner consumes no comment.
     Ok(novarocks_sql::semantic::command::CatalogCreateCommand {
         if_not_exists: statement.not_exists,
