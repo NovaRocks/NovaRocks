@@ -104,6 +104,10 @@ fn resource_group_query_types_follow_trino_484_statements() {
             "ALTER TABLE t EXECUTE optimize",
             QueryType::AlterTableExecute,
         ),
+        (
+            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
+            QueryType::AlterTableExecute,
+        ),
         ("CREATE TABLE t (x BIGINT)", QueryType::DataDefinition),
         ("TRUNCATE TABLE t", QueryType::DataDefinition),
         ("CALL lake.system.proc()", QueryType::DataDefinition),
@@ -321,10 +325,6 @@ fn application_distinguishes_bad_bindings_and_persistent_definitions() {
         ("SET PATH lake.s", "sql.admit.unsupported_statement"),
         (
             "EXPLAIN ANALYZE DELETE FROM t",
-            "sql.admit.unsupported_statement",
-        ),
-        (
-            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
             "sql.admit.unsupported_statement",
         ),
     ] {
