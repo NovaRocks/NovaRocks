@@ -477,14 +477,16 @@ def qualification_proof(archive, candidate, run, target=None):
         if target is not None:
             if request.get('image_binding_sha256') != binding.digest(target) or request.get('test') != 'oss-smoke':
                 raise ValueError('qualification archive belongs to another numeric target binding or test')
+            # The SQL runner writes the step separately. Only live delivery adds
+            # the round identity, so bind the immutable archive to its run here.
+            check_identity(run, request)
+            check_identity(end, request)
             verified = []
-            with source.extractfile('events.jsonl') as events:
-                for line in events:
-                    event = json.loads(line)
-                    if event.get('kind') == 'verified_step':
-                        check_identity(event, request)
-                        verified.append(first_query(event))
-            if verified != [True]:
+            if 'verified-steps.jsonl' in source.getnames():
+                with source.extractfile('verified-steps.jsonl') as steps:
+                    verified = [json.loads(line) for line in steps]
+            if (len(verified) != 1 or not isinstance(verified[0], dict)
+                    or verified[0].get('kind') != 'verified_step' or not first_query(verified[0])):
                 raise ValueError('qualification archive lacks the original verified OSS query result')
         if (request['qualify'] is not True or request['image_id'] != candidate['image_id']
                 or request['sha'] != run['sha'] or request['preparation_sha'] != candidate['preparation_sha']
