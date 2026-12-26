@@ -147,7 +147,7 @@ Data 接收普通 Apply、状态、结果和对等数据等其余请求。共享
 管理 HTTP 与停机报告见 `novarocks/server/node-management`。服务端、客户端和路径探针须同版更新。
 见 [ADR-0353](../../../../adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)。
 
-Worker 在 `novarocks/worker/src/coordination/` 分两级决定请求的先后。
+Worker 在 `novarocks/coordination/worker/src/coordination/` 分两级决定请求的先后。
 `worker_control.rs` 管理实例的创建、排空和移除。每份节点执行有一个 Tokio 任务，
 其中的写者在 `writer.rs` 按同一条队列的次序处理请求、结论提议和作业回报。
 写者就地更新状态和发布回复，把耗时的更新应用与清理交给作业。即使 Split 还在应用，

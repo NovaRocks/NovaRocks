@@ -6786,7 +6786,7 @@ pub(super) fn observed_reader_catalog_versions(
 ///
 /// This is deliberately a monotonic fact rather than the instantaneous
 /// `opens > closes`. One unit reader belongs to one scheduled split and is
-/// closed before the next split's is opened (`novarocks/worker/src/
+/// closed before the next split's is opened (`novarocks/coordination/worker/src/
 /// connector_scan_source.rs`), so "a reader is open right now" is a
 /// per-split window that a poll can miss entirely, on any one of the
 /// Backends. "Opened one since this phase began" is true forever once it

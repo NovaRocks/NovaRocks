@@ -41,7 +41,7 @@ SELECT x, 10 / x FROM (VALUES 2, 0) t(x) ORDER BY x;
 | 语法或语句不支持 | [Parser](../../../../../novarocks/sql/parser/src/)、[语句准入](../../../../../novarocks/query/statements/src/sql/trino_admission.rs) | 位置、AST、`admit_trino_statement` 的语句分类。PREPARE 和 EXECUTE 先查看[预编译处理](../../../../../novarocks/query/statements/src/sql/trino_admission/prepared.rs) |
 | 列类型、NULL 或函数不符 | [表达式解析](../../../../../novarocks/sql/planner/src/analyzer/resolve_expr.rs)、[类型分析](../../../../../novarocks/sql/planner/src/analyzer/expression_typing.rs) | 名称、类型、转换、所选重载，以及哪些输入需要求值 |
 | 计划变化 | [逻辑计划](../../../../../novarocks/sql/planner/src/planner/logical/)、[优化器](../../../../../novarocks/sql/planner/src/optimizer/)、[物理计划](../../../../../novarocks/sql/planner/src/planner/physical/)、[分布式规划](../../../../../novarocks/sql/planner/src/planner/distributed/) | 关系输出、表达式与排序键、数据分发、fragment 边界 |
-| BE 拒绝 Task | [计划编码](../../../../../novarocks/server/coordinator/src/query_execution/physical_encoding.rs)、[请求预检](../../../../../novarocks/rpc/codec/src/resource_preflight.rs)、[准备队列](../../../../../novarocks/worker/src/coordination/preparation.rs)、[Task 安装](../../../../../novarocks/execution/worker/src/worker_task_execution/execution_host.rs) | 版本、节点和 Catalog 资格、容量、计划包以及绑定的输入布局 |
+| BE 拒绝 Task | [计划编码](../../../../../novarocks/server/coordinator/src/query_execution/physical_encoding.rs)、[请求预检](../../../../../novarocks/rpc/codec/src/resource_preflight.rs)、[准备队列](../../../../../novarocks/coordination/worker/src/coordination/preparation.rs)、[Task 安装](../../../../../novarocks/execution/worker/src/worker_task_execution/execution_host.rs) | 版本、节点和 Catalog 资格、容量、计划包以及绑定的输入布局 |
 | 计划正确但行值或错误位置有误 | [本地编译](../../../../../novarocks/execution/local-compiler/src/)、[流水线](../../../../../novarocks/execution/kernel/src/exec/pipeline/)、[表达式求值](../../../../../novarocks/scalar/expression/src/evaluator.rs) | 物理列、选择行、输入批次、NULL 和错误来源。比较两条 SELECT 在 x=0 上的求值 |
 | 值正确但客户端展示有差异 | [列声明](../../../../../novarocks/query/trino-http/src/columns.rs)、[结果驱动](../../../../../novarocks/query/trino-http/src/driver.rs)、[错误映射](../../../../../novarocks/query/trino-http/src/error_mapping.rs) | 直接核对响应页中的类型、值、能力头和错误名，再与 CLI 或 JDBC 输出比较 |
 
@@ -51,7 +51,7 @@ SELECT x, 10 / x FROM (VALUES 2, 0) t(x) ORDER BY x;
 
 - [FE 应用](../../../../../novarocks/server/coordinator/src/query/statement_action.rs)接收已分类操作。普通读取、创建表、写入和维护有各自的结果与外部效果。排队和许可从[工作负载控制](../../../../../novarocks/resource/workload-control/src/admission.rs)追踪。
 - [逻辑执行](../../../../../novarocks/coordination/logical-execution/src/)管理一次执行的启动、失败和结论，[attempt](../../../../../novarocks/coordination/attempt/src/)处理一轮协议决策。[协调执行器](../../../../../novarocks/query/statements/src/coordination/executor/)落实动作并带回事实。要区分已计划动作、实际发送和对端确认。
-- [BE 的 RPC 接收](../../../../../novarocks/rpc/worker/src/)处理协议和请求预检，[Worker 执行](../../../../../novarocks/execution/worker/src/)负责计划包与 BE 本地绑定。[Worker](../../../../../novarocks/worker/src/)管理参与和每个 Task 的生命周期。一个 Task 可以运行多条流水线，`driver` 指执行流水线的驱动，不等同于进程、任务或网络连接。
+- [BE 的 RPC 接收](../../../../../novarocks/rpc/worker/src/)处理协议和请求预检，[Worker 执行](../../../../../novarocks/execution/worker/src/)负责计划包与 BE 本地绑定。[Worker](../../../../../novarocks/coordination/worker/src/)管理参与和每个 Task 的生命周期。一个 Task 可以运行多条流水线，`driver` 指执行流水线的驱动，不等同于进程、任务或网络连接。
 - [执行类型](../../../../../novarocks/execution/types/src/)保存双方必须一致的声明，[执行内核](../../../../../novarocks/execution/kernel/src/)处理数据批次。协议生成类型留在适配边界。
 
 ## 为什么要同时看终页和进程

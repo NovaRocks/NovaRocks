@@ -214,11 +214,11 @@ SQL client
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走
-  `novarocks/failure/process-stop/src/lib.rs`。远程下线先由 `novarocks/worker/src/drain.rs` 公布 `ShuttingDown`，
+  `novarocks/failure/process-stop/src/lib.rs`。远程下线先由 `novarocks/coordination/worker/src/drain.rs` 公布 `ShuttingDown`，
   `roles/worker/graceful_shutdown.rs` 等本地工作退出后才请求同一停机，等待期间继续接收已放置的工作，
   见 [ADR-0381](docs/adr/ADR-0381-announce-worker-shutdown-before-draining.md)。停机期限参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
-- `novarocks/worker/src/**` 保管 Task 和 NodeExecution 的接管、重放、读授权与退出。
+- `novarocks/coordination/worker/src/**` 保管 Task 和 NodeExecution 的接管、重放、读授权与退出。
   `novarocks/execution/worker/src/**` 安装共享材料，编译并绑定 Task，向注入的对等端口发送。
   `novarocks/rpc/worker/src/**` 按 `novarocks/rpc/codec/src/rpc.rs::RPC_METHODS` 分配
   WorkerService 的 Control 和 Data 路由，处理对等收发与 Root 专用响应。
@@ -704,14 +704,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   每个算子的首个清理错误上报一次，其余写日志。清理错误只决定尚无结论的 Task。
   见 [ADR-0387](docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)。
 
-- `novarocks/worker/src/coordination/execution_job.rs` 的原执行作业持有 Task，
+- `novarocks/coordination/worker/src/coordination/execution_job.rs` 的原执行作业持有 Task，
   在 `preparation.rs` 排队，等待写者许可，接收 Driver 组停止，退休资源并移除接收端。
   准备失败、启动前停止或提交被拒绝时，它推进没有启动的 Runner 退出，见 ADR-0387。
   `shared.rs` 的 `FilterSenders` 在实际数据运行时登记发送作业，节点释放时收取。
   作业由 `novarocks/coordination/runtime/src/scope.rs` 登记并观察真实退出。
   见 [ADR-0378](docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
 
-- `novarocks/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
+- `novarocks/coordination/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
   与 `PreparationControlLoan` 从原 Task 提供控制访问及 scan 工作的作用域。
   Execution 与 RPC 适配器消费签发结果，身份和启动入口由原工作持有者提供。
   其他工作凭证与服务移交见 [ADR-0218](docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)。
@@ -733,7 +733,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/runtime/task/io/buffer_pressure.rs` 负责字节水位和原 Task 的输入等待。
   本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
   Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
-  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
+  `novarocks/coordination/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
   `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认，暂时的读取失败由
   `relay/read_errors.rs` 在错误窗口内重取同一段。End 放进客户端队列后才记成功，见 [ADR-0396](docs/adr/ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md)。
   见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
@@ -742,7 +742,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/runtime/exchange/endpoint.rs` 与 `runtime/exchange_slots.rs`
   一个 Task 的每个输入节点有一个接收端点，保存准确 roster、累计信用、队列和关闭状态。
   端点只有开放、正常关闭和失败停止三种状态，由自己的锁裁决。`endpoint/factory.rs` 一次造好端点，
-  `novarocks/worker/src/coordination/endpoints.rs` 由节点写者登记、封闭和移除，见
+  `novarocks/coordination/worker/src/coordination/endpoints.rs` 由节点写者登记、封闭和移除，见
   [ADR-0397](docs/adr/ADR-0397-own-exchange-receive-endpoints-by-node-execution.md)。
   每个 Unit 具有独立对齐 backing，消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。
   无序输入逐项核对领取与实际移交。位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。
@@ -771,10 +771,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   分别观测实际 custody 准备与活跃的消费解码，观察用 Weak 保留原实例可见性。
   接收与发送分别采样，不可相加为原子退出或内存上界。窗口、输出缓冲留存与重放见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
-- `novarocks/worker/src/local_activity.rs` 在本地观察 Task 和节点执行。超期只结束等待，不生成退休回执。
+- `novarocks/coordination/worker/src/local_activity.rs` 在本地观察 Task 和节点执行。超期只结束等待，不生成退休回执。
   `novarocks/execution/kernel/src/runtime/termination.rs` 定义两端的分离指标与迟到退出记录。
 
-- `novarocks/worker/src/result_buffer.rs`
+- `novarocks/coordination/worker/src/result_buffer.rs`
   BE-local result buffering, retained budget and fetch behavior.
 
 - `novarocks/execution/worker/src/{query_resources.rs,worker_task_execution/node_execution_host.rs}`
@@ -1012,7 +1012,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    (`novarocks/execution/kernel/src/runtime/task/io/exchange_edge.rs`), so no
    frame can precede the receiver that counts it.
 4. `novarocks/coordination/worker-decisions/src/{control,node_execution}.rs` owns pure BE-local
-   admission and lifecycle decisions. `novarocks/worker/src/coordination/worker_control.rs`
+   admission and lifecycle decisions. `novarocks/coordination/worker/src/coordination/worker_control.rs`
    owns process-wide routing and drain. Each node execution has one writer in
    `coordination/writer.rs`. It decides requests and reports in queue order.
    `coordination/supervision.rs` preserves published decisions and collects the
@@ -1082,7 +1082,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   mismatching is fatal; neither is ever partially matched.
 
 - `WorkerNodeRuntime` / `WorkerTaskControl`:
-  `novarocks/worker/src/coordination/{worker_control/runtime,api}.rs` provide
+  `novarocks/coordination/worker/src/coordination/{worker_control/runtime,api}.rs` provide
   the Worker runtime and request ports. Pure decisions live in
   `novarocks/coordination/worker-decisions/src/**`. The Worker runs preparation,
   updates and release as supervised work. Track physical exit independently
@@ -1477,7 +1477,7 @@ unless you edited them.
 | `novarocks/scalar/expression/**` (pure unit compilation) | `-p novarocks-expression`，并按实际调用接缝选择 LocalCompiler、Execution 或 FE 必需常量 owner |
 | `novarocks/coordination/logical-execution/**`, `novarocks/coordination/attempt/**` | 逻辑执行决定选 `-p novarocks-logical-execution`。操作重放、Split 结算、订阅退避与逐节点关闭选 `-p novarocks-attempt`。涉及读流静默、关闭回执交入或失效接续时加 `-p novarocks-coordinator`。改动两核心交接或写者时覆盖两个核心及 `-p novarocks-query -p novarocks-coordinator` |
 | `novarocks/server/coordinator/**`, `novarocks/query/statements/**`, `novarocks/catalog/service/**` | that crate, plus `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` when the change crosses the FE/BE boundary |
-| `novarocks/worker/**`, `novarocks/{server,execution,rpc}/worker/**` | `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` |
+| `novarocks/coordination/worker/**`, `novarocks/{server,execution,rpc}/worker/**` | `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
 | `novarocks/cluster/types/**`, `novarocks/catalog/types/**`, `novarocks/scalar/types/**`, `novarocks/scalar/constant-types/**`, `novarocks/connector/api/**`, `novarocks/execution/types/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
@@ -1575,8 +1575,8 @@ the guide differ.
 ## 9. Suggested Starting Points for Typical Changes
 
 - **工作签发、退出与启动入口** 见 ADR-0218 和 ADR-0378。
-  先看 `novarocks/worker/src/coordination/{ports,execution_job,shared}.rs`、
-  `novarocks/worker/src/host.rs` 和
+  先看 `novarocks/coordination/worker/src/coordination/{ports,execution_job,shared}.rs`、
+  `novarocks/coordination/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   算子退出和未启动 Runner 的收尾见 [ADR-0387](docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)；
@@ -1695,7 +1695,7 @@ the guide differ.
   从 `coordination/supervision.rs` 看失效收尾，从 `coordination/running.rs` 看停机如何等待原任务退出。
   `query_execution/backend_execution_adapter.rs` 绑定原图，`task_execution/send/` 和
   `task_execution/closing/` 负责真实发送、回报与监督接续。BE 侧看 ADR-0378、
-  `novarocks/worker/src/coordination/**`、`novarocks/coordination/worker-decisions/src/**`、
+  `novarocks/coordination/worker/src/coordination/**`、`novarocks/coordination/worker-decisions/src/**`、
   `novarocks/rpc/worker/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict。
   每段执行只允许一个写者。写者失效后，监督层不得再读失败核心或重置远端清理预算。
@@ -1709,13 +1709,13 @@ the guide differ.
   or runtime fallback.
 - **Connector scan execution**：从
   `novarocks/connector/api/src/connector/read_stack/page_stream.rs` 查看流契约和 `ConnectorTurn`。
-  `novarocks/worker/src/connector_scan_source/stream.rs` 在同一流内管理 split 领取、
+  `novarocks/coordination/worker/src/connector_scan_source/stream.rs` 在同一流内管理 split 领取、
   后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
   在 scan 分支内装配，close 返回即退出。
   见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
-  `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
+  `novarocks/query/statements/src/**`, `novarocks/coordination/worker/src/**`,
   `novarocks/rpc/{coordinator,worker,transport}/src/**`, `novarocks/execution/worker/src/**`, `novarocks/server/worker/src/**`, and the neutral contracts under `novarocks/connector/api/**`
   (Connector). Catalog generations belong to `novarocks/catalog/service/**`.
 - **Optimizer observability / plan-shape regression**: see
