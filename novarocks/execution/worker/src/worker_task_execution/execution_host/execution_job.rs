@@ -19,6 +19,7 @@
 //! Task endpoints carry only the identity needed to address the installed receiver.
 
 use super::*;
+use crate::PreparedTaskInstallation;
 use crate::worker_task_execution::prepared_owner::ResourceRollback;
 use crate::{
     PreparationFailure, PreparationRollback, PreparationWork, PreparedTask, StoppedExecution,
@@ -31,9 +32,7 @@ use novarocks_execution::runtime::{
 use novarocks_execution_types::{
     TaskConclusion, TaskDomainApplication, TaskOperationId, TerminationDetail,
 };
-use novarocks_worker::{
-    ExecutionOutcome, PreparedTaskInstallation, TaskIngressRetirement, TaskTerminalIntent,
-};
+use novarocks_worker::{ExecutionOutcome, TaskIngressRetirement, TaskTerminalIntent};
 use std::task::{Context, Poll};
 use tokio::sync::oneshot;
 

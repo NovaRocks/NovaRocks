@@ -49,7 +49,7 @@ pub struct JobProbe {
 }
 impl JobProbe {
     pub fn new(
-        factory: Arc<dyn TaskJobFactory>,
+        factory: Arc<dyn crate::TaskJobFactory>,
         task: TaskIdentity,
         ports: Arc<TaskExecutionPorts>,
         ingress: WorkerIngressResponsibility,
@@ -61,7 +61,6 @@ impl JobProbe {
             .local_activity()
             .bind_node(|| crate::MonotonicInstant::ORIGIN, || {});
         let service = ExecutionService {
-            factory,
             queue: pool.queue.clone(),
             ports,
             executor: JobExecutor::data(tokio::runtime::Handle::current()),
@@ -69,9 +68,7 @@ impl JobProbe {
         };
         let mut jobs = JobScope::new(|_| {});
         let inbox = Inbox::default();
-        let node = service
-            .factory
-            .for_node(crate::DeliveryReporter::new(&inbox.sender));
+        let node = factory.for_node(crate::DeliveryReporter::new(&inbox.sender));
         let mut execution = service
             .accept(
                 &inbox.sender,

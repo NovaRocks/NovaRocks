@@ -18,24 +18,20 @@
 //! The role owns the Worker supervisor until its final synchronous join.
 use super::super::{
     api::WorkerTaskControl, execution_job::ExecutionService, preparation::Pool,
-    shared::SharedHostFactory, subscription::ObservationProjection,
+    subscription::ObservationProjection,
 };
 use super::*;
-use crate::{
-    TaskExecutionPorts, TaskJobFactory, TaskPreparationLimits, WorkerRequestError,
-    WorkerServingState,
-};
+use crate::{TaskExecutionPorts, TaskPreparationLimits, WorkerRequestError, WorkerServingState};
 use futures::FutureExt;
 use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor};
 use novarocks_worker_decisions::node_execution::NodeExecutionConfig;
 use std::{fmt, panic::AssertUnwindSafe, sync::Mutex, time::Instant};
 
-pub struct WorkerNodeConfig {
+pub struct WorkerNodeConfig<D> {
     pub observation: ObservationProjection,
     pub backend: WorkerProcessId,
     pub clock: Arc<dyn WorkerMonotonicClock>,
-    pub node_execution_factory: Arc<dyn SharedHostFactory>,
-    pub execution: Arc<dyn TaskJobFactory>,
+    pub assemble: Arc<dyn Fn(NodeExecutionRef) -> crate::NodeServices<D> + Send + Sync>,
     pub execution_ports: TaskExecutionPorts,
     pub node_execution: NodeExecutionConfig,
     pub preparation: TaskPreparationLimits,
@@ -88,12 +84,16 @@ impl WorkerNodeRuntime {
         COORDINATION.executor()
     }
 
-    pub fn start(config: WorkerNodeConfig) -> Result<Self, WorkerNodeStartRefusal> {
-        let worker = Self::start_prepared(config)?;
+    pub fn start<D: crate::NodeDataControl>(
+        config: WorkerNodeConfig<D>,
+    ) -> Result<(Self, crate::WorkerDataRoutes<D>), WorkerNodeStartRefusal> {
+        let (worker, routes) = Self::start_prepared(config)?;
         worker.publish_ready();
-        Ok(worker)
+        Ok((worker, routes))
     }
-    pub fn start_prepared(config: WorkerNodeConfig) -> Result<Self, WorkerNodeStartRefusal> {
+    pub fn start_prepared<D: crate::NodeDataControl>(
+        config: WorkerNodeConfig<D>,
+    ) -> Result<(Self, crate::WorkerDataRoutes<D>), WorkerNodeStartRefusal> {
         let NodeExecutionConfig {
             info_max_age,
             client_timeout,
@@ -110,6 +110,7 @@ impl WorkerNodeRuntime {
         let pool = Pool::start(config.preparation).map_err(WorkerNodeStartRefusal)?;
         let serving = Arc::new(WorkerDrainState::with_state(WorkerServingState::Starting));
         let directory = Directory::with_serving(serving.clone());
+        let routes = directory.data_routes();
         let (tx, rx) = mpsc::unbounded_channel();
         let (closed, ingress_closed) = watch::channel(false);
         let (inventory, initial) = watch::channel(core.inventory());
@@ -122,7 +123,7 @@ impl WorkerNodeRuntime {
             clock: config.clock.clone(),
             serving,
             tx: tx.clone(),
-            routes: directory.reader(),
+            routes: Arc::new(directory.reader()),
             queue: pool.queue.clone(),
             wake: Arc::default(),
         });
@@ -138,14 +139,12 @@ impl WorkerNodeRuntime {
             clock: config.clock,
             config: config.node_execution,
             projection: config.observation,
-            factory: config.node_execution_factory,
-            routes: directory.reader(),
+            routes: Arc::new(directory.reader()),
             coordinator: config.coordination.jobs().clone(),
             ingress_closed,
             execution: ExecutionService {
                 queue: pool.queue.clone(),
                 ports: ports.clone(),
-                factory: config.execution,
                 executor: JobExecutor::data(config.data),
                 handoff: Arc::new(move |jobs| {
                     let _ = steps.send(Event::Steps(jobs));
@@ -159,6 +158,7 @@ impl WorkerNodeRuntime {
             }),
         };
         let worker = Worker {
+            assemble: config.assemble,
             inventory,
             front: front.clone(),
             closed,
@@ -177,13 +177,16 @@ impl WorkerNodeRuntime {
             }
             let _ = complete.send(());
         });
-        Ok(Self {
-            front,
-            ports,
-            pool,
-            supervisor,
-            done: Mutex::new(done),
-        })
+        Ok((
+            Self {
+                front,
+                ports,
+                pool,
+                supervisor,
+                done: Mutex::new(done),
+            },
+            routes,
+        ))
     }
     pub fn task_control(&self) -> WorkerTaskControl {
         WorkerTaskControl::new(self.front.clone())

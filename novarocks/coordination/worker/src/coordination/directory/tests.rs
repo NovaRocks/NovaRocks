@@ -139,7 +139,7 @@ fn racing_abort_can_only_reach_the_elected_instance_after_its_header() {
         });
         race.wait();
         assert!(inbox.sender.send(header(identity)).is_ok());
-        directory.publish(elected.clone());
+        directory.publish(elected.clone(), Arc::new(()));
         if let Some(missed) = caller.join().unwrap() {
             let original = directory.reader().get(identity).unwrap();
             assert!(Arc::ptr_eq(&original, &elected));
@@ -167,7 +167,7 @@ fn delayed_exit_and_stale_delivery_cannot_touch_a_new_instance() {
     let next = Inbox::default();
     let original = address(identity, 1, &first);
     let replacement = address(identity, 2, &next);
-    directory.publish(original.clone());
+    directory.publish(original.clone(), Arc::new(()));
     let routes = directory.reader();
     let held = Barrier::new(2);
     let replaced = Barrier::new(2);
@@ -184,8 +184,8 @@ fn delayed_exit_and_stale_delivery_cannot_touch_a_new_instance() {
         held.wait();
         first.close();
         let removed = directory.remove(identity, original.instance).unwrap();
-        assert!(Arc::ptr_eq(&removed, &original));
-        directory.publish(replacement.clone());
+        assert!(Arc::ptr_eq(&removed.control, &original));
+        directory.publish(replacement.clone(), Arc::new(()));
         replaced.wait();
         assert!(directory.remove(identity, original.instance).is_none());
     });
@@ -200,7 +200,7 @@ fn task_lookup_verifies_worker_and_exact_node_lookup_also_verifies_coordinator()
     let mut directory = Directory::default();
     let inbox = Inbox::default();
     let original = address(identity, 1, &inbox);
-    directory.publish(original.clone());
+    directory.publish(original.clone(), Arc::new(()));
     let routes = directory.reader();
     let other_worker = NodeExecutionRef::new(
         identity.query_execution_id(),

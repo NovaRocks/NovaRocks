@@ -46,7 +46,6 @@ mod catalog_manager_config;
 mod clock;
 mod convergence;
 mod coordination;
-pub use coordination::endpoints::{ExchangeEndpoints, ExchangeRetentionSnapshot};
 pub use coordination::execution_job::{ExecutionFault, Stage as TaskJobStage, TaskSignals};
 pub use coordination::ports::*;
 pub use coordination::preparation::{
@@ -60,7 +59,6 @@ pub use coordination::{
     dynamic_filters::{DynamicFilterSubmission, TaskDynamicFilterCommittedNotice},
     metrics::*,
     process_memory::*,
-    root::{WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind},
     statistics::StatisticsSubmission,
     subscription::{
         ObservationProjection, ObservationProjectionError, WorkerObservationError,
@@ -70,18 +68,20 @@ pub use coordination::{
         WorkerNodeConfig, WorkerNodeRuntime, WorkerNodeShutdownError, WorkerNodeStartRefusal,
     },
 };
+pub use coordination::{
+    data::*,
+    directory::{RootAccessError, RootTaskStatus, WorkerDataRoutes},
+};
 pub use novarocks_resource_api::stop::StopToken;
 pub use novarocks_worker_decisions::node_execution::NodeExecutionConfig;
 pub use task_creation_cost::TaskCreationProjection;
 mod domain;
 mod drain;
 mod failure_reason;
-pub mod guarded_bytes;
 mod host;
 mod lifecycle;
 mod local_activity;
 mod receipt;
-pub mod root_result_channel;
 
 mod task_creation_cost;
 mod task_creation_gate;
@@ -92,7 +92,7 @@ mod task_execution_ports;
 mod task_preparation_limits;
 mod task_protocol_event;
 
-pub use host::{PreparedInstallationFailure, TaskScanSourceIssuer};
+pub use host::TaskScanSourceIssuer;
 
 pub use catalog_manager::{
     CatalogManager, CatalogManagerError, CatalogPinSnapshot, CatalogPruneResult,
@@ -108,8 +108,7 @@ pub use domain::NodeExecutionDomains;
 pub use drain::{ShutdownAnnouncement, WorkerDrainState, WorkerServingState, WorkerShutdownHandle};
 pub use host::{
     FinalNodeExecutionEvidence, FrozenCodecContent, NodeExecutionHostInstance,
-    NodeExecutionMaterializationControl, NodeRejection, PreparedTaskInstallation,
-    SharedFactsRequest, TaskIngressRetirement,
+    NodeExecutionMaterializationControl, NodeRejection, SharedFactsRequest, TaskIngressRetirement,
 };
 pub use lifecycle::{
     LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,

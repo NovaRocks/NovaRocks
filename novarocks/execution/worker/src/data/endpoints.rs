@@ -18,13 +18,13 @@
 //! leaves the directory. Each Task's execution job closes that Task's inputs.
 //! The node writer adopts endpoints and seals them when the node closes.
 //! A seal never waits for a copy in progress and never destroys a queue.
-use super::api::WorkerTaskControl;
+use super::WorkerData;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::{
     exchange::ExchangeReceiveEndpoint, task::io::exchange_unit::ExchangeStreamObservation,
 };
 use novarocks_execution_types::{ExchangeStreamIdentity, FragmentNodeId, TaskIdentity};
-use novarocks_worker_decisions::node_execution::NodeExecutionClose;
+use novarocks_worker::{EndpointSeal, ExchangeRetentionSnapshot};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -48,37 +48,12 @@ pub trait ExchangeEndpoints: Send + Sync {
     ) -> Vec<ExchangeStreamObservation>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum EndpointSeal {
-    /// Adopted endpoints stay with their Tasks. Later ones stop at once.
-    Released,
-    /// Every endpoint stops, including one that already closed normally.
-    Aborted,
-}
-
-impl From<NodeExecutionClose> for EndpointSeal {
-    fn from(close: NodeExecutionClose) -> Self {
-        match close {
-            NodeExecutionClose::Release => Self::Released,
-            NodeExecutionClose::Abort(_) => Self::Aborted,
-        }
-    }
-}
-
 type TaskInputs = Box<[Arc<ExchangeReceiveEndpoint>]>;
 
 #[derive(Default)]
 struct Endpoints {
     tasks: BTreeMap<TaskIdentity, TaskInputs>,
     seal: Option<EndpointSeal>,
-}
-
-/// Closed inputs that still answer replays, counted by Task. The bytes are a
-/// structural estimate, never actual heap.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ExchangeRetentionSnapshot {
-    pub records: usize,
-    pub metadata_bytes_estimate: usize,
 }
 
 #[derive(Default)]
@@ -168,16 +143,14 @@ impl EndpointCustody {
     }
 }
 
-impl ExchangeEndpoints for WorkerTaskControl {
+impl ExchangeEndpoints for WorkerData {
     fn find(
         &self,
         destination: TaskIdentity,
         node: FragmentNodeId,
     ) -> Option<Arc<ExchangeReceiveEndpoint>> {
-        self.front
-            .routes
+        self.routes
             .task(destination)?
-            .published
             .endpoints
             .find(destination, node)
     }
@@ -188,22 +161,9 @@ impl ExchangeEndpoints for WorkerTaskControl {
         after: Option<ExchangeStreamIdentity>,
         limit: usize,
     ) -> Vec<ExchangeStreamObservation> {
-        let nodes = self.front.routes.addresses().into_iter();
-        let endpoints = nodes.flat_map(|route| route.published.endpoints.all());
+        let nodes = self.routes.nodes().into_iter();
+        let endpoints = nodes.flat_map(|route| route.endpoints.all());
         open_page(endpoints, source, after, limit)
-    }
-}
-
-impl WorkerTaskControl {
-    /// `None` when a node execution is changing its inputs right now.
-    pub fn try_exchange_retention_snapshot(&self) -> Option<ExchangeRetentionSnapshot> {
-        let mut total = ExchangeRetentionSnapshot::default();
-        for route in self.front.routes.addresses() {
-            let node = route.published.endpoints.try_retention()?;
-            total.records += node.records;
-            total.metadata_bytes_estimate += node.metadata_bytes_estimate;
-        }
-        Some(total)
     }
 }
 

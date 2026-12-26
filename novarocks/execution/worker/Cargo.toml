@@ -9,6 +9,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+novarocks-failure-types.workspace = true
 novarocks-worker-decisions.workspace = true
 futures.workspace = true
 novarocks-coordination-runtime.workspace = true

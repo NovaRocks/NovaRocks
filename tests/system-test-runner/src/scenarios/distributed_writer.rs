@@ -1582,7 +1582,7 @@ impl Scenario for DistributedWriterWideFragment {
             else {
                 bail!("original WriterResults refusal has no execution Task: {snapshot:?}");
             };
-            use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
+            use novarocks_execution_types::exchange_stream::ExchangeReceiptError;
             let limit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
                 32 << 20,
             )

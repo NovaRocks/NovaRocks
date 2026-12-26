@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_types::ordered_retained_stream::*;
+use novarocks_execution_types::stream::StreamError;
+use novarocks_worker_execution::ordered_retained_stream::*;
 
 #[test]
 fn data_and_end_offer_is_atomic_and_replay_is_immutable() {

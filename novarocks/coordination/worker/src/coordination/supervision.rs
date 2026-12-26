@@ -18,7 +18,7 @@
 //! The join owner can recover the entire original node if its supervisor
 //! disappears, including all outstanding replies, jobs, and the shared host.
 use super::{
-    endpoints::EndpointSeal,
+    data::EndpointSeal,
     message::{NodeMessage, RequestReply, StreamEvent},
     reply::ReplySlot,
     subscription::WorkerObservationError,
@@ -159,7 +159,10 @@ impl NodeTask {
             NodeExecutionClose::Abort(_) => RootRetentionClose::NodeExecutionAborted,
         });
         // Even a released node cannot vouch for its inputs any more.
-        self.route.published.endpoints.seal(EndpointSeal::Aborted);
+        self.route
+            .published
+            .data
+            .seal_endpoints(EndpointSeal::Aborted);
         self.reject_waiters();
         self.report(Report::HeaderDecided);
         self.stop_tasks();
@@ -283,21 +286,15 @@ impl NodeTask {
                 NodeMessage::Installed {
                     task,
                     endpoints,
-                    mut installation,
+                    installation,
                 } => {
-                    self.route
-                        .published
-                        .endpoints
-                        .adopt(task, installation.take_exchange_endpoints());
-                    let (_, root, _) = installation.into_parts();
+                    let seal = (installation.install)();
                     if let Some(row) = self.tasks.get_mut(&task) {
                         row.endpoints = Some(endpoints)
                     } else {
                         self.dispose(endpoints)
                     }
-                    if let Some(root) = root
-                        && let Ok(Some(seal)) = self.route.published.roots.adopt(root)
-                    {
+                    if let Ok(Some(seal)) = seal {
                         self.seal(seal);
                     }
                 }

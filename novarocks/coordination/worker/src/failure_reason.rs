@@ -23,19 +23,11 @@ use std::num::NonZeroU16;
 pub(crate) enum WorkerFailureReason {
     // 2 was the retired tracker installation race.
     // 9 is retired and must not be reused (SinkCommitAlreadyRegistered).
-    RootOutputRowCount = 10,
     // 11 retired with the Root encoder pool and must not be reused.
     // 20..=23 retired with the private result queue.
-    RootCapacity = 30,
-    RootBackingReservation = 38,
     // 39 retired with the Root metadata grant.
     // 41 retired with the Root encoder pool and must not be reused.
-    RootPayloadContract = 42,
-    RootReadIdentity = 43,
     // 44 and 45 are retired and must not be reused.
-    RootChannelClosed = 46,
-    PreparedRootSink = 48,
-    PreparedRootTask = 49,
     // 74-76 and 78 retired with the inbound capability table.
     CatalogConfiguration = 80,
     CatalogPropertiesConflict = 81,
@@ -48,14 +40,10 @@ pub(crate) enum WorkerFailureReason {
     // 146 is retired and must not be reused (PreparationWorkerStart).
     // 147 and 149-162 are retired.
     // 163 and 164 are retired.
-    RootReadUnknown = 165,
     // 166 and 167 are retired.
     ProtocolOwnerFailed = 168,
     // 169 is retired.
-    RootControlReadCapacity = 170,
-    RootControlReadAdmission = 171,
     // 172 is retired.
-    NodeExecutionMissing = 173,
     NodeExecutionWorkUnresolved = 174,
 }
 
@@ -70,12 +58,9 @@ mod tests {
     use super::{WorkerFailureReason, domain};
 
     #[test]
-    fn unresolved_work_and_node_execution_missing_keep_distinct_stable_codes() {
+    fn unresolved_work_keeps_its_stable_code() {
         let resource = WorkerFailureReason::NodeExecutionWorkUnresolved.reason();
-        let node_execution = WorkerFailureReason::NodeExecutionMissing.reason();
         assert_eq!(resource.domain(), domain::WORKER.get());
         assert_eq!(resource.code(), 174);
-        assert_eq!(node_execution.domain(), domain::WORKER.get());
-        assert_eq!(node_execution.code(), 173);
     }
 }

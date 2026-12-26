@@ -19,7 +19,7 @@
 use super::{
     api::WorkerTaskControl, publication::TaskReadBinding, worker_control::Front, writer::Board,
 };
-use crate::root_result_channel::RootOwnershipSnapshot;
+use crate::RootOwnershipSnapshot;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -148,7 +148,7 @@ impl WorkerTaskControl {
     pub fn try_root_ownership_snapshot(&self) -> Option<RootOwnershipSnapshot> {
         let mut root = RootOwnershipSnapshot::default();
         for route in self.front.routes.addresses() {
-            root.try_add(route.published.roots.try_snapshot(|task| {
+            root.try_add(route.published.data.root_snapshot(&mut |task| {
                 Some(
                     route
                         .published

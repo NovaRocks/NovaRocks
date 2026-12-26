@@ -470,6 +470,11 @@ impl Fixture {
             test_worker_runtime(),
             std::sync::Weak::new(),
         ));
+        assert!(
+            host.lookup
+                .set(super::Lookup::Fixture(IsolatedNodes::default()))
+                .is_ok()
+        );
         Self {
             host,
             catalog_manager,
@@ -747,16 +752,7 @@ fn original_scope_stop_prevents_a_cold_bind_before_physical_release() {
     let fixture = Fixture::new();
     let identity = node_execution(91_003);
     let instance = fixture.create_instance(identity).unwrap();
-    assert!(
-        !fixture
-            .host
-            .node_executions
-            .lock()
-            .unwrap()
-            .get(identity)
-            .unwrap()
-            .is_released()
-    );
+    assert!(!fixture.host.lookup(identity).unwrap().is_released());
     let catalogs = catalog_payload(vec![catalog_properties()]);
     let filter = filter_payload(no_contribution());
     let options = query_options_payload();
@@ -778,15 +774,7 @@ fn original_scope_stop_prevents_a_cold_bind_before_physical_release() {
     // The original capability still owns the actual release and disposal.
     let _evidence = instance.release();
     drop(instance);
-    assert!(
-        fixture
-            .host
-            .node_executions
-            .lock()
-            .unwrap()
-            .get(identity)
-            .is_none()
-    );
+    assert!(fixture.host.lookup(identity).is_none());
 }
 
 #[test]
@@ -823,26 +811,10 @@ fn an_instance_is_registered_once_and_release_before_materialization_cannot_reop
             .is_err()
     );
     assert!(fixture.create_instance(identity).is_err());
-    assert!(
-        fixture
-            .host
-            .node_executions
-            .lock()
-            .unwrap()
-            .get(identity)
-            .is_some()
-    );
+    assert!(fixture.host.lookup(identity).is_some());
     drop(instance.release());
     drop(instance);
-    assert!(
-        fixture
-            .host
-            .node_executions
-            .lock()
-            .unwrap()
-            .get(identity)
-            .is_none()
-    );
+    assert!(fixture.host.lookup(identity).is_none());
     assert_eq!(
         fixture
             .host
@@ -969,11 +941,8 @@ fn an_inflight_materialization_keeps_its_released_instance_until_the_actual_call
     // not a released identity while its external rollback may still run.
     let retained = fixture
         .host
-        .node_executions
-        .lock()
-        .unwrap()
-        .get(identity)
-        .is_some_and(|current| Arc::ptr_eq(current, &original));
+        .lookup(identity)
+        .is_some_and(|current| Arc::ptr_eq(&current, &original));
     let replacement_refused = fixture.create_instance(identity).is_err();
     let closed = original.credentials.installed_lease_count() == 0;
     proceed.wait();
@@ -2368,4 +2337,66 @@ fn scoped_shared_updates_rotate_the_original_credential_lease_in_order() {
     drop(instance.release());
     assert_eq!(fixture.query_leases(), 0);
     assert_eq!(original.credentials.installed_lease_count(), 0);
+}
+
+// Host-only tests have no running Worker. Hold only weak references to the
+// isolated instances under test, including a call still unwinding on release.
+#[derive(Default)]
+pub(super) struct IsolatedNodes(Mutex<Vec<std::sync::Weak<crate::NodeData>>>);
+impl IsolatedNodes {
+    pub(super) fn all(&self) -> Vec<Arc<crate::NodeData>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+}
+impl WorkerNodeExecutionHost {
+    fn create_instance(
+        self: Arc<Self>,
+        node: NodeExecutionRef,
+        senders: novarocks_worker::FilterSenders,
+    ) -> Result<Arc<super::RpcNodeExecutionInstance>, super::HostRejection> {
+        let super::Lookup::Fixture(nodes) = self.directory() else {
+            panic!("expected isolated node host")
+        };
+        let data = crate::NodeData::new(node);
+        {
+            let mut active = nodes.0.lock().unwrap();
+            active.retain(|weak| weak.strong_count() > 0);
+            if active
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .any(|live| live.node.query_execution_id() == node.query_execution_id())
+            {
+                return Err(super::node_execution_facts_rejection(
+                    super::NodeExecutionFactsFailure::AlreadyMaterialized,
+                ));
+            }
+            active.push(Arc::downgrade(&data));
+        }
+        self.install_instance(data, node, senders)
+    }
+}
+impl SharedHostFactory for WorkerNodeExecutionHost {
+    fn create(
+        self: Arc<Self>,
+        node: NodeExecutionRef,
+        senders: novarocks_worker::FilterSenders,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, NodeRejection> {
+        Ok(self.create_instance(node, senders)?)
+    }
+}
+
+// Isolated host fixtures can inspect successive installations by identity.
+impl super::TaskDeployment for WorkerNodeExecutionHost {
+    fn host(&self) -> &WorkerNodeExecutionHost {
+        self
+    }
+
+    fn installed(&self, execution: QueryExecutionId) -> Option<Arc<super::InstalledNodeExecution>> {
+        self.directory().execution(execution)?.slot.get()
+    }
 }

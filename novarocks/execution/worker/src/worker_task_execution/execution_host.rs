@@ -330,7 +330,7 @@ struct TaskRuntime {
     split_observer: std::sync::OnceLock<Arc<dyn Fn(u32) + Send + Sync>>,
     sink_kind: FragmentSinkKind,
     /// Only retained output survives task execution.
-    root_channel: Option<Arc<novarocks_worker::root_result_channel::RootResultChannel>>,
+    root_channel: Option<Arc<crate::root_result_channel::RootResultChannel>>,
     /// The original registered preparation owner survives receiver removal and
     /// submit refusal until explicit runtime handoff or actual stopped drain.
     preparation: Arc<PreparedResources>,
@@ -412,7 +412,7 @@ struct PreparedRpcReceiver<'a> {
     runtime: Arc<TaskRuntime>,
     splits: SplitQueueRegistration<'a>,
     stop: PreparationStopGuard,
-    installation: novarocks_worker::PreparedTaskInstallation,
+    installation: crate::PreparedTaskInstallation,
     #[cfg(novarocks_dev_controls)]
     test_program: Option<Arc<LocalProgram>>,
 }
@@ -566,7 +566,7 @@ impl WorkerTaskExecutionHost {
         input: TaskCreationInput,
         preparation_scope: PreparationInputs,
         register_child: impl FnOnce(Arc<PreparedResources>) -> Result<(), HostRejection>,
-    ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
+    ) -> Result<crate::PreparedTaskInstallation, HostRejection> {
         let preparation_stop = preparation_scope.view.clone();
         let identity = descriptor.identity();
         if preparation_stop.identity() != identity {
@@ -666,7 +666,7 @@ impl WorkerTaskExecutionHost {
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<
         Option<(
-            Arc<novarocks_worker::root_result_channel::RootResultChannel>,
+            Arc<crate::root_result_channel::RootResultChannel>,
             RootSegmentWriter,
         )>,
         HostRejection,
@@ -674,16 +674,15 @@ impl WorkerTaskExecutionHost {
         let Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) = sink else {
             return Ok(None);
         };
-        let channel =
-            novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
-                novarocks_execution::runtime::task::io::RootResultWriteSpec {
-                    task: identity,
-                    contract: Arc::clone(contract),
-                },
-                self.execution_runtime.sink_buffer_watermark(),
-                Some(memory),
-            )
-            .map_err(|error| execution_rejection(error.into_execution()))?;
+        let channel = crate::root_result_channel::RootResultChannel::try_open_with_memory(
+            novarocks_execution::runtime::task::io::RootResultWriteSpec {
+                task: identity,
+                contract: Arc::clone(contract),
+            },
+            self.execution_runtime.sink_buffer_watermark(),
+            Some(memory),
+        )
+        .map_err(|error| execution_rejection(error.into_execution()))?;
         // A real metadata overage keeps this attempt's original cause.
         channel
             .check_memory_limit()
@@ -1217,7 +1216,7 @@ impl WorkerTaskExecutionHost {
             descriptor.task_key(),
             descriptor.pipeline_dop().get(),
         );
-        let installation = novarocks_worker::PreparedTaskInstallation::new(
+        let installation = crate::PreparedTaskInstallation::new(
             PreparedTaskFacts::new(sink_kind),
             root_channel.clone(),
         )?
@@ -2380,9 +2379,7 @@ pub(crate) mod tests {
         descriptor: TaskDescriptor,
         input: TaskCreationInput,
         foreign_descriptor: Option<TaskDescriptor>,
-        assertion: impl FnOnce(&Result<novarocks_worker::PreparedTaskInstallation, HostRejection>)
-        + Send
-        + 'static,
+        assertion: impl FnOnce(&Result<crate::PreparedTaskInstallation, HostRejection>) + Send + 'static,
     ) {
         let factory = crate::worker_task_execution::tests::node_fixture::factory_from_host(
             Arc::new(AcceptingNodeExecutionHost {
@@ -4030,7 +4027,7 @@ pub(crate) mod tests {
     }
 
     impl PreparedTask for Counted {
-        fn take_installation(&self) -> novarocks_worker::PreparedTaskInstallation {
+        fn take_installation(&self) -> crate::PreparedTaskInstallation {
             self.inner.take_installation()
         }
         fn take_stopped(&self) -> tokio::sync::oneshot::Receiver<crate::StoppedExecution> {
@@ -4353,14 +4350,10 @@ pub(crate) mod tests {
         fn begin_read(
             &self,
             request: &novarocks_execution_types::root_result::RootResultRead,
-        ) -> Result<novarocks_worker::WorkerRootRead, novarocks_worker::WorkerRootReadError>
-        {
-            self.node.control.begin_root_read(
-                self.node_execution,
-                novarocks_execution_types::testkit::task_operation_id(),
-                self.node.deadline(),
-                request,
-            )
+        ) -> Result<crate::WorkerRootRead, crate::WorkerRootReadError> {
+            self.node
+                .data
+                .begin_root_read(Some(self.node_execution), request)
         }
         fn abort(&self) {
             let original =
@@ -4520,10 +4513,7 @@ pub(crate) mod tests {
             ))
             .err()
             .expect("replaying a Result body must not create a Root for the Stream winner");
-        assert_eq!(
-            refused.kind(),
-            novarocks_worker::WorkerRootReadErrorKind::NoRoot
-        );
+        assert_eq!(refused.kind(), crate::WorkerRootReadErrorKind::NoRoot);
         fixture.abort();
         let until = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -4762,8 +4752,8 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 refused.channel_error(),
-                Some(novarocks_worker::root_result_channel::RootChannelError::Closed)
-            ) || (refused.kind() == novarocks_worker::WorkerRootReadErrorKind::Channel
+                Some(crate::root_result_channel::RootChannelError::Closed)
+            ) || (refused.kind() == crate::WorkerRootReadErrorKind::Channel
                 && refused.closed_frontier() == Some(0)),
             "the original seal refuses new reads without consuming the held End: {refused:?}"
         );

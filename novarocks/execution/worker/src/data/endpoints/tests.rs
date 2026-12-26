@@ -17,12 +17,16 @@
 //! Which inputs a node execution holds, and what each kind of close does to
 //! them.
 use super::*;
-use crate::coordination::writer::tests::task;
+use crate::data::tests::task;
+use novarocks_execution::runtime::{
+    exchange::TestEventObserver, task::io::exchange_unit::ExchangeUnitReceiverFrame,
+};
 use novarocks_execution::runtime::{
     exchange::{EndpointClose, ExchangeRefusal},
     task::io::exchange_unit::ExchangeDemandEntry,
 };
 use novarocks_execution_testkit::exchange::endpoint;
+use std::sync::atomic::Ordering;
 
 const NODE: i32 = 3;
 
@@ -167,4 +171,59 @@ fn pages_of_open_streams_cross_tasks_in_order_and_skip_closed_inputs() {
     assert_eq!(page(Some(streams[1]), 2), streams[2..4]);
     assert_eq!(page(Some(streams[3]), 2), streams[4..]);
     assert!(page(Some(streams[4]), 2).is_empty());
+}
+
+/// Holds a delivery at the moment its first unit was taken.
+
+struct HeldDelivery {
+    reached: std::sync::atomic::AtomicBool,
+    gate: std::sync::Barrier,
+}
+impl std::fmt::Debug for HeldDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldDelivery")
+    }
+}
+impl TestEventObserver for HeldDelivery {
+    fn is_active(&self) -> bool {
+        true
+    }
+    fn observe(&self, event: &str) {
+        if event.contains(novarocks_observation_markers::EXCHANGE_UNIT_APPLIED) {
+            self.reached.store(true, Ordering::Release);
+            self.gate.wait();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_node_seals_an_endpoint_without_waiting_for_a_delivery_in_progress() {
+    let held = Arc::new(HeldDelivery {
+        reached: Default::default(),
+        gate: std::sync::Barrier::new(2),
+    });
+    let (input, streams) = endpoint(task(1), 3, 1, Some(held.clone()));
+    let inputs = custody(std::slice::from_ref(&input));
+    let demand = ExchangeDemandEntry::test_backlog(streams[0], 1, 0, 4);
+    assert_eq!(input.register(demand).unwrap().facts.credit_end_offset, 4);
+    let unit = ExchangeUnitReceiverFrame::test_single_unit(
+        streams[0],
+        1,
+        1,
+        0,
+        bytes::Bytes::from_static(b"unit"),
+        false,
+    );
+    let receiver = input.clone();
+    let delivery = std::thread::spawn(move || receiver.deliver(unit));
+    while !held.reached.load(Ordering::Acquire) {
+        tokio::task::yield_now().await;
+    }
+    inputs.seal(EndpointSeal::Aborted);
+    assert!(!input.is_open());
+    held.gate.wait();
+    assert!(matches!(
+        delivery.join().unwrap(),
+        Err(ExchangeRefusal::FailureStopped)
+    ));
 }

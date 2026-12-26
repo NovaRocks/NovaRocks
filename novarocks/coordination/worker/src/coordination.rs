@@ -17,9 +17,9 @@
 
 pub(crate) mod access;
 pub(crate) mod api;
+pub(crate) mod data;
 pub(crate) mod directory;
 pub(crate) mod dynamic_filters;
-pub(crate) mod endpoints;
 pub(crate) mod execution_job;
 pub(crate) mod jobs;
 pub(crate) mod message;
@@ -29,7 +29,6 @@ pub(crate) mod preparation;
 pub(crate) mod process_memory;
 pub(crate) mod publication;
 pub(crate) mod reply;
-pub(crate) mod root;
 pub(crate) mod shared;
 pub(crate) mod statistics;
 pub(crate) mod subscription;

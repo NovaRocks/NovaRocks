@@ -23,7 +23,7 @@ use super::{
     shared::JobHandoff,
 };
 use crate::{
-    PreparedTaskInstallation, QueuedPreparation, TaskIngressRetirement, TaskScanSourceIssuer,
+    QueuedPreparation, TaskIngressRetirement, TaskInstallation, TaskScanSourceIssuer,
     WorkerIngressResponsibility,
 };
 use novarocks_coordination_runtime::JobExecutor;
@@ -158,7 +158,7 @@ impl TaskReports {
     pub fn installed(
         &self,
         endpoints: Arc<dyn TaskUpdates>,
-        installation: PreparedTaskInstallation,
+        installation: TaskInstallation,
     ) -> bool {
         self.sender
             .send(NodeMessage::Installed {

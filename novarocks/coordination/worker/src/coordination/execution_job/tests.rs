@@ -18,15 +18,14 @@
 //! Writer fixture. The execution crate tests the kernel job with JobProbe.
 use super::*;
 use crate::{
-    DeliveryReporter, PreparedTaskInstallation, TaskControl, TaskDisposal, TaskExecutionMetrics,
-    TaskIngressRetirement, TaskJobFactory, TaskProposals, TaskProtocolEvent, TaskProtocolObserver,
+    DeliveryReporter, TaskControl, TaskDisposal, TaskExecutionMetrics, TaskIngressRetirement,
+    TaskInstallation, TaskJobFactory, TaskProposals, TaskProtocolEvent, TaskProtocolObserver,
     TaskUpdateFailure, TaskUpdates, WorkerIngressBacking,
 };
 use novarocks_execution_types::{
-    AcceptedConclusion, FragmentSinkKind, NodeExecutionRef, SafeDetail, TaskConclusion,
-    TaskDomainApplication, TaskDomainUpdate, TaskFailure, TaskFailurePhase, TaskIdentity,
-    TaskOperationId, TerminationDetail, failure::SharedFailureCause,
-    task_execution::creation::PreparedTaskFacts,
+    AcceptedConclusion, NodeExecutionRef, SafeDetail, TaskConclusion, TaskDomainApplication,
+    TaskDomainUpdate, TaskFailure, TaskFailurePhase, TaskIdentity, TaskOperationId,
+    TerminationDetail, failure::SharedFailureCause,
 };
 use novarocks_worker_decisions::{
     node_execution::{ExecutionOutcome, TerminalIntent},
@@ -73,10 +72,10 @@ pub(crate) struct Host {
     pub(crate) applying: Notify,
     pub(crate) withdrawn: AtomicUsize,
     pub(crate) releases: AtomicUsize,
-    pub(crate) root: Option<Arc<crate::root_result_channel::RootResultChannel>>,
-    /// The inputs of the next installed Task.
-    pub(crate) exchange:
-        Mutex<Vec<Arc<novarocks_execution::runtime::exchange::ExchangeReceiveEndpoint>>>,
+    pub(crate) root: bool,
+    pub(crate) on_seal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) endpoint_seal: Mutex<Option<crate::EndpointSeal>>,
+    pub(crate) seal_at_installation: Mutex<Vec<(TaskIdentity, Option<crate::EndpointSeal>)>>,
     pub(crate) finished: Notify,
     pub(crate) retired: Mutex<Option<TaskIngressRetirement>>,
     pub(crate) drops: AtomicUsize,
@@ -233,16 +232,18 @@ impl NodeTaskJobs for FixtureJobs {
                 .into()
             });
 
-            let installation = PreparedTaskInstallation::new(
-                PreparedTaskFacts::new(FragmentSinkKind::Result),
-                host.root.clone(),
-            )
-            .unwrap()
-            .with_withdrawable_edges(
-                [novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(1).unwrap()]
-                    .into(),
-            )
-            .with_exchange_endpoints(std::mem::take(&mut *host.exchange.lock().unwrap()).into());
+            let data = host.clone();
+            let installation = TaskInstallation {
+                withdrawable_edges: [
+                    novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(1).unwrap(),
+                ]
+                .into(),
+                install: Box::new(move || {
+                    let seal = *data.endpoint_seal.lock().unwrap();
+                    data.seal_at_installation.lock().unwrap().push((task, seal));
+                    Ok(None)
+                }),
+            };
             request.reports.installed(host.clone(), installation);
             request.reports.ready();
             let stop = request.signals.stop();
@@ -256,7 +257,7 @@ impl NodeTaskJobs for FixtureJobs {
             request.reports.drivers_stopped();
             let _ = request.stopped.await;
             request.reports.outcome(ExecutionOutcome {
-                intent: if host.root.is_some() && started {
+                intent: if host.root && started {
                     TerminalIntent::SuccessfulProduction {
                         completed_output: novarocks_execution_types::TaskOutputFacts::new(true),
                     }
@@ -351,7 +352,6 @@ async fn closed_job_scope_returns_ingress_without_queueing_or_leaving_live_work(
     activity.bind_node(|| crate::MonotonicInstant::ORIGIN, || {});
     let service = ExecutionService {
         queue: Arc::default(),
-        factory: Arc::new(host),
         ports,
         executor: JobExecutor::data(tokio::runtime::Handle::current()),
         handoff: Arc::new(|_| panic!("no step was registered")),
@@ -359,7 +359,7 @@ async fn closed_job_scope_returns_ingress_without_queueing_or_leaving_live_work(
     let mut jobs = JobScope::new(|_| panic!("no job was registered"));
     jobs.close(tokio::time::Instant::now());
     let sender = Arc::new(Sender::default());
-    let node = service.factory.for_node(DeliveryReporter::new(&sender));
+    let node = host.for_node(DeliveryReporter::new(&sender));
     let backing = Arc::new(Backing);
     let observed = Arc::downgrade(&backing);
     let task = task(1);
@@ -386,4 +386,43 @@ async fn closed_job_scope_returns_ingress_without_queueing_or_leaving_live_work(
     assert!(observed.upgrade().is_none());
     assert!(!activity.has_active_local_work());
     assert_eq!(service.queue.usage().waiting, 0);
+}
+
+impl crate::NodeDataControl for Host {
+    fn seal_endpoints(&self, seal: crate::EndpointSeal) {
+        let mut state = self.endpoint_seal.lock().unwrap();
+        *state = (*state).max(Some(seal));
+        drop(state);
+        if let Some(callback) = self.on_seal.lock().unwrap().take() {
+            callback()
+        }
+    }
+    fn retains_normal_close(&self) -> bool {
+        false
+    }
+    fn seal_roots(
+        &self,
+        _: novarocks_execution_types::root_lifetime::RootRetentionClose,
+    ) -> Vec<crate::RootSeal> {
+        vec![]
+    }
+    fn retire_roots(&self) {}
+    fn root_snapshot(
+        &self,
+        _: &mut dyn FnMut(TaskIdentity) -> Option<bool>,
+    ) -> Option<crate::RootOwnershipSnapshot> {
+        Some(Default::default())
+    }
+    fn exchange_snapshot(&self) -> Option<crate::ExchangeRetentionSnapshot> {
+        Some(Default::default())
+    }
+}
+impl Host {
+    pub(crate) fn services(self: &Arc<Self>) -> crate::NodeServices<Self> {
+        crate::NodeServices {
+            data: self.clone(),
+            shared: self.clone(),
+            jobs: Arc::new(self.clone()),
+        }
+    }
 }

@@ -23,7 +23,7 @@ use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeCallActivity, ExchangeCallOutcome, ExchangeUnitFrame, ExchangeUnitReceiverFrame,
 };
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeAdmissionVerdict, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
     ExchangeUnitSequence,
 };

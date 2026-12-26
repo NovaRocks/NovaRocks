@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::HostRejection;
+use crate::PreparedTaskInstallation;
 use novarocks_execution::runtime::termination::Termination;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{
@@ -26,8 +27,8 @@ use novarocks_execution_types::{
 };
 use novarocks_resource_api::stop::StopToken;
 use novarocks_worker::{
-    JobEvent as NodeMessage, PreparedTaskInstallation, TaskExecutionMetrics, TaskExecutionPorts,
-    TaskProtocolEvent, TaskProtocolObserver, WorkerIngressBacking, WorkerIngressResponsibility,
+    JobEvent as NodeMessage, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
+    TaskProtocolObserver, WorkerIngressBacking, WorkerIngressResponsibility,
 };
 
 use std::{
@@ -260,7 +261,14 @@ impl Run {
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         let probe = novarocks_worker::JobProbe::new(
-            Arc::new(WorkerTaskJobs::new(host.clone())),
+            Arc::new(WorkerTaskJobs::new(
+                host.clone(),
+                crate::NodeData::new(novarocks_execution_types::NodeExecutionRef::new(
+                    task.query_execution_id(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                    task.worker_process_id(),
+                )),
+            )),
             task,
             ports,
             WorkerIngressResponsibility::from_admitted(host.clone()),

@@ -21,6 +21,18 @@ use std::num::NonZeroU16;
 #[derive(Clone, Copy)]
 #[repr(u16)]
 pub(crate) enum WorkerFailureReason {
+    RootOutputRowCount = 10,
+    RootCapacity = 30,
+    RootBackingReservation = 38,
+    RootPayloadContract = 42,
+    RootReadIdentity = 43,
+    RootChannelClosed = 46,
+    PreparedRootSink = 48,
+    PreparedRootTask = 49,
+    RootReadUnknown = 165,
+    RootControlReadCapacity = 170,
+    RootControlReadAdmission = 171,
+    NodeExecutionMissing = 173,
     UnownedStopReport = 47,
     DomainAfterSeal = 62,
     CredentialLeaseRepeated = 65,
@@ -55,4 +67,11 @@ impl WorkerFailureReason {
     pub(crate) const fn reason(self) -> FailureReason {
         FailureReason::new(domain::WORKER, NonZeroU16::new(self as u16).unwrap())
     }
+}
+
+#[test]
+fn missing_node_execution_keeps_its_stable_code() {
+    let reason = WorkerFailureReason::NodeExecutionMissing.reason();
+    assert_eq!(reason.domain(), domain::WORKER.get());
+    assert_eq!(reason.code(), 173);
 }

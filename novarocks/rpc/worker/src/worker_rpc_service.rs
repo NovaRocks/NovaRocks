@@ -35,7 +35,7 @@ use crate::{
     worker_heartbeat::WorkerHeartbeatResponder,
 };
 use novarocks_rpc_transport::generated::worker_service_server::WorkerService;
-use novarocks_worker::ExchangeEndpoints;
+use novarocks_worker_execution::ExchangeEndpoints;
 use novarocks_worker_execution::{
     runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress,
     worker_task_execution::CatalogReachabilityAuthority,

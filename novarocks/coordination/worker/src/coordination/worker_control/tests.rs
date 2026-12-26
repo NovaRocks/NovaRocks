@@ -38,15 +38,15 @@ use std::{num::NonZeroUsize, time::Duration};
 fn start() -> (WorkerNodeRuntime, Arc<Host>) {
     let host = Arc::new(Host::default());
     let data = tokio::runtime::Handle::current();
-    let worker = WorkerNodeRuntime::start(WorkerNodeConfig {
+    let fixture = host.clone();
+    let (worker, _) = WorkerNodeRuntime::start(WorkerNodeConfig {
         observation: ObservationProjection {
             fact_bytes: |_| Ok(8),
             max_frame_bytes: NonZeroUsize::new(8192).unwrap(),
         },
         backend: node().worker_process_id(),
         clock: Arc::new(ManualClock::new()),
-        node_execution_factory: host.clone(),
-        execution: Arc::new(host.clone()),
+        assemble: Arc::new(move |_| fixture.services()),
         execution_ports: TaskExecutionPorts::new(
             Termination::worker(Duration::from_secs(5)),
             host.clone(),

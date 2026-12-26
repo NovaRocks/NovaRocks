@@ -27,13 +27,12 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 
+use crate::ordered_retained_stream::{OfferOutcome, OrderedRetainedStream, RetainedItemKind};
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::RootResultWriteSpec;
 use novarocks_execution::runtime::task::io::buffer_pressure::BufferPressure;
-use novarocks_execution_types::ordered_retained_stream::{
-    OfferOutcome, OrderedRetainedStream, RetainedItemKind, RetainedStreamSnapshot, StreamError,
-};
+use novarocks_execution_types::stream::{RetainedStreamSnapshot, StreamError};
 /// One read in flight plus the response still retained by the transport.
 pub const ROOT_LIVE_SEND_HOLDERS: u64 = 2;
 use novarocks_execution_types::root_lifetime::RootRetentionClose;
@@ -44,25 +43,7 @@ use novarocks_memory::MemoryTrackingContext;
 use novarocks_result_types::{RootOutputKind, RootProfileV1};
 use tokio::sync::Notify;
 
-/// Root ownership at one moment, read under the channel lock. A response the
-/// transport is still writing appears in `deliveries` only.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RootOwnershipSnapshot {
-    pub channels: usize,
-    pub terminal_task_records: usize,
-    pub ends_published: usize,
-    pub ends_acknowledged: usize,
-    pub sealed: usize,
-    pub data_positions: usize,
-    pub payload_bytes: usize,
-    pub segments: usize,
-    pub deliveries: usize,
-    pub queued_bytes: usize,
-    pub watermark_bytes: usize,
-    pub output_blocked: usize,
-    pub pool_blocked: usize,
-}
-
+use novarocks_worker::{CountedDelivery, RootDeliveries, RootOwnershipSnapshot};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RootOwnershipSnapshotError {
     RegistryPoisoned,
@@ -78,30 +59,6 @@ impl std::fmt::Display for RootOwnershipSnapshotError {
     }
 }
 impl std::error::Error for RootOwnershipSnapshotError {}
-
-impl RootOwnershipSnapshot {
-    pub(crate) fn try_add(&mut self, other: Self) -> Option<()> {
-        self.channels = self.channels.checked_add(other.channels)?;
-        self.terminal_task_records = self
-            .terminal_task_records
-            .checked_add(other.terminal_task_records)?;
-        self.ends_published = self.ends_published.checked_add(other.ends_published)?;
-        self.ends_acknowledged = self
-            .ends_acknowledged
-            .checked_add(other.ends_acknowledged)?;
-        self.sealed = self.sealed.checked_add(other.sealed)?;
-        self.data_positions = self.data_positions.checked_add(other.data_positions)?;
-        self.payload_bytes = self.payload_bytes.checked_add(other.payload_bytes)?;
-        self.segments = self.segments.checked_add(other.segments)?;
-        self.deliveries = self.deliveries.checked_add(other.deliveries)?;
-        self.queued_bytes = self.queued_bytes.checked_add(other.queued_bytes)?;
-        self.watermark_bytes = self.watermark_bytes.checked_add(other.watermark_bytes)?;
-        self.output_blocked = self.output_blocked.checked_add(other.output_blocked)?;
-        self.pool_blocked = self.pool_blocked.checked_add(other.pool_blocked)?;
-
-        Some(())
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RootChannelError {
@@ -1096,25 +1053,6 @@ struct RootDeliveryPosition {
     _worker: CountedDelivery,
 }
 
-/// Root responses being written anywhere in this Worker process. Each read
-/// holds one place until the transport drops its last alias.
-#[derive(Clone, Debug, Default)]
-pub struct RootDeliveries(Arc<AtomicUsize>);
-impl RootDeliveries {
-    pub fn live(&self) -> usize {
-        self.0.load(Ordering::Acquire)
-    }
-    fn occupy(&self) -> CountedDelivery {
-        self.0.fetch_add(1, Ordering::AcqRel);
-        CountedDelivery(self.clone())
-    }
-}
-struct CountedDelivery(RootDeliveries);
-impl Drop for CountedDelivery {
-    fn drop(&mut self) {
-        self.0.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 impl RootDeliveryOwner {
     pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
         self.position.as_ref()?.channel.memory.as_ref()

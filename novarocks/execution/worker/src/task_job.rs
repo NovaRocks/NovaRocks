@@ -104,22 +104,24 @@ impl Sources {
     }
 }
 
-pub struct WorkerTaskJobs(Arc<dyn TaskPreparer>);
+pub struct WorkerTaskJobs(Arc<dyn TaskPreparer>, Arc<crate::NodeData>);
 impl WorkerTaskJobs {
-    pub fn new(preparer: Arc<dyn TaskPreparer>) -> Self {
-        Self(preparer)
+    pub fn new(preparer: Arc<dyn TaskPreparer>, data: Arc<crate::NodeData>) -> Self {
+        Self(preparer, data)
     }
 }
 impl TaskJobFactory for WorkerTaskJobs {
     fn for_node(&self, reporter: DeliveryReporter) -> Arc<dyn NodeTaskJobs> {
         Arc::new(NodeJobs {
             preparer: self.0.clone(),
+            data: self.1.clone(),
             sources: Arc::default(),
             reporter,
         })
     }
 }
 struct NodeJobs {
+    data: Arc<crate::NodeData>,
     preparer: Arc<dyn TaskPreparer>,
     sources: Arc<Sources>,
     reporter: DeliveryReporter,
@@ -213,6 +215,7 @@ impl NodeTaskJobs for NodeJobs {
         };
         let (reply, result) = oneshot::channel();
         let job = Job {
+            data: self.data.clone(),
             task,
             control: control.clone(),
             reports,
@@ -292,6 +295,7 @@ impl novarocks_worker::TaskUpdates for Updates {
     }
 }
 struct Job {
+    data: Arc<crate::NodeData>,
     task: TaskIdentity,
     reports: TaskReports,
     control: Arc<Control>,
@@ -429,13 +433,17 @@ impl Job {
             }
         };
         let mut stopped = prepared.take_stopped();
-        self.sent(self.reports.installed(
-            Arc::new(Updates {
-                endpoints: prepared.endpoints(),
-                control: self.control.clone(),
-            }),
-            prepared.take_installation(),
-        ));
+        self.sent(
+            self.reports.installed(
+                Arc::new(Updates {
+                    endpoints: prepared.endpoints(),
+                    control: self.control.clone(),
+                }),
+                prepared
+                    .take_installation()
+                    .offer(self.task, self.data.clone()),
+            ),
+        );
         self.sent(self.reports.ready());
         self.control.enter(Stage::AwaitStart);
         let stop = self.control.signals.stop();

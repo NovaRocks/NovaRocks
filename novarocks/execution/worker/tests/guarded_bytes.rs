@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use novarocks_result_types::RootProfileV1;
-use novarocks_worker::guarded_bytes::bytes_with_exit_guard;
+use novarocks_worker_execution::guarded_bytes::bytes_with_exit_guard;
 
 // Same-thread component oracle only. No allocator hook allocates, logs, locks,
 // panics, or retains any body bytes. Eight actual allocations are the hard cap.

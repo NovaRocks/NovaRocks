@@ -358,7 +358,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     fn exchange_backlog_fits(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
-        backlog: &novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBacklog,
+        backlog: &novarocks_execution_types::exchange_stream::ExchangeBacklog,
     ) -> bool {
         novarocks_rpc_codec::exchange_unit_codec::backlog_registration_encoded_len(stream, backlog)
             <= RpcMethod::RegisterExchangeDemand
@@ -488,11 +488,10 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             )));
             return;
         };
-        let request_range =
-            novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBatchRange {
-                first: first.range.sequence,
-                last: last.range.sequence,
-            };
+        let request_range = novarocks_execution_types::exchange_stream::ExchangeBatchRange {
+            first: first.range.sequence,
+            last: last.range.sequence,
+        };
         // Keep the original pre-send binding check: a conflicting
         // observation scope still refuses this request before any I/O.
         #[cfg(novarocks_dev_controls)]
@@ -835,7 +834,7 @@ fn peer_refusal(
 fn delivery_outcome(
     response: &proto::DeliverExchangeUnitResponse,
     stream: novarocks_execution_types::ExchangeStreamIdentity,
-    request_range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBatchRange,
+    request_range: novarocks_execution_types::exchange_stream::ExchangeBatchRange,
 ) -> novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallOutcome {
     use novarocks_execution::runtime::task::io::exchange_unit::{
         ExchangeCallOutcome, ExchangeUnitReceipt,

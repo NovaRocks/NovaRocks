@@ -20,6 +20,7 @@
 //! The metadata fixture pauses the real preparation callback. Its weak view
 //! neither accepts a conclusion nor creates replacement preparation authority.
 
+use crate::PreparedTaskInstallation;
 use crate::{
     HostRejection, PreparationControlLoan, PreparationFailure, PreparationWork, PreparedTask,
     TaskPreparationView, TaskPreparer,
@@ -33,9 +34,8 @@ use novarocks_execution_types::{
 };
 use novarocks_worker::{
     FinalNodeExecutionEvidence, ManualClock, NodeExecutionConfig, NodeExecutionHostInstance,
-    PreparedTaskInstallation, SharedFactsRequest, SharedHostFactory, WorkerControlReplyBody,
-    WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody, WorkerNodeRuntime,
-    WorkerTaskControl,
+    SharedFactsRequest, SharedHostFactory, WorkerControlReplyBody, WorkerCreateReply,
+    WorkerNodeConfig, WorkerNodeExecutionReplyBody, WorkerNodeRuntime, WorkerTaskControl,
 };
 use std::{
     collections::BTreeMap,
@@ -93,6 +93,7 @@ pub struct RpcNodeFixture {
     subscription_generation: std::sync::atomic::AtomicU64,
     owner: Option<WorkerNodeRuntime>,
     pub control: WorkerTaskControl,
+    pub data: crate::WorkerData,
     clock: Arc<ManualClock>,
 }
 impl RpcNodeFixture {
@@ -123,8 +124,7 @@ impl RpcNodeFixture {
             observation,
             backend,
             clock: clock.clone(),
-            node_execution_factory: factory,
-            execution: Arc::new(crate::WorkerTaskJobs::new(execution)),
+            assemble: crate::fixture_nodes(factory, execution),
             execution_ports: crate::task_execution_observation::worker_task_execution_ports(
                 novarocks_execution::runtime::termination::Termination::worker(
                     novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
@@ -151,9 +151,11 @@ impl RpcNodeFixture {
             .bind_schedule_observation(
                 &crate::execution_test_support::test_local_memory().create_service_observation(),
             );
-        let owner = WorkerNodeRuntime::start(config).expect("production Node fixture startup");
+        let (owner, routes) =
+            WorkerNodeRuntime::start(config).expect("production Node fixture startup");
         Self {
             control: owner.task_control(),
+            data: crate::WorkerData::new(owner.task_control(), routes),
             subscription_generation: std::sync::atomic::AtomicU64::new(1),
             owner: Some(owner),
             clock,
@@ -898,15 +900,14 @@ pub fn run_compiled(
     ports.local_activity().bind_schedule_observation(
         &crate::execution_test_support::test_local_memory().create_service_observation(),
     );
-    let runtime = node::WorkerNodeRuntime::start(node::WorkerNodeConfig {
+    let (runtime, _) = node::WorkerNodeRuntime::start(node::WorkerNodeConfig {
         observation: node::ObservationProjection {
             fact_bytes: |_| Ok(16),
             max_frame_bytes: nz(8192),
         },
         backend: task.worker_process_id(),
         clock: Arc::new(ManualClock::new()),
-        node_execution_factory: factory_from_host(host),
-        execution: Arc::new(crate::WorkerTaskJobs::new(execution)),
+        assemble: crate::fixture_nodes(factory_from_host(host), execution),
         execution_ports: ports,
         node_execution: NodeExecutionConfig {
             client_timeout: Duration::from_secs(120),

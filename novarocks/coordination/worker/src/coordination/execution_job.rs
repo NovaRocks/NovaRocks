@@ -21,7 +21,7 @@ use super::{
     dynamic_filters::{TaskDynamicFilterProducer, TaskDynamicFilters},
     jobs::{ExecutionWaits, NodeJob},
     message::Sender,
-    ports::{NodeTaskJobs, TaskJob, TaskJobFactory, TaskJobRequest, TaskReports},
+    ports::{NodeTaskJobs, TaskJob, TaskJobRequest, TaskReports},
     preparation::{PreparationDispatch, Queue},
     shared::JobHandoff,
     statistics::TaskStatisticsProducer,
@@ -73,7 +73,6 @@ impl FailureProjection for ExecutionFault {
 #[derive(Clone)]
 pub(crate) struct ExecutionService {
     pub queue: Arc<Queue>,
-    pub factory: Arc<dyn TaskJobFactory>,
     pub ports: Arc<TaskExecutionPorts>,
     pub executor: JobExecutor,
     pub handoff: JobHandoff,

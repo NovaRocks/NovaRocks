@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::Ordering;
 
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeBacklog, ExchangeCreditPrefix, ExchangeEnd, ExchangeReceiptError, ExchangeStreamFacts,
     ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };

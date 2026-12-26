@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 
+use crate::root_result_channel::{RootChannelError, RootResultChannel};
 use novarocks_execution::exec::chunk::{Chunk, validate_root_chunk};
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime::exchange::TestEventObserver;
@@ -38,7 +39,6 @@ use novarocks_result_types::{
 };
 use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecTotals;
 use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
-use novarocks_worker::root_result_channel::{RootChannelError, RootResultChannel};
 
 use crate::root_statistics_codec::{StatisticsArtifactEncoder, StatisticsCodecStatus};
 use crate::root_write_commit_codec::WriteCommitEncoder;

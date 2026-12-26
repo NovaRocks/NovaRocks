@@ -22,7 +22,6 @@ use super::{
     message::{NodeMessage, NodeRequest, Reply, RequestKind, RequestReply, StreamEvent},
     publication,
     reply::ReplySlot,
-    root::{WorkerRootRead, WorkerRootReadError},
     subscription::{WorkerObservationError, WorkerObservationStream},
     worker_control::{Event, Front},
     writer::Route,
@@ -33,7 +32,7 @@ use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask,
     FetchTaskDynamicFilters, GetFinalTaskInfo, NodeExecutionCreationHeader, NodeExecutionRef,
     OperationOutcome, ReleaseNodeExecution, TaskCreationInput, TaskIdentity, TaskOperationId,
-    UpdateTask, root_result::RootResultRead,
+    UpdateTask,
 };
 use novarocks_worker_decisions::node_execution::{RequestResult, TaskControlRefusal};
 use std::fmt;
@@ -473,64 +472,8 @@ impl WorkerTaskControl {
             _ => Err(WorkerRequestError::OwnerFailed),
         }
     }
-    pub fn begin_root_read(
-        &self,
-        node: NodeExecutionRef,
-        _operation: TaskOperationId,
-        _deadline: Time,
-        request: &RootResultRead,
-    ) -> Result<WorkerRootRead, WorkerRootReadError> {
-        let task = request.root_task();
-        if task.worker_process_id() != self.front.backend {
-            return Err(WorkerRootReadError::ForeignProcess(self.front.backend));
-        }
-        if task.verify_node_execution(node).is_err() {
-            return Err(WorkerRootReadError::WrongOwner);
-        }
-        let route =
-            self.front
-                .routes
-                .get(node)
-                .ok_or(WorkerRootReadError::UnknownNodeExecution(
-                    self.front.backend,
-                ))?;
-        self.root_on(route, request)
-    }
-    /// The caller has matched the process and the node execution. Any answer
-    /// from here on shows a coordinator that is still reading, so record the
-    /// arrival once before looking for the channel.
-    fn root_on(
-        &self,
-        route: Route,
-        request: &RootResultRead,
-    ) -> Result<WorkerRootRead, WorkerRootReadError> {
-        route
-            .access
-            .record(self.arrival.unwrap_or_else(|| self.now()));
-        let task = request.root_task();
-        let status = route
-            .published
-            .binding(task)
-            .and_then(|binding| binding.snapshot().ok());
-        route.published.roots.begin(
-            request,
-            status.as_ref().map(|row| &row.status),
-            &self.front.root_deliveries,
-        )
-    }
-    pub fn begin_task_root_read(
-        &self,
-        _operation: TaskOperationId,
-        _deadline: Time,
-        request: &RootResultRead,
-    ) -> Result<WorkerRootRead, WorkerRootReadError> {
-        if request.root_task().worker_process_id() != self.front.backend {
-            return Err(WorkerRootReadError::ForeignProcess(self.front.backend));
-        }
-        let route = self.front.routes.task(request.root_task()).ok_or(
-            WorkerRootReadError::UnknownNodeExecution(self.front.backend),
-        )?;
-        self.root_on(route, request)
+    pub(super) fn arrival_time(&self) -> Time {
+        self.arrival.unwrap_or_else(|| self.now())
     }
     pub fn begin_status_subscription(
         &self,

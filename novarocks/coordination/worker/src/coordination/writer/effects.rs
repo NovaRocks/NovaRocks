@@ -225,7 +225,7 @@ impl NodeTask {
             // source woken by its endpoint finds why its Task ended.
             let board = &self.route.published;
             if let Some(&close) = board.closed.get() {
-                board.endpoints.seal(close.into());
+                board.data.seal_endpoints(close.into());
             }
         }
         Ok(())
@@ -359,14 +359,14 @@ impl NodeTask {
             self.cleanup
                 .spawn_blocking(
                     &self.services.execution.executor,
-                    NodeJob::SealRoot(seal.task()),
-                    move || seal.finish()
+                    NodeJob::SealRoot(seal.task),
+                    seal.finish
                 )
                 .is_ok()
         );
     }
     pub fn seal_all(&mut self, reason: RootRetentionClose) {
-        for seal in self.route.published.roots.seal(reason) {
+        for seal in self.route.published.data.seal_roots(reason) {
             self.seal(seal)
         }
     }
@@ -427,15 +427,14 @@ impl NodeTask {
             return;
         }
         let host = self.shared.clone();
-        let roots = self.route.published.roots.clone();
+        let data = self.route.published.data.clone();
         let executor = self.services.execution.executor.clone();
-        let endpoints = self.route.published.endpoints.clone();
         let released = self.released.clone();
         self.local.set_own_activity(true, true);
         assert!(
             self.cleanup
                 .spawn(&self.services.coordinator, NodeJob::Release, async move {
-                    let _ = released.set(host.release(executor, roots, endpoints).await);
+                    let _ = released.set(host.release(executor, data).await);
                 })
                 .is_ok()
         );

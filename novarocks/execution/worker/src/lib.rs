@@ -55,6 +55,7 @@ pub mod connector_scan_test_support;
 pub mod connector_write_data_plane;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod connector_write_test_support;
+mod data;
 pub mod descriptor_snapshot;
 pub mod established_query_options;
 #[cfg(novarocks_dev_controls)]
@@ -63,6 +64,17 @@ pub mod query_options;
 pub mod query_resources;
 #[cfg(test)]
 mod query_resources_tests;
+#[cfg(novarocks_dev_controls)]
+pub use data::fixture_nodes;
+pub use data::{
+    NodeData, WorkerData,
+    endpoints::ExchangeEndpoints,
+    installation::{PreparedInstallationFailure, PreparedTaskInstallation},
+    root::{WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind},
+};
+pub mod guarded_bytes;
+pub mod ordered_retained_stream;
+pub mod root_result_channel;
 pub mod root_result_writer;
 pub mod root_statistics_codec;
 pub mod root_write_commit_codec;

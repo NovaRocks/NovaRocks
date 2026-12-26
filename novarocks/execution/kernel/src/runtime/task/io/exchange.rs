@@ -2,7 +2,7 @@
 
 use crate::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts;
+use novarocks_execution_types::exchange_stream::ExchangeStreamFacts;
 
 /// A read-only copy of receiver close facts accepted by the original sender's
 /// complete merge. This grants no delivery, capacity, custody or exit authority.

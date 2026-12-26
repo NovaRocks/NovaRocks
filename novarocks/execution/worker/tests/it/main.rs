@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod ordered_retained_stream;
 mod root_result_writer;
 mod task_submission;
 

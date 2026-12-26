@@ -22,7 +22,7 @@ pub use runtime::{
 };
 
 use super::{
-    directory::{Directory, Routes},
+    directory::{ControlRoutes, Directory},
     jobs::NodeJob,
     message::{NodeMessage, NodeRequest, Reply, RequestKind},
     preparation::Queue,
@@ -60,13 +60,13 @@ pub(crate) struct Front {
     pub backend: WorkerProcessId,
     pub clock: Arc<dyn WorkerMonotonicClock>,
     pub serving: Arc<WorkerDrainState>,
-    pub routes: Routes<Board>,
+    pub routes: Arc<dyn ControlRoutes>,
     pub tx: mpsc::UnboundedSender<Event>,
     pub queue: Arc<Queue>,
     pub workers: usize,
     pub requests: std::sync::atomic::AtomicU64,
     /// Root responses still being written, also after their node was removed.
-    pub root_deliveries: crate::root_result_channel::RootDeliveries,
+    pub root_deliveries: crate::RootDeliveries,
     pub inventory: watch::Receiver<novarocks_worker_decisions::control::ControlRetentionInventory>,
     pub wake: Arc<Notify>,
 }
@@ -74,11 +74,12 @@ struct Hosted {
     original: Recovery,
     recovering: bool,
 }
-struct Worker {
+struct Worker<D> {
+    assemble: Arc<dyn Fn(NodeExecutionRef) -> crate::NodeServices<D> + Send + Sync>,
     front: Arc<Front>,
     services: Services,
     closed: watch::Sender<bool>,
-    directory: Directory<Board>,
+    directory: Directory<Board, D>,
     inventory: watch::Sender<novarocks_worker_decisions::control::ControlRetentionInventory>,
     core: ControlCore,
     rx: mpsc::UnboundedReceiver<Event>,
@@ -118,7 +119,7 @@ async fn collect<K: Send + 'static>(mut jobs: OutstandingJobs<K, ()>) {
     }
 }
 // Design: ADR-0378 (docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)
-impl Worker {
+impl<D: crate::NodeDataControl> Worker<D> {
     async fn run(mut self) {
         let activity = self.services.execution.ports.local_activity();
         loop {
@@ -260,16 +261,19 @@ impl Worker {
         for effect in effects {
             match effect {
                 Effect::Establish(instance) => {
+                    let services = (self.assemble)(instance.node);
+                    let data = services.data.clone();
                     let node = Box::new(
                         NodeTask::establish(
                             instance,
                             self.services.clone(),
+                            services,
                             body.take().expect("elected header"),
                         )
                         .expect("valid node configuration"),
                     );
                     let original = Recovery::default();
-                    self.directory.publish(node.route.clone());
+                    self.directory.publish(node.route.clone(), data);
                     self.hosted.insert(
                         instance,
                         Hosted {

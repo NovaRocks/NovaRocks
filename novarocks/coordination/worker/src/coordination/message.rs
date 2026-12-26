@@ -18,9 +18,9 @@
 //! All decisions for an instance, including control, share one arrival order.
 use super::reply::ReplySlot;
 use crate::{
-    ExecutionOutcome, MonotonicInstant, NodeRejection, PreparedTaskInstallation,
-    TaskCreationProjection, TaskUpdates, WorkerControlReplyBody, WorkerIngressResponsibility,
-    WorkerNodeExecutionReplyBody, WorkerRequestError,
+    ExecutionOutcome, MonotonicInstant, NodeRejection, TaskCreationProjection, TaskInstallation,
+    TaskUpdates, WorkerControlReplyBody, WorkerIngressResponsibility, WorkerNodeExecutionReplyBody,
+    WorkerRequestError,
 };
 use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, DomainVersion,
@@ -104,7 +104,7 @@ pub(crate) enum NodeMessage {
     Installed {
         task: TaskIdentity,
         endpoints: Arc<dyn TaskUpdates>,
-        installation: Box<PreparedTaskInstallation>,
+        installation: Box<TaskInstallation>,
     },
     ReadyToRun {
         task: TaskIdentity,

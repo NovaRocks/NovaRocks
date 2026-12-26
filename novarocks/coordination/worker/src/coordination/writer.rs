@@ -21,20 +21,18 @@ mod effects;
 mod input;
 mod requests;
 use super::{
-    directory::{Address, Routes},
-    endpoints::EndpointCustody,
+    directory::{Address, ControlRoutes},
     execution_job::{Execution, ExecutionFault, ExecutionService},
     jobs::NodeJob,
     message::{Inbox, NodeMessage, NodeRequest, Reply, RequestKind, RequestReply, StreamEvent},
     publication::{self, TaskReadBinding, TaskReadSnapshot},
     reply::ReplySlot,
-    root::{RootCustody, RootSeal},
     shared::{Released, Shared, SharedHostFactory},
     subscription::{ObservationProjection, OpenResult, Subscriptions, WorkerObservationError},
 };
 use crate::{
-    TaskSecondaryDiagnosticsSnapshot, TaskUpdates, WorkerControlReplyBody, WorkerLocalWork,
-    WorkerMonotonicClock,
+    RootSeal, TaskSecondaryDiagnosticsSnapshot, TaskUpdates, WorkerControlReplyBody,
+    WorkerLocalWork, WorkerMonotonicClock,
 };
 use novarocks_coordination_runtime::{JobExecutor, JobScope, OutstandingJobs};
 
@@ -84,8 +82,7 @@ pub(crate) struct Board {
     pub retention: publication::FinalInfoExpiry,
     pub final_info: watch::Sender<Option<publication::FinalNodeExecutionResult>>,
     pub tasks: RwLock<BTreeMap<TaskIdentity, Arc<TaskReadBinding>>>,
-    pub roots: Arc<RootCustody>,
-    pub endpoints: Arc<EndpointCustody>,
+    pub data: Arc<dyn crate::NodeDataControl>,
     pub applying: Mutex<BTreeMap<NodeJob, Instant>>,
 }
 impl Board {
@@ -123,8 +120,7 @@ pub(crate) struct Services {
     pub config: NodeExecutionConfig,
     pub projection: ObservationProjection,
     pub execution: ExecutionService,
-    pub factory: Arc<dyn SharedHostFactory>,
-    pub routes: Routes<Board>,
+    pub routes: Arc<dyn ControlRoutes>,
     pub report: ReportToWorker,
     pub handoff: Handoff,
     pub coordinator: JobExecutor,
@@ -161,6 +157,7 @@ pub(crate) struct NodeTask {
     pub streams: BTreeMap<NonZeroU64, ReplySlot<OpenResult>>,
     pub initial: Option<ReplySlot<RequestReply>>,
     pub task_jobs: Arc<dyn crate::NodeTaskJobs>,
+    factory: Arc<dyn SharedHostFactory>,
     effects: Vec<Effect>,
     exits: VecDeque<Exit>,
     sequence: NonZeroU64,
@@ -169,9 +166,10 @@ pub(crate) struct NodeTask {
     updating_credential: Option<CredentialUpdate>,
 }
 impl NodeTask {
-    pub fn establish(
+    pub fn establish<D: crate::NodeDataControl>(
         instance: Instance,
         services: Services,
+        node: crate::NodeServices<D>,
         first: Box<NodeRequest>,
     ) -> Result<Self, CoreError> {
         let RequestKind::Header(header) = &first.kind else {
@@ -195,8 +193,7 @@ impl NodeTask {
             retention: Arc::default(),
             final_info: watch::channel(None).0,
             tasks: RwLock::default(),
-            roots: Arc::default(),
-            endpoints: Arc::default(),
+            data: node.data,
             applying: Mutex::default(),
         });
         let route = Arc::new(Address {
@@ -211,9 +208,8 @@ impl NodeTask {
             let handoff = services.handoff.clone();
             JobScope::new(move |jobs| handoff(jobs))
         };
-        let task_jobs = services
-            .execution
-            .factory
+        let task_jobs = node
+            .jobs
             .for_node(crate::DeliveryReporter::new(&inbox.sender));
         let shared = Shared::new(
             instance.node,
@@ -247,6 +243,7 @@ impl NodeTask {
             streams: BTreeMap::new(),
             initial: None,
             task_jobs,
+            factory: node.shared,
             effects: vec![],
             exits: VecDeque::new(),
             sequence: NonZeroU64::MIN,

@@ -20,18 +20,18 @@
 use crate::{
     failure_reason::WorkerFailureReason,
     root_result_channel::{
-        RootChannelError, RootChannelRead, RootDeliveries, RootOwnershipSnapshot,
-        RootResultChannel, RootResultDelivery, SealedSegments,
+        RootChannelError, RootChannelRead, RootResultChannel, RootResultDelivery,
     },
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
-    TaskIdentity, TaskStatus,
+    TaskIdentity,
     failure::{FailureClass, FailureFact, FailureProjection, ResourceFacts},
     root_lifetime::RootRetentionClose,
     root_result::{RootReadDeferral, RootResultRead},
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
+use novarocks_worker::{RootDeliveries, RootOwnershipSnapshot, RootSeal, RootTaskStatus};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -61,7 +61,7 @@ impl RootCustody {
             Err(error) => return Err(error),
         }
         let mut roots = self.0.lock().expect("node Root channels");
-        let seal = roots.seal.map(|reason| RootSeal::begin(&root, reason));
+        let seal = roots.seal.map(|reason| begin_seal(&root, reason));
         assert!(
             roots.channels.insert(task, root).is_none(),
             "Root installed twice"
@@ -80,7 +80,7 @@ impl RootCustody {
         roots
             .channels
             .values()
-            .map(|root| RootSeal::begin(root, reason))
+            .map(|root| begin_seal(root, reason))
             .collect()
     }
 
@@ -120,7 +120,7 @@ impl RootCustody {
     pub fn begin(
         &self,
         request: &RootResultRead,
-        status: Option<&TaskStatus>,
+        status: Option<RootTaskStatus>,
         deliveries: &RootDeliveries,
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
         let task = request.root_task();
@@ -134,7 +134,7 @@ impl RootCustody {
             }
             return Err(match status {
                 None => WorkerRootReadError::UnknownTask,
-                Some(status) if !status.installed() && !status.is_terminal() => {
+                Some(status) if !status.installed && !status.state.is_terminal() => {
                     WorkerRootReadError::Preparing
                 }
                 Some(_) => WorkerRootReadError::NoRoot,
@@ -160,22 +160,12 @@ impl RootCustody {
 }
 
 /// One channel whose reads are sealed and whose segments await destruction.
-pub(crate) struct RootSeal {
-    channel: Arc<RootResultChannel>,
-    segments: SealedSegments,
-}
-impl RootSeal {
-    fn begin(channel: &Arc<RootResultChannel>, reason: RootRetentionClose) -> Self {
-        Self {
-            segments: channel.seal_reads(reason),
-            channel: channel.clone(),
-        }
-    }
-    pub fn task(&self) -> TaskIdentity {
-        self.channel.spec().task
-    }
-    pub fn finish(self) {
-        self.channel.finish_seal(self.segments)
+fn begin_seal(channel: &Arc<RootResultChannel>, reason: RootRetentionClose) -> RootSeal {
+    let segments = channel.seal_reads(reason);
+    let channel = channel.clone();
+    RootSeal {
+        task: channel.spec().task,
+        finish: Box::new(move || channel.finish_seal(segments)),
     }
 }
 
@@ -261,7 +251,7 @@ impl FailureProjection for WorkerRootReadError {
             Self::UnknownNodeExecution(_) => (FailureClass::Data, R::NodeExecutionMissing),
             Self::UnknownTask | Self::NoRoot => (FailureClass::Invariant, R::RootReadUnknown),
             Self::Preparing => (FailureClass::Control, R::RootControlReadAdmission),
-            Self::WrongOwner => (FailureClass::Invariant, R::ProtocolOwnerFailed),
+            Self::WrongOwner => return novarocks_worker::ProtocolOwnerFailed.failure_fact(),
             Self::Closed(_) => return RootChannelError::Closed.failure_fact(),
             Self::Channel(error) => return error.failure_fact(),
             Self::Busy(facts) => {

@@ -73,12 +73,13 @@ use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
 };
-use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, ManualClock, PreparedTaskInstallation, SharedFactsRequest,
-    TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent, TaskProtocolObserver,
+    FinalNodeExecutionEvidence, ManualClock, SharedFactsRequest, TaskExecutionMetrics,
+    TaskExecutionPorts, TaskProtocolEvent, TaskProtocolObserver,
 };
 use novarocks_worker_execution::HostRejection;
+use novarocks_worker_execution::PreparedTaskInstallation;
+use novarocks_worker_execution::root_result_channel::RootResultChannel;
 use novarocks_worker_rpc::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply,
 };
@@ -285,6 +286,7 @@ struct Fixture {
     worker_runtime: Option<tokio::runtime::Runtime>,
     release: Mutex<Option<std::thread::JoinHandle<NodeExecutionState>>>,
     reader: RpcRootResultReader,
+    data: novarocks_worker_execution::WorkerData,
     root: Arc<RootResultChannel>,
     host: Arc<Host>,
     clock: Arc<ManualClock>,
@@ -361,13 +363,14 @@ impl Fixture {
             success: AtomicBool::new(false),
         });
         let clock = Arc::new(ManualClock::new());
-        let node = start_node(
+        let (node, routes) = start_node(
             backend,
             clock.clone(),
             host.clone(),
             worker_runtime.handle().clone(),
         );
         let control = node.task_control();
+        let data = novarocks_worker_execution::WorkerData::new(control.clone(), routes);
         let established = await_original(control.establish(
             NodeExecutionCreationHeader::new(
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -390,7 +393,8 @@ impl Fixture {
         );
         drop(established);
         Self {
-            reader: RpcRootResultReader::new(control.clone()),
+            reader: RpcRootResultReader::new(data.clone()),
+            data,
             node: Mutex::new(Some(node)),
             control,
             worker_runtime: Some(worker_runtime),
@@ -572,13 +576,18 @@ fn start_node(
     clock: Arc<ManualClock>,
     execution: Arc<Host>,
     data: tokio::runtime::Handle,
-) -> WorkerNodeRuntime {
+) -> (
+    WorkerNodeRuntime,
+    novarocks_worker::WorkerDataRoutes<novarocks_worker_execution::NodeData>,
+) {
     let config = WorkerNodeConfig {
         observation: observation_projection(),
         backend,
         clock,
-        node_execution_factory: Arc::new(FixtureNodeExecutionFactory),
-        execution: Arc::new(novarocks_worker_execution::WorkerTaskJobs::new(execution)),
+        assemble: novarocks_worker_execution::fixture_nodes(
+            Arc::new(FixtureNodeExecutionFactory),
+            execution,
+        ),
         execution_ports: TaskExecutionPorts::new(
             novarocks_execution::runtime::termination::Termination::worker(
                 novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
@@ -663,7 +672,7 @@ fn refused(response: RpcRootReadResponse, request: &RootResultRead) -> RootReadR
     *refused
 }
 fn read_holders_busy() -> RootReadDeferral {
-    let positions = novarocks_worker::root_result_channel::ROOT_LIVE_SEND_HOLDERS;
+    let positions = novarocks_worker_execution::root_result_channel::ROOT_LIVE_SEND_HOLDERS;
     RootReadDeferral::ReadHoldersBusy(ResourceFacts {
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(ResourceScope::Task),
@@ -758,7 +767,7 @@ mod root_observation_tests {
         }
 
         fn reader(&self, fixture: &Fixture) -> RpcRootResultReader {
-            RpcRootResultReader::new(fixture.control.clone())
+            RpcRootResultReader::new(fixture.data.clone())
                 .with_observation_controls(Some(Arc::clone(&self.controls)))
         }
 
@@ -2253,7 +2262,7 @@ mod end_observation {
         let task = fixture.root.spec().task;
         let session = ObservationSession::new(task, task.query_execution_id());
         assert_eq!(session.hits(), 0);
-        fixture.reader = RpcRootResultReader::new(fixture.control.clone())
+        fixture.reader = RpcRootResultReader::new(fixture.data.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         fixture.publish(b"", Some(0));
         let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
@@ -2270,7 +2279,7 @@ mod end_observation {
         let mut fixture = Fixture::new(false);
         let task = fixture.root.spec().task;
         let session = ObservationSession::new(task, task.query_execution_id());
-        fixture.reader = RpcRootResultReader::new(fixture.control.clone())
+        fixture.reader = RpcRootResultReader::new(fixture.data.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         let observer = session
             .controls
@@ -2322,7 +2331,7 @@ mod end_observation {
         )
         .unwrap();
         let foreign_session = ObservationSession::new(task, execution);
-        foreign.reader = RpcRootResultReader::new(foreign.control.clone())
+        foreign.reader = RpcRootResultReader::new(foreign.data.clone())
             .with_observation_controls(Some(Arc::clone(&foreign_session.controls)));
         foreign.finish();
         let end = owned(foreign.reader.read(&foreign.request(Some(1), 0, 1)).await);
@@ -2341,7 +2350,7 @@ mod end_observation {
             .observation_for("task-protocol", task.query_execution_id())
             .unwrap()
             .unwrap();
-        fixture.reader = RpcRootResultReader::new(fixture.control.clone())
+        fixture.reader = RpcRootResultReader::new(fixture.data.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         assert_eq!(session.hits(), 0);
         assert!(observer.is_active());

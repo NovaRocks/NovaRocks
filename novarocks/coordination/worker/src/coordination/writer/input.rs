@@ -27,7 +27,7 @@ impl NodeTask {
                     return Err(CoreError::IllegalFact);
                 };
                 let shared = self.shared.clone();
-                let factory = self.services.factory.clone();
+                let factory = self.factory.clone();
                 let stop = self.business.stop_token();
                 self.blocking(NodeJob::Materialize, move || {
                     shared.materialize(factory, &header, &stop)
@@ -80,24 +80,17 @@ impl NodeTask {
             NodeMessage::Installed {
                 task,
                 endpoints,
-                mut installation,
+                installation,
             } => {
-                self.route
-                    .published
-                    .endpoints
-                    .adopt(task, installation.take_exchange_endpoints());
-                let (_, root, withdrawable_edges) = installation.into_parts();
+                let crate::TaskInstallation {
+                    withdrawable_edges,
+                    install,
+                } = *installation;
+                let seal = install()?;
                 let entry = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
                 entry.endpoints = Some(endpoints);
                 let split_progress = entry.execution.statistics.initial_split_progress();
-                if let Some(channel) = root
-                    && let Some(seal) = self
-                        .route
-                        .published
-                        .roots
-                        .adopt(channel)
-                        .map_err(|_| CoreError::IllegalFact)?
-                {
+                if let Some(seal) = seal {
                     self.seal(seal);
                 }
                 tracing::debug!(%task,"Task installed");

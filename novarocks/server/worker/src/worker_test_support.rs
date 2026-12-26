@@ -84,14 +84,11 @@ pub fn preparation_owner() -> EmptyWorker {
     let data = novarocks_worker_rpc::worker_test_support::test_worker_data_runtime()
         .handle()
         .clone();
-    let worker = WorkerNodeRuntime::start(WorkerNodeConfig {
+    let (worker, _) = WorkerNodeRuntime::start(WorkerNodeConfig {
         observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
         backend: novarocks_cluster_types::testkit::worker_process_id(),
         clock: clock.clone(),
-        execution: Arc::new(novarocks_worker_execution::WorkerTaskJobs::new(Arc::new(
-            Unrouted,
-        ))),
-        node_execution_factory: Arc::new(Unrouted),
+        assemble: novarocks_worker_execution::fixture_nodes(Arc::new(Unrouted), Arc::new(Unrouted)),
         execution_ports:
             novarocks_worker_execution::task_execution_observation::worker_task_execution_ports(
                 novarocks_execution::runtime::termination::Termination::worker(

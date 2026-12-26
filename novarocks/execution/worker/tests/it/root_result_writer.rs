@@ -65,7 +65,8 @@ use novarocks_rpc_codec::root_write_commit_codec::{
     WRITE_COMMIT_HEADER_BYTES, WriteCommitRecordHeader,
 };
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
-use novarocks_worker::root_result_channel::{RootDeliveries, RootResultChannel};
+use novarocks_worker::RootDeliveries;
+use novarocks_worker_execution::root_result_channel::RootResultChannel;
 use novarocks_worker_execution::root_result_writer::RootSegmentWriter;
 
 const SEGMENT: usize = RootProfileV1::SEGMENT_BYTES;

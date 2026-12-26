@@ -28,8 +28,8 @@ use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_worker::root_result_channel::{RootChannelError, RootDeliveryOwner};
-use novarocks_worker::{WorkerRootRead, WorkerRootReadError, WorkerTaskControl};
+use novarocks_worker_execution::root_result_channel::{RootChannelError, RootDeliveryOwner};
+use novarocks_worker_execution::{WorkerData, WorkerRootRead, WorkerRootReadError};
 
 /// Closed-route responses carry domain facts without admitting a new context read.
 pub enum RpcRootReadResponse {
@@ -112,7 +112,7 @@ impl RpcRootResultReply {
 /// A composition handle over the same original Worker Node. The Context
 /// result holder survives Task retirement without a second registry lookup.
 pub struct RpcRootResultReader {
-    control: WorkerTaskControl,
+    data: WorkerData,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -122,9 +122,9 @@ pub struct RpcRootResultReader {
 }
 
 impl RpcRootResultReader {
-    pub fn new(control: WorkerTaskControl) -> Self {
+    pub fn new(data: WorkerData) -> Self {
         Self {
-            control,
+            data,
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -223,7 +223,11 @@ impl RpcRootResultReader {
             return false;
         };
         let identity = request.root_task();
-        let Some(control) = self.control.live_task_execution_control_for_test(identity) else {
+        let Some(control) = self
+            .data
+            .control()
+            .live_task_execution_control_for_test(identity)
+        else {
             return false;
         };
         let claim = match controls.claim_dormant_after_visible_prefix(
@@ -329,13 +333,8 @@ impl RpcRootResultReader {
     }
 
     async fn read_owned(&self, request: &RootResultRead) -> RpcRootReadResponse {
-        let deadline = self.control.now().saturating_add(request.max_wait());
-        let admitted = match self.control.begin_task_root_read(
-            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
-                .expect("fresh UUIDv7 is a valid TaskOperationId"),
-            deadline,
-            request,
-        ) {
+        let deadline = self.data.control().now().saturating_add(request.max_wait());
+        let admitted = match self.data.begin_root_read(None, request) {
             Ok(read) => read,
             Err(error) => return worker_refusal(request, error, "begin"),
         };

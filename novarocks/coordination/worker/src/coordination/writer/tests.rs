@@ -25,18 +25,9 @@ use crate::{
     coordination::{
         directory::Directory, execution_job::tests::Host, preparation::Pool, reply::ReplyWait,
     },
-    root_result_channel::RootResultChannel,
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
-use novarocks_execution::runtime::{
-    exchange::{ExchangeReceiveEndpoint, ExchangeRefusal, TestEventObserver},
-    task::io::{
-        RootResultWriteSpec,
-        exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
-    },
-    termination::Termination,
-};
-use novarocks_execution_testkit::exchange::endpoint;
+use novarocks_execution::runtime::termination::Termination;
 use novarocks_execution_types::failure::{FailureEvidence, FailureFact, FailureProjection};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, CancelReason, CancelTask, CodecOwnedContent,
@@ -47,7 +38,6 @@ use novarocks_execution_types::{
     TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail, UpdateTask,
     operation::SplitAssignmentIntent, testkit::task_operation_id,
 };
-use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
 use novarocks_worker_decisions::node_execution::RequestResult;
 use novarocks_worker_decisions::proposal_summary::{
     Diagnostic, Proposal, ProposalSummary, SourceId,
@@ -156,25 +146,10 @@ pub(crate) struct Fixture {
     pub pool: Pool,
     pub host: Arc<Host>,
     pub clock: Arc<ManualClock>,
-    pub directory: Directory<Board>,
+    pub directory: Directory<Board, Host>,
 }
 impl Fixture {
     fn pending(root: bool) -> (Self, ReplyWait<RequestReply>) {
-        Self::pending_with(root.then(|| {
-            RootResultChannel::try_open(
-                RootResultWriteSpec {
-                    task: task(1),
-                    contract: Arc::new(RootOutputContract::new(
-                        RootProfileId::V1,
-                        FrozenRootOutput::CountOnly,
-                    )),
-                },
-                32 << 20,
-            )
-            .unwrap()
-        }))
-    }
-    fn pending_with(root: Option<Arc<RootResultChannel>>) -> (Self, ReplyWait<RequestReply>) {
         let host = Arc::new(Host {
             root,
             ..Default::default()
@@ -191,16 +166,15 @@ impl Fixture {
         let pool = Pool::start(TaskPreparationLimits::try_new(2).unwrap()).unwrap();
         let execution = ExecutionService {
             queue: pool.queue.clone(),
-            factory: Arc::new(host.clone()),
             ports,
             executor: executor.clone(),
             handoff: Arc::new(|_| panic!("outstanding steps")),
         };
-        let mut directory = Directory::default();
+        let mut directory = Directory::with_serving(Arc::default());
         let services = Services {
             execution,
             clock: clock.clone(),
-            routes: directory.reader(),
+            routes: Arc::new(directory.reader()),
             config: NodeExecutionConfig {
                 client_timeout: Duration::from_secs(30),
                 info_max_age: Duration::from_secs(60),
@@ -210,7 +184,6 @@ impl Fixture {
                 fact_bytes: |_| Ok(8),
                 max_frame_bytes: NonZeroUsize::new(8192).unwrap(),
             },
-            factory: host.clone(),
             report: Arc::new(|_, _| {}),
             handoff: Arc::new(|_| {}),
             coordinator: executor,
@@ -225,10 +198,11 @@ impl Fixture {
                 id: NonZeroU64::MIN,
             },
             services,
+            host.services(),
             first,
         )
         .unwrap();
-        directory.publish(writer.route.clone());
+        directory.publish(writer.route.clone(), host.clone());
         let result = Self {
             writer,
             pool,
@@ -240,9 +214,6 @@ impl Fixture {
     }
     pub async fn active(root: bool) -> Self {
         Self::activate(Self::pending(root)).await
-    }
-    pub async fn active_with(root: Arc<RootResultChannel>) -> Self {
-        Self::activate(Self::pending_with(Some(root))).await
     }
     async fn activate((mut result, reply): (Self, ReplyWait<RequestReply>)) -> Self {
         result.writer.turn().unwrap();
@@ -813,114 +784,75 @@ async fn retired_task_rejects_late_updates_even_while_the_previous_payload_is_be
     f.shutdown().await;
 }
 
-/// One input for the next installed Task.
-pub(crate) fn exchange_input(host: &Host, id: u32) -> Arc<ExchangeReceiveEndpoint> {
-    let (endpoint, _) = endpoint(task(id), 3, 1, None);
-    host.exchange.lock().unwrap().push(endpoint.clone());
-    endpoint
-}
-fn held_input(f: &Fixture, id: u32) -> Option<Arc<ExchangeReceiveEndpoint>> {
-    let endpoints = &f.writer.route.published.endpoints;
-    endpoints.find(task(id), FragmentNodeId::new(3))
-}
-
 #[tokio::test(start_paused = true)]
 async fn an_abort_stops_an_installed_input_after_publishing_why_its_task_ended() {
     let mut f = Fixture::active(false).await;
-    let input = exchange_input(&f.host, 1);
     f.running().await;
-    assert!(Arc::ptr_eq(&held_input(&f, 1).unwrap(), &input));
     let control = f.writer.tasks[&task(1)].execution.control.clone();
     let explained = Arc::new(OnceLock::new());
     let seen = explained.clone();
-    input.observable().add_observer(Arc::new(move || {
+    *f.host.on_seal.lock().unwrap() = Some(Box::new(move || {
         let _ = seen.set(control.port.has_conclusion());
     }));
     let abort = f.abort();
     f.writer.turn().unwrap();
-    assert!(!input.is_open() && !input.is_normally_closed());
+    assert_eq!(
+        *f.host.endpoint_seal.lock().unwrap(),
+        Some(crate::EndpointSeal::Aborted)
+    );
     assert_eq!(explained.get(), Some(&true));
+    assert_eq!(
+        *f.host.seal_at_installation.lock().unwrap(),
+        [(task(1), None)]
+    );
     assert!(abort.await.is_ok());
     f.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
+async fn abort_and_installation_in_one_batch_seal_after_adoption() {
+    abort_before_installation(false).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_input_installed_after_the_node_closed_is_held_but_never_open() {
+    abort_before_installation(true).await;
+}
+
+async fn abort_before_installation(separate_turn: bool) {
     let mut f = Fixture::active(false).await;
-    let input = exchange_input(&f.host, 1);
     let create = f.create(1, 200);
     f.writer.turn().unwrap();
     f.host.entered.notified().await;
     // The close is already queued when the finished installation arrives.
     let abort = f.abort();
+    // A turn decides the whole batch before publishing conclusions and
+    // sealing inputs. A later turn must see the seal during installation.
+    if separate_turn {
+        f.writer.turn().unwrap();
+        assert_eq!(
+            *f.host.endpoint_seal.lock().unwrap(),
+            Some(crate::EndpointSeal::Aborted)
+        );
+    }
     f.host.prepare.release();
     while f.writer.route.sender.snapshot().messages < 2 {
         tokio::task::yield_now().await;
     }
     f.until(|w| w.route.published.closed.get().is_some() && w.business.is_empty())
         .await;
-    assert!(Arc::ptr_eq(&held_input(&f, 1).unwrap(), &input));
-    assert!(!input.is_open() && !input.is_normally_closed());
-    assert!(create.await.is_ok() && abort.await.is_ok());
-    f.shutdown().await;
-}
-
-/// Holds a delivery at the moment its first unit was taken.
-#[derive(Default)]
-struct HeldDelivery {
-    reached: std::sync::atomic::AtomicBool,
-    gate: crate::coordination::execution_job::tests::Gate,
-}
-impl std::fmt::Debug for HeldDelivery {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HeldDelivery")
-    }
-}
-impl TestEventObserver for HeldDelivery {
-    fn is_active(&self) -> bool {
-        true
-    }
-    fn observe(&self, event: &str) {
-        if event.contains(novarocks_observation_markers::EXCHANGE_UNIT_APPLIED) {
-            self.reached.store(true, Ordering::Release);
-            self.gate.block();
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_writer_closes_a_node_without_waiting_for_a_delivery_in_progress() {
-    let mut f = Fixture::active(false).await;
-    let held = Arc::new(HeldDelivery::default());
-    let (input, streams) = endpoint(task(1), 3, 1, Some(held.clone()));
-    f.host.exchange.lock().unwrap().push(input.clone());
-    f.running().await;
-    let demand = ExchangeDemandEntry::test_backlog(streams[0], 1, 0, 4);
-    assert_eq!(input.register(demand).unwrap().facts.credit_end_offset, 4);
-    let unit = ExchangeUnitReceiverFrame::test_single_unit(
-        streams[0],
-        1,
-        1,
-        0,
-        bytes::Bytes::from_static(b"unit"),
-        false,
+    assert_eq!(
+        *f.host.endpoint_seal.lock().unwrap(),
+        Some(crate::EndpointSeal::Aborted)
     );
-    let receiver = input.clone();
-    let delivery = std::thread::spawn(move || receiver.deliver(unit));
-    while !held.reached.load(Ordering::Acquire) {
-        tokio::task::yield_now().await;
-    }
-    let abort = f.abort();
-    f.writer.turn().unwrap();
-    assert!(!input.is_open());
-    let next = f.cancel();
-    f.writer.turn().unwrap();
-    assert!(abort.await.is_ok() && next.await.is_ok());
-    held.gate.release();
-    assert!(matches!(
-        delivery.join().unwrap(),
-        Err(ExchangeRefusal::FailureStopped)
-    ));
+    assert_eq!(
+        *f.host.seal_at_installation.lock().unwrap(),
+        [(
+            task(1),
+            separate_turn.then_some(crate::EndpointSeal::Aborted)
+        )]
+    );
+    assert!(create.await.is_ok() && abort.await.is_ok());
     f.shutdown().await;
 }
 

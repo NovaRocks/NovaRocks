@@ -226,8 +226,8 @@ impl novarocks_execution_types::failure::FailureProjection for HostRejection {
     }
 }
 
-impl From<novarocks_worker::PreparedInstallationFailure> for HostRejection {
-    fn from(source: novarocks_worker::PreparedInstallationFailure) -> Self {
+impl From<crate::PreparedInstallationFailure> for HostRejection {
+    fn from(source: crate::PreparedInstallationFailure) -> Self {
         let detail = SafeDetail::truncating_display(&source);
         Self::from_domain_with_detail(TaskFailureCategory::Protocol, source, detail)
     }

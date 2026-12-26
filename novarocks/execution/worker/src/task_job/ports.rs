@@ -17,6 +17,7 @@
 
 //! The execution job owns the prepared Task through receiver retirement.
 //! The writer only sees the nonblocking endpoints and the installation facts.
+use crate::PreparedTaskInstallation;
 use crate::{HostRejection, TaskPreparationView};
 pub use novarocks_execution::runtime::task::handle::StartOutcome;
 use novarocks_execution::runtime::{task::ExecutionResult, task_control::TaskExecutionControl};
@@ -25,7 +26,7 @@ use novarocks_execution_types::{
     TerminationDetail,
 };
 use novarocks_resource_api::stop::StopToken;
-use novarocks_worker::{PreparedTaskInstallation, TaskIngressRetirement, TaskScanSourceIssuer};
+use novarocks_worker::{TaskIngressRetirement, TaskScanSourceIssuer};
 pub use novarocks_worker_decisions::node_execution::ExecutionOutcome;
 use std::{
     sync::Arc,

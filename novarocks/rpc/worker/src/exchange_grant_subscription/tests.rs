@@ -24,7 +24,7 @@ use crate::rpc_ingress::RpcIngressOwnership;
 use novarocks_execution::runtime::exchange::{
     EXCHANGE_ROUTE_NOT_HELD, EndpointClose, ExchangeReceiveEndpoint, TestEventObserver,
 };
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
 };
 use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
@@ -1468,7 +1468,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
                 }
             };
             assert!(matches!(codec::decode_delivery_response(&reply, closed, single_batch(first), FieldPath::root("test")).unwrap(),
-                codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
+                codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_types::exchange_stream::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
             for operation in [
                 codec::ExchangeDemandOperation::Backlog(backlog(first)),
                 codec::ExchangeDemandOperation::TerminalEnd(terminal_end(first)),
@@ -2078,7 +2078,7 @@ fn start_configured_receiver(
 #[tokio::test]
 async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decoder_failure() {
     use novarocks_execution::exec::chunk::Chunk;
-    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
+    use novarocks_execution_types::exchange_stream::ExchangeAdmissionVerdict;
     use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
     use novarocks_worker_execution::execution_fixture::{
         declared_exchange_recipe, encode_declared_exchange_unit,
@@ -2202,8 +2202,8 @@ mod delivery_limits {
         ExchangeUnitSendScheduler,
     };
     use novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
+    use novarocks_execution_types::exchange_stream::ExchangeReceiptError;
     use novarocks_execution_types::failure::FailureProjection;
-    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
     use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
     use novarocks_worker_execution::execution_fixture::encode_declared_exchange_unit;
     use prost::Message;

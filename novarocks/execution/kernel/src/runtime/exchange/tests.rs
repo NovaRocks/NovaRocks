@@ -70,7 +70,7 @@ use crate::runtime::task::io::exchange_unit::{
 use crate::runtime::task_control::TaskConclusionPort;
 use crate::runtime::task_control::test_support::Owner;
 use bytes::Bytes;
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_types::exchange_stream::ExchangeUnitSequence;
 use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase};
 
 /// Explicit fixture declarations author these values; production never learns

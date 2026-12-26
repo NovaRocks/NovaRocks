@@ -16,11 +16,7 @@
 // under the License.
 //! Shared installation and runtime-filter transmission belong to the node,
 //! even when a contribution originated in a single Task.
-use super::{
-    endpoints::EndpointCustody,
-    message::{NodeMessage, Sender},
-    root::RootCustody,
-};
+use super::message::{NodeMessage, Sender};
 use crate::{
     FinalNodeExecutionEvidence, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
     NodeRejection, SharedFactsRequest,
@@ -235,8 +231,7 @@ impl Shared {
     pub async fn release(
         self: Arc<Self>,
         executor: JobExecutor,
-        roots: Arc<RootCustody>,
-        endpoints: Arc<EndpointCustody>,
+        data: Arc<dyn crate::NodeDataControl>,
     ) -> Released {
         let host = self.instance.lock().expect("node host").take();
         let handoff = self.filters.handoff.clone();
@@ -257,7 +252,7 @@ impl Shared {
                 .send(NodeMessage::EvidenceSealed(evidence.clone()));
         }
         self.filters.join().await;
-        roots.retire();
+        data.retire_roots();
         let shared = self.clone();
         assert!(
             jobs.spawn_blocking(&executor, (), move || {
@@ -271,7 +266,7 @@ impl Shared {
         collect(&mut jobs, self.node, "release").await;
         Released {
             evidence: self.evidence.get().cloned(),
-            normal_close: endpoints.retains_normal_close(),
+            normal_close: data.retains_normal_close(),
         }
     }
 }

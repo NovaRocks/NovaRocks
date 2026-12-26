@@ -38,7 +38,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_execution::runtime::exchange::{EndpointClose, ExchangePopResult};
     use novarocks_execution_types::ExchangeDeliveryRequirement;
-    use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
+    use novarocks_execution_types::exchange_stream::ExchangeAdmissionVerdict;
     use novarocks_resource_api::stop::StopSource;
     use novarocks_rpc_codec::{FieldPath, exchange_unit_codec as codec};
 

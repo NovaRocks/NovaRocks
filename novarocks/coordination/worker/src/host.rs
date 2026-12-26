@@ -20,8 +20,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_types::task_execution::creation::PreparedTaskFacts;
-use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_types::task_execution::domain::CodecOwnedContent;
 use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
 use novarocks_execution_types::task_execution::operation::CredentialUpdate;
@@ -30,8 +28,6 @@ use novarocks_execution_types::task_execution::status::{SafeDetail, TaskFailureC
 use novarocks_execution_types::failure::FailureProjection;
 
 use crate::RuntimeFilterSealObservation;
-use crate::root_result_channel::RootResultChannel;
-use novarocks_execution::runtime::exchange::ExchangeReceiveEndpoint;
 
 /// An opaque, Task-specific source issuer. It carries signed placement facts,
 /// never general work-derivation authority or a capacity grant.
@@ -87,87 +83,6 @@ impl TaskScanSourceIssuer {
             execution,
             task_key,
         }
-    }
-}
-
-/// Pure preparation facts and the exact runtime owner created alongside them.
-/// The node execution's creation transaction takes the optional root atomically;
-/// transport handles never enter the shared execution-types vocabulary.
-pub struct PreparedTaskInstallation {
-    withdrawable_edges: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
-    facts: PreparedTaskFacts,
-    root: Option<Arc<RootResultChannel>>,
-    exchange: Box<[Arc<ExchangeReceiveEndpoint>]>,
-}
-impl std::fmt::Debug for PreparedTaskInstallation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PreparedTaskInstallation")
-            .field("facts", &self.facts)
-            .field("has_root", &self.root.is_some())
-            .finish()
-    }
-}
-impl PreparedTaskInstallation {
-    pub fn new(
-        facts: PreparedTaskFacts,
-        root: Option<Arc<RootResultChannel>>,
-    ) -> Result<Self, PreparedInstallationFailure> {
-        if root.is_some()
-            && facts.sink_kind() != novarocks_execution_types::FragmentSinkKind::Result
-        {
-            return Err(PreparedInstallationFailure::RootSink);
-        }
-        Ok(Self {
-            facts,
-            root,
-            withdrawable_edges: Default::default(),
-            exchange: Default::default(),
-        })
-    }
-    pub fn facts(&self) -> PreparedTaskFacts {
-        self.facts
-    }
-    pub fn validate_task(
-        &self,
-        descriptor: &TaskDescriptor,
-    ) -> Result<(), PreparedInstallationFailure> {
-        if let Some(root) = self.root.as_ref()
-            && root.spec().task != descriptor.identity()
-        {
-            return Err(PreparedInstallationFailure::RootTask {
-                expected: descriptor.identity(),
-                actual: root.spec().task,
-            });
-        }
-        Ok(())
-    }
-    pub fn with_withdrawable_edges(
-        mut self,
-        edges: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
-    ) -> Self {
-        self.withdrawable_edges = edges;
-        self
-    }
-    /// The complete receive endpoints of this Task. The node execution owns
-    /// them from installation on, and the execution job still closes them.
-    pub fn with_exchange_endpoints(
-        mut self,
-        endpoints: Box<[Arc<ExchangeReceiveEndpoint>]>,
-    ) -> Self {
-        self.exchange = endpoints;
-        self
-    }
-    pub fn take_exchange_endpoints(&mut self) -> Box<[Arc<ExchangeReceiveEndpoint>]> {
-        std::mem::take(&mut self.exchange)
-    }
-    pub fn into_parts(
-        self,
-    ) -> (
-        PreparedTaskFacts,
-        Option<Arc<RootResultChannel>>,
-        std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
-    ) {
-        (self.facts, self.root, self.withdrawable_edges)
     }
 }
 
@@ -240,40 +155,6 @@ impl<'a> SharedFactsRequest<'a> {
     }
 }
 
-#[derive(Debug)]
-pub enum PreparedInstallationFailure {
-    RootSink,
-    RootTask {
-        expected: novarocks_execution_types::TaskIdentity,
-        actual: novarocks_execution_types::TaskIdentity,
-    },
-}
-impl fmt::Display for PreparedInstallationFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RootSink => f.write_str("bounded root channel requires a result sink"),
-            Self::RootTask { expected, actual } => write!(
-                f,
-                "prepared root channel names a different task: expected {expected}, got {actual}"
-            ),
-        }
-    }
-}
-impl std::error::Error for PreparedInstallationFailure {}
-impl novarocks_execution_types::failure::FailureProjection for PreparedInstallationFailure {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_types::failure::{FailureClass, FailureFact};
-        FailureFact::new(
-            FailureClass::Invariant,
-            match self {
-                Self::RootSink => R::PreparedRootSink,
-                Self::RootTask { .. } => R::PreparedRootTask,
-            }
-            .reason(),
-        )
-    }
-}
 /// A node operation has no Task receipt. The original cause stays at the
 /// execution site and only the frozen operation result crosses this port.
 #[derive(Clone, Debug, PartialEq, Eq)]

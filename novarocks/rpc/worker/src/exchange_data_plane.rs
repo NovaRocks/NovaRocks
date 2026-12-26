@@ -23,7 +23,7 @@ use novarocks_execution::runtime::exchange::{
 use novarocks_execution_types::ExchangeStreamIdentity;
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_proto as proto;
-use novarocks_worker::ExchangeEndpoints;
+use novarocks_worker_execution::ExchangeEndpoints;
 use std::sync::{Arc, OnceLock};
 
 /// RPC exchange ingress composition.
@@ -368,7 +368,7 @@ pub(crate) fn authenticated_unit_sender<T>(
 /// The peer must be able to decode every answer this process encodes.
 fn validate_unit_facts(
     stream: ExchangeStreamIdentity,
-    facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
+    facts: novarocks_execution_types::exchange_stream::ExchangeStreamFacts,
 ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
     use novarocks_rpc_codec::exchange_unit_codec as codec;
     codec::decode_stream_state(

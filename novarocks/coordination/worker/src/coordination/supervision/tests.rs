@@ -20,7 +20,7 @@ use crate::{
     WorkerControlReplyBody,
     coordination::{
         message::Reply,
-        writer::tests::{Fixture, exchange_input, header, node, task},
+        writer::tests::{Fixture, header, node, task},
     },
 };
 use novarocks_execution_types::{OperationOutcome, testkit::task_operation_id};
@@ -80,9 +80,8 @@ async fn writer_failure_preserves_taken_and_committed_replies_but_fails_a_pendin
 #[tokio::test(start_paused = true)]
 async fn panic_fences_late_installation_before_stopping_an_installed_receiver() {
     let mut f = Fixture::active(false).await;
-    let input = exchange_input(&f.host, 1);
     f.running().await;
-    input.shut(novarocks_execution::runtime::exchange::EndpointClose::Normal);
+    *f.host.endpoint_seal.lock().unwrap() = Some(EndpointSeal::Released);
     f.host.hold_next.store(true, Ordering::Release);
     let second = f.create(2, 120);
     f.writer.turn().unwrap();
@@ -101,7 +100,10 @@ async fn panic_fences_late_installation_before_stopping_an_installed_receiver() 
         f.host.second.release();
     });
     assert!(f.host.refused.load(Ordering::Acquire));
-    assert!(!input.is_open() && !input.is_normally_closed());
+    assert_eq!(
+        *f.host.endpoint_seal.lock().unwrap(),
+        Some(EndpointSeal::Aborted)
+    );
     assert_eq!(f.host.drops.load(Ordering::Acquire), 1);
     assert_eq!(f.host.releases.load(Ordering::Acquire), 1);
     for id in [1, 2] {
@@ -114,5 +116,45 @@ async fn panic_fences_late_installation_before_stopping_an_installed_receiver() 
         assert_eq!(row.status.installed(), id == 1);
         assert_eq!(row.status.state(), TaskState::Failing);
     }
+    f.pool.join();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failure_after_release_preserves_the_receipt_but_aborts_local_delivery() {
+    let mut f = Fixture::active(false).await;
+    let route = f.writer.route.clone();
+    let release = f.enqueue(
+        task_operation_id(),
+        crate::coordination::message::RequestKind::Release,
+        200,
+    );
+    f.until(|w| w.release_published && w.business.is_empty() && w.cleanup.is_empty())
+        .await;
+    assert!(release.await.is_ok());
+    assert_eq!(
+        route.published.closed.get(),
+        Some(&NodeExecutionClose::Release)
+    );
+    let retention = *route.published.retention.get().unwrap();
+    assert_eq!(
+        *f.host.endpoint_seal.lock().unwrap(),
+        Some(EndpointSeal::Released)
+    );
+    assert!(route.sender.send(NodeMessage::Panic).is_ok());
+    f.writer.services.ingress_closed = tokio::sync::watch::channel(true).1;
+    Guard::new(Box::new(f.writer), Recovery::default())
+        .supervise()
+        .await;
+    assert!(route.published.failed.load(Ordering::Acquire));
+    assert_eq!(
+        route.published.closed.get(),
+        Some(&NodeExecutionClose::Release)
+    );
+    assert_eq!(route.published.retention.get(), Some(&retention));
+    assert_eq!(
+        *f.host.endpoint_seal.lock().unwrap(),
+        Some(EndpointSeal::Aborted)
+    );
+    assert_eq!(f.host.releases.load(Ordering::Acquire), 1);
     f.pool.join();
 }
