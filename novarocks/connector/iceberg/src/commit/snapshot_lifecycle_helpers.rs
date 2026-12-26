@@ -18,7 +18,6 @@
 //! Shared helpers for snapshot-lifecycle maintenance commands
 //! (EXPIRE SNAPSHOTS / REMOVE ORPHAN FILES / REWRITE MANIFESTS).
 
-#[path = "snapshot_lifecycle_helpers/reclamation.rs"]
 pub(crate) mod reclamation;
 #[path = "snapshot_lifecycle_helpers/retention.rs"]
 pub(crate) mod retention;
