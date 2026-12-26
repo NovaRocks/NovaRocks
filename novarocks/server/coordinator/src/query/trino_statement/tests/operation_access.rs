@@ -34,6 +34,30 @@ async fn check_in_catalog(
 }
 
 #[tokio::test]
+async fn catalog_ddl_checks_system_permissions_on_the_named_catalog() {
+    use novarocks_access_control::SystemAction;
+
+    for (sql, action) in [
+        (
+            "CREATE CATALOG IF NOT EXISTS warehouse USING iceberg WITH (warehouse = DEFAULT)",
+            SystemAction::CreateCatalog("warehouse".into()),
+        ),
+        (
+            "DROP CATALOG IF EXISTS warehouse",
+            SystemAction::DropCatalog("warehouse".into()),
+        ),
+    ] {
+        let (recorder, access) = policy();
+        check(&access, sql).await.unwrap();
+        assert_eq!(
+            recorder.calls(),
+            [(access.subject, Call::System(action))],
+            "{sql}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn each_declared_write_requires_its_own_target_permission() {
     let t = || TableName::new("db", "t");
     let insert = || Action::InsertIntoTable {

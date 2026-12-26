@@ -17,13 +17,15 @@
 
 //! Development catalog removal owns one local generation and one original publication.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::{CatalogAdmissionObserver, CatalogRuntimeProjection};
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationPort, CatalogApplicationService, CatalogCreateCommand,
-    CatalogDesiredStateSource, CatalogDesiredStateSourceInput, CatalogDropCommand,
-    CatalogRuntimePublisherSink, ConnectorControlHost,
+    CatalogAdmission, CatalogApplicationPort, CatalogApplicationService,
+    CatalogConfigurationAdmission, CatalogCreateCommand, CatalogDesiredStateSource,
+    CatalogDesiredStateSourceInput, CatalogDropCommand, ConnectorControlHost,
+    test_support::{MemoryPublication, memory_mutation},
 };
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver,
@@ -133,12 +135,16 @@ impl ConnectorExecutionDistribution for TestControl {
 #[derive(Clone)]
 struct ReadyFactory {
     incarnations: Arc<AtomicU8>,
+    prepare: fn(ConnectorControlBinding) -> ConnectorControlBinding,
+    pause: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl ReadyFactory {
     fn new() -> Self {
         Self {
             incarnations: Arc::new(AtomicU8::new(0)),
+            prepare: std::convert::identity,
+            pause: None,
         }
     }
 }
@@ -202,6 +208,8 @@ impl novarocks_connector_api::connector::ConnectorCatalogControlFactory for Read
         );
 
         let incarnation = self.factory.incarnations.fetch_add(1, Ordering::Relaxed) + 1;
+        let prepare = self.factory.prepare;
+        let pause = self.factory.pause.clone();
         async move {
             let connector = Arc::new(TestControl {
                 catalog_name: properties.handle().catalog_name().clone(),
@@ -222,6 +230,10 @@ impl novarocks_connector_api::connector::ConnectorCatalogControlFactory for Read
             .expect("control binding")
             .with_catalog_properties(properties.as_catalog_properties().clone())
             .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)?;
+            let binding = prepare(binding);
+            if let Some(pause) = pause {
+                pause.notified().await;
+            }
             novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
                 std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 properties,
@@ -239,7 +251,7 @@ fn catalog(name: &str) -> CatalogName {
     CatalogName::parse(name).expect("catalog name")
 }
 
-fn create_command(name: &str) -> CatalogCreateCommand {
+pub(super) fn create_command(name: &str) -> CatalogCreateCommand {
     CatalogCreateCommand {
         catalog_name: catalog(name),
         display_name: name.to_string(),
@@ -256,34 +268,46 @@ fn create_command(name: &str) -> CatalogCreateCommand {
     }
 }
 
-fn drop_command(name: &str) -> CatalogDropCommand {
+pub(super) fn drop_command(name: &str) -> CatalogDropCommand {
     CatalogDropCommand {
         catalog_name: catalog(name),
         if_exists: false,
     }
 }
 
-#[derive(Default)]
-struct RuntimePublisher {
-    retired: Mutex<Vec<novarocks_connector_types::ConnectorControlRuntimeId>>,
-}
-
-impl CatalogRuntimePublisherSink for RuntimePublisher {}
-
-struct DevelopmentCatalogs {
-    control: Arc<ConnectorControlHost>,
-    publisher: Arc<RuntimePublisher>,
-    application: CatalogApplicationService,
+pub(super) struct DevelopmentCatalogs {
+    pub(super) control: Arc<ConnectorControlHost>,
+    pub(super) retired: Arc<Mutex<Vec<novarocks_connector_types::ConnectorControlRuntimeId>>>,
+    pub(super) application: Arc<CatalogApplicationService>,
+    projection: Arc<CatalogRuntimeProjection>,
 }
 
 impl DevelopmentCatalogs {
     fn new() -> Self {
-        let publisher = Arc::new(RuntimePublisher::default());
-        let observer = publisher.clone();
+        Self::with_factory(ReadyFactory::new())
+    }
+
+    pub(super) fn with_binding(
+        prepare: fn(ConnectorControlBinding) -> ConnectorControlBinding,
+    ) -> Self {
+        Self::with_factory(ReadyFactory {
+            prepare,
+            ..ReadyFactory::new()
+        })
+    }
+
+    fn with_factory(factory: ReadyFactory) -> Self {
+        let projection = CatalogRuntimeProjection::new();
+        let retired = Arc::new(Mutex::new(Vec::new()));
+        let observer = retired.clone();
         let control = Arc::new(
-            ConnectorControlHost::with_role_factories(vec![Arc::new(ReadyFactory::new())])
+            ConnectorControlHost::with_role_factories(vec![Arc::new(factory)])
                 .expect("control host")
-                .with_retirement_observer(move |id| observer.retired.lock().unwrap().push(id)),
+                .with_retirement_observer(move |id| observer.lock().unwrap().push(id))
+                .with_system_policies(vec![Arc::new(
+                    novarocks_access_control_rules::DefaultSystemAccessControl,
+                )])
+                .unwrap(),
         );
         let source = CatalogDesiredStateSource::from_input(
             CatalogDesiredStateSourceInput::DevMemory,
@@ -293,15 +317,142 @@ impl DevelopmentCatalogs {
         let application = CatalogApplicationService::new(
             source,
             control.clone(),
-            publisher.clone(),
+            projection.publisher(),
             tokio::runtime::Handle::current(),
         );
         Self {
             control,
-            publisher,
-            application,
+            retired,
+            projection,
+            application: Arc::new(application),
         }
     }
+}
+
+struct FirstReader {
+    application: Arc<CatalogApplicationService>,
+    control: Arc<ConnectorControlHost>,
+    publication: Arc<MemoryPublication>,
+    notifications: Arc<AtomicUsize>,
+}
+
+impl CatalogAdmissionObserver for FirstReader {
+    fn catalog_admitted(&self, name: &CatalogName) {
+        use futures::FutureExt;
+
+        assert_eq!(self.notifications.fetch_add(1, Ordering::SeqCst), 0);
+        assert_eq!(self.publication.committed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            self.application.current_catalog_names().unwrap(),
+            std::collections::BTreeSet::from([name.clone()])
+        );
+        let desired = self.application.desired_catalogs().unwrap();
+        let runtime = self
+            .application
+            .admit_catalog(name)
+            .require_ready(name)
+            .unwrap();
+        let config = self
+            .application
+            .admit_catalog_configuration(name)
+            .require_ready(name)
+            .unwrap();
+        let pin = self.control.acquire_current(name).unwrap();
+        assert_eq!(config.runtime, runtime);
+        assert_eq!(config.control_runtime_id, pin.control_runtime_id());
+        assert_eq!(
+            config.binding_key,
+            self.control.observe_current_binding(name).unwrap()
+        );
+        assert_eq!(config.binding_key.incarnation, pin.binding().incarnation());
+        assert_eq!(desired.len(), 1);
+        assert_eq!(
+            desired.get(pin.binding().catalog_handle().unwrap()),
+            Some(&runtime.connector_name)
+        );
+        let mut expected = create_command(name.as_str()).properties;
+        expected.sort();
+        assert_eq!(
+            config.configuration.non_secret_properties(),
+            expected.as_slice()
+        );
+
+        // A nested no-op must be able to take the DDL lock on this very poll.
+        let (mutation, events) = memory_mutation(true);
+        let mut command = create_command(name.as_str());
+        command.if_not_exists = true;
+        self.application
+            .create_catalog_in_memory(command, mutation)
+            .now_or_never()
+            .expect("admission was sent under the DDL lock")
+            .unwrap();
+        assert_eq!(events.opened.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn materializing_catalog_is_invisible_until_the_first_post_commit_reader() {
+    use novarocks_access_control::{AccessError, AccessSubject, CatalogAction};
+    let pause = Arc::new(tokio::sync::Notify::new());
+    let factory = ReadyFactory {
+        pause: Some(pause.clone()),
+        ..ReadyFactory::new()
+    };
+    let attempts = factory.incarnations.clone();
+    let fixture = DevelopmentCatalogs::with_factory(factory);
+    let app = &fixture.application;
+    let name = catalog("lake");
+    let access = fixture.control.access_control();
+    let subject = AccessSubject::new("reader", vec![]).unwrap();
+    let check = || access.check_catalog(&subject, "lake", &CatalogAction::ShowSchemas);
+    let (mutation, publication) = memory_mutation(true);
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let reader: Arc<dyn CatalogAdmissionObserver> = Arc::new(FirstReader {
+        application: app.clone(),
+        control: fixture.control.clone(),
+        publication: publication.clone(),
+        notifications: notifications.clone(),
+    });
+    fixture.projection.bind_admission_observer(&reader).unwrap();
+    let mut create = app.create_catalog_in_memory(create_command("lake"), mutation);
+    assert!(futures::poll!(&mut create).is_pending());
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(publication.opened.load(Ordering::SeqCst), 0);
+    assert!(app.current_catalog_names().unwrap().is_empty());
+    assert!(app.desired_catalogs().unwrap().is_empty());
+    assert_eq!(app.admit_catalog(&name), CatalogAdmission::Absent);
+    assert_eq!(
+        app.admit_catalog_configuration(&name),
+        CatalogConfigurationAdmission::Absent
+    );
+    assert!(fixture.control.acquire_current(&name).is_err());
+    assert!(matches!(
+        check().await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+    assert_eq!(notifications.load(Ordering::SeqCst), 0);
+    pause.notify_one();
+    create.await.unwrap();
+    check().await.unwrap();
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+    assert_eq!(publication.authorized.load(Ordering::SeqCst), 1);
+    assert!(
+        app.create_catalog_in_memory(create_command("lake"), memory_mutation(true).0)
+            .await
+            .is_err()
+    );
+    app.drop_catalog_in_memory(drop_command("lake"), memory_mutation(true).0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        check().await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+    assert_eq!(app.admit_catalog(&name), CatalogAdmission::Absent);
+    assert!(app.current_catalog_names().unwrap().is_empty());
+    assert!(app.desired_catalogs().unwrap().is_empty());
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -348,7 +499,7 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
         .expect("DROP CATALOG IF EXISTS on the removed catalog");
     assert_eq!(missing_commits.opened.load(Ordering::SeqCst), 0);
     assert_eq!(missing_commits.committed.load(Ordering::SeqCst), 0);
-    assert_eq!(*fixture.publisher.retired.lock().unwrap(), [original]);
+    assert_eq!(*fixture.retired.lock().unwrap(), [original]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -403,5 +554,5 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
         fixture.application.admit_catalog(&other_instance),
         CatalogAdmission::Ready(current) if current == other
     ));
-    assert_eq!(*fixture.publisher.retired.lock().unwrap(), [original]);
+    assert_eq!(*fixture.retired.lock().unwrap(), [original]);
 }

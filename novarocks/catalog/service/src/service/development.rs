@@ -195,9 +195,11 @@ impl CatalogApplicationService {
             .materialize_once(&mut mutation, &owner, properties)
             .await?;
         let published = self.publication(candidate.desired());
-        mutation.apply_change(|| self.control.register_role_binding(binding, published))?;
         {
+            // Acquire the fallible activity guard before committing. Bookkeeping
+            // after observation must not prevent the admission notification.
             let mut owners = self.materializers()?;
+            mutation.apply_change(|| self.control.register_role_binding(binding, published))?;
             owners
                 .draining
                 .retain(|(identity, _)| identity != &owner.identity);
@@ -243,14 +245,14 @@ impl CatalogApplicationService {
                 ))
             };
         }
-        let retired = mutation.apply_change(|| self.control.retire_current(name))?;
-        let materializer = {
+        let (retired, materializer) = {
             let mut owners = self.materializers()?;
+            let retired = mutation.apply_change(|| self.control.retire_current(name))?;
             let owner = owners.current.remove(name);
             if let Some(owner) = &owner {
                 owners.retain_draining(owner);
             }
-            owner
+            (retired, owner)
         };
         drop(ddl);
         drop(materializer);

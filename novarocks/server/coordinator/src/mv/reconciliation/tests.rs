@@ -111,7 +111,7 @@ impl Fixture {
         }
     }
 
-    async fn install(&self, catalog: &RestTestCatalog, name: &str) -> (Catalog, Runtime) {
+    fn iceberg_factory() -> novarocks_iceberg::IcebergControlRoleBindingFactory {
         let runtime = tokio::runtime::Handle::current();
         let resources = IcebergMetadataResources::new(
             IcebergReadBinding::new(
@@ -123,6 +123,13 @@ impl Fixture {
             ),
             runtime,
         );
+        novarocks_iceberg::IcebergControlRoleBindingFactory::new(
+            resources,
+            std::num::NonZeroUsize::new(1).unwrap(),
+        )
+    }
+
+    async fn install(&self, catalog: &RestTestCatalog, name: &str) -> (Catalog, Runtime) {
         let connector = ConnectorName::parse("iceberg").unwrap();
         let instance = Catalog::parse(name).unwrap();
         let handle = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([57; 32]));
@@ -138,10 +145,7 @@ impl Fixture {
             vec![],
         )
         .unwrap();
-        let factory = novarocks_iceberg::IcebergControlRoleBindingFactory::new(
-            resources,
-            std::num::NonZeroUsize::new(1).unwrap(),
-        );
+        let factory = Self::iceberg_factory();
         let source_entry_id = uuid::Uuid::now_v7();
         let catalog = factory.open_catalog(CatalogScopeIdentity::new(
             connector.clone(),

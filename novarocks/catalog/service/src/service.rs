@@ -1137,7 +1137,14 @@ mod tests {
                 novarocks_cluster_types::testkit::coordinator_process_id(),
             )
             .unwrap(),
-            Arc::new(ConnectorControlHost::with_role_factories(vec![factory]).unwrap()),
+            Arc::new(
+                ConnectorControlHost::with_role_factories(vec![factory])
+                    .unwrap()
+                    .with_system_policies(vec![Arc::new(
+                        novarocks_access_control_rules::DefaultSystemAccessControl,
+                    )])
+                    .unwrap(),
+            ),
             Arc::new(TestRuntimePublisher),
             tokio::runtime::Handle::current(),
         )

@@ -1,5 +1,8 @@
 use super::connector::connector_control_plan::{self, Owner, READER, Spec};
-use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
+use super::connector::{
+    appended_since, backend_log_snapshots, local_rest_catalog_sql,
+    observed_reader_catalog_versions, wait_for_backend_logs,
+};
 use super::declarations::DOCKER_ENVIRONMENT;
 use super::mv_recovery::control_plan::with_cleanup;
 use super::mv_uea7::{assert_rows, install_role_local_catalogs, mv_public_error};
@@ -69,6 +72,7 @@ impl Scenario for CatalogAttachmentRestart {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let reads = vec![
             Spec::observed(ATTACHMENT_READ.into(), &[READER]),
+            Spec::observed(ATTACHMENT_READ.into(), &[READER]),
             Spec::observed(ATTACHMENT_READ.into(), &[READER]).after_fe_restart(),
         ];
         self.controls
@@ -82,7 +86,8 @@ impl Scenario for CatalogAttachmentRestart {
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         let warehouse = super::connector::create_warehouse(context, "catalog-attachment")?;
-        super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
+        require_failed_attachment_absent(context, &mut connection, &warehouse)?;
+        super::connector::create_catalog(&mut connection, RESTART_CATALOG, &warehouse)
             .context("create development catalog")?;
         connection
             .execute("CREATE SCHEMA tst3_attachment.ns")
@@ -116,6 +121,45 @@ impl Scenario for CatalogAttachmentRestart {
             "one created catalog exposed multiple versions"
         );
         context.action("created attachment and verified a distributed public-SQL read");
+
+        check_existing_and_builtin_catalogs(&mut connection)?;
+        let baseline = backend_log_snapshots(context)?;
+        let unchanged = attachment_rows(
+            &connector_control_plan::query(
+                context,
+                &self.controls.take(1)?,
+                &mut connection,
+                ATTACHMENT_READ,
+            )
+            .context("read the original attachment after conditional and rejected catalog DDL")?,
+        )?;
+        ensure!(
+            unchanged == before,
+            "catalog DDL changed the attachment rows: {unchanged:?}"
+        );
+        let versions_since_baseline = |logs: &[String]| -> Result<_> {
+            let appended = appended_since(logs, &baseline, "the second attachment read")?
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            Ok(observed_reader_catalog_versions(&appended, RESTART_CATALOG))
+        };
+        let logs = wait_for_backend_logs(
+            context,
+            "observe the second attachment read on a BE",
+            |logs| {
+                match versions_since_baseline(logs) {
+                    Ok(versions) => !versions.is_empty(),
+                    Err(_) => true, // Report a replaced or truncated stream immediately below.
+                }
+            },
+        )?;
+        let unchanged_versions = versions_since_baseline(&logs)?;
+        ensure!(
+            unchanged_versions == before_versions,
+            "catalog DDL changed the reader version from {before_versions:?} to {unchanged_versions:?}"
+        );
+        context.action("verified conditional DDL, property and connector name errors, and built-in catalog rules preserved the original rows and reader version");
 
         // No catalog references in the body can mask loss of the process-local view.
         connection
@@ -163,7 +207,7 @@ impl Scenario for CatalogAttachmentRestart {
         let restored = attachment_rows(
             &connector_control_plan::query(
                 context,
-                &self.controls.take(1)?,
+                &self.controls.take(2)?,
                 &mut connection,
                 ATTACHMENT_READ,
             )
@@ -194,6 +238,7 @@ impl Scenario for CatalogAttachmentRestart {
             serde_json::to_vec_pretty(&json!({
                 "catalog": RESTART_CATALOG,
                 "before_versions": before_versions,
+                "after_ddl_versions": unchanged_versions,
                 "new_versions": new_versions,
                 "rows": restored,
             }))?,
@@ -202,10 +247,163 @@ impl Scenario for CatalogAttachmentRestart {
         connection
             .execute("DROP CATALOG tst3_attachment")
             .context("drop the recreated development catalog")?;
+        require_empty_catalog_ddl(&mut connection, "DROP CATALOG IF EXISTS tst3_attachment")?;
+        let long_name = "a".repeat(600);
+        for name in [RESTART_CATALOG, long_name.as_str()] {
+            let statement = format!("DROP CATALOG {name}");
+            let message = catalog_user_error(&mut connection, &statement, 44, "CATALOG_NOT_FOUND")?;
+            ensure!(
+                message == format!("Catalog '{name}' not found"),
+                "unexpected missing catalog diagnostic for {statement}: {message:?}"
+            );
+        }
+        context.action("verified conditional DROP and complete missing catalog diagnostics including a 600-character name");
         drop(connection);
         require_catalog_absent(context, "tst3_attachment")?;
         Ok(())
     }
+}
+
+fn catalog_user_error(
+    connection: &mut sql::SqlSession,
+    statement: &str,
+    code: i64,
+    name: &str,
+) -> Result<String> {
+    let failure = connection
+        .execute(statement)
+        .err()
+        .with_context(|| format!("unexpected catalog DDL success for {statement}"))?;
+    let error = sql::expect_error(&failure, code, name)
+        .with_context(|| format!("check catalog DDL failure for {statement}"))?;
+    ensure!(
+        error.error_type == "USER_ERROR",
+        "expected USER_ERROR for {statement}, got {error:?}"
+    );
+    Ok(error.message.clone())
+}
+
+fn require_empty_catalog_ddl(connection: &mut sql::SqlSession, statement: &str) -> Result<()> {
+    let result = connection
+        .execute(statement)
+        .with_context(|| format!("execute conditional catalog DDL {statement}"))?;
+    ensure!(
+        result.is_completion() && result.rows.is_empty(),
+        "expected an empty command completion for {statement}, got {result:?}"
+    );
+    Ok(())
+}
+
+fn require_failed_attachment_absent(
+    context: &mut ScenarioContext,
+    connection: &mut sql::SqlSession,
+    warehouse: &LocalWarehouseRestFixture,
+) -> Result<()> {
+    // A positive integer passes definition validation. Iceberg rejects it
+    // when it constructs the catalog's Parquet read configuration.
+    let create = local_rest_catalog_sql(RESTART_CATALOG, warehouse);
+    let properties = create
+        .strip_suffix(')')
+        .context("expected a catalog property list")?;
+    let invalid = format!(r#"{properties}, "parquet.max-read-block-row-count" = '1')"#);
+    let message = catalog_user_error(connection, &invalid, 0, "GENERIC_USER_ERROR")?;
+    ensure!(
+        message.contains("must be between 128 and 65536"),
+        "unexpected Iceberg reader configuration error: {message:?}"
+    );
+    let catalogs = connection.execute("SHOW CATALOGS")?;
+    ensure!(
+        catalogs.is_result_set() && catalogs.columns.len() == 1 && !catalogs.rows.is_empty(),
+        "expected a nonempty catalog listing, got {catalogs:?}"
+    );
+    for row in &catalogs.rows {
+        let [TrinoValue::Text(name)] = row.as_slice() else {
+            anyhow::bail!("unexpected SHOW CATALOGS row: {row:?}");
+        };
+        ensure!(
+            name != RESTART_CATALOG,
+            "failed CREATE left {RESTART_CATALOG} in SHOW CATALOGS"
+        );
+    }
+    require_catalog_absent(context, RESTART_CATALOG)?;
+    context.action("verified a rejected Iceberg configuration left no published catalog before same-name recreation");
+    Ok(())
+}
+
+fn check_existing_and_builtin_catalogs(connection: &mut sql::SqlSession) -> Result<()> {
+    for statement in [
+        "CREATE CATALOG IF NOT EXISTS tst3_attachment USING iceberg",
+        "CREATE CATALOG IF NOT EXISTS tst3_attachment USING missing_plugin",
+        "CREATE CATALOG IF NOT EXISTS system USING missing_plugin",
+        "CREATE CATALOG IF NOT EXISTS system USING iceberg",
+    ] {
+        require_empty_catalog_ddl(connection, statement)?;
+    }
+    for (statement, code, name, expected) in [
+        (
+            "CREATE CATALOG tst3_attachment USING iceberg",
+            12,
+            "ALREADY_EXISTS",
+            Some("Catalog 'tst3_attachment' already exists"),
+        ),
+        (
+            "CREATE CATALOG IF NOT EXISTS tst3_attachment USING iceberg WITH (warehouse = DEFAULT)",
+            124,
+            "INVALID_CATALOG_PROPERTY",
+            None,
+        ),
+        (
+            "CREATE CATALOG IF NOT EXISTS system USING _bad",
+            0,
+            "GENERIC_USER_ERROR",
+            None,
+        ),
+        (
+            "CREATE CATALOG IF NOT EXISTS system USING _bad WITH (warehouse = DEFAULT)",
+            124,
+            "INVALID_CATALOG_PROPERTY",
+            None,
+        ),
+        (
+            "CREATE CATALOG system USING iceberg",
+            12,
+            "ALREADY_EXISTS",
+            Some("Catalog 'system' already exists"),
+        ),
+        (
+            "DROP CATALOG system",
+            13,
+            "NOT_SUPPORTED",
+            Some("Dropping system catalog is not allowed"),
+        ),
+        (
+            "DROP CATALOG IF EXISTS system",
+            13,
+            "NOT_SUPPORTED",
+            Some("Dropping system catalog is not allowed"),
+        ),
+        (
+            "CREATE CATALOG default_catalog USING iceberg",
+            12,
+            "ALREADY_EXISTS",
+            Some("Catalog 'default_catalog' already exists"),
+        ),
+        (
+            "DROP CATALOG IF EXISTS default_catalog",
+            13,
+            "NOT_SUPPORTED",
+            Some("Dropping default_catalog catalog is not allowed"),
+        ),
+    ] {
+        let message = catalog_user_error(connection, statement, code, name)?;
+        if let Some(expected) = expected {
+            ensure!(
+                message == expected,
+                "expected {expected:?} for {statement}, got {message:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn development_catalog_launch() -> ScenarioLaunchConfig {

@@ -286,6 +286,14 @@ async fn transient_failure_stays_private_until_explicit_resubmission() {
         CatalogConfigurationAdmission::Absent
     );
     assert!(service.control.acquire_current(name).is_err());
+    use novarocks_access_control::{AccessError, AccessSubject, CatalogAction};
+    let policy = service.control.access_control();
+    let reader = AccessSubject::new("reader", vec![]).unwrap();
+    let check = || policy.check_catalog(&reader, name.as_str(), &CatalogAction::ShowSchemas);
+    assert!(matches!(
+        check().await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
     assert!(service.catalog_activity_sources().unwrap().is_empty());
     assert_eq!(admitted.0.load(SeqCst), 0);
     let (mutation, events) = memory_mutation(true);
@@ -302,6 +310,7 @@ async fn transient_failure_stays_private_until_explicit_resubmission() {
     assert_eq!(activity.len(), 1);
     assert!(activity[0].current);
     service.control.acquire_current(name).unwrap();
+    check().await.unwrap();
 }
 
 #[tokio::test]

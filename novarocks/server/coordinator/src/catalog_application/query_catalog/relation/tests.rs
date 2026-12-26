@@ -852,6 +852,342 @@ fn catalog_generation(
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+mod development {
+    use super::*;
+    use crate::catalog_application::{
+        drop_reference_tests::{DevelopmentCatalogs, create_command, drop_command},
+        query_bindings::{QueryScanMaterialization, QueryTableBindingStore},
+        query_catalog::new_query_catalog_service,
+        query_materializer::{CatalogServiceMaterializer, iceberg_table_binding_loader},
+    };
+    use novarocks_catalog::{
+        CatalogAdmission, CatalogApplicationPort, test_support::memory_mutation,
+    };
+    use novarocks_connector_types::{ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit};
+    use novarocks_sql::compiler::{
+        CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
+    };
+    use std::{collections::BTreeSet, num::NonZeroUsize};
+    use url::Url;
+
+    // Each generation serves the same table handle. Only its own planning
+    // binding knows which warehouse supplies the single BIGINT row.
+    struct Warehouse {
+        key: LocalConnectorBindingKey,
+        file: Url,
+    }
+
+    impl ConnectorScanPlanning for Warehouse {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.key.catalog_name
+        }
+
+        fn begin_scan(
+            &self,
+            table: &ConnectorTableHandle,
+            request: ConnectorBeginScanRequest,
+        ) -> Result<ConnectorScan, ConnectorError> {
+            assert_eq!(table.owner(), &self.key.catalog_name);
+            assert_eq!(table.payload().as_ref(), b"same observed table");
+            let ConnectorScanSelection::Snapshot(selector) = request.selection;
+            ConnectorScan::try_new_snapshot(
+                self.key.clone(),
+                selector,
+                ConnectorScanHandle::try_new(table.owner().clone(), self.file.to_string().into())?,
+                Arc::new(arrow::datatypes::Schema::new(vec![
+                    arrow::datatypes::Field::new("x", arrow::datatypes::DataType::Int64, false),
+                ])),
+                vec![],
+            )
+        }
+
+        fn plan_splits(
+            &self,
+            scan: &ConnectorScanHandle,
+            _: ConnectorSplitPlanningRequest,
+        ) -> Result<ConnectorSplitPlanningResult, ConnectorError> {
+            ConnectorSplitPlanningResult::try_new(
+                vec![ConnectorSplit::try_new(
+                    scan.owner().clone(),
+                    "db.t",
+                    scan.payload().clone(),
+                    Some(8),
+                )?],
+                ConnectorSplitPlanningMetrics {
+                    candidate_units_considered: 1,
+                    candidate_units_pruned: 0,
+                    composite_splits_planned: 1,
+                    scan_units_planned: 1,
+                },
+            )
+        }
+    }
+
+    fn warehouse_binding(base: ConnectorControlBinding) -> ConnectorControlBinding {
+        let properties = base.catalog_properties().unwrap();
+        let root = properties
+            .execution_properties()
+            .iter()
+            .find(|property| property.key() == "iceberg.catalog.warehouse")
+            .unwrap();
+        let file = Url::parse(root.value()).unwrap().join("db/t").unwrap();
+        let counts = Arc::new(Counts {
+            ordinary_view: Some(("v", "SELECT x FROM lake.db.t")),
+            ..Default::default()
+        });
+        let descriptor = base.descriptor().clone();
+        let epoch = base.incarnation();
+        ConnectorControlBinding::try_new(
+            descriptor.clone(),
+            epoch,
+            base.control_runtime_id(),
+            Arc::new(ObservedMetadata {
+                owner: descriptor.catalog_name.clone(),
+                connector: descriptor.connector_name.clone(),
+                epoch,
+                error: None,
+                counts: counts.clone(),
+            }),
+            Arc::new(Warehouse {
+                key: LocalConnectorBindingKey {
+                    catalog_name: descriptor.catalog_name.clone(),
+                    incarnation: epoch,
+                },
+                file,
+            }),
+            base.execution_distribution().clone(),
+            None,
+        )
+        .unwrap()
+        .with_catalog_properties(properties.clone())
+        .unwrap()
+        .try_with_view_metadata(Some(Arc::new(ObservedView {
+            descriptor,
+            epoch,
+            counts,
+            error: None,
+        })))
+        .unwrap()
+    }
+
+    async fn create(fixture: &DevelopmentCatalogs, directory: &tempfile::TempDir, row: i64) {
+        std::fs::create_dir(directory.path().join("db")).unwrap();
+        std::fs::write(directory.path().join("db/t"), row.to_le_bytes()).unwrap();
+        let mut command = create_command("lake");
+        let (_, warehouse) = command
+            .properties
+            .iter_mut()
+            .find(|(key, _)| key == "iceberg.catalog.warehouse")
+            .unwrap();
+        *warehouse = Url::from_directory_path(directory.path())
+            .unwrap()
+            .to_string();
+        let (mutation, publication) = memory_mutation(true);
+        fixture
+            .application
+            .create_catalog_in_memory(command, mutation)
+            .await
+            .unwrap();
+        assert_eq!(publication.committed.load(Ordering::SeqCst), 1);
+    }
+
+    fn read_x(input: &QueryScanMaterialization) -> i64 {
+        let planning = input.planning_pin.binding().planning();
+        let selection = ConnectorScanSelection::Snapshot(input.selector);
+        let scan = planning
+            .begin_scan(
+                &input.table,
+                ConnectorBeginScanRequest {
+                    projection: vec![0],
+                    static_predicates: vec![],
+                    selection,
+                    purpose: ConnectorReadPurpose::Query,
+                    limit: None,
+                    batch: ConnectorBatchBudget {
+                        max_rows: NonZeroUsize::new(1).unwrap(),
+                        max_bytes: NonZeroUsize::new(8).unwrap(),
+                    },
+                    context: context(),
+                },
+            )
+            .unwrap();
+        scan.validate(
+            &LocalConnectorBindingKey {
+                catalog_name: input.table.owner().clone(),
+                incarnation: input.planning_pin.binding().incarnation(),
+            },
+            selection,
+        )
+        .unwrap();
+        let result = planning
+            .plan_splits(
+                scan.handle(),
+                ConnectorSplitPlanningRequest {
+                    target_parallelism: NonZeroUsize::new(1).unwrap(),
+                    max_split_bytes: None,
+                    context: context(),
+                },
+            )
+            .unwrap();
+        let [split] = result.splits.as_slice() else {
+            panic!("one table file")
+        };
+        let file = Url::parse(std::str::from_utf8(split.payload()).unwrap())
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        i64::from_le_bytes(std::fs::read(file).unwrap().try_into().unwrap())
+    }
+
+    fn preparation(sql: &str) -> SqlCapturedCatalogPreparation {
+        SqlCapturedCatalogPreparation::try_new(
+            novarocks_sql_parser::parser::parse_query(sql).unwrap(),
+            Some("lake"),
+            "db",
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+    }
+
+    async fn bind(
+        fixture: &DevelopmentCatalogs,
+        bindings: &Arc<QueryTableBindingStore>,
+        request: SqlCapturedCatalogPreparation,
+    ) -> Result<SqlCapturedCatalogPreparation, SqlCompileError> {
+        let [need] = request.needs() else {
+            panic!("one relation per round")
+        };
+        let service = new_query_catalog_service();
+        let materializer = CatalogServiceMaterializer::new(
+            Some("lake"),
+            &service,
+            bindings.clone(),
+            iceberg_table_binding_loader(fixture.control.as_ref(), context()),
+        )
+        .with_catalog_application(Some(fixture.application.as_ref()));
+        let fact = materializer.resolve_relation_fact_async(need).await?;
+        match need.relation().table.as_str() {
+            "v" => assert!(matches!(fact.outcome(), CatalogRelationOutcome::View(_))),
+            "t" => assert!(matches!(
+                fact.outcome(),
+                CatalogRelationOutcome::Resolved(_)
+            )),
+            _ => panic!("unexpected relation"),
+        }
+        request.continue_catalog(vec![fact].into_boxed_slice())
+    }
+
+    async fn finish(
+        fixture: &DevelopmentCatalogs,
+        bindings: &Arc<QueryTableBindingStore>,
+        request: SqlCapturedCatalogPreparation,
+    ) -> QueryScanMaterialization {
+        let completed = bind(fixture, bindings, request).await.unwrap();
+        assert!(completed.needs().is_empty());
+        completed.capture(&[]).unwrap();
+        bindings.seal_catalog_observations().await;
+        let captured = bindings.captured_bindings();
+        let [(id, _)] = captured.as_slice() else {
+            panic!("one base table binding")
+        };
+        bindings.scan_materialization(*id).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn recreate_between_view_and_table_rounds_fails_but_completed_scans_keep_their_warehouse()
+    {
+        let fixture = DevelopmentCatalogs::with_binding(warehouse_binding);
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        create(&fixture, &a, 1).await;
+        let name = CatalogName::parse("lake").unwrap();
+        let configuration = || {
+            fixture
+                .application
+                .admit_catalog_configuration(&name)
+                .require_ready(&name)
+                .unwrap()
+        };
+        let original = configuration();
+        let query = "SELECT x FROM lake.db.v";
+        let finished = Arc::new(QueryTableBindingStore::try_new().unwrap());
+        let dependency = bind(&fixture, &finished, preparation(query)).await.unwrap();
+        let old = finish(&fixture, &finished, dependency).await;
+        assert_eq!(
+            old.planning_pin.control_runtime_id(),
+            original.control_runtime_id
+        );
+        drop(finished);
+
+        // Suspend this second statement exactly after verification of the
+        // view. Its compiler has discovered t but no scan has been bound.
+        let interrupted = Arc::new(QueryTableBindingStore::try_new().unwrap());
+        let dependency = bind(&fixture, &interrupted, preparation(query))
+            .await
+            .unwrap();
+        assert_eq!(dependency.needs()[0].relation().table, "t");
+        assert!(interrupted.captured_bindings().is_empty());
+        let (mutation, publication) = memory_mutation(true);
+        fixture
+            .application
+            .drop_catalog_in_memory(drop_command("lake"), mutation)
+            .await
+            .unwrap();
+        assert_eq!(publication.committed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fixture.application.admit_catalog(&name),
+            CatalogAdmission::Absent
+        );
+        create(&fixture, &b, 2).await;
+        let successor = configuration();
+        assert_ne!(
+            original.runtime.source_entry_id,
+            successor.runtime.source_entry_id
+        );
+        assert_ne!(original.runtime.generation, successor.runtime.generation);
+        assert_ne!(original.binding_key, successor.binding_key);
+        assert_ne!(original.control_runtime_id, successor.control_runtime_id);
+        let Err(SqlCompileError::Compilation(reason)) =
+            bind(&fixture, &interrupted, dependency).await
+        else {
+            panic!("the original view must not capture the replacement table")
+        };
+        assert_eq!(
+            reason,
+            "catalog generation changed while acquiring its planning pin"
+        );
+        assert!(interrupted.captured_bindings().is_empty());
+        drop(interrupted);
+
+        let fresh = Arc::new(QueryTableBindingStore::try_new().unwrap());
+        let new = finish(&fixture, &fresh, preparation("SELECT x FROM lake.db.t")).await;
+        assert_eq!(
+            new.planning_pin.control_runtime_id(),
+            successor.control_runtime_id
+        );
+        let old_handle = old.planning_pin.binding().catalog_handle().unwrap().clone();
+        let new_handle = new.planning_pin.binding().catalog_handle().unwrap().clone();
+        assert_ne!(old_handle, new_handle);
+        assert_eq!(
+            fixture.control.reachable_catalog_handles().unwrap(),
+            BTreeSet::from([old_handle, new_handle.clone()])
+        );
+        assert_eq!(read_x(&new), 2);
+        assert_eq!(read_x(&old), 1);
+        assert!(fixture.retired.lock().unwrap().is_empty());
+        drop(old);
+        assert_eq!(
+            *fixture.retired.lock().unwrap(),
+            [original.control_runtime_id]
+        );
+        assert_eq!(
+            fixture.control.reachable_catalog_handles().unwrap(),
+            BTreeSet::from([new_handle])
+        );
+    }
+}
+
 #[tokio::test]
 async fn view_dependency_must_bind_the_same_catalog_across_materializer_rounds() {
     use crate::catalog_application::{
