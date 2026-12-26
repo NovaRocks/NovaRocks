@@ -38,42 +38,49 @@ DELETE FROM partitioned_source WHERE p = 1;
 INSERT INTO partitioned_source VALUES ROW(1, 9, 'replacement');
 
 -- query 3
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' partitioned_source drop-column payload
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' partitioned_source move-first id
+
+-- query 4
 -- @skip_result_check=true
 -- @result_contains=MV refresh: PartitionReplace
 -- @result_contains=Affected target partitions: 1
 EXPLAIN REFRESH MATERIALIZED VIEW partitioned_mv;
 
--- query 4
+-- query 5
 -- Two visible rows leave the selected S partition and one row enters.
 -- @skip_result_check=true
 -- @expect_update_count=3
 REFRESH MATERIALIZED VIEW partitioned_mv;
 
--- query 5
+-- query 6
 -- @imv_equivalence_check=partitioned_mv
 SELECT p, count(*) AS rows_visible, sum(id) AS total
 FROM partitioned_mv GROUP BY p ORDER BY p;
 
--- query 6
+-- query 7
 -- @skip_result_check=true
 -- A single row must be removed from a file with remaining rows.
 DELETE FROM partitioned_source WHERE p = 2 AND id = 1;
 
--- query 7
+-- query 8
 -- @skip_result_check=true
 -- @result_not_contains=MV refresh: PartitionReplace
 EXPLAIN REFRESH MATERIALIZED VIEW partitioned_mv;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW partitioned_mv;
 
--- query 9
+-- query 10
 -- @imv_equivalence_check=partitioned_mv
 SELECT p, count(*) AS rows_visible, sum(id) AS total
 FROM partitioned_mv GROUP BY p ORDER BY p;
 
--- query 10
+-- query 11
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS partitioned_mv;

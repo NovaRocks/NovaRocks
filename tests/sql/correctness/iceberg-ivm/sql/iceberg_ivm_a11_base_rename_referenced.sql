@@ -60,7 +60,7 @@ python3 "$table_tool" '${iceberg_rest_uri}' 'ns_a11_rename_${uuid0}' 'base_${uui
 INSERT INTO ice_rest.ns_a11_rename_${uuid0}.base_${uuid0} VALUES ROW(4, 'US', 300);
 
 -- query 7
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW mv_${uuid0};
 
 -- query 8
@@ -95,13 +95,53 @@ python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${
 SELECT id, region, amount FROM ice_rest.ns_a11_rename_${uuid0}.retained_${uuid0} ORDER BY id;
 
 -- query 11
+-- @skip_result_check=true
+CREATE TABLE positional (id INT, a INT, b INT) WITH (format_version = 3);
+INSERT INTO positional VALUES (1, 1, 3);
+CREATE MATERIALIZED VIEW positional_mv WHEN STALE FAIL AS
+SELECT z FROM positional AS q(z,x,y) WHERE x < y;
+REFRESH MATERIALIZED VIEW positional_mv;
+
+-- query 12
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_a11_rename_${uuid0}' positional rename-column a a2
+
+-- query 13
+-- @skip_result_check=true
+-- @result_rows_where=matched=1
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_a11_rename_${uuid0}' AND name IN ('positional_mv')
+  AND freshness = 'FRESH';
+
+-- query 14
+-- @skip_result_check=true
+INSERT INTO positional (id,a2,b) VALUES (2,1,3);
+
+-- query 15
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_a11_rename_${uuid0}.positional_mv,publications=2,view=true,binding-changes=0
+REFRESH MATERIALIZED VIEW positional_mv;
+
+-- query 16
+-- @skip_result_check=true
+-- @result_rows_where=n=2
+-- @result_rows_expect=total=3
+-- @result_rows_count=1
+SELECT count(*) AS n, sum(z) AS total FROM positional_mv;
+
+-- query 17
 -- @cleanup=true
 -- @skip_result_check=true
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ns_a11_rename_${uuid0}' retained_${uuid0} drop --if-exists
 
--- query 12
+-- query 18
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS positional_mv;
+DROP TABLE IF EXISTS positional;
 DROP MATERIALIZED VIEW mv_${uuid0};
 DROP TABLE ice_rest.ns_a11_rename_${uuid0}.base_${uuid0} ;
 DROP SCHEMA ice_rest.ns_a11_rename_${uuid0};

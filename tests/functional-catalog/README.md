@@ -1179,6 +1179,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_base_reorder_columns`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_base_type_change_referenced`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_base_uuid_changed`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_complete_mapping_rebind`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_full_rebuild_after_evolution`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_target_field_id_mismatch`
 - `sql-case:iceberg-ivm/iceberg_ivm_a1_large_delta_mixed`

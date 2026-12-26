@@ -38,6 +38,8 @@ CREATE MATERIALIZED VIEW mv_${uuid0} AS SELECT id, amount FROM base_${uuid0};
 -- query 3
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW mv_${uuid0};
+CREATE MATERIALIZED VIEW source_sum AS SELECT sum(amount) AS total FROM base_${uuid0};
+REFRESH MATERIALIZED VIEW source_sum;
 
 -- query 4
 -- Initial MV state.
@@ -66,8 +68,34 @@ SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 SELECT id, amount FROM base_${uuid0} ORDER BY id;
 
 -- query 10
+-- @skip_result_check=true
+-- @result_rows_where=matched=1
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('source_sum')
+  AND freshness = 'STALE';
+
+-- query 11
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.source_sum,publications=2,view=true,binding-changes=1,full-refresh-last=true
+REFRESH MATERIALIZED VIEW source_sum;
+
+-- query 12
+-- @skip_result_check=true
+-- @result_rows_where=total=999
+-- @result_rows_count=1
+SELECT total FROM source_sum;
+
+-- query 13
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.source_sum,publications=2,view=true
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW source_sum;
+
+-- query 14
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS source_sum;
 DROP MATERIALIZED VIEW mv_${uuid0};
 DROP TABLE ice_rest.ns_${uuid0}.base_${uuid0} ;
 DROP SCHEMA ice_rest.ns_${uuid0};

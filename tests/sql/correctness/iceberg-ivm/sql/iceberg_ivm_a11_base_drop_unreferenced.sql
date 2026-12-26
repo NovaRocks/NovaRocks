@@ -57,21 +57,35 @@ table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
 python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'base_${uuid0}' drop-column region
 
 -- query 6
+-- @skip_result_check=true
+-- @result_rows_where=matched=1
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('mv_${uuid0}')
+  AND freshness = 'FRESH';
+
+-- query 7
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.mv_${uuid0},publications=1,view=true
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW mv_${uuid0};
+
+-- query 8
 -- After DROP COLUMN region, base table has only (id, amount).
 -- Use explicit column list to avoid session schema cache issues.
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.base_${uuid0} (id, amount) VALUES ROW(4, 400);
 
--- query 7
+-- query 9
 -- Unreferenced drop: refresh must succeed.
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW mv_${uuid0};
 
--- query 8
+-- query 10
 -- All 4 rows should appear.
 SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 
--- query 9
+-- query 11
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW mv_${uuid0};
