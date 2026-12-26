@@ -348,6 +348,7 @@ fn runtime_filter_placement_preserves_mixed_scan_and_join_consumers() {
         key_ordinal: 0,
         build_side: ContractJoinSide::Right,
         build_value: ValueId::new(1),
+        probe_column: crate::column_id::ColumnId::new_for_test(7),
         probe_value: ValueId::new(2),
         null_semantics: RuntimeFilterNullSemantics::NeverMatches,
     };
