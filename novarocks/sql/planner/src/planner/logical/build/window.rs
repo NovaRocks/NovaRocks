@@ -85,6 +85,7 @@ struct WindowGroup {
     order: Vec<(usize, bool, bool)>,
 }
 
+// Design: ADR-0406 (docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)
 fn build_groups(
     mut input: LogicalPlanNode,
     calls: Vec<(WindowExpr, WindowKeySources)>,

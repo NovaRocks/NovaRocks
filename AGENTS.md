@@ -521,6 +521,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   隐藏维护调用。函数依赖经原目录解析，优化与维护消费原绑定的聚合语义。
   共享状态操作见 `functions/src/aggregate_values/`。重载键只按原字节传递，见 ADR-0322、ADR-0285。
 
+- `novarocks/scalar/value-arrays/src/hash_eq/key/order.rs` 负责排序键的类型化比较和编码。
+  SQL 省略 NULL 位置时取 LAST。窗口分区前缀内部仍用 ASC NULLS FIRST。
+  `novarocks/sql/planner/src/planner/logical/build/window.rs` 先投影再归组，优化器在交换后核对完整前缀。
+  `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
+  见 [ADR-0406](docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)。
+
 - `novarocks/scalar/functions/src/authoring/exact.rs` 用 `ExactPattern` 登记语法和转换用途。
   `temporal-functions` 提供时钟、AT 与日历重载，`conversion-functions` 贡献隐藏转换，
   `json-functions` 贡献 JSON 标量与构造器。共用时间、类型关系和 JSON 值操作在 Functions。

@@ -129,6 +129,7 @@ fn read<'a, E>(
     })
 }
 
+// Design: ADR-0406 (docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)
 pub(crate) fn compare<E>(
     (a, i): (&BoundKeyArray<'_>, usize),
     (b, j): (&BoundKeyArray<'_>, usize),
