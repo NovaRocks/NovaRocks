@@ -697,11 +697,12 @@ pub(super) struct OriginalBackendPreparation {
     // stays in its ORIGINAL slot; Source holds rows and only a Weak receipt.
     pub(super) pending_activated:
         Option<super::backend_active_custody::PendingBackendActivationObligation>,
-    pub(super) description: Option<Arc<crate::preparation::FrozenExecutionDescription>>,
+    pub(super) description:
+        Option<Arc<dyn novarocks_coordination::execution_plan::ExecutionPlanFacts>>,
     pub(super) consumer: Option<Arc<dyn crate::api::InternalComputationConsumer>>,
-    pub(super) capacity: Option<crate::admitted_query_context::QueryResultCapacityBinding>,
+    pub(super) capacity: Option<Box<dyn novarocks_coordination::delivery::ResultCapacity>>,
     pub(super) streamed_computation:
-        Option<crate::admitted_query_context::StreamedComputationProducer>,
+        Option<Box<dyn novarocks_coordination::delivery::StreamedProducer>>,
     pub(super) exiting: bool,
 }
 impl OriginalBackendPreparation {

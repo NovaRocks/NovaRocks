@@ -39,9 +39,9 @@ pub use novarocks_workload_control::CancellationView;
 use novarocks_workload_control::WorkId;
 
 use super::{QueryExecutionError, QueryExecutionErrorKind, StatementBackendHealthFailure};
-use crate::admitted_query_context::QueryResultCapacityBinding;
-use crate::preparation::FrozenExecutionDescription;
 use novarocks_coordination::AttemptSchedule;
+use novarocks_coordination::delivery::{ConsumerActivity, ResultCapacity};
+use novarocks_coordination::execution_plan::ExecutionPlanFacts;
 use novarocks_coordination::{CatalogPlacementFacts, ExecutionSchedulingFacts};
 
 /// Runtime failure while opening the role-local Backend execution session.
@@ -511,7 +511,7 @@ impl std::error::Error for BackendExecutionContractError {}
 
 struct LogicalBackendTicket {
     initial_execution: QueryExecutionId,
-    description: Arc<FrozenExecutionDescription>,
+    description: Arc<dyn ExecutionPlanFacts>,
     work_id: WorkId,
     cancellation: CancellationView,
 }
@@ -563,7 +563,7 @@ impl LogicalBackendOpenRequest {
         self.ticket.initial_execution
     }
 
-    pub fn description(&self) -> &FrozenExecutionDescription {
+    pub fn description(&self) -> &dyn ExecutionPlanFacts {
         self.ticket.description.as_ref()
     }
 
@@ -612,7 +612,7 @@ impl LogicalBackendOpenRequest {
 
     pub(crate) fn issue(
         initial_execution: QueryExecutionId,
-        description: Arc<FrozenExecutionDescription>,
+        description: Arc<dyn ExecutionPlanFacts>,
         work_id: WorkId,
         cancellation: CancellationView,
         seed: BackendLogicalExecutionSeed,
@@ -655,7 +655,7 @@ enum PreparationPhase {
 /// The session alone holds preparation custody. It retires before remote convergence.
 struct AttemptPreparationState {
     port: Box<dyn AttemptPreparationPort>,
-    result_capacity: Option<QueryResultCapacityBinding>,
+    result_capacity: Option<Box<dyn ResultCapacity>>,
 }
 impl fmt::Debug for AttemptPreparationState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -723,18 +723,17 @@ impl LogicalBackendSession {
             })
     }
 
-    pub(crate) fn streamed_computation_cut_handle(
+    pub(crate) fn begin_consumer_activity(
         &self,
-    ) -> Option<crate::admitted_query_context::StreamedComputationCutHandle> {
+    ) -> Result<Option<Box<dyn ConsumerActivity>>, novarocks_workload_control::WorkError> {
         self.attempts
-            .as_ref()?
-            .result_capacity
-            .as_ref()?
-            .streamed_computation_cut_handle()
+            .as_ref()
+            .and_then(|attempts| attempts.result_capacity.as_ref())
+            .map_or(Ok(None), |capacity| capacity.begin_consumer_activity())
     }
     pub(crate) fn set_result_capacity_in(
         &mut self,
-        capacity: &mut Option<QueryResultCapacityBinding>,
+        capacity: &mut Option<Box<dyn ResultCapacity>>,
     ) {
         let target = &mut self
             .attempts
@@ -768,7 +767,10 @@ impl LogicalBackendSession {
                 logical_ticket: Arc::clone(&self.ticket),
                 attempt_ticket: Arc::clone(&attempt_ticket),
                 execution,
-                result_capacity: preparation.result_capacity.clone(),
+                result_capacity: preparation
+                    .result_capacity
+                    .as_ref()
+                    .map(|capacity| capacity.retain()),
             },
             AttemptPreparationAcceptance::new(&self.ticket, attempt_ticket, execution),
         ))
@@ -892,7 +894,7 @@ pub struct AttemptPreparationRequest {
     logical_ticket: Arc<LogicalBackendTicket>,
     attempt_ticket: Arc<AttemptTicket>,
     execution: QueryExecutionId,
-    result_capacity: Option<QueryResultCapacityBinding>,
+    result_capacity: Option<Box<dyn ResultCapacity>>,
 }
 
 impl fmt::Debug for AttemptPreparationRequest {
@@ -907,15 +909,15 @@ impl fmt::Debug for AttemptPreparationRequest {
 impl AttemptPreparationRequest {
     /// Borrows the same runtime binding retained by the admitted start owner.
     /// Factories may retain it only in this attempt's concrete runtime owners.
-    pub fn result_capacity(&self) -> Option<&QueryResultCapacityBinding> {
-        self.result_capacity.as_ref()
+    pub fn result_capacity(&self) -> Option<&dyn ResultCapacity> {
+        self.result_capacity.as_deref()
     }
 
     pub const fn execution(&self) -> QueryExecutionId {
         self.execution
     }
 
-    pub fn description(&self) -> &FrozenExecutionDescription {
+    pub fn description(&self) -> &dyn ExecutionPlanFacts {
         self.logical_ticket.description.as_ref()
     }
 
@@ -1298,7 +1300,7 @@ impl AttemptPreparationAcceptance {
 }
 
 fn validate_prepared_inputs(
-    description: &FrozenExecutionDescription,
+    description: &dyn ExecutionPlanFacts,
     eligible_backends: &[WorkerProcessId],
     scheduling: &ExecutionSchedulingFacts,
 ) -> Result<(), BackendExecutionContractError> {
@@ -1341,6 +1343,7 @@ mod tests {
     use super::*;
     use crate::api::QueryExecutionKind;
     use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
+    use crate::preparation::FrozenExecutionDescription;
     use crate::preparation::{
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         OutputContract,
@@ -1494,7 +1497,7 @@ mod tests {
         let description = description();
         let (request, acceptance) = LogicalBackendOpenRequest::issue(
             execution,
-            Arc::clone(&description),
+            description.clone(),
             scope.id(),
             scope.cancellation().unwrap(),
             seed_for_description(description.as_ref(), NoopPreparationPort),
@@ -1514,7 +1517,7 @@ mod tests {
         let scope = governance.scope();
         let (request, acceptance) = LogicalBackendOpenRequest::issue(
             execution,
-            Arc::clone(&description),
+            description.clone(),
             scope.id(),
             scope.cancellation().unwrap(),
             seed_for_description(description.as_ref(), NoopPreparationPort),
@@ -1700,9 +1703,12 @@ mod tests {
                 &mut self,
                 work: &mut AttemptPreparationWork,
             ) -> Result<(), AttemptPreparationError> {
-                assert!(std::ptr::eq(work.description(), self.description.as_ref()));
+                assert!(std::ptr::addr_eq(
+                    work.description(),
+                    self.description.as_ref() as *const FrozenExecutionDescription
+                ));
                 assert!(Arc::ptr_eq(
-                    work.description().completed_candidate().plan(),
+                    self.description.completed_candidate().plan(),
                     &self.plan
                 ));
                 self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

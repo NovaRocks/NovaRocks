@@ -1123,7 +1123,7 @@ async fn original_consumer_tail_for_join_fixture(
             ack_result: None,
             ack_failure: None,
             consumer_result: None,
-            activity: Some(activity),
+            activity: Some(Box::new(activity)),
             cleanup_returned: false,
             join_failure: None,
         }),
@@ -1455,7 +1455,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
             ack_result: None,
             ack_failure: None,
             consumer_result: None,
-            activity: Some(activity),
+            activity: Some(Box::new(activity)),
             cleanup_returned: false,
             join_failure: None,
         }),
@@ -1761,8 +1761,9 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         seed,
     );
     let mut session = accepted.accept(open.bind().unwrap()).unwrap();
-    let mut binding =
-        Some(QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap());
+    let mut binding: Option<Box<dyn novarocks_coordination::delivery::ResultCapacity>> = Some(
+        Box::new(QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap()),
+    );
     session.set_result_capacity_in(&mut binding);
     assert!(binding.is_none());
     let reply = novarocks_coordination::delivery::RetainedRootReply::try_new(

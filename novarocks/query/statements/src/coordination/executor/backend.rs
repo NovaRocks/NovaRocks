@@ -74,7 +74,7 @@ struct OriginalConsumerStart {
     consumer: Arc<dyn crate::api::InternalComputationConsumer>,
     activation: novarocks_coordination::delivery::InternalConsumerActivation,
     exit: novarocks_coordination::delivery::InternalConsumerExitReporter,
-    activity: Option<crate::admitted_query_context::ResultCapacityActivityLease>,
+    activity: Option<Box<dyn novarocks_coordination::delivery::ConsumerActivity>>,
 }
 use novarocks_coordination::delivery::{
     InternalConsumerActivation, InternalConsumerExitReporter, RelayBackend, RootAckFuture,
@@ -1131,7 +1131,7 @@ struct OriginalTailState {
     >,
     ack_failure: Option<novarocks_coordination::delivery::RootResultFetchFailure>,
     consumer_result: Option<Result<(), QueryExecutionError>>,
-    activity: Option<crate::admitted_query_context::ResultCapacityActivityLease>,
+    activity: Option<Box<dyn novarocks_coordination::delivery::ConsumerActivity>>,
     cleanup_returned: bool,
     join_failure: Option<OriginalJoinFailure>,
 }
@@ -1332,18 +1332,6 @@ impl BackendExecutor {
         self.tail_ready.wake();
         Ok(())
     }
-    pub(crate) async fn streamed_computation_cut_handle(
-        &self,
-    ) -> Option<crate::admitted_query_context::StreamedComputationCutHandle> {
-        // Business Ready can retire preparation before Relay completes. The
-        // original Backend producer still owns the same activity source.
-        self.body
-            .lock()
-            .await
-            .streamed_computation
-            .as_ref()
-            .map(|producer| producer.cut_handle())
-    }
     /// The caller installs the original exit receiver before acknowledging source
     /// registration. Refusal preserves the activation and reporter in `incoming`.
     pub(crate) async fn stage_supervised_consumer_in(
@@ -1370,9 +1358,7 @@ impl BackendExecutor {
             let activity = body
                 .session
                 .as_ref()
-                .and_then(|session| session.streamed_computation_cut_handle())
-                .map(|source| source.begin_consumer_activity())
-                .transpose()
+                .map_or(Ok(None), |session| session.begin_consumer_activity())
                 .map_err(|error| {
                     projected(
                         error.failure_fact(),
@@ -1609,12 +1595,13 @@ impl RelayBackend for BackendExecutor {
     }
     fn streamed_computation_cut_handle(&self) -> LogicalFuture<'_, Option<SealProducer>> {
         Box::pin(async move {
-            let source = self.streamed_computation_cut_handle().await?;
-            let seal: SealProducer = Box::new(move |activation, root| {
-                let cut = crate::coordination::StatementProducerCut::new(source, activation, root);
-                Box::pin(cut.retire_after_pump_exit())
-            });
-            Some(seal)
+            // Preparation can retire before the relay completes.
+            self.body
+                .lock()
+                .await
+                .streamed_computation
+                .as_ref()
+                .map(|producer| producer.seal_operation())
         })
     }
     fn stage_supervised_consumer_in<'a>(

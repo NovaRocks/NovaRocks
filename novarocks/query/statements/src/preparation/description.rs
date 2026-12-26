@@ -315,6 +315,49 @@ pub struct FrozenExecutionDescription {
     resources: ExecutionResourceRequirements,
 }
 
+impl novarocks_coordination::execution_plan::ExecutionPlanFacts for FrozenExecutionDescription {
+    fn plan_identity(&self) -> novarocks_coordination::PlanSeal {
+        self.plan_identity()
+    }
+    fn scan_identities(&self) -> &[novarocks_coordination::PlanScanIdentity] {
+        self.scan_identities()
+    }
+    fn row_carrier(&self) -> Result<novarocks_coordination::delivery::ResultRowCarrier, String> {
+        self.row_carrier()
+    }
+    fn result_schema(&self) -> Option<novarocks_coordination::delivery::ResultSchema> {
+        use novarocks_coordination::delivery::ResultSchema;
+        match self.output() {
+            OutputContract::Rows(fields) => {
+                let mut schema = ResultSchema::new(Arc::clone(fields));
+                let plan = self.completed_candidate().plan();
+                if let Some(novarocks_physical_plan::FragmentSink::RootResult(root)) = plan
+                    .result_port()
+                    .and_then(|port| plan.fragments().get(&port.fragment))
+                    .map(|fragment| fragment.sink())
+                    && let novarocks_result_types::FrozenRootOutput::ClientRows(render) =
+                        root.output()
+                {
+                    schema = schema.with_client_render(render.clone());
+                }
+                Some(schema)
+            }
+            OutputContract::CompletionOnly => None,
+        }
+    }
+    fn effect(&self) -> ExecutionEffect {
+        self.effect()
+    }
+    fn finish_boundary(&self) -> novarocks_logical_execution::start::LogicalFinishBoundary {
+        use novarocks_logical_execution::start::LogicalFinishBoundary;
+        match self.finish_boundary() {
+            ExecutionFinishBoundary::ClientEof => LogicalFinishBoundary::ClientEof,
+            ExecutionFinishBoundary::TaskCompletion => LogicalFinishBoundary::TaskCompletion,
+            ExecutionFinishBoundary::ComputationReady => LogicalFinishBoundary::ComputationReady,
+        }
+    }
+}
+
 impl FrozenExecutionDescription {
     /// Freeze the exact candidate and scan cover as one logical execution.
     pub fn for_completed_plan(

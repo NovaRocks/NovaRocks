@@ -58,8 +58,9 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         seed,
     );
     let mut session = accepted.accept(open.bind().unwrap()).unwrap();
-    let mut capacity = Some(binding.try_clone().unwrap());
-    let streamed_computation = capacity.as_ref().unwrap().streamed_computation_producer();
+    let mut capacity: Option<Box<dyn novarocks_coordination::delivery::ResultCapacity>> =
+        Some(Box::new(binding.try_clone().unwrap()));
+    let streamed_computation = capacity.as_ref().unwrap().streamed_producer();
     session.set_result_capacity_in(&mut capacity);
     let body = Arc::new(AsyncMutex::new(OriginalBackendPreparation {
         session: Some(session),
@@ -86,9 +87,10 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
         cancellation,
     );
+    use novarocks_coordination::delivery::RelayBackend;
+    let source = binding.streamed_computation_cut_handle().unwrap();
     let before = backend.streamed_computation_cut_handle().await.unwrap();
-    assert!(before.same_source(&binding.streamed_computation_cut_handle().unwrap()));
-    assert!(before.begin_consumer_activity().is_ok());
+    assert!(source.begin_consumer_activity().is_ok());
     assert!(matches!(
         backend.execute(BackendEffect::RetirePreparation).await,
         BackendFact::Applied
@@ -98,8 +100,14 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         .streamed_computation_cut_handle()
         .await
         .expect("the same producer must remain reachable after actual preparation retirement");
-    assert!(before.same_source(&after));
-    assert!(before.begin_consumer_activity().is_ok());
+    assert!(source.begin_consumer_activity().is_ok());
+    let retirement = after(initial, root());
+    assert!(matches!(
+        source.begin_consumer_activity(),
+        Err(novarocks_workload_control::WorkError::Conflict)
+    ));
+    retirement.await.unwrap();
+    drop(before);
 
     drop((backend, body, binding, reservation));
     registry

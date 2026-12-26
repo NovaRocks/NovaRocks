@@ -45,8 +45,7 @@ use crate::api::{
 };
 use crate::cpu::{DispatchExecutor, ExecutorRunError};
 use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
-use crate::preparation::OutputContract;
-use novarocks_coordination::delivery::ResultSchema;
+use novarocks_coordination::delivery::ResultCapacity;
 
 /// What an accepted execution needs before its writer exists.
 pub(super) struct ExecutionStart {
@@ -167,30 +166,15 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     body.description = Some(Arc::new(description));
     body.seed = Some(seed);
     body.consumer = consumer;
-    body.capacity = capacity;
+    body.capacity = capacity.map(|binding| Box::new(binding) as Box<dyn ResultCapacity>);
     body.streamed_computation = body
         .capacity
         .as_ref()
-        .and_then(|capacity| capacity.streamed_computation_producer());
+        .and_then(|capacity| capacity.streamed_producer());
     let description = Arc::clone(body.description.as_ref().unwrap());
     let internal_consumer = body.consumer.clone();
     let internal = internal_consumer.is_some();
-    let result_schema = match description.output() {
-        OutputContract::Rows(fields) => {
-            let mut schema = ResultSchema::new(Arc::clone(fields));
-            let plan = description.completed_candidate().plan();
-            if let Some(novarocks_physical_plan::FragmentSink::RootResult(root)) = plan
-                .result_port()
-                .and_then(|port| plan.fragments().get(&port.fragment))
-                .map(|fragment| fragment.sink())
-                && let novarocks_result_types::FrozenRootOutput::ClientRows(render) = root.output()
-            {
-                schema = schema.with_client_render(render.clone());
-            }
-            Some(schema)
-        }
-        OutputContract::CompletionOnly => None,
-    };
+    let result_schema = description.result_schema();
     let cancellation = match scope.cancellation() {
         Ok(cancellation) => cancellation,
         Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
@@ -309,8 +293,8 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     use novarocks_coordination::delivery::{ConsumerExecutor, RelayExecutor};
     use novarocks_coordination_types::AttemptActivationIdentity;
     use novarocks_logical_execution::start::{
-        InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode,
-        LogicalPlanIdentity, LogicalPolicy, LogicalStart, ObservationBudgets, RootCarrier,
+        InitialAttempt, LogicalBudgets, LogicalOutputMode, LogicalPlanIdentity, LogicalPolicy,
+        LogicalStart, ObservationBudgets, RootCarrier,
     };
     let composition = match session.take_runtime_composition() {
         Ok(original) => original,
@@ -342,17 +326,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             } else {
                 LogicalOutputMode::CompletionOnly
             },
-            finish: match description.finish_boundary() {
-                crate::preparation::ExecutionFinishBoundary::ClientEof => {
-                    LogicalFinishBoundary::ClientEof
-                }
-                crate::preparation::ExecutionFinishBoundary::TaskCompletion => {
-                    LogicalFinishBoundary::TaskCompletion
-                }
-                crate::preparation::ExecutionFinishBoundary::ComputationReady => {
-                    LogicalFinishBoundary::ComputationReady
-                }
-            },
+            finish: description.finish_boundary(),
             root_carrier: carrier,
             internal_plan: internal.then_some(LogicalPlanIdentity(*version.as_bytes())),
         },

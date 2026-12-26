@@ -389,6 +389,55 @@ impl Drop for ResultCapacityActivityLease {
     }
 }
 
+use novarocks_coordination::delivery::{
+    ConsumerActivity, ResultCapacity, SealProducer, StreamedProducer,
+};
+
+impl ConsumerActivity for ResultCapacityActivityLease {}
+
+impl ResultCapacity for QueryResultCapacityBinding {
+    fn scope(&self) -> &WorkScope {
+        self.scope()
+    }
+    fn result_activities_exited(
+        &self,
+    ) -> novarocks_coordination::logical_source::LogicalFuture<'_, ()> {
+        Box::pin(self.result_activities_exited())
+    }
+    fn window_alias(&self) -> ResultWindowAlias {
+        self.window_alias()
+    }
+    fn retain(&self) -> Box<dyn ResultCapacity> {
+        Box::new(self.clone())
+    }
+    fn streamed_producer(&self) -> Option<Box<dyn StreamedProducer>> {
+        self.streamed_computation_producer()
+            .map(|producer| Box::new(producer) as Box<dyn StreamedProducer>)
+    }
+    fn begin_consumer_activity(&self) -> Result<Option<Box<dyn ConsumerActivity>>, WorkError> {
+        self.streamed_computation_cut_handle()
+            .map(|source| {
+                source
+                    .begin_consumer_activity()
+                    .map(|activity| Box::new(activity) as Box<dyn ConsumerActivity>)
+            })
+            .transpose()
+    }
+}
+
+impl StreamedProducer for StreamedComputationProducer {
+    fn seal_operation(&self) -> SealProducer {
+        let source = self.cut_handle();
+        Box::new(move |activation, root| {
+            let cut = crate::coordination::StatementProducerCut::new(source, activation, root);
+            Box::pin(cut.retire_after_pump_exit())
+        })
+    }
+    fn body_exited(&self) -> Result<(), WorkError> {
+        self.body_exited()
+    }
+}
+
 impl QueryResultCapacityBinding {
     pub fn try_new(scope: &WorkScope, window: ResultWindowAlias) -> Result<Self, WorkError> {
         if !window.is_for_scope(scope) || window.class() == ResultWindowClass::Closing {

@@ -197,7 +197,9 @@ impl AttemptPreparationPort for Held {
     }
 }
 
-struct CaptureCapacity(Arc<Mutex<Option<QueryResultCapacityBinding>>>);
+struct CaptureCapacity(
+    Arc<Mutex<Option<Box<dyn novarocks_coordination::delivery::ResultCapacity>>>>,
+);
 impl std::fmt::Debug for CaptureCapacity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CaptureCapacity")
@@ -208,7 +210,7 @@ impl AttemptPreparationPort for CaptureCapacity {
         &mut self,
         work: &mut AttemptPreparationWork,
     ) -> Result<(), AttemptPreparationError> {
-        *self.0.lock().unwrap() = work.result_capacity().cloned();
+        *self.0.lock().unwrap() = work.result_capacity().map(|capacity| capacity.retain());
         Err(failed(QueryFailureReason::PreparationFailed))
     }
 }
@@ -479,7 +481,7 @@ async fn admitted_capacity_reaches_placement_and_survives_a_failed_start() {
     assert!(observed.window_alias().is_for_scope(&scope));
     // An activity of the original binding stays visible through the one the
     // placement saw.
-    let mut exited = Box::pin(observed.result_activities_exited());
+    let mut exited = observed.result_activities_exited();
     assert!(futures::poll!(&mut exited).is_pending());
     drop(activity);
     exited.await;

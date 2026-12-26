@@ -16,6 +16,8 @@
 // under the License.
 
 //! Deliveries are issued only by the original relay and consumer.
+mod capacity;
+pub use capacity::{ConsumerActivity, ResultCapacity, StreamedProducer};
 mod result;
 mod root_delivery;
 mod root_relay;

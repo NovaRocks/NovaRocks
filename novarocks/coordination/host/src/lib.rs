@@ -38,6 +38,7 @@ pub use schedule::*;
 pub use worker_topology::*;
 pub mod delivery;
 pub mod error;
+pub mod execution_plan;
 pub mod filters;
 pub mod logical_source;
 pub mod protocol_facts;
