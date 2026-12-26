@@ -106,6 +106,7 @@ fn root_render_type_rejects_mismatched_qdigest_and_tdigest_domains() {
         (V::QDigestReal, Domain::QDigestReal, R::QDigestReal),
         (V::QDigestDouble, Domain::QDigestDouble, R::QDigestDouble),
         (V::TDigest, Domain::TDigest, R::TDigest),
+        (V::SetDigest, Domain::SetDigest, R::SetDigest),
     ] {
         let mut sketch = port(ValueType::try_with_logical_type(D::Binary, true, logical).unwrap());
         for actual in [
@@ -115,6 +116,7 @@ fn root_render_type_rejects_mismatched_qdigest_and_tdigest_domains() {
             Domain::QDigestReal,
             Domain::QDigestDouble,
             Domain::TDigest,
+            Domain::SetDigest,
         ] {
             sketch.fields[0].domain = actual;
             let result = client_render_schema_from_port(Some(&sketch), family);
@@ -137,6 +139,7 @@ fn root_render_type_preserves_nested_nominal_declarations() {
         (D::Binary, ValueLogicalType::QDigestReal, R::QDigestReal),
         (D::Binary, ValueLogicalType::QDigestDouble, R::QDigestDouble),
         (D::Binary, ValueLogicalType::TDigest, R::TDigest),
+        (D::Binary, ValueLogicalType::SetDigest, R::SetDigest),
         (D::LargeBinary, ValueLogicalType::Variant, R::Variant),
     ] {
         let hold = ValueTypeStorageLifetime::pure();

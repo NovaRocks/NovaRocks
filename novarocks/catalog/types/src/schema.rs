@@ -165,6 +165,7 @@ pub enum SqlType {
     QDigestReal,
     QDigestDouble,
     TDigest,
+    SetDigest,
     Binary,
     /// Internal opaque value facts. These do not admit public SQL type names.
     Object,

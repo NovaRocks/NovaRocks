@@ -261,8 +261,8 @@ impl TypeSignature {
         while let Some(signature) = work.pop() {
             let supported = match signature.raw_type.as_str() {
                 "unknown" | "boolean" | "tinyint" | "smallint" | "integer" | "bigint" | "real"
-                | "double" | "varbinary" | "HyperLogLog" | "tdigest" | "uuid" | "date" | "json"
-                | "variant" => signature.arguments.is_empty(),
+                | "double" | "varbinary" | "HyperLogLog" | "tdigest" | "SetDigest" | "uuid"
+                | "date" | "json" | "variant" => signature.arguments.is_empty(),
                 "varchar" => matches!(signature.arguments.as_slice(), [] | [A::Long(_)]),
                 "char" => matches!(signature.arguments.as_slice(), [A::Long(_)]),
                 "decimal" => {

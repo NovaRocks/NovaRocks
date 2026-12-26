@@ -113,7 +113,7 @@ fn render(signature: &TypeSignature, value: &TrinoValue, nested: bool) -> Result
                 render_text(text)
             }
         }
-        ("varbinary" | "HyperLogLog" | "qdigest" | "tdigest", V::Binary(bytes)) => {
+        ("varbinary" | "HyperLogLog" | "qdigest" | "tdigest" | "SetDigest", V::Binary(bytes)) => {
             let text = STANDARD.encode(bytes);
             if nested {
                 quote(&text)
@@ -231,7 +231,7 @@ pub fn parse_cell(signature: &TypeSignature, text: &str) -> Result<TrinoValue> {
         TrinoValue::Text(parse_text(text)?)
     } else if matches!(
         signature.raw_type.as_str(),
-        "varbinary" | "HyperLogLog" | "qdigest" | "tdigest"
+        "varbinary" | "HyperLogLog" | "qdigest" | "tdigest" | "SetDigest"
     ) {
         TrinoValue::Binary(STANDARD.decode(parse_text(text)?)?)
     } else {

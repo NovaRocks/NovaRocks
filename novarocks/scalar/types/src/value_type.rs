@@ -734,6 +734,7 @@ impl ValueTypeRef {
             Some(ValueLogicalType::QDigestReal) => Some("qdigest(real)"),
             Some(ValueLogicalType::QDigestDouble) => Some("qdigest(double)"),
             Some(ValueLogicalType::TDigest) => Some("tdigest"),
+            Some(ValueLogicalType::SetDigest) => Some("SetDigest"),
             _ => (0..self.child_count()).find_map(|i| self.child_type_at(i)?.non_comparable_leaf()),
         }
     }

@@ -105,6 +105,7 @@ fn qdigest_and_tdigest_retain_their_domains_and_raw_bytes_in_golden_cells() {
         "qdigest(real)",
         "qdigest(double)",
         "tdigest",
+        "SetDigest",
     ] {
         check(ty, V::Binary(vec![0, 255]), "AP8=");
         check(
@@ -118,6 +119,7 @@ fn qdigest_and_tdigest_retain_their_domains_and_raw_bytes_in_golden_cells() {
         "qdigest(integer)",
         "qdigest(real, double)",
         "tdigest(double)",
+        "SetDigest(bigint)",
     ] {
         assert!(parse_type(invalid).is_err());
     }

@@ -266,7 +266,8 @@ fn lower_sql_type(
             | V::QDigestBigint
             | V::QDigestReal
             | V::QDigestDouble
-            | V::TDigest),
+            | V::TDigest
+            | V::SetDigest),
         ) = value.domain()
         {
             return Ok(if domain == V::HyperLogLog {

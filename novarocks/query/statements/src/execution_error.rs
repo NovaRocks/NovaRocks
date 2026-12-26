@@ -227,6 +227,7 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
                     | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG
                     | novarocks_failure_types::kernel_reason::INVALID_QDIGEST
                     | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_SETDIGEST
                     | novarocks_failure_types::kernel_reason::INVALID_TDIGEST
                     | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE
                     | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE)
@@ -1282,6 +1283,10 @@ pub(crate) mod boundary_tests {
             ),
             (
                 novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_SETDIGEST,
                 SqlExecutionErrorKind::Unexpected,
             ),
             (

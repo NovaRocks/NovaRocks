@@ -26,6 +26,7 @@ pub enum SketchDomain {
     QDigestReal,
     QDigestDouble,
     TDigest,
+    SetDigest,
 }
 
 impl SketchDomain {
@@ -37,6 +38,7 @@ impl SketchDomain {
             Type::QDigestReal => Self::QDigestReal,
             Type::QDigestDouble => Self::QDigestDouble,
             Type::TDigest => Self::TDigest,
+            Type::SetDigest => Self::SetDigest,
             _ => return None,
         })
     }
@@ -94,12 +96,16 @@ impl Conversion {
             Self::TrySketchToBinary(QDigestReal) => "try_cast(qdigest(real))->varbinary",
             Self::BinaryToSketch(QDigestDouble) => "cast(varbinary)->qdigest(double)",
             Self::BinaryToSketch(TDigest) => "cast(varbinary)->tdigest",
+            Self::BinaryToSketch(SetDigest) => "cast(varbinary)->setdigest",
             Self::TryBinaryToSketch(QDigestDouble) => "try_cast(varbinary)->qdigest(double)",
             Self::TryBinaryToSketch(TDigest) => "try_cast(varbinary)->tdigest",
+            Self::TryBinaryToSketch(SetDigest) => "try_cast(varbinary)->setdigest",
             Self::SketchToBinary(QDigestDouble) => "cast(qdigest(double))->varbinary",
             Self::SketchToBinary(TDigest) => "cast(tdigest)->varbinary",
+            Self::SketchToBinary(SetDigest) => "cast(setdigest)->varbinary",
             Self::TrySketchToBinary(QDigestDouble) => "try_cast(qdigest(double))->varbinary",
             Self::TrySketchToBinary(TDigest) => "try_cast(tdigest)->varbinary",
+            Self::TrySketchToBinary(SetDigest) => "try_cast(setdigest)->varbinary",
             Self::TextJsonPath => "cast(character(x))->jsonpath",
             Self::TryTextJsonPath => "try_cast(character(x))->jsonpath",
             Self::OpaqueBinary => "erase(opaque_tree)->binary_tree",
