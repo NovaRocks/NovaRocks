@@ -9,7 +9,7 @@ use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
 
-use novarocks_sql::semantic::{CatalogSqlCommand, ObjectName, StatisticsSqlCommand};
+use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
 use novarocks_sql::sql_mode::{self, SqlSemanticSettings};
 
 use super::{

@@ -954,10 +954,11 @@ fn is_legacy_interval_key_collision(input: &ExecutionFailureInput) -> bool {
 }
 
 fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage<'_> {
-    if input.fact().reason() == novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION
+    if input.fact().reason()
+        == novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION
     {
         return PublicMessage::Borrowed(
-            novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_MESSAGE,
+            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_MESSAGE,
         );
     }
     if is_legacy_interval_key_collision(input) {
@@ -1041,7 +1042,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     match (fact.class(), fact.reason()) {
         (
             FailureClass::Data,
-            novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
         ) => return Code::PermissionDenied,
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,

@@ -125,7 +125,7 @@ pub(super) struct Discovery {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Reference {
-    pub key: CatalogFactKey,
+    pub(super) key: CatalogFactKey,
     pub span: Span,
     pub partitions: bool,
 }
