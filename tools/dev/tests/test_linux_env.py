@@ -454,6 +454,13 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(compose[-2:], ["rest", "rest-mv"])
         self.commands.shared_services = "rest\nrest-mv\n"
         self.assertEqual(["rest", "rest-mv"], worker.fixture(prepare=False)["services"])
+        for missing in ("cargo-deny", "cargo-machete"):
+            with self.subTest(missing=missing), patch.object(
+                    worker, "executable_valid", side_effect=lambda name, tool: name != missing
+            ), self.assertRaisesRegex(linux.EnvironmentFailure, missing):
+                worker.check()
+        with patch.object(worker, "executable_valid", return_value=True):
+            self.assertEqual(["rest", "rest-mv"], worker.check()["fixture"]["services"])
 
     def test_image_inputs_reject_task_config_and_unrelated_profiles(self):
         for profile, config in ((self.profile, None),

@@ -793,6 +793,10 @@ class LinuxEnvironment:
         rust = self.observe_rust()
         if not self.executable_valid("nextest", "cargo-nextest"):
             raise EnvironmentFailure("pinned nextest is missing or its executable hash differs")
+        if self.default_ci:
+            for tool in ("cargo-deny", "cargo-machete"):
+                if not self.executable_valid(tool, tool):
+                    raise EnvironmentFailure(f"pinned {tool} is missing or its executable hash differs")
         if not self.env_path.is_file() or self.env_path.read_text() != self.environment_text():
             raise EnvironmentFailure("account environment is missing or differs from profile")
         profile_text = self.login_profile().read_text()
