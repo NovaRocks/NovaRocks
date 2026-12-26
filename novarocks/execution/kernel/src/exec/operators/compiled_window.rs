@@ -23,22 +23,17 @@
 //! every window that partitions or orders, and the compiler admits only that
 //! source. The operator relies on that order and never re-sorts.
 //!
-//! Evaluation boundary: every partition key, order key and call argument is a
-//! compiled root (`WindowPartition`, `WindowOrder`, `WindowInput`), evaluated
-//! by this driver's own instance exactly once per arriving row, in arrival
-//! order; a row data error of any root is a required error. Each call runs
-//! through the exact prepared window kernel the compiler attached at its
-//! `ProgramCallSite::Window`. No implementation is selected by name and no
-//! legacy expression is read.
+//! Relation keys are bound columns. The two evaluation paths consume the
+//! same ordered stream without reordering or re-evaluating key roots. Only
+//! function inputs and independent frame roots have expression instances.
+//! Their required errors and the original function-major handoff stay with
+//! the prepared window kernels.
 //!
-//! Equality: two rows are in one partition when their normalized partition
-//! keys are equal, and peers when their normalized order keys are equal.
-//! Equality is that of the sort's total order, through the Arrow row format of
-//! the same normalized key arrays the compiled Sort orders by: NULL equals
-//! NULL, signed zeroes are peers, and NaN payloads are peers.
+//! Partitions and peers use typed adjacent comparisons. Only a batch's last
+//! key survives for the next arrival, independently of the source arrays.
 //!
 //! Partitions: rows of the open partition are buffered with their evaluated
-//! keys and arguments. A partition closes when a row with different partition
+//! boundaries and arguments. A partition closes when a row with different partition
 //! keys arrives or at finish; its peer groups and each call's frame table are
 //! computed over the complete partition, every call's kernel evaluates it
 //! once, and the partition's rows are emitted with their call values. A whole
@@ -51,9 +46,9 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::{num::NonZeroU32, sync::Arc};
 
 use super::retained_views::{Retention, contains_views};
+use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
 use arrow::array::{Array, ArrayRef};
 use arrow::compute::concat;
-use arrow::row::OwnedRow;
 use novarocks_functions::{
     AggregateStateAllocator, EvaluatedArgument, FullPartitionWindowInput, KernelEvaluationControl,
     KernelFailure, PreparedWindowKernel, Selection, WindowEvaluationPartition,
@@ -67,7 +62,9 @@ use novarocks_local_program::{
 
 #[path = "compiled_window_invocation_input.rs"]
 mod invocation_input;
-use invocation_input::InvocationInputBuffer;
+use invocation_input::{InvocationInputBuffer, InvocationRanges};
+mod keys;
+use keys::{Boundary, Stream};
 #[path = "compiled_window_batch.rs"]
 mod output_batch;
 use output_batch::{
@@ -75,16 +72,14 @@ use output_batch::{
 };
 
 use super::analytic_shared::{
-    AnalyticKeyType, AnalyticOutputValidationFailure, validate_analytic_output_column_typed,
+    AnalyticOutputValidationFailure, validate_analytic_output_column_typed,
     validate_analytic_output_columns_typed,
 };
 use super::compiled_expression::{
     RuntimeKernelControl, evaluate_all, instances, root_value_type_ref,
 };
-use super::compiled_window_geometry::{
-    FrameInputs, admit_frame, frame_table, frame_table_tracked, peer_groups,
-};
-use super::sort::creation::{CreatedSortConverter, CreatedSortRows, SortCreation};
+use super::compiled_window_geometry::{FrameInputs, admit_frame, frame_table, frame_table_tracked};
+use super::sort::{creation::SortCreation, keys::OrderKey};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner};
 use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator};
@@ -102,7 +97,6 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[derive(Clone, Copy, Debug)]
 enum WindowArrowOperation {
-    EncodeKeys,
     ConcatenatePartitions,
 }
 #[derive(Debug)]
@@ -183,13 +177,12 @@ pub struct WindowOperatorFactory {
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
     partition_keys: usize,
-    order_keys: usize,
+    keys: Arc<[OrderKey]>,
     calls: Vec<CallPlan>,
     columns: Vec<OutputSource>,
     output_node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
     original_function_major: bool,
-    original_key_types: Arc<[AnalyticKeyType]>,
     owned_partition: bool,
     output_batch_rows: NonZeroU32,
 }
@@ -236,11 +229,12 @@ impl WindowOperatorFactory {
                 format!("compiled local node {at} is not an Analytic"),
             ));
         };
-        let mut sites: Vec<_> = partition_exprs
+        let keys = partition_exprs
             .iter()
             .chain(order_by_exprs)
-            .map(|key| key.expr)
-            .collect();
+            .map(|key| OrderKey::direct(&program, key, &error))
+            .collect::<ExecutionResult<Vec<_>>>()?;
+        let mut sites = Vec::new();
         let mut calls = Vec::with_capacity(functions.len());
         for (ordinal, function) in functions.iter().enumerate() {
             let call = novarocks_local_program::checked_program_ordinal(ordinal)
@@ -361,7 +355,7 @@ impl WindowOperatorFactory {
                 ),
             ));
         }
-        let (partition_keys, order_keys) = (partition_exprs.len(), order_by_exprs.len());
+        let partition_keys = partition_exprs.len();
         // Positive immutable owner capability, never a function-name decision.
         let original_function_major = calls
             .iter()
@@ -371,36 +365,17 @@ impl WindowOperatorFactory {
             .iter()
             .any(|call| call.kernel.supports_owned_partition());
 
-        let original_key_types =
-            if original_function_major {
-                sites[..partition_keys + order_keys]
-                    .iter()
-                    .map(|site| {
-                        root_value_type_ref(&program, *site)
-                    .map(AnalyticKeyType::from_binding)
-                    .ok_or_else(|| program_binding_failure(
-                        PlanBindingKind::InvalidAssignment,
-                        format!("compiled Analytic at local node {at} lacks a declared key type"),
-                    ))
-                    })
-                    .collect::<ExecutionResult<Vec<_>>>()?
-                    .into()
-            } else {
-                Arc::from([])
-            };
-
         Ok(Self {
             name: format!("COMPILED_ANALYTIC (node={at})"),
             program,
             sites,
             partition_keys,
-            order_keys,
+            keys: keys.into(),
             calls,
             columns,
             output_node: node,
             error,
             original_function_major,
-            original_key_types,
             owned_partition,
             output_batch_rows,
         })
@@ -408,6 +383,11 @@ impl WindowOperatorFactory {
 }
 
 impl WindowOperatorFactory {
+    #[cfg(test)]
+    pub(crate) fn evaluation_sites_for_test(&self) -> &[ProgramRootRef] {
+        &self.sites
+    }
+
     #[cfg(test)]
     pub(crate) fn bind_runtime_memory_for_test(
         &self,
@@ -423,7 +403,7 @@ impl WindowOperatorFactory {
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
             partition_keys: self.partition_keys,
-            order_keys: self.order_keys,
+            keys: Arc::clone(&self.keys),
             calls: self.calls.clone(),
             columns: self.columns.clone(),
             output_node: self.output_node,
@@ -432,11 +412,7 @@ impl WindowOperatorFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.output_node),
             instances: None,
-            partition_key_types: None,
-            order_key_types: None,
-            partition_rows: None,
-            order_rows: None,
-            last_partition: None,
+            stream: Stream::default(),
             open: Vec::new(),
             emission: None,
             batched: None,
@@ -444,7 +420,6 @@ impl WindowOperatorFactory {
             output_batch_rows: self.output_batch_rows,
             failed: None,
             original_function_major: self.original_function_major,
-            original_key_types: Arc::clone(&self.original_key_types),
             invocation_input: None,
             partition_ordinal: 0,
         }
@@ -461,12 +436,12 @@ impl OperatorFactory for WindowOperatorFactory {
     }
 }
 
-/// Rows of the open partition with their evaluated order keys and arguments.
+/// Rows of the open partition with local peer starts and evaluated arguments.
 struct Piece {
     batch: Chunk,
-    order: Vec<ArrayRef>,
+    peer_starts: AggregateVec<usize>,
     arguments: Vec<ArrayRef>,
-    _key_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
+    argument_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 
 struct WindowOperator {
@@ -474,7 +449,7 @@ struct WindowOperator {
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
     partition_keys: usize,
-    order_keys: usize,
+    keys: Arc<[OrderKey]>,
     calls: Vec<CallPlan>,
     columns: Vec<OutputSource>,
     output_node: ProgramNodeId,
@@ -482,14 +457,7 @@ struct WindowOperator {
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
     instances: Option<Vec<CompiledExpressionInstance>>,
-    /// Row encoders of the normalized partition and order keys, created from
-    /// the first evaluated keys; one encoder owns every comparison.
-    partition_key_types: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
-    order_key_types: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
-    partition_rows: Option<CreatedSortConverter>,
-    order_rows: Option<CreatedSortConverter>,
-    /// The partition keys of the last arrived row.
-    last_partition: Option<CreatedPartitionKey>,
+    stream: Stream,
     open: Vec<Piece>,
     emission: Option<WindowOutputCursor>,
     batched: Option<WindowBatchCursor>,
@@ -497,7 +465,6 @@ struct WindowOperator {
     output_batch_rows: NonZeroU32,
     failed: Option<ExecutionFailure>,
     original_function_major: bool,
-    original_key_types: Arc<[AnalyticKeyType]>,
     invocation_input: Option<InvocationInputBuffer>,
     partition_ordinal: usize,
 }
@@ -519,23 +486,6 @@ struct WindowOutputCursor {
     index: usize,
     offset: usize,
     _length_storage: ValueTypeStorageLifetime,
-}
-
-struct CreatedPartitionKey {
-    row: OwnedRow,
-    _storage: ValueTypeStorageLifetime,
-}
-
-/// Row-encode normalized keys with the operator's one encoder for them.
-fn encode(
-    converter: &mut Option<CreatedSortConverter>,
-    keys: &[ArrayRef],
-    type_storage: ValueTypeStorageLifetime,
-    creation: &SortCreation<'_>,
-) -> ExecutionResult<CreatedSortRows> {
-    creation.encode_keys(converter, keys, type_storage, |error| {
-        arrow_failure(WindowArrowOperation::EncodeKeys, error)
-    })
 }
 
 /// Original RecordBatch slice, with its actual wrapper constructors admitted
@@ -585,71 +535,13 @@ fn slice_body(
     )?)
 }
 
-/// Maximal adjacent groups using the ONE original semantic equality author.
-/// Every demanded key occurrence observes its real control; no decoded value,
-/// guessed dictionary expansion, or second comparison algorithm is introduced.
-fn original_peer_groups(
-    keys: &[ArrayRef],
-    declarations: &[AnalyticKeyType],
-    start: usize,
-    end: usize,
-    host: Arc<dyn AggregateStateAllocator>,
-    control: &dyn KernelEvaluationControl,
-) -> ExecutionResult<WindowInvocationScratch<WindowRowRange>> {
-    if keys.len() != declarations.len() {
-        return Err(program_binding_failure(
-            PlanBindingKind::InvalidAssignment,
-            "analytic peer declarations differ from its keys",
-        ));
-    }
-    let mut groups = WindowInvocationScratch::try_with_capacity(
-        if keys.is_empty() {
-            usize::from(start != end)
-        } else {
-            end - start
-        },
-        host,
-        control,
-    )?;
-    if start == end {
-        return Ok(groups);
-    }
-    let mut first = start;
-    for row in start + 1..end {
-        let mut equal = true;
-        for (key, declaration) in keys.iter().zip(declarations) {
-            control.checkpoint(1)?;
-            if !declaration.equal(key.as_ref(), row - 1, row)? {
-                equal = false;
-                break;
-            }
-        }
-        if !equal {
-            groups.try_push(
-                WindowRowRange {
-                    start: first,
-                    end: row,
-                },
-                control,
-            )?;
-            first = row;
-        }
-    }
-    groups.try_push(WindowRowRange { start: first, end }, control)?;
-    Ok(groups)
-}
-
 impl WindowOperator {
     fn release_owned(&mut self) {
         self.emission = None;
         self.batched = None;
         self.instances = None;
         self.invocation_input = None;
-        self.partition_rows = None;
-        self.order_rows = None;
-        self.last_partition = None;
-        self.partition_key_types = None;
-        self.order_key_types = None;
+        self.stream = Stream::default();
         drop(std::mem::take(&mut self.open));
     }
 
@@ -736,7 +628,7 @@ impl WindowOperator {
         if input.is_empty() {
             return Ok(());
         }
-        let mut ordered = if input.len() > 1
+        let ordered = if input.len() > 1
             && input.iter().any(|chunk| {
                 chunk
                     .columns()
@@ -780,86 +672,14 @@ impl WindowOperator {
             &self.control,
         )?;
         let instances = self.instances.as_mut().expect("instances created");
-        let mut keys = WindowInvocationScratch::try_with_capacity(
-            self.partition_keys + self.order_keys,
-            host.clone(),
-            &self.control,
-        )?;
-        for (root, instance) in instances
-            .iter_mut()
-            .enumerate()
-            .take(self.partition_keys + self.order_keys)
-        {
-            keys.try_push(
-                evaluate_all(
-                    instance,
-                    self.sites[root],
-                    ordered.record_batch(),
-                    &self.control,
-                )?,
-                &self.control,
-            )?;
-        }
-        let key_types = self.original_key_types.as_ref();
-        let regroup = novarocks_functions::window_input_order::should_regroup_partition_only(
-            self.order_keys != 0,
-            self.calls
-                .iter()
-                .any(|call| call.kernel.contract().options().frame().is_some()),
-            self.calls
-                .iter()
-                .map(|call| call.kernel.original_partition_regroup_eligible()),
-        );
-        if rows > 1 && self.partition_keys != 0 && regroup {
-            ordered = super::analytic_shared::reorder_chunk_by_typed_partition_keys(
-                &ordered,
-                &keys[..self.partition_keys],
-                &key_types[..self.partition_keys],
-            )?;
-            // Original source really re-invokes these roots even when the
-            // permutation happened to be identity. No source CSE is invented.
-            for (root, instance) in instances
-                .iter_mut()
-                .enumerate()
-                .take(self.partition_keys + self.order_keys)
-            {
-                keys.as_mut_slice()[root] = evaluate_all(
-                    instance,
-                    self.sites[root],
-                    ordered.record_batch(),
-                    &self.control,
-                )?;
-            }
-        }
         let batch = ordered.record_batch();
-        // The original adjacency author compares the actual keys directly.
-        // It preserves signed zero / NaN bit identity and original supported
-        // key errors, without a new normalized-key or RowConverter allocation.
-        let partitions = original_peer_groups(
-            &keys[..self.partition_keys],
-            &key_types[..self.partition_keys],
-            0,
+        let InvocationRanges { partitions, peers } = input_owner.ranges(
+            &self.keys,
+            self.partition_keys,
             rows,
             host.clone(),
             &self.control,
         )?;
-        let order = &keys[self.partition_keys..];
-        let mut peers =
-            WindowInvocationScratch::try_with_capacity(rows, host.clone(), &self.control)?;
-        for part in &partitions {
-            for peer in original_peer_groups(
-                order,
-                &key_types[self.partition_keys..],
-                part.start,
-                part.end,
-                host.clone(),
-                &self.control,
-            )?
-            .iter()
-            {
-                peers.try_push(*peer, &self.control)?;
-            }
-        }
         let mixed_owner = if self.owned_partition {
             let factory = self
                 .construction
@@ -1229,13 +1049,9 @@ impl WindowOperator {
             offset: 0,
             _length_storage: owner.storage_lifetime(),
         });
-        self.partition_rows = None;
-        self.order_rows = None;
-        self.partition_key_types = None;
-        self.order_key_types = None;
         Ok(())
     }
-    /// Evaluate every root over the arriving rows, then split them at the
+    /// Evaluate each call input over the arriving rows, then split them at the
     /// partition boundaries; every partition the rows close is evaluated.
     fn consume(&mut self, chunk: &Chunk) -> ExecutionResult<Option<Chunk>> {
         instances(
@@ -1262,70 +1078,31 @@ impl WindowOperator {
                 &self.control,
             )?);
         }
-        let keys = self.partition_keys + self.order_keys;
         let input_schema = chunk.chunk_schema_ref();
-        let key_creation = SortCreation::new(factory.as_ref(), &input_schema);
-        let key_arrays = key_creation.begin(chunk)?;
-        let key_types = key_creation.begin(chunk)?;
-        let mut key_type_storage = key_creation.source_type_storage(chunk, key_types.as_ref())?;
-        for (ordinal, key) in values.iter_mut().take(keys).enumerate() {
-            let declared =
-                super::compiled_expression::root_value_type(&self.program, self.sites[ordinal])?;
-            key_type_storage = key_type_storage.retaining_observed::<ConstructionFailure>(
-                &declared
-                    .typed_binding()
-                    .layout()
-                    .arrow_backing_storage_lifetime(),
-                |layout| key_types.request(layout),
-            )?;
-            *key = key_creation.normalize_key(
-                key,
-                declared.value_type(),
-                Some(false),
-                key_arrays.as_ref(),
-                key_types.as_ref(),
-            )?;
-        }
-        let key_storage = key_arrays
+        let input_creation = SortCreation::new(factory.as_ref(), &input_schema);
+        let arrays = input_creation.begin(chunk)?;
+        let types = input_creation.begin(chunk)?;
+        let source_types = input_creation.source_type_storage(chunk, types.as_ref())?;
+        let argument_storage = arrays
             .storage_lifetime()
             .retaining_observed::<crate::exec::pipeline::operator::ConstructionFailure>(
-            &key_type_storage,
-            |layout| key_arrays.request(layout),
+            &source_types,
+            |layout| arrays.request(layout),
         )?;
-        if self.partition_key_types.is_none() && self.partition_keys != 0 {
-            self.partition_key_types = Some(key_type_storage.clone());
-        }
-        if self.order_key_types.is_none() && self.order_keys != 0 {
-            self.order_key_types = Some(key_type_storage.clone());
-        }
         let rows = chunk.len();
-        // Rows at which a new partition starts; without partition keys every
-        // row belongs to the one partition.
-        let mut starts = Vec::new();
-        if self.partition_keys > 0 {
-            let encoded = encode(
-                &mut self.partition_rows,
-                &values[..self.partition_keys],
-                key_type_storage.clone(),
-                &key_creation,
-            )?;
-            if self
-                .last_partition
-                .as_ref()
-                .is_none_or(|last| last.row.row() != encoded.row(0))
-            {
-                starts.push(0);
-            }
-            for row in 1..rows {
-                if encoded.row(row) != encoded.row(row - 1) {
-                    starts.push(row);
-                }
-            }
-            self.last_partition = Some(CreatedPartitionKey {
-                row: encoded.row(rows - 1).owned(),
-                _storage: encoded.storage_lifetime(),
-            });
-        }
+        let allocator = AggregateAllocator(self.control.state_host());
+        let boundaries = self.stream.observe(
+            &self.keys,
+            self.partition_keys,
+            chunk.columns(),
+            rows,
+            allocator.clone(),
+            &self.control,
+        )?;
+        let starts = boundaries
+            .iter()
+            .enumerate()
+            .filter_map(|(row, boundary)| (*boundary == Boundary::Partition).then_some(row));
         let mut closed = Vec::new();
         let mut prepared = if self.owned_partition {
             Some(WindowInvocationScratch::try_new(
@@ -1336,35 +1113,44 @@ impl WindowOperator {
             None
         };
         let mut cursor = 0;
-        for &start in starts.iter().chain(std::iter::once(&rows)) {
+        for start in starts.chain(std::iter::once(rows)) {
             if start > cursor {
                 let len = start - cursor;
-                let values = &values[self.partition_keys..];
+                let mut peer_starts = AggregateVec::new_in(allocator.clone());
+                for (offset, boundary) in boundaries[cursor..start].iter().enumerate() {
+                    if *boundary == Boundary::Peer {
+                        peer_starts
+                            .try_reserve(1)
+                            .map_err(|_| KernelFailure::ResourceExhausted)?;
+                        peer_starts.push(offset);
+                    }
+                }
+                let values = values.as_slice();
                 let piece = if chunk
                     .columns()
                     .iter()
                     .chain(values)
                     .any(|array| contains_views(array.data_type()))
                 {
-                    let scratch = key_creation.begin(chunk)?;
-                    let owner = key_creation.begin(chunk)?;
-                    let indices = key_creation.range_indices(cursor, len, scratch.as_ref())?;
-                    let batch = key_creation.take_batch(
+                    let scratch = input_creation.begin(chunk)?;
+                    let owner = input_creation.begin(chunk)?;
+                    let indices = input_creation.range_indices(cursor, len, scratch.as_ref())?;
+                    let batch = input_creation.take_batch(
                         chunk.record_batch(),
                         &indices,
                         chunk,
                         owner.as_ref(),
                     )?;
-                    let mut columns = key_creation.vector(values.len(), owner.as_ref())?;
+                    let mut columns = input_creation.vector(values.len(), owner.as_ref())?;
                     for value in values {
-                        columns.push(key_creation.take_array(
+                        columns.push(input_creation.take_array(
                             value,
                             &indices,
                             chunk,
                             owner.as_ref(),
                         )?);
                     }
-                    let (batch, _) = key_creation.compact_selected(
+                    let (batch, _) = input_creation.compact_selected(
                         batch,
                         &mut columns,
                         Retention::Complete,
@@ -1374,39 +1160,26 @@ impl WindowOperator {
                     )?;
                     let storage = owner
                         .storage_lifetime()
-                        .retaining_observed::<ConstructionFailure>(&key_type_storage, |layout| {
+                        .retaining_observed::<ConstructionFailure>(&source_types, |layout| {
                             owner.request(layout)
                         })?;
-                    let mut arguments =
-                        key_creation.vector(columns.len() - self.order_keys, owner.as_ref())?;
-                    arguments.extend(columns.drain(self.order_keys..));
                     Piece {
-                        batch: key_creation.publish_with_storage(
+                        batch: input_creation.publish_with_storage(
                             batch,
                             chunk,
                             storage.clone(),
                             owner.as_ref(),
                         )?,
-                        order: columns,
-                        arguments,
-                        _key_storage: storage,
+                        peer_starts,
+                        arguments: columns,
+                        argument_storage: storage,
                     }
                 } else {
                     Piece {
-                        _key_storage: key_storage.clone(),
+                        argument_storage: argument_storage.clone(),
                         batch: slice_body(chunk, cursor, len, factory.as_ref())?,
-                        order: slice_observed(
-                            &values[..self.order_keys],
-                            cursor,
-                            len,
-                            key_arrays.as_ref(),
-                        )?,
-                        arguments: slice_observed(
-                            &values[self.order_keys..],
-                            cursor,
-                            len,
-                            key_arrays.as_ref(),
-                        )?,
+                        peer_starts,
+                        arguments: slice_observed(values, cursor, len, arrays.as_ref())?,
                     }
                 };
                 self.open.push(piece);
@@ -1465,30 +1238,31 @@ impl WindowOperator {
             sources.extend(pieces.iter().map(column));
             input_creation.concat_array(&sources, source, retained.as_ref())
         };
-        let mut order = input_creation.vector::<ArrayRef>(self.order_keys, retained.as_ref())?;
-        for key in 0..self.order_keys {
-            order.push(join(&|piece| &piece.order[key])?);
-        }
-        let arguments_count = self.sites.len() - self.partition_keys - self.order_keys;
+        let arguments_count = self.sites.len();
         let mut arguments =
             input_creation.vector::<ArrayRef>(arguments_count, retained.as_ref())?;
         for root in 0..arguments_count {
             arguments.push(join(&|piece| &piece.arguments[root])?);
         }
-        let peers = if self.order_keys == 0 {
-            peer_groups(rows, |_| true)
-        } else {
-            let encoded = encode(
-                &mut self.order_rows,
-                &order,
-                self.order_key_types
-                    .as_ref()
-                    .ok_or(ConstructionFailure::MissingOwner)?
-                    .clone(),
-                &input_creation,
-            )?;
-            peer_groups(rows, |row| encoded.row(row) == encoded.row(row - 1))
-        };
+        let count = 1 + pieces
+            .iter()
+            .map(|piece| piece.peer_starts.len())
+            .sum::<usize>();
+        let mut peers = input_creation.vector(count, retained.as_ref())?;
+        let (mut base, mut first) = (0, 0);
+        for piece in pieces {
+            for &offset in &piece.peer_starts {
+                input_creation.observe_work(1)?;
+                let end = base + offset;
+                peers.push(WindowRowRange { start: first, end });
+                first = end;
+            }
+            base += piece.batch.len();
+        }
+        peers.push(WindowRowRange {
+            start: first,
+            end: rows,
+        });
         Ok(PartitionSource {
             batch,
             arguments,
@@ -1514,10 +1288,9 @@ impl WindowOperator {
             .ok_or(ConstructionFailure::MissingOwner)?;
         let input_schema = batch.chunk_schema_ref();
         let input_creation = SortCreation::new(factory.as_ref(), &input_schema);
-        let first_argument = self.partition_keys + self.order_keys;
         let mut results = Vec::with_capacity(self.calls.len());
         for (call_ordinal, call) in self.calls.iter().enumerate() {
-            let start = call.first_root - first_argument;
+            let start = call.first_root;
             let frames = frame_table(
                 &call.frame,
                 &peers,
@@ -1597,9 +1370,8 @@ impl WindowOperator {
             &self.control,
         )?;
         let rows = batch.len();
-        let first_argument = self.partition_keys + self.order_keys;
         for (call_ordinal, call) in self.calls.iter().enumerate() {
-            let start = call.first_root - first_argument;
+            let start = call.first_root;
             let frames = frame_table_tracked(
                 &call.frame,
                 &peers,
@@ -1669,7 +1441,7 @@ impl WindowOperator {
             let source = piece
                 .batch
                 .retaining_array_type_storage_observed::<ConstructionFailure>(
-                    &piece._key_storage,
+                    &piece.argument_storage,
                     |layout| retained.request(layout),
                 )?;
             inputs.try_push(source, &self.control)?;
@@ -2261,130 +2033,7 @@ impl TransformKernel for WindowOperator {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use arrow::array::{Float64Array, Int64Array};
-    use arrow::compute::{SortColumn, SortOptions, lexsort_to_indices, take};
-
-    struct DeclarationControl;
-    impl novarocks_scalar_types::PureCompileControl for DeclarationControl {
-        fn checkpoint(
-            &self,
-            _: novarocks_scalar_types::CompilePhase,
-            _: u32,
-        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
-            Ok(())
-        }
-    }
-
-    /// Peers of `keys` after ordering them as the compiled Sort does.
-    fn sorted_peers(
-        keys: ArrayRef,
-        declared_type: arrow::datatypes::DataType,
-    ) -> Vec<WindowRowRange> {
-        use novarocks_scalar_types::{TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef};
-        let storage = ValueTypeStorageLifetime::pure();
-        let binding = TypedValueBinding::try_new(
-            ValueTypeRef::try_new(
-                ValueKind::Scalar(declared_type.clone()),
-                true,
-                storage.clone(),
-            )
-            .unwrap(),
-            ValueLayout::try_new(&declared_type, storage.clone()).unwrap(),
-        )
-        .unwrap();
-        let layout = novarocks_local_program::StaticLayout::try_new_typed_for_compile(
-            Arc::new(arrow::datatypes::Schema::new(vec![
-                arrow::datatypes::Field::new("key", declared_type, true),
-            ])),
-            Arc::from([novarocks_local_program::SlotId::new(1)]),
-            vec![(binding.clone(), None)],
-            storage,
-            |_| Ok(()),
-            &DeclarationControl,
-        )
-        .unwrap();
-        let state = RuntimeState::default();
-        let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::layout_probe::LayoutProbe::new("window-key-equality-scaffolds"),
-            state.error_state(),
-        ).unwrap();
-        let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-        let creation = SortCreation::new(factory.as_ref(), &schema);
-        let arrays = factory.begin_typed_construction(&schema).unwrap();
-        let types = factory.begin_typed_construction(&schema).unwrap();
-        let keys = creation
-            .normalize_key(
-                &keys,
-                binding.value_type(),
-                Some(true),
-                arrays.as_ref(),
-                types.as_ref(),
-            )
-            .unwrap();
-        let indices = lexsort_to_indices(
-            &[SortColumn {
-                values: Arc::clone(&keys),
-                options: Some(SortOptions {
-                    descending: false,
-                    nulls_first: true,
-                }),
-            }],
-            None,
-        )
-        .unwrap();
-        let sorted = take(keys.as_ref(), &indices, None).unwrap();
-        let encoded = encode(
-            &mut None,
-            &[sorted],
-            binding.layout().storage_lifetime(),
-            &creation,
-        )
-        .unwrap();
-        peer_groups(encoded.num_rows(), |row| {
-            encoded.row(row) == encoded.row(row - 1)
-        })
-    }
-
-    fn ranges(values: &[(usize, usize)]) -> Vec<WindowRowRange> {
-        values
-            .iter()
-            .map(|&(start, end)| WindowRowRange { start, end })
-            .collect()
-    }
-
-    #[test]
-    fn key_equality_is_the_sort_total_order() {
-        // NULLs, distinct NaNs and both zero encodings each form one run.
-        let floats: ArrayRef = Arc::new(Float64Array::from(vec![
-            Some(0.0),
-            Some(-f64::NAN),
-            None,
-            Some(-0.0),
-            Some(1.5),
-            None,
-            Some(f64::NAN),
-            Some(-0.0),
-        ]));
-        assert_eq!(
-            sorted_peers(floats, arrow::datatypes::DataType::Float64),
-            ranges(&[(0, 2), (2, 4), (4, 7), (7, 8)])
-        );
-        let integers: ArrayRef = Arc::new(Int64Array::from(vec![
-            Some(2),
-            None,
-            Some(2),
-            Some(-1),
-            None,
-        ]));
-        assert_eq!(
-            sorted_peers(integers, arrow::datatypes::DataType::Int64),
-            ranges(&[(0, 2), (2, 3), (3, 5)])
-        );
-    }
-}
+mod tests;
 
 /// The real factory retains frozen declarations; prepare owns runtime creation.
 #[cfg(novarocks_dev_controls)]
