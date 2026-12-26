@@ -2178,6 +2178,14 @@ pub struct StatementRequestGuard<'a> {
 }
 
 impl StatementMemoryControl {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn statement_token(&self) -> Option<StatementToken> {
+        match &self.root {
+            MemoryRoot::Statement(_, token) => Some(*token),
+            MemoryRoot::Independent(_) => None,
+        }
+    }
+
     pub(crate) fn request(
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,

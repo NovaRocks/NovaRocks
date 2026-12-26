@@ -539,6 +539,9 @@ fn prepare_compiled_task_in(
             let mut state = runtime_state;
             Arc::get_mut(&mut state)
                 .expect("newly constructed runtime state has no aliases")
+                .memory_test_control = context.memory_test_control.clone();
+            Arc::get_mut(&mut state)
+                .expect("newly constructed runtime state has no aliases")
                 .install_join_build_control(context.join_build_control.clone());
             Arc::get_mut(&mut state)
                 .expect("newly constructed runtime state has no aliases")

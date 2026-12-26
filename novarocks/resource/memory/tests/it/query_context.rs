@@ -1517,3 +1517,54 @@ fn last_byte_refund_and_expansion_each_signal_an_existing_waiter() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn join_budget_ranks_shared_builder_bytes_without_requiring_a_permanent_top_slot() {
+    let manager = LocalMemoryManager::for_worker(4 * MIB, MIB, 2 * MIB).unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let task = query
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let mut balances = Vec::new();
+    for (name, bytes) in [
+        ("HashBuilderOperator", 8),
+        ("HashBuilderOperator", 12),
+        ("Scan", 50),
+        ("Exchange", 40),
+        ("Root", 30),
+    ] {
+        let context = task.open_child(name).unwrap();
+        let mut balance = context.growth();
+        balance.set_bytes(bytes).unwrap();
+        balances.push((context, balance));
+    }
+    let ranking = || {
+        query
+            .top_consumers()
+            .into_iter()
+            .map(|row| (row.consumer, row.bytes))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ranking(),
+        [
+            (MemoryConsumer::Named("Scan"), 50),
+            (MemoryConsumer::Named("Exchange"), 40),
+            (MemoryConsumer::Named("Root"), 30),
+        ]
+    );
+    assert_eq!(balances[0].0.accounted_bytes(), 8);
+    assert_eq!(balances[1].0.accounted_bytes(), 12);
+    drop(balances.pop());
+    assert_eq!(
+        ranking(),
+        [
+            (MemoryConsumer::Named("Scan"), 50),
+            (MemoryConsumer::Named("Exchange"), 40),
+            (MemoryConsumer::Named("HashBuilderOperator"), 20),
+        ]
+    );
+    drop(balances);
+    assert!(ranking().is_empty());
+}

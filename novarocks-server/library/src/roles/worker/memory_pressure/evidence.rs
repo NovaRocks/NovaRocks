@@ -42,10 +42,21 @@ fn task(target: ProcessMemoryTarget) -> Value {
         "payload":target.payload.0,"process":target.task.worker_process_id().to_string()})
 }
 
+pub(super) struct Cycle {
+    pub origin: Instant,
+    pub started: Instant,
+    pub samples: [Option<(Instant, Instant)>; 2],
+    pub cycle: u64,
+}
+
 pub(super) fn publish(
     controls: &WorkerObservationControls,
-    origin: Instant,
-    started: Instant,
+    Cycle {
+        origin,
+        started,
+        samples,
+        cycle,
+    }: Cycle,
     process: WorkerProcessId,
     decision: &pressure::PressureDecision,
     elapsed: Duration,
@@ -89,6 +100,7 @@ pub(super) fn publish(
     });
     let evidence = json!({
         "process":process.to_string(),"at_ns":time(started),"end_ns":time(Instant::now()),
+        "cycle":cycle, "sample_bounds_ns": samples.map(|s|s.map(|(start,end)|[time(start),time(end)])),
         "p":layout.process_bound_bytes(),"h":layout.headroom_bytes(),"b":layout.pool_capacity_bytes(),
         "c":layout.cache_budget_bytes(),"before":readings(&decision.before),"purge":purge,
         "purge_ns":elapsed.as_nanos(),"after":after,"deduction":decision.cache_deduction_bytes,

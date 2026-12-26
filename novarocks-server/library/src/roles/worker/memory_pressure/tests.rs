@@ -264,7 +264,7 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
         WorkerMemoryLayout::with_cache_budget(16 * GIB, Some(4 * GIB), Some(8 * GIB), 2 * GIB)
             .unwrap();
     let memory = LocalMemoryManager::from_worker_layout(layout).unwrap();
-    for rising in [false, true] {
+    for high in [16 * GIB, 17 * GIB, 18 * GIB] {
         let mut controller = Controller {
             layout,
             pool: memory.pool_handle().unwrap(),
@@ -274,10 +274,9 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
                 last_submission: None,
             },
         };
-        let high = if rising { 18 * GIB } else { 33 * GIB / 2 };
         let mut sent = Vec::new();
         for (ms, resident) in [
-            (0, 16 * GIB),
+            (0, 17 * GIB),
             (499, high),
             (500, high),
             (700, high - 7 * GIB / 2),
@@ -312,7 +311,7 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
                 matches!(ms, 0 | 500).then_some(resident)
             );
         }
-        assert_eq!(sent, [(0, 16 * GIB), (500, high)]);
+        assert_eq!(sent, [(0, 17 * GIB), (500, high)]);
     }
 }
 
@@ -449,3 +448,6 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
         scan.shutdown().await.unwrap();
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+mod restricted_root;

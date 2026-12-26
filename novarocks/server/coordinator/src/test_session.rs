@@ -81,6 +81,7 @@ impl CoordinatorTestSessionConfig {
             control_rpc::ControlRpc::DOMAIN,
             "mv",
             "native",
+            novarocks_dev_controls::memory::PROBE_DOMAIN,
             "execution-observation",
             "iceberg-observation",
             "root-observation",
@@ -91,6 +92,7 @@ impl CoordinatorTestSessionConfig {
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported FE test-session domain".into());
         }
+        let memory_probes = novarocks_dev_controls::memory::ProbeControl::bind(scope)?;
         let management_response = ManagementResponseObservation::from_scope(scope)?;
         let mv_grants = scope.grants_for("mv");
         let mv = if mv_grants.is_empty() {
@@ -162,6 +164,7 @@ impl CoordinatorTestSessionConfig {
 
         let mut session = CoordinatorTestSession {
             role,
+            memory_probes,
             mv,
             maintenance,
             rpc_controls,
@@ -235,6 +238,7 @@ impl CoordinatorTestSessionConfig {
 }
 
 pub(crate) struct CoordinatorTestSession {
+    pub(crate) memory_probes: Option<novarocks_dev_controls::memory::ProbeControl>,
     role: RoleSessionOwner,
     pub(crate) mv: Option<Arc<crate::mv::test_controls::MvTestControls>>,
     pub(crate) maintenance:

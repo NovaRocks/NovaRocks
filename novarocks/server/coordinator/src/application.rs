@@ -1666,6 +1666,10 @@ impl CoordinatorApplicationHost {
             limits,
             self.memory_policy,
             telemetry,
+            #[cfg(novarocks_dev_controls)]
+            self.test_session
+                .as_mut()
+                .and_then(|s| s.memory_probes.take()),
         ));
         self.execution_runtime_owner.statement_control_installed = true;
         Ok(())

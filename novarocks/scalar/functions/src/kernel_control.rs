@@ -284,6 +284,14 @@ pub trait KernelEvaluationControl: Send + Sync {
             "the kernel host does not expose its monotonic clock",
         ))
     }
+    /// Pause only the selected search before its ordinary checkpoint. The
+    /// returned flag is observation identity, never a control refusal.
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, _offset: usize) -> bool {
+        false
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, _offset: usize, _pending: u32) {}
     /// Report a source boundary reached by an actual regexp search.
     fn regexp_search_progress(&self, _offset: usize) -> Result<(), KernelFailure> {
         Ok(())
@@ -346,6 +354,14 @@ impl KernelEvaluationControl for KernelControlObservation<'_> {
     }
     fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
         self.observe(|| self.original.monotonic_host_seconds())
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+        self.original.before_regexp_search_flush(offset)
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+        self.original.regexp_search_flush_refused(offset, pending);
     }
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         self.observe(|| self.original.regexp_search_progress(offset))

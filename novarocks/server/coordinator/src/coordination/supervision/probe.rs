@@ -73,6 +73,8 @@ pub(crate) struct Probe {
     pub(crate) detached: tokio::sync::Notify,
     /// The writer applied the reader's report that it consumed End.
     pub(crate) end_consumed: tokio::sync::Notify,
+    /// The split job may fail once the writer has seen the original Task run.
+    pub(crate) split_panic: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) ack_joined: std::sync::OnceLock<()>,
     #[cfg(novarocks_dev_controls)]
     /// Hold the supervisor's report after an interruption at the End handoff.

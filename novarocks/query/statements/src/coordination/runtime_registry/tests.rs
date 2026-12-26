@@ -1198,6 +1198,8 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
         let candidates = handle.memory_candidates(Default::default());
         assert_eq!(candidates.len(), 1);
         let candidate = candidates[0];
+        #[cfg(novarocks_dev_controls)]
+        assert!(!handle.memory_candidates_belong_to(&candidates, &[]));
         if let Some(old) = stale {
             assert!(matches!(
                 handle.request_memory_failure(old, Failure::Pressure, || true),
@@ -1367,6 +1369,19 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             .unwrap();
         let candidate = handle.memory_candidates(Default::default())[0];
         assert_eq!(candidate.limits, limits);
+        #[cfg(novarocks_dev_controls)]
+        {
+            let token = statement.token();
+            let other = crate::session_control::StatementToken::new(
+                token.session(),
+                token.generation() + 1,
+            );
+            assert!(handle.memory_candidates_belong_to(&[candidate], &[token]));
+            assert!(!handle.memory_candidates_belong_to(&[candidate], &[other]));
+            let mut stale = candidate;
+            stale.generation += 1;
+            assert!(!handle.memory_candidates_belong_to(&[stale], &[token]));
+        }
         let failure = Failure::TotalLimit(13);
         if let Some(reason) = &first {
             assert_eq!(
