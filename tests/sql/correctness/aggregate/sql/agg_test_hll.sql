@@ -75,7 +75,7 @@ SELECT make_set_digest(7) AS sketch, CAST(make_set_digest(7) AS HyperLogLog) AS 
 -- query 10
 SELECT hash_counts(d) AS counts, cardinality(d) AS distinct_values, cardinality(hash_counts(d)) AS keys, cardinality(CAST(d AS HyperLogLog)) AS estimate
 FROM (SELECT make_set_digest(x) AS d
-FROM (VALUES 1,1,1,2,2,NULL) t(x));
+FROM (VALUES 1,1,1,2,2,NULL) t(x)) src;
 
 -- query 11
 SELECT cardinality(ARRAY[1,1,NULL]) AS a, cardinality(map(ARRAY[1], ARRAY[2])) AS m,
@@ -94,11 +94,11 @@ FROM (VALUES CAST(X'0104000000020B00000020000000000000' AS SetDigest)) t(d);
 SELECT jaccard_index(a,b) AS score, intersection_cardinality(a,b) AS shared,
        intersection_cardinality(b,a) AS reverse_shared, jaccard_index(a,a) AS same_set
 FROM (SELECT make_set_digest(x) a,make_set_digest(y) b
-FROM (VALUES (1,2),(2,3),(3,4)) t(x,y));
+FROM (VALUES (1,2),(2,3),(3,4)) t(x,y)) src;
 
 -- query 15
 SELECT jaccard_index(a,b) AS score, intersection_cardinality(a,b) AS shared
-FROM (SELECT make_set_digest('a') a, make_set_digest('b') b);
+FROM (SELECT make_set_digest('a') a, make_set_digest('b') b) src;
 
 -- query 16
 SELECT hash_counts(merge_set_digest(d)) AS repeated
@@ -194,7 +194,8 @@ SELECT make_set_digest(DISTINCT x ORDER BY y)
 FROM (VALUES (1,2)) t(x,y);
 
 -- query 38
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- Preserve ADR-0364 grouping checks. Trino 484 fails later in TranslationMap with a null pointer.
+-- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
 SELECT make_set_digest(x ORDER BY y) OVER ()
 FROM (VALUES (1,2)) t(x,y) GROUP BY x;
 
@@ -281,7 +282,7 @@ FROM (VALUES (X'01FE')) t(x);
 
 -- query 59
 SELECT cardinality(d) AS key_count,hash_counts(d) AS counts FROM (SELECT make_set_digest(x) d
-FROM (VALUES 1) t(x) WHERE x<0);
+FROM (VALUES 1) t(x) WHERE x<0) src;
 
 -- query 60
 -- @skip_result_check=true
@@ -393,3 +394,33 @@ SELECT make_set_digest(1e0) FILTER (WHERE 1);
 -- query 81
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT make_set_digest(1e0,2) FILTER (WHERE false) OVER ();
+
+-- query 82
+SELECT merge_set_digest(NULL) OVER ();
+
+-- query 83
+SELECT cardinality(make_set_digest(x ORDER BY y) OVER ()) AS keys_seen FROM (VALUES (1,2)) t(x,y) GROUP BY x,y;
+
+-- query 84
+SELECT merge_set_digest(n) FROM (VALUES (NULL)) t(n);
+
+-- query 85
+SELECT cardinality(d),cardinality(hash_counts(d)),cardinality(CAST(d AS HyperLogLog)),intersection_cardinality(d,d),jaccard_index(d,d)
+FROM (SELECT make_set_digest(x) AS d FROM TABLE(sequence(1,8191)) t(x)) src;
+
+-- query 86
+SELECT cardinality(d),cardinality(hash_counts(d)),cardinality(CAST(d AS HyperLogLog)),intersection_cardinality(d,d),jaccard_index(d,d)
+FROM (SELECT make_set_digest(x) AS d FROM TABLE(sequence(1,8192)) t(x)) src;
+
+-- query 87
+SELECT cardinality(d),cardinality(hash_counts(d)),cardinality(CAST(d AS HyperLogLog)),intersection_cardinality(d,d),jaccard_index(d,d)
+FROM (SELECT make_set_digest(x) AS d FROM TABLE(sequence(1,8193)) t(x)) src;
+
+-- query 88
+SELECT hash_counts(make_set_digest(7)) FROM TABLE(sequence(1,8192)) t(i) CROSS JOIN TABLE(sequence(1,5)) u(j);
+
+-- query 89
+WITH t AS (SELECT make_set_digest(x) AS d FROM TABLE(sequence(1,8193)) u(x)),p AS (SELECT make_set_digest(x) AS e FROM TABLE(sequence(4001,12000)) u(x)) SELECT intersection_cardinality(d,e),jaccard_index(d,e),intersection_cardinality(e,d) FROM t CROSS JOIN p;
+
+-- query 90
+WITH x AS (SELECT make_set_digest(i) a, make_set_digest(3136) b FROM TABLE(sequence(1,8193)) t(i)) SELECT jaccard_index(a,b),intersection_cardinality(a,b),intersection_cardinality(b,a) FROM x;
