@@ -159,7 +159,7 @@ pub(crate) fn creation() -> (
     )
 }
 
-fn boot(start: AttemptStart) -> (Core, AttemptStep) {
+pub(crate) fn boot(start: AttemptStart) -> (Core, AttemptStep) {
     let mut core = Core::new(
         start,
         crate::task_execution::manifest_projection::price_task,

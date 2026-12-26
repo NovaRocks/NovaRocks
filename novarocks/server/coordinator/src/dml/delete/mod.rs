@@ -37,7 +37,7 @@ pub(crate) fn prepare_trino_delete_shape(
     }
     let delete = PreparedPredicateDelete {
         target: RowMutationTarget::from_trino(statement.table.name, statement.table.branch),
-        selection: statement.predicate,
+        selection: statement.predicate.map(std::sync::Arc::new),
     };
     Ok(OwnedDeleteStatement::Predicate(delete))
 }

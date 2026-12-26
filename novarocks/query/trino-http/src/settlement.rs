@@ -18,12 +18,12 @@
 //! One move-only settlement follows the original application owner.
 use novarocks_query::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
-    protocol_delivery::{GovernedProtocolOwner, StreamingStatementResult},
+    protocol_delivery::{GovernedProtocolOwner, StreamSettlement},
     session::SessionProtocolTerminal,
     session_control::{GovernedStatementFinishOutcome, GovernedStatementVisibilitySealOutcome},
 };
 pub(crate) enum SettlementOwner {
-    Streaming(Box<StreamingStatementResult>),
+    Streaming(Box<StreamSettlement>),
     Governed(Box<GovernedProtocolOwner>),
     Ungoverned,
 }

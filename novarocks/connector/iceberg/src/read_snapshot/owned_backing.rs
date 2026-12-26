@@ -54,6 +54,11 @@ impl ScanBacking {
         }
     }
 
+    /// Whether this storage is charged to a request.
+    pub(super) const fn is_governed(&self) -> bool {
+        self.context.is_some()
+    }
+
     pub(crate) fn reserve(&mut self, peak: u64) -> Result<(), ConnectorError> {
         if peak <= self.bytes {
             return Ok(());
@@ -158,20 +163,20 @@ pub(super) fn arc_bytes<T>() -> Result<u64, ReadFailure> {
         .size() as u64)
 }
 
-pub(super) struct ChargedVec<T> {
+pub(crate) struct ChargedVec<T> {
     values: Vec<T>,
     backing: ScanBacking,
 }
 
 impl<T> ChargedVec<T> {
-    pub(super) fn new(context: Option<&Arc<ConnectorRequestContext>>) -> Self {
+    pub(crate) fn new(context: Option<&Arc<ConnectorRequestContext>>) -> Self {
         Self {
             values: Vec::new(),
             backing: ScanBacking::new(context),
         }
     }
 
-    pub(super) fn push(&mut self, value: T) -> Result<(), ReadFailure> {
+    pub(crate) fn push(&mut self, value: T) -> Result<(), ReadFailure> {
         if self.backing.context.is_some() && self.values.len() == self.values.capacity() {
             let old = self.values.capacity();
             let new = old.checked_mul(2).ok_or_else(overflow)?.max(4);
@@ -206,7 +211,8 @@ impl<T> IntoIterator for ChargedVec<T> {
     }
 }
 
-pub(super) struct ChargedIter<T> {
+/// Holds the charge of the whole vector until it is dropped.
+pub(crate) struct ChargedIter<T> {
     values: std::vec::IntoIter<T>,
     _backing: ScanBacking,
 }
@@ -217,7 +223,13 @@ impl<T> Iterator for ChargedIter<T> {
     fn next(&mut self) -> Option<Self::Item> {
         self.values.next()
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.values.size_hint()
+    }
 }
+
+impl<T> ExactSizeIterator for ChargedIter<T> {}
 
 pub(super) struct DecodedEntries {
     pub(super) entries: Vec<ManifestEntryRef>,

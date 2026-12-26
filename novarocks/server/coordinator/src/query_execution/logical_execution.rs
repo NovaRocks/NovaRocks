@@ -186,6 +186,16 @@ pub(crate) struct StatementExecutionProjection {
 }
 
 impl OriginalComputationStart {
+    #[cfg(test)]
+    pub(crate) fn bind_fixture_request(
+        &self,
+        request: novarocks_query::api::QueryExecutionRequest,
+    ) -> novarocks_query::api::QueryExecutionRequest {
+        request
+            .with_statement_decision(self.decision.clone())
+            .with_memory_control(self.memory_control.clone())
+    }
+
     pub(crate) fn bind_statement_execution(
         &mut self,
         owner: &novarocks_query::session_control::GovernedActionContext<'_>,

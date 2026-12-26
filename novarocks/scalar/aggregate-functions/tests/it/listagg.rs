@@ -18,7 +18,8 @@
 use crate::catalogue::builtin_engine_function_catalog;
 use arrow_schema::DataType;
 use novarocks_functions::{
-    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType,
+    FunctionArgument, FunctionArgumentType, FunctionBindingRequest, FunctionKind,
+    FunctionValueType, PureCallLifecycle,
 };
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
@@ -39,6 +40,7 @@ fn listagg_binds_five_logical_values_and_preserves_order_channels() {
         DataType::Utf8,
         DataType::Boolean,
         DataType::Int64,
+        DataType::Float64,
     ]
     .map(|data_type| FunctionArgument::Value {
         value_type: FunctionValueType::new(data_type, true),
@@ -57,9 +59,32 @@ fn listagg_binds_five_logical_values_and_preserves_order_channels() {
         )
         .unwrap();
     assert_eq!(declared.logical_argument_count, 5);
-    assert_eq!(declared.selected.argument_types.len(), 6);
+    assert_eq!(declared.selected.argument_types.len(), 7);
+    assert_eq!(
+        declared.selected.argument_types[6],
+        FunctionArgumentType::Value(FunctionValueType::new(DataType::Float64, true)),
+    );
     assert_eq!(
         declared.selected.overload.as_str(),
         "builtin.aggregate/listagg/(utf8,utf8,bool,utf8,bool)->utf8"
     );
+    let installed = catalog
+        .pure_overload_declaration_observed(
+            &declared.function_id,
+            declared.kind,
+            &declared.selected.overload,
+            &Control,
+        )
+        .unwrap();
+    installed
+        .admit_selected_lifecycle_observed(
+            &declared.selected,
+            declared.logical_argument_count,
+            PureCallLifecycle::AggregateWindow {
+                distinct: false,
+                ordered: true,
+            },
+            &Control,
+        )
+        .unwrap();
 }

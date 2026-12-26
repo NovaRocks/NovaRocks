@@ -160,7 +160,8 @@ code-anchors:
 
 ### pipeline-execution
 
-- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active）
+- [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401）
+- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展）
 - [ADR-0378](ADR-0378-run-worker-node-executions-with-one-writer.md) — Task 如何在同一执行作业里准备、启动、报告停止并退还资源（active，承接 ADR-0211 剩余的 BE 职责）
 - [ADR-0393](ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md) — 查询结果由谁编码，段在哪里切开，读取和确认由谁裁决，节点释放时等谁（active，部分替代 ADR-0340、ADR-0365、ADR-0187 和算子退出 ADR-0387）
 - [ADR-0387](ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md) — 算子怎样退出，停止时等谁，没有启动的 Runner 归谁（active，部分替代 ADR-0311、ADR-0159、ADR-0209、工作凭证 ADR-0218 和 ADR-0340）（Root 输出没有后台工作，由 ADR-0393 更新）（停止通知由 ADR-0397 删除）
@@ -171,7 +172,7 @@ code-anchors:
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）
 - [ADR-0403](ADR-0403-preserve-qdigest-input-domains-and-snapshot-time-dependent-window-results.md) — QDigest 怎样保留输入域，带衰减的合并窗口怎样保持布局和输出一致（active）
 - [ADR-0405](ADR-0405-preserve-tdigest-merge-inputs-and-batch-interpolation.md) — TDigest 怎样保留外来摘要参数与整行插值行为（active）
-- [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除聚合调用排序前怎样保留分组行数，并独立判定窗口反转和阶段合并（active，部分替代 ADR-0274）
+- [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除调用内排序前怎样保留分组行数并独立判定阶段合并（active，部分替代 ADR-0274，规则 3 和移动帧代价由 ADR-0406 更新）
 - [ADR-0367](ADR-0367-resume-operator-growth-and-retain-shared-build-memory.md) — 算子怎样在换表、状态新块和建表阶段恢复同一笔增长，以及共享表怎样保留记账归属（active，补充 ADR-0205、0212、0318、0337、0339、0341 和 0345）
 - [ADR-0361](ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md) — 如何装配单父深树、按实际布局取列，并将整批 driver 交给共享执行器（active）
 - [ADR-0359](ADR-0359-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
@@ -235,6 +236,7 @@ code-anchors:
 ### provider-spi
 
 - [ADR-0408](ADR-0408-reclaim-expired-iceberg-files-by-physical-reference.md) — Iceberg 过期后怎样按物理引用保护文件，在原语句期限内逐批授权删除（active，部分取代 ADR-0179 第 4、7 条）
+- [ADR-0406](ADR-0406-discover-iceberg-files-while-splits-are-consumed.md) — Iceberg 扫描何时交出首批 split，后续清单怎样预读，动态过滤怎样裁清单（active，部分替代 Iceberg 版 ADR-0298 的打开时读完）
 - [ADR-0400](ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md) — FE 怎样并行读取 Iceberg 清单，并发由谁限制，结果和错误为何与逐份读取一致（active，部分替代 Iceberg 版 ADR-0298 的逐份记账次序）
 - [ADR-0387](ADR-0387-project-iceberg-partitions-once-per-spec-from-writer-semantics.md) — Iceberg 清单、文件与元数据 DELETE 如何共用一份按写入语义换算的分区投影，整文件命中为何由反面证明（active，补充 ADR-0260、ADR-0298 与 ADR-0348）
 - [ADR-0380](ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md) — 语句持有变更计划和提交证据，Task 共享写入准备，按实际消息和内存处理载荷（active，部分替代 ADR-0024、ADR-0156、ADR-0271）
@@ -258,7 +260,7 @@ code-anchors:
 - [ADR-0302](ADR-0302-declare-oss-protocol-and-sign-actual-requests.md) — 对象服务协议如何按角色冻结，以及原生 OSS 如何复用逐请求授权（active，部分替代 ADR-0201）
 - [ADR-0301](ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md) — 受管文件如何独占物理键并在上传退出后凭 ETag 与摘要恢复归属（active，部分替代 ADR-0228）
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 每个角色如何配置 REST credential 接收端、scope 与本地续期（active，部分替代 ADR-0125/0151/0175/0201）
-- [ADR-0298](ADR-0298-iceberg-scans-prune-manifests-from-pinned-summaries.md) — Iceberg 普通扫描如何按固定快照的历史分区摘要跳过数据来源，保留完整删除观察和自然末批覆盖事实（active，逐份读取与记账的次序由 [ADR-0400](ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md) 部分替代）
+- [ADR-0298](ADR-0298-iceberg-scans-prune-manifests-from-pinned-summaries.md) — Iceberg 普通扫描如何按固定快照的历史分区摘要跳过数据来源，保留完整删除观察和自然末批覆盖事实（active，逐份读取与记账的次序由 [ADR-0400](ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md) 部分替代，打开时读完由 [ADR-0406](ADR-0406-discover-iceberg-files-while-splits-are-consumed.md) 部分替代）
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — 按可见元组维护非聚合 MV，冻结精确源窗口并核验实际撤回（active，第 6 条的同句重算由 ADR-0329 替代，跨语句重放等由 ADR-0333 替代）
 - [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) — Iceberg 源窗口怎样冻结增量能力、净零依据、负权重与差集体量，并由自然末批证明完整枚举（active，部分替代 ADR-0207 的准备投影词汇与空 Delta 称呼；裁决 7 的非聚合选路由 ADR-0278 部分替代）（部分由 ADR-0380 更新）
 - [ADR-0268](ADR-0268-iceberg-mv-converges-from-the-original-commit.md) — Iceberg MV 如何以每轮 main CAS 发布、以原派发证据结算未知结果并保留精确清理与管理保护（active；部分替代 ADR-0180 第 4 条；非聚合跨进程接续妥协由 ADR-0278 部分替代）
@@ -379,6 +381,7 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
+- [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
 - [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) — 查询停止后谁去各台 Worker 取最终统计，取不到时结果、EXPLAIN ANALYZE 和资源释放各等多久（active，部分替代 ADR-0312 裁决 2 的诊断期限和 ADR-0350 裁决 6 的诊断窗口与单次读取）
 - [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md) — 谁决定取批、选址和关源，慢源怎样不拖住其他源和取消，作业 panic 后源怎么处理（active，部分替代 ADR-0370 第 4 条的取批循环 panic 处理）
 - [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) — Root 读取短暂失败时怎样恢复，查询在哪一刻算成功，关闭节点要不要先等结果读取停下（active，部分替代 ADR-0350 第 5 条的读取封口）
@@ -394,7 +397,7 @@ code-anchors:
 - [ADR-0369](ADR-0369-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，刷新入口与物化视图限制由 ADR-0398 替代）
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
 - [ADR-0392](ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md) — 语句何时等待 Worker 上线，每段执行由谁从受理负责到结束，放置中途取消时谁释放材料（active，部分替代 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 的准备归属与停机次序）
-- [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 如何用一个写者按接收次序推进每段执行，并在同一任务中监督失败收尾（active，受理、放置与停机首步见 ADR-0392，部分替代 ADR-0237 第 5 至 9 条的宿主机制及 ADR-0211、工作凭证 ADR-0218、ADR-0230 的 FE 运行时安排，沿用 ADR-0230 裁决 3 的接收次序。关闭记录合并见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)，保留两个核心与独立监督，取批作业 panic 的处理见 [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md)）
+- [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 如何用一个写者按接收次序推进每段执行，并在同一任务中监督失败收尾（active，受理、放置与停机首步见 ADR-0392，部分替代 ADR-0237 第 5 至 9 条的宿主机制及 ADR-0211、工作凭证 ADR-0218、ADR-0230 的 FE 运行时安排，沿用 ADR-0230 裁决 3 的接收次序。关闭记录合并见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)，保留两个核心与独立监督，取批作业 panic 的处理见 [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md)）（激活的同步计算见 ADR-0406，保留原作业和单写者）
 - [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) — 连接池如何独立完成首拨，调用者如何结算各次发送并在失效时按节点接续关闭（active，部分替代 ADR-0355 第 3 条。长订阅不再等待归还的流位，见 [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md)）
 - [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md)）
 
@@ -466,6 +469,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401）
 - [ADR-0398](ADR-0398-compute-materialized-views-as-their-owners.md) — 物化视图的刷新、查询、展开定义和转让各检查哪个用户，为何转让后不重算（active，部分替代 ADR-0362 和 ADR-0369）
 - [ADR-0390](ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md) — 深表达式为何不设层数和数量上限，怎样防止栈溢出和重复展开，规划时间怎样限制（active，部分替代 ADR-0153 的表达式节点数与深度限制）
 - [ADR-0382](ADR-0382-bind-function-preimages-and-decide-scan-residuals-in-fe.md) — 选中重载如何提供原像，TRY 内何时能改写，FE 如何决定扫描残式（active，部分替代 ADR-0327 的 R1、R3 和读取与变更条款）
@@ -475,7 +479,7 @@ code-anchors:
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）
 - [ADR-0403](ADR-0403-preserve-qdigest-input-domains-and-snapshot-time-dependent-window-results.md) — QDigest 怎样保留输入域，带衰减的合并窗口怎样保持布局和输出一致（active）
 - [ADR-0405](ADR-0405-preserve-tdigest-merge-inputs-and-batch-interpolation.md) — TDigest 怎样保留外来摘要参数与整行插值行为（active）
-- [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除聚合调用排序前怎样保留分组行数，并独立判定窗口反转和阶段合并（active，部分替代 ADR-0274）
+- [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除调用内排序前怎样保留分组行数并独立判定阶段合并（active，部分替代 ADR-0274，规则 3 和移动帧代价由 ADR-0406 更新）
 - [ADR-0370](ADR-0370-report-actual-partitions-and-bind-equivalent-join-keys.md) — 优化器怎样报告实际分区，分区连接何时能复用等价列并按真实键序绑定比较（active）
 - [ADR-0377](ADR-0377-qualify-broadcast-by-grounded-build-size.md) — 自动广播如何按有据行数与输出列宽判断资格，Join 和 Exchange 怎样分别计入复制与传输代价（active）（裁决 1 对 NDV 的限制由 ADR-0388 放宽）
 - [ADR-0385](ADR-0385-estimate-filters-from-their-original-input.md) — 连续过滤怎样分别估算计价和有据行数，如何保留当前 NDV 与日期时间比较单位（active）
@@ -488,7 +492,7 @@ code-anchors:
 
 - [ADR-0357](ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md) — 调用宽度、标量选行与子查询探测如何分别决定合法性和错误范围（active，部分替代 ADR-0255 和 ADR-0288）
 - [ADR-0348](ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md) — 普通未知调用如何保留首个实参错误和位置，何时延后分析 lambda（active，部分替代 ADR-0322，补充 ADR-0346）
-- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active）
+- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展）
 - [ADR-0400](ADR-0400-resolve-window-definitions-before-normalizing-calls.md) — 命名窗口如何保留输入列与分组依赖，哪些调用可以改变帧方向（active）
 - [ADR-0376](ADR-0376-bind-aggregate-callbacks-by-logical-position.md) — 聚合回调如何按原逻辑位置绑定，在分片、合并与窗口中使用各自的值列（active）
 - [ADR-0354](ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md) — 高阶调用如何区分严格与可空输入，按原位置绑定回调并逐步交接状态（active，补充 ADR-0272、0349）
@@ -617,11 +621,12 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 
 ### runtime-role
 
+- [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
 - [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) — Root 读取短暂失败时怎样恢复，查询在哪一刻算成功，关闭节点要不要先等结果读取停下（active，部分替代 ADR-0350 第 5 条的读取封口）
 - [ADR-0398](ADR-0398-compute-materialized-views-as-their-owners.md) — 物化视图的刷新、查询、展开定义和转让各检查哪个用户，为何转让后不重算（active，部分替代 ADR-0362 和 ADR-0369）
 - [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md) — 长状态订阅为何固定使用 4 条连接且不限流数，连接窗口和保活时长怎样与它配合（active，部分替代 ADR-0350 第 3、4 条和 ADR-0360 第 2 条）
 - [ADR-0392](ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md) — 语句何时等待 Worker 上线，每段执行由谁从受理负责到结束，放置中途取消时谁释放材料（active，部分替代 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 的准备归属与停机次序）
-- [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 协调线程如何推进每段执行，原语句结束等待后谁继续关闭节点（active，受理、放置与停机首步见 ADR-0392，复核 ADR-0355 的调度与保管边界，保留独立监督，关闭记录合并见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)，取批作业 panic 的处理见 [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md)）
+- [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 协调线程如何推进每段执行，原语句结束等待后谁继续关闭节点（active，受理、放置与停机首步见 ADR-0392，复核 ADR-0355 的调度与保管边界，保留独立监督，关闭记录合并见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)，取批作业 panic 的处理见 [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md)）（激活的同步计算见 ADR-0406，保留原作业和单写者）
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
 - [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) — 连接池如何独立完成首拨，调用者如何结算各次发送并在失效时按节点接续关闭（active，部分替代 ADR-0355 第 3 条。长订阅不再等待归还的流位，见 [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md)）
 - [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md)）

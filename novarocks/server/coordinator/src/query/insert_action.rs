@@ -83,9 +83,8 @@ impl WriteStatementFamily for InsertFamily {
         iceberg_writer::prepare_iceberg_write_async(
             &input.kernel,
             &input.target,
-            &resolved,
-            &input.command.columns,
-            &input.command.source,
+            resolved,
+            Arc::clone(&input.command),
             &input.reference,
             input.execution.clone(),
             &context,
@@ -94,7 +93,6 @@ impl WriteStatementFamily for InsertFamily {
         )
         .await
         .map(Arc::new)
-        .map_err(Into::into)
     }
     async fn compile(
         prepared: Arc<PreparedIcebergWrite>,
@@ -246,7 +244,7 @@ pub(crate) async fn describe(
 
 struct PreparationInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    command: crate::dml::insert::command::InsertCommand,
+    command: Arc<crate::dml::insert::command::InsertCommand>,
     target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     context: ConnectorRequestContext,
@@ -343,7 +341,7 @@ pub(crate) fn prepare(
     );
     let original = Arc::new(PreparationInput {
         kernel: kernel.clone(),
-        command,
+        command: Arc::new(command),
         target,
         reference,
         context: context.clone(),

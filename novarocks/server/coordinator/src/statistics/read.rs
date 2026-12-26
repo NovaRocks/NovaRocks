@@ -18,6 +18,7 @@
 //! SHOW STATS runs in the original SQL Source, with its exact metadata binding.
 use crate::statistics::application;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::session_control::ResidualDisposition;
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -505,7 +506,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         let original = &mut self.original;
         original.wake.0.register(cx.waker());
         if let Some(failure) = original.health_failure.as_ref() {
@@ -541,7 +542,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
         ))?;
         original.dispose_inputs()?;
         original.closed = true;
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 

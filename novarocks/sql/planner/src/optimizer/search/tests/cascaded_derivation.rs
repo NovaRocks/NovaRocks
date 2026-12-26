@@ -232,19 +232,31 @@ fn window_keeps_the_probe_partition_when_only_sorting_is_needed() {
             child.output.distribution.hash_cols(),
             Some(&[ColumnId(expected)][..])
         );
+        assert_eq!(child.enforcers.len(), if needs_exchange { 2 } else { 1 });
+        assert_eq!(child.output.ordering, window.child_props[0].ordering);
+        let sort = child.enforcers.last().unwrap();
+        assert!(matches!(sort.kind, EnforcerKind::Sort(_)));
+        assert_eq!(sort.child_props.distribution, child.output.distribution);
+        let total = child
+            .enforcers
+            .iter()
+            .fold(child.operator_cumulative_cost.clone(), |cost, step| {
+                cost.add_sanitized(&step.cost_estimate)
+            });
+        super::assert_cost_estimate_close(&total, &child.cost_estimate);
         if needs_exchange {
             assert!(matches!(
-                &child.enforcer.as_ref().unwrap().kind,
+                &child.enforcers.first().unwrap().kind,
                 EnforcerKind::Distribution(_)
             ));
         } else {
             assert!(matches!(
-                &child.enforcer.as_ref().unwrap().kind,
+                &child.enforcers.first().unwrap().kind,
                 EnforcerKind::Sort(_)
             ));
             assert_eq!(child.output.ordering, window.child_props[0].ordering);
         }
-        let enforcer = window.enforcer.as_ref().unwrap();
+        let enforcer = window.enforcers.first().unwrap();
         assert!(matches!(enforcer.kind, EnforcerKind::Distribution(_)));
         assert_eq!(enforcer.child_props, child.output);
     }
@@ -309,7 +321,7 @@ fn broadcast_preserves_the_equivalent_probe_key_and_only_three_shuffles_are_char
     let mut broadcast = vec![];
     while let Some(pair) = pending.pop() {
         let winner = &ctx.winners[&pair];
-        if let Some(cost) = &winner.enforcer_cost_estimate {
+        for cost in winner.enforcers.iter().map(|step| &step.cost_estimate) {
             assert!(cost.network_cost > 0.);
             if winner.output == PhysicalPropertySet::broadcast() {
                 broadcast.push(pair.0);

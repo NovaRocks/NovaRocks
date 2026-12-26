@@ -112,6 +112,15 @@ fn every_window_call_lowers_to_a_prepared_call_with_its_own_explicit_frame() {
         panic!("an analytic Sort feeds the window");
     };
     assert_eq!((sort_partition.len(), sort_order.len()), (1, 1));
+    for (window, sort) in [
+        (partition_exprs[0], sort_partition[0]),
+        (order_by_exprs[0], sort_order[0]),
+    ] {
+        assert_eq!(
+            (window.asc, window.nulls_first),
+            (sort.asc, sort.nulls_first)
+        );
+    }
     assert!(sort_partition[0].asc && sort_partition[0].nulls_first);
     // Mixed frames in one node; a frameless call gets the derived default.
     let default = frame(WindowType::Range, None, Some(CurrentRow));
@@ -242,7 +251,8 @@ fn window_call_occurrences_retire_and_their_arguments_become_window_input_roots(
     }
     assert_eq!(calls, 5);
     assert_eq!((partition_exprs.len(), order_by_exprs.len()), (1, 1));
-    for reference in partition_exprs.iter().chain(order_by_exprs) {
+    for key in partition_exprs.iter().chain(order_by_exprs) {
+        let reference = key.expr;
         let unit = program.unit(reference.unit).unwrap();
         assert!(unit.root(reference.root).is_some());
     }

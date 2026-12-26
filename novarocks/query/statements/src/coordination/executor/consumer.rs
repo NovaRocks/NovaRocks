@@ -257,6 +257,7 @@ pub struct ConsumerExecutor {
     plan: Option<PlanSeal>,
     capacity: Option<NonZeroUsize>,
     internal_mode: bool,
+    statement: Option<Arc<crate::cancellation::StatementDecision>>,
     state: Mutex<State>,
     source: AsyncMutex<Option<Box<dyn LogicalFactSource>>>,
     observations: Option<Arc<dyn ConsumerObservationPort>>,
@@ -289,6 +290,17 @@ impl ConsumerExecutor {
             Some(output),
             observations,
         ))
+    }
+    pub(crate) fn with_client_statement(
+        mut self,
+        statement: Option<Arc<crate::cancellation::StatementDecision>>,
+    ) -> Self {
+        if self.carrier.is_some_and(|carrier| {
+            carrier.kind == novarocks_result_types::RootOutputKind::ClientRows
+        }) {
+            self.statement = statement;
+        }
+        self
     }
     pub fn new_internal(
         activation: AttemptActivationIdentity,
@@ -368,6 +380,7 @@ impl ConsumerExecutor {
             plan,
             capacity,
             internal_mode,
+            statement: None,
             state: Mutex::new(State {
                 next: 1,
                 source_id: None,
@@ -1428,7 +1441,7 @@ impl ConsumerExecutor {
                 Ok(ConsumerFact::Applied)
             }
             ConsumerEffect::PublishFailure(error) => {
-                let (completion, failure, internal) = {
+                let (completion, failure, internal, exposed) = {
                     let mut state = owner.lock();
                     if let Some(error) = &state.supervision {
                         return Err(error.clone());
@@ -1447,12 +1460,20 @@ impl ConsumerExecutor {
                         .as_mut()
                         .filter(|original| original.ready_issued.is_none())
                         .map(|original| InternalFailureNotice::reserve(original, error.clone()));
-                    (completion, failure, internal)
+                    (completion, failure, internal, state.exposed)
                 };
                 if let Some(reply) = completion {
                     let _ = reply.send(Err(error));
                 }
                 if let Some((failure, original)) = failure {
+                    // Startup and Internal failures still belong to their original
+                    // recipients. Only an exposed, uncommitted row stream reports
+                    // a final failure to the statement before waking its reader.
+                    if exposed && let Some(statement) = &owner.statement {
+                        statement.fail(crate::session_outcome::governed_query_execution_error(
+                            original.clone(),
+                        ));
+                    }
                     notify_original_failure(&failure, original);
                 }
                 if let Some(original) = internal {

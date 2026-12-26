@@ -99,7 +99,8 @@ impl EncodedManifest {
         descriptor: &ManifestFile,
         governed: Option<&ConnectorRequestContext>,
     ) -> Result<Self, ReadFailure> {
-        let io_error = |error| manifest_scan_read_failure(error, table.metadata());
+        let io_error =
+            |error| manifest_scan_read_failure(error, &descriptor.manifest_path, table.metadata());
         let Some(context) = governed else {
             let input = table
                 .file_io()
@@ -136,9 +137,9 @@ impl EncodedManifest {
         })
     }
 
-    pub(super) fn decode(self, table: &Table) -> Result<Manifest, ReadFailure> {
+    pub(super) fn decode(self, table: &Table, path: &str) -> Result<Manifest, ReadFailure> {
         crate::manifest::parse_manifest_checked(&self.bytes)
-            .map_err(|error| manifest_scan_read_failure(error, table.metadata()))
+            .map_err(|error| manifest_scan_read_failure(error, path, table.metadata()))
     }
 }
 
@@ -347,6 +348,19 @@ impl ManifestJobs {
         }
     }
 
+    /// Wait for one slot. Dropping the future gives up its place.
+    pub(crate) fn claim(
+        &self,
+    ) -> impl Future<Output = OwnedSemaphorePermit> + Send + 'static + use<> {
+        let slots = Arc::clone(&self.slots);
+        async move {
+            slots
+                .acquire_owned()
+                .await
+                .expect("the generation never closes its manifest slots")
+        }
+    }
+
     /// Read every selected manifest and return the records in list order.
     ///
     /// Jobs start in list order. After a failure no further job starts, and
@@ -356,7 +370,8 @@ impl ManifestJobs {
         &self,
         context: &ConnectorRequestContext,
         inputs: &Arc<ObservationInputs>,
-        selected: &[&ManifestFile],
+        entries: &[ManifestFile],
+        selected: &[usize],
     ) -> Result<Vec<ManifestRecords<P>>, ReadFailure>
     where
         P: ObservedDataFileProjection + Send + 'static,
@@ -366,7 +381,7 @@ impl ManifestJobs {
             let inputs = Arc::clone(inputs);
             let context = Arc::clone(&owned_context);
             move |custody: JobCustody| {
-                let descriptor = selected[position].clone();
+                let descriptor = entries[selected[position]].clone();
                 async move {
                     let encoded = until_interrupted(
                         &context,
@@ -379,7 +394,8 @@ impl ManifestJobs {
                     .await??;
                     custody
                         .convert(move || {
-                            let manifest = encoded.decode(&inputs.table)?;
+                            let manifest =
+                                encoded.decode(&inputs.table, &descriptor.manifest_path)?;
                             let (records, _) = inputs.records::<P>(
                                 &descriptor,
                                 manifest,
@@ -430,6 +446,19 @@ pub(crate) struct JobCustody {
 }
 
 impl JobCustody {
+    pub(crate) fn enter(
+        runtime: &IcebergCatalogRuntime,
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Self {
+        Self {
+            handle: runtime.handle().clone(),
+            slot,
+            activity: runtime
+                .activity()
+                .map(|activity| activity.enter(CatalogActivityPhase::ManifestRead)),
+        }
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "the job awaits this thread; if the job is dropped, the slot and activity guard stay here until it ends"
@@ -492,15 +521,7 @@ where
     let width = slots.map_or(1, |jobs| jobs.concurrency);
     let mut running = JoinSet::new();
     'start: for (position, job) in jobs.into_iter().enumerate() {
-        let claim = until_interrupted(context, async {
-            let jobs = slots?;
-            Some(
-                Arc::clone(&jobs.slots)
-                    .acquire_owned()
-                    .await
-                    .expect("the generation never closes its manifest slots"),
-            )
-        });
+        let claim = until_interrupted(context, async { Some(slots?.claim().await) });
         tokio::pin!(claim);
         let slot = loop {
             tokio::select! {
@@ -520,13 +541,7 @@ where
                 break;
             }
         };
-        let work = job(JobCustody {
-            handle: runtime.handle().clone(),
-            slot,
-            activity: runtime
-                .activity()
-                .map(|activity| activity.enter(CatalogActivityPhase::ManifestRead)),
-        });
+        let work = job(JobCustody::enter(runtime, slot));
         running.spawn_on(async move { (position, work.await) }, runtime.handle());
     }
     while let Some(ended) = running.join_next().await {
@@ -571,7 +586,7 @@ impl<P> Outcomes<P> {
     }
 }
 
-fn job_failure(error: JoinError) -> ConnectorError {
+pub(crate) fn job_failure(error: JoinError) -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Internal,
         format!("Iceberg manifest read job failed: {error}"),
@@ -599,4 +614,4 @@ pub(crate) async fn until_interrupted<T>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

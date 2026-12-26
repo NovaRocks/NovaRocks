@@ -218,14 +218,14 @@ c0	c1	_col2
 -- query 42
 -- types	integer	varchar	bigint
 c0	c1	_col2
-10000	10000	1
 10001	10001	1
+10002	10002	1
 
 -- query 43
 -- types	integer	varchar	bigint
 c0	c1	_col2
-10000	10000	1
 10001	10001	1
+10002	10002	1
 
 -- query 44
 -- types	bigint	bigint	bigint	double	double

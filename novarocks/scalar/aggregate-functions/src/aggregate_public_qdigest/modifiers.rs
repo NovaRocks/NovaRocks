@@ -22,8 +22,7 @@ use super::*;
 use allocator_api2::{boxed::Box as HostBox, vec::Vec as HostVec};
 use hashbrown::{HashSet, hash_map::DefaultHashBuilder};
 use novarocks_functions::aggregate_scalar::{
-    ExtremaDirection, ScalarWork, StateRows, TrackedAggScalarValue,
-    tracked_scalar_from_typed_array, tracked_scalar_heap_capacity,
+    ScalarWork, StateRows, TrackedAggScalarValue, tracked_scalar_heap_capacity,
 };
 use novarocks_functions::position_order::stable_positions;
 use novarocks_functions::public_qdigest::{double_from_sortable, real_from_sortable};
@@ -103,7 +102,7 @@ impl Modifiers {
     pub(super) fn append<'a, 'b>(
         &mut self,
         sample: Contribution<&[u8]>,
-        order: impl ExactSizeIterator<Item = (Input<'a>, &'b FunctionValueType)>,
+        order: impl ExactSizeIterator<Item = (Input<'a>, &'b RetainedOrder)>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         let allocator = self.samples.allocator().clone();
@@ -111,13 +110,7 @@ impl Modifiers {
         for ((array, position), ty) in order {
             work.step()?;
             let mut scalar = ScalarWork::new(Some(work));
-            let value = tracked_scalar_from_typed_array(
-                array,
-                position,
-                Some(ty.value_type()),
-                &allocator,
-                &mut scalar,
-            )?;
+            let value = ty.read(array, position, &allocator, &mut scalar)?;
             if let Some(key) = &value {
                 self.backing += tracked_scalar_heap_capacity(key, &mut scalar)?;
             }
@@ -171,29 +164,9 @@ impl Modifiers {
         // duplicate every variable-length key during finalization.
         stable_positions(&mut positions, &mut temp, work, |l, r, w| {
             let (left, right) = (self.rows.row(l), self.rows.row(r));
-            for (index, (order, key)) in kernel.ordering.iter().enumerate() {
-                w.step()?;
-                let compared = match (left[index].as_ref(), right[index].as_ref()) {
-                    (None, None) => Ordering::Equal,
-                    (None, Some(_)) => {
-                        if key.nulls_first {
-                            Ordering::Less
-                        } else {
-                            Ordering::Greater
-                        }
-                    }
-                    (Some(_), None) => {
-                        if key.nulls_first {
-                            Ordering::Greater
-                        } else {
-                            Ordering::Less
-                        }
-                    }
-                    (a, b) => {
-                        let ord = order.compare_retained(a, b, ExtremaDirection::Minimum, w)?;
-                        if key.ascending { ord } else { ord.reverse() }
-                    }
-                };
+            let mut scalar = ScalarWork::new(Some(w));
+            for (index, key) in kernel.ordering.iter().enumerate() {
+                let compared = key.compare(&left[index], &right[index], &mut scalar)?;
                 if compared != Ordering::Equal {
                     return Ok(compared);
                 }

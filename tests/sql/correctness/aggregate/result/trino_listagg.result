@@ -42,3 +42,16 @@ value
 -- types	varchar
 value
 NULL
+
+-- query 15
+-- types	varchar	varchar	varchar	varchar
+v1	v2	v3	v4
+namp	mpan	npma	apmn
+
+-- query 16
+-- types	varchar	varchar	varchar	varchar
+v1	v2	v3	v4
+namp	mpan	npma	apmn
+namp	mpan	npma	apmn
+namp	mpan	npma	apmn
+namp	mpan	npma	apmn

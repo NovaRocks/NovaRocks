@@ -23,7 +23,7 @@ use arrow_array::{Array, ArrayRef, Int64Array, ListArray, MapArray};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator as Allocator;
 use novarocks_functions::aggregate_scalar::{
-    ScalarWork, TrackedAggScalarValue, tracked_scalar_from_typed_array,
+    RetainedOrder, ScalarWork, TrackedAggScalarValue, tracked_scalar_from_typed_array,
 };
 use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
@@ -96,7 +96,7 @@ struct Plan {
     op: Operation,
     keys: PreparedKeyOperations,
     distinct_value: Option<PreparedKeyOperations>,
-    ordering: Box<[(ExtremaOrder, AggregateOrderKey)]>,
+    ordering: Arc<[RetainedOrder]>,
 }
 
 fn identity(
@@ -152,17 +152,7 @@ impl Fold for Operation {
         } else {
             None
         };
-        let ordering = contract
-            .order_argument_types()
-            .zip(contract.order_keys())
-            .map(|(arg, key)| {
-                let order = ExtremaOrder::prepare(arg.value_type(), arg.data_type(), || {
-                    work.step().map_err(compile_failure)
-                })?
-                .ok_or_else(|| invalid("unsupported MAP aggregate order key"))?;
-                Ok::<_, KernelFailure>((order, *key))
-            })
-            .collect::<Result<Box<[_]>, _>>()?;
+        let ordering = RetainedOrder::for_call(&contract, work)?;
         // An ordered Single call deliberately carries no merge binding.
         if contract
             .merge_state()
@@ -247,7 +237,7 @@ impl Kernel {
             &self.plan,
             index,
             value,
-            order.zip(self.contract.order_argument_types()),
+            order.zip(self.plan.ordering.iter()),
             frame,
             work,
         )

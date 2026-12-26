@@ -310,6 +310,10 @@ impl QueryReclaimer for QueryReaper {
         );
     }
 
+    fn hold(&self, query: DetachedQuery, original: Box<dyn Send>) {
+        self.retained.hold(Box::new((query, original)));
+    }
+
     fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
         self.retained.hold(original);
         let _observation = self.observe(query, DetachReason::UnprovenExit);

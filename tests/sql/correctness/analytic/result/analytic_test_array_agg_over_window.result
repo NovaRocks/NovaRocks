@@ -333,3 +333,25 @@ items
 ["B","A","C"]
 ["B","A","C"]
 ["B","A","C"]
+
+-- query 75
+-- types	integer	array(integer)
+i	items
+1	[1,2,3]
+2	[2,3]
+3	[3]
+
+-- query 76
+-- types	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))
+v1	v2	v3	v4	v5	v6
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]	["m","p","a","n"]	["a","p","m","n"]
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]	["m","p","a","n"]	["a","p","m","n"]
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]	["m","p","a","n"]	["a","p","m","n"]
+["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]	["m","p","a","n"]	["a","p","m","n"]
+
+-- query 77
+-- types	varchar(1)	array(varchar(1))
+tag	items
+a	["n","a","p"]
+n	["n","p"]
+p	["p"]

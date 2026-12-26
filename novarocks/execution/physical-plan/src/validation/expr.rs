@@ -233,11 +233,14 @@ pub(crate) fn validate_aggregate_arguments(
             } else {
                 if binding.function.argument_types[logical_count..]
                     .iter()
-                    .any(|argument| !matches!(argument, crate::FunctionArgumentType::Value(_)))
+                    .any(|argument| {
+                        !matches!(argument, crate::FunctionArgumentType::Value(ty)
+                        if crate::OrderedComparisonAlgorithm::ScalarOrderV1.supports_value_type(ty))
+                    })
                 {
                     errors.push(ValidationError::new(
                         path,
-                        "aggregate ORDER BY update channels must be scalar values",
+                        "aggregate ORDER BY update channels must be orderable values",
                     ));
                 }
                 let inputs = args

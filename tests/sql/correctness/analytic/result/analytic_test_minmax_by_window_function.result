@@ -72,3 +72,10 @@ _col0
 -- types	bigint
 _col0
 40960
+
+-- query 18
+-- types	integer	integer	integer
+id	lo	hi
+1	2	1
+2	2	1
+3	3	3

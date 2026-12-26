@@ -20,7 +20,7 @@ use super::aggregate_array_core::{self as core, ArrayAggConfig, ArrayAggState};
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
-use novarocks_functions::aggregate_scalar::ScalarWork;
+use novarocks_functions::aggregate_scalar::{RetainedOrder, ScalarWork};
 use novarocks_functions::kernel_control::{
     KernelControlObservation, compile_failure, internal, invalid,
 };
@@ -37,8 +37,7 @@ pub(super) enum Operation {
 pub(super) struct ArrayKernel {
     pub(super) contract: Arc<AggregateCallContract>,
     pub(super) operation: Operation,
-    pub(super) ascending: Box<[bool]>,
-    pub(super) nulls_first: Box<[bool]>,
+    pub(super) ordering: Arc<[RetainedOrder]>,
 }
 #[derive(Debug)]
 pub(super) struct ArrayState {
@@ -73,8 +72,7 @@ impl ArrayKernel {
                     .contract
                     .state_interpretation()
                     .map_or_else(|| self.contract.distinct(), |original| original.distinct),
-            ascending: &self.ascending,
-            nulls_first: &self.nulls_first,
+            ordering: &self.ordering,
             output_type: self.contract.final_type().data_type(),
             intermediate_type: self
                 .contract
@@ -136,8 +134,7 @@ impl PreparedAggregateKernel for ArrayKernel {
         Ok(Arc::new(Self {
             contract,
             operation: self.operation,
-            ascending: self.ascending.clone(),
-            nulls_first: self.nulls_first.clone(),
+            ordering: Arc::clone(&self.ordering),
         }))
     }
     type State = ArrayState;
@@ -187,7 +184,7 @@ impl PreparedAggregateKernel for ArrayKernel {
             if !std::ptr::eq(input.contract(), self.contract.as_ref())
                 || !self.contract.phase().consumes_logical_arguments()
                 || input.logical_arguments().len() != 1
-                || input.order_arguments().len() != self.ascending.len()
+                || input.order_arguments().len() != self.ordering.len()
             {
                 return Err(invalid(
                     "ARRAY aggregate update differs from its exact phase or channels",
@@ -236,8 +233,7 @@ impl PreparedAggregateKernel for ArrayKernel {
             core::update_row(
                 &mut state.values,
                 addresses,
-                !input.order_arguments().is_empty(),
-                false,
+                &self.ordering,
                 &mut ScalarWork::new(Some(work)),
             )
         });
@@ -290,6 +286,7 @@ impl PreparedAggregateKernel for ArrayKernel {
                 &mut state.values,
                 argument.array(),
                 address,
+                &self.ordering,
                 &mut ScalarWork::new(Some(work)),
             )
         });
@@ -371,8 +368,10 @@ pub(super) fn supports_argument<E>(
     value: &FunctionValueType,
     step: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
-    let json_payload = (ordinal == 0
-        && matches!(operation, Operation::Array)
+    if ordinal != 0 {
+        return RetainedOrder::supports(value, step);
+    }
+    let json_payload = (matches!(operation, Operation::Array)
         && (!distinct || is_scalar_json(value)))
     .then_some(value.value_type());
     supported(value.data_type(), json_payload, step)

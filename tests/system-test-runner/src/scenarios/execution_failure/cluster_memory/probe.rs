@@ -408,10 +408,11 @@ impl Probe {
                 } else {
                     None
                 };
-                // The narrower batch can fill faster. Observe the first
-                // holder's payload on A before launching its competitor.
+                // Query speeds vary with the machine. Observe the first
+                // query's payload on A before launching its competitor.
                 // Verify the identity against the original terminal below.
-                if load.name == "normal" && i == 1 {
+                if self == Self::Process && i == 1 {
+                    let payload = process_memory::first_payload(load.name);
                     loop {
                         ensure!(
                             !clients[0].reader.is_finished(),
@@ -422,11 +423,8 @@ impl Probe {
                             sample["nodes"][0]["balances"]
                                 .as_array()
                                 .is_some_and(|rows| {
-                                    rows.iter().any(|row| {
-                                        row[2]
-                                            .as_i64()
-                                            .is_some_and(|q| q >= process_memory::NORMAL_PAYLOAD)
-                                    })
+                                    rows.iter()
+                                        .any(|row| row[2].as_i64().is_some_and(|q| q >= payload))
                                 })
                         }) {
                             break;

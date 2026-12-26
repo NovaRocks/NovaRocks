@@ -317,7 +317,7 @@ impl SnapshotBoundDormantAttemptInputs {
             TaskManifestBinding::bind(self.distributed_template, schedule, self.topology)?;
         Ok(ManifestBoundAttemptInputs {
             original: Some(ManifestBoundAttemptOriginals {
-                manifest,
+                manifest: Arc::new(manifest),
                 access: self.access,
             }),
         })
@@ -327,7 +327,7 @@ impl SnapshotBoundDormantAttemptInputs {
 /// Exact activation inputs after the Query Application schedule has been
 /// joined to its originating topology and template.
 pub(crate) struct ManifestBoundAttemptOriginals {
-    manifest: TaskManifestBinding,
+    manifest: Arc<TaskManifestBinding>,
     access: PreparedDistributedAttemptAccessOwner,
 }
 
@@ -350,7 +350,7 @@ impl std::fmt::Debug for ManifestBoundAttemptInputs {
 }
 
 impl ManifestBoundAttemptInputs {
-    pub(crate) fn manifest(&self) -> &TaskManifestBinding {
+    pub(crate) fn manifest(&self) -> &Arc<TaskManifestBinding> {
         &self
             .original
             .as_ref()
@@ -416,7 +416,7 @@ impl std::fmt::Debug for ManifestBoundAttemptActivation<'_> {
 impl<'a> ManifestBoundAttemptActivation<'a> {
     pub(crate) fn into_prepared_and_manifest(
         mut self,
-    ) -> (PreparedDistributedQuery, &'a TaskManifestBinding) {
+    ) -> (PreparedDistributedQuery, &'a Arc<TaskManifestBinding>) {
         let prepared = self
             .prepared
             .take()
@@ -676,6 +676,12 @@ impl PreparedDistributedQuery {
             ));
         }
 
+        Self::project_schedule(manifest)
+    }
+
+    fn project_schedule(
+        manifest: &TaskManifestBinding,
+    ) -> Result<ValidatedFragmentSchedule, DistributedQueryError> {
         let mut frozen_live_backends = BTreeMap::new();
         let mut backend_by_process = BTreeMap::new();
         for node_execution in manifest.node_executions() {
@@ -736,7 +742,8 @@ impl PreparedDistributedQuery {
         let root_task_key = by_fragment[&root_fragment_id][root_instance_index].task_key;
         let root_worker_index = by_fragment[&root_fragment_id][root_instance_index].worker_index;
         Ok(ValidatedFragmentSchedule {
-            handoff_id: self.handoff_id,
+            catalog_mode: manifest.catalog_management_mode(),
+            handoff_id: manifest.request_bound().template.identity.handoff_id,
             execution_id: manifest.execution(),
             inner: SchedulingPlan {
                 root_fragment_id,
@@ -761,8 +768,19 @@ impl PreparedDistributedQuery {
             handoff_id: self.handoff_id,
             plan_facts: self.plan_facts,
             bundle: self.bundle,
+            // Leave access and the planning pins with the original dormant
+            // owner. Only development catalogs need read definitions.
+            read_catalogs: if schedule.catalog_mode
+                == Some(novarocks_execution_types::CatalogManagementMode::Static)
+            {
+                Vec::new()
+            } else {
+                self.attempt_access
+                    .iter()
+                    .map(|(_, _, read)| read.catalog_properties().clone())
+                    .collect()
+            },
             schedule,
-            attempt_access: self.attempt_access,
         })
     }
 }
@@ -776,10 +794,24 @@ pub struct ScheduleBoundDistributedQuery {
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
     bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
-    attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
+    read_catalogs: Vec<CatalogProperties>,
 }
 
 impl ScheduleBoundDistributedQuery {
+    /// Protocol fixtures already have the exact placed template and no
+    /// Connector access. Use the same projection as an initialized source.
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) fn protocol_fixture(manifest: &TaskManifestBinding) -> Self {
+        let template = &manifest.request_bound().template;
+        Self {
+            handoff_id: template.identity.handoff_id,
+            plan_facts: template.plan_facts.clone(),
+            bundle: template.compiled_template.clone(),
+            schedule: PreparedDistributedQuery::project_schedule(manifest).unwrap(),
+            read_catalogs: Vec::new(),
+        }
+    }
+
     pub fn runtime_filter_scheduled_view(
         &self,
     ) -> Result<RuntimeFilterScheduledView<'_>, DistributedQueryError> {
@@ -847,7 +879,7 @@ impl ScheduleBoundDistributedQuery {
             bundle: self.bundle,
             schedule: self.schedule,
             runtime_filter_contributions: attachment.contributions,
-            attempt_access: self.attempt_access,
+            read_catalogs: self.read_catalogs,
         })
     }
 }
@@ -981,7 +1013,7 @@ pub struct RuntimeFilterDeploymentReadyDistributedQuery {
     schedule: ValidatedFragmentSchedule,
     runtime_filter_contributions:
         BTreeMap<usize, novarocks_proto::novarocks::RuntimeFilterContribution>,
-    attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
+    read_catalogs: Vec<CatalogProperties>,
 }
 
 impl RuntimeFilterDeploymentReadyDistributedQuery {
@@ -1008,11 +1040,10 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
         let (options, catalog_pin) = if catalog_management_mode
             == Some(novarocks_execution_types::CatalogManagementMode::Static)
         {
-            // Static work carries only handles. The original attempt
-            // access retained below still owns the FE planning pins.
+            // Static work carries only handles. The dormant owner retains FE pins.
             (options, None)
         } else {
-            let pin = freeze_query_catalog_lease(&self.attempt_access, options.catalog_set())?;
+            let pin = freeze_query_catalog_lease(&self.read_catalogs, options.catalog_set())?;
             (
                 options.with_catalog_set(pin.catalog_set().clone()),
                 Some(pin),
@@ -1026,7 +1057,6 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
             options,
             _catalog_pin: catalog_pin,
             runtime_filter_contributions: self.runtime_filter_contributions,
-            _attempt_access: self.attempt_access,
         })
     }
 }
@@ -1050,7 +1080,6 @@ pub struct TaskExecutionPreparedQuery {
     /// its planning ownership already gone.
     _catalog_pin: Option<QueryCatalogPin>,
     runtime_filter_contributions: BTreeMap<usize, novarocks::RuntimeFilterContribution>,
-    _attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
 }
 
 impl TaskExecutionPreparedQuery {
@@ -1086,14 +1115,6 @@ impl TaskExecutionPreparedQuery {
 
     pub(crate) const fn init_options(&self) -> &QueryInitOptions {
         &self.options
-    }
-
-    /// Retain the original frozen table, including sealed-empty identity,
-    /// after the creation header has borrowed it. Internal handoff checks its author.
-    pub(crate) fn take_terminal_storage(
-        &mut self,
-    ) -> Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage> {
-        self.options.take_credential_leases().into_storage()
     }
 
     /// Consume a matching submission attachment.
@@ -1140,25 +1161,20 @@ impl TaskExecutionSubmission {
 /// contribution. `CatalogSet` is the sole BE materialization input: never
 /// recover these values from the current FE control host after query assembly
 /// has started.
-/// Freeze every catalog-bound execution artifact into one exact query set and
-/// retain the FE control leases that produced connector reads.  A write session
-/// contributes its own catalog through the query's Init options, so only typed
-/// reads are merged here.
+/// Merge read definitions into the frozen writer set for development catalogs.
+/// The original Connector access still retains the FE planning pins.
 fn freeze_query_catalog_lease(
-    attempt_access: &crate::query_execution::preparation::ConnectorAttemptAccessPlan,
+    read_catalogs: &[CatalogProperties],
     existing: &CatalogSet,
 ) -> Result<QueryCatalogPin, DistributedQueryError> {
-    let connector_reads = attempt_access
+    let connector_reads = read_catalogs
         .iter()
-        .map(|(_, _, access)| {
-            access
-                .catalog_properties()
-                .backend_execution_projection()
-                .map_err(|error| {
-                    contract_error(format!(
-                        "project catalog generation for backend execution: {error}"
-                    ))
-                })
+        .map(|catalog| {
+            catalog.backend_execution_projection().map_err(|error| {
+                contract_error(format!(
+                    "project catalog generation for backend execution: {error}"
+                ))
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let catalog_set = merge_catalog_properties(existing, connector_reads)?;
@@ -1170,16 +1186,13 @@ fn freeze_query_catalog_lease(
 /// this same conflict-checking author during task preparation.
 pub(crate) fn merge_write_session_catalog(
     existing: &CatalogSet,
-    session: &crate::query_execution::write_session::ConnectorWriteSession,
+    writer: &CatalogProperties,
 ) -> Result<CatalogSet, DistributedQueryError> {
-    let writer = session
-        .catalog_properties()
-        .backend_execution_projection()
-        .map_err(|error| {
-            contract_error(format!(
-                "project write catalog for backend execution: {error}"
-            ))
-        })?;
+    let writer = writer.backend_execution_projection().map_err(|error| {
+        contract_error(format!(
+            "project write catalog for backend execution: {error}"
+        ))
+    })?;
     merge_catalog_properties(existing, [writer])
 }
 
@@ -1214,6 +1227,7 @@ fn merge_catalog_properties(
 /// Core-validated schedule. It cannot be cloned, deconstructed, or created
 /// without the immutable view from the same prepared handoff.
 pub struct ValidatedFragmentSchedule {
+    catalog_mode: Option<novarocks_execution_types::CatalogManagementMode>,
     handoff_id: u64,
     execution_id: QueryExecutionId,
     inner: SchedulingPlan,
@@ -1902,7 +1916,9 @@ mod tests {
         let original = fixture.session.catalog_properties();
         let expected = original.backend_execution_projection().unwrap();
         let no_reads = CatalogSet::new([]).unwrap();
-        let writer = super::merge_write_session_catalog(&no_reads, &fixture.session).unwrap();
+        let writer =
+            super::merge_write_session_catalog(&no_reads, fixture.session.catalog_properties())
+                .unwrap();
         let catalogs = writer.catalogs().unwrap();
         assert_eq!(catalogs, vec![expected.clone()]);
         assert_eq!(catalogs[0].handle(), original.handle());
@@ -1910,7 +1926,8 @@ mod tests {
         assert_eq!(round_trip.catalogs().unwrap(), catalogs);
         let read_first = CatalogSet::new([expected.clone()]).unwrap();
         let exact_writer =
-            super::merge_write_session_catalog(&read_first, &fixture.session).unwrap();
+            super::merge_write_session_catalog(&read_first, fixture.session.catalog_properties())
+                .unwrap();
         assert_eq!(exact_writer.catalogs().unwrap(), vec![expected.clone()]);
         // The same merge used by freeze_query_catalog_lease adds connector reads.
         let both = merge_catalog_properties(&writer, [expected.clone()]).unwrap();

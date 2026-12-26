@@ -1735,6 +1735,10 @@ mod tests {
             for _ in 0..3 {
                 assert_eq!(call.cleanup_responsibility(), expected);
             }
+            crate::query_execution::maintenance::command::check_cleanup_disposition(
+                call,
+                expected == R::Retained,
+            );
             assert_eq!(connector.execute_calls.load(Ordering::SeqCst), calls);
         }
     }
