@@ -27,6 +27,7 @@ pub enum Position {
 }
 
 pub trait TaskMemoryControl: Send + Sync {
+    fn before_search_flush(&self, offset: usize, arrived: &dyn Fn(), stopped: &dyn Fn() -> bool);
     fn reach(
         &self,
         position: Position,

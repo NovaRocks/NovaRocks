@@ -13,10 +13,15 @@ use crate::scenario::{
 };
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
+use crate::scenarios::sql_execution_controls::MemorySchedule;
 use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
+};
+use novarocks_dev_controls::{
+    QueryLifecycleFaultKind,
+    memory::{MemoryPoint, TaskHold},
 };
 use novarocks_observation_markers::{ObservationAction, TASK_PREPARED_DOP};
 use novarocks_test_trino_client::{ClientConfig, StatementDetailView, TrinoClient, TrinoError};
@@ -56,14 +61,6 @@ fn read_width(backend: usize, statement_limit: Option<u64>, divisor: u64) -> Str
     });
     let catalog = CATALOGS[backend];
     format!("{hint}SELECT sum(length(rpad('x', width / {divisor}, 'x'))) FROM {catalog}.ns.input")
-}
-
-fn pressure_read(backend: usize, statement_limit: Option<u64>) -> String {
-    let mut sql = read_width(backend, statement_limit, 1);
-    if backend == 0 {
-        sql.push_str(" WHERE CASE WHEN row_no = 1 THEN sleep(10) ELSE true END");
-    }
-    sql
 }
 
 fn observe_sql(sql: String, backends: &[usize]) -> StatementSpec {
@@ -146,14 +143,6 @@ impl Scenario for QueryMemoryLimitsPerNode {
             }
             be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
-        // The pressure scan holds one pipeline thread while evaluating sleep.
-        // The independent query needs an execution thread on the same Worker.
-        launch.config_overlay.set(
-            RoleTarget::Be(0),
-            RoleFile::Sidecar,
-            "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
-            "2",
-        );
         Ok(launch)
     }
 
@@ -166,7 +155,7 @@ impl Scenario for QueryMemoryLimitsPerNode {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let mut statements = REJECTIONS
             .into_iter()
-            .map(|(backend, hint, _)| observe_sql(pressure_read(backend, hint), &[backend]))
+            .map(|(backend, hint, _)| observe_sql(read_width(backend, hint, 1), &[backend]))
             .collect::<Vec<_>>();
         let probe = read_width(DEFAULT_BACKEND, None, SESSION_PROBE_DIVISOR);
         statements.extend([
@@ -175,9 +164,18 @@ impl Scenario for QueryMemoryLimitsPerNode {
             observe_sql(probe, &ALL_BACKENDS),
             observe_sql(read_width(0, Some(32), MIB), &[0]),
         ]);
-        Ok(Some(self.intent.freeze(
+        let mut schedule = MemorySchedule::default();
+        schedule.tasks.insert(
+            (0, 0),
+            TaskHold {
+                point: MemoryPoint::Input,
+                reserve_bytes: 0,
+            },
+        );
+        Ok(Some(self.intent.freeze_memory(
             statements,
-            &[],
+            &schedule,
+            None,
             cluster_size,
             deadline,
         )?))
@@ -446,6 +444,15 @@ fn run_rejected_read(pending: PendingStatement, deadline: Instant) -> Result<Tri
     }
 }
 
+fn has_live_memory(snapshot: &serde_json::Value) -> bool {
+    snapshot["state"] == "RUNNING"
+        && snapshot["queryStats"]["userMemoryReservation"]
+            .as_str()
+            .and_then(|value| value.strip_suffix('B'))
+            .and_then(|bytes| bytes.parse::<u64>().ok())
+            .is_some_and(|bytes| bytes > 0)
+}
+
 fn observe_overlapping_read(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
@@ -455,6 +462,7 @@ fn observe_overlapping_read(
     use crate::scenarios::paimon::scan_statement_actor::combine;
 
     let deadline = context.deadline();
+    let action = QueryLifecycleFaultKind::TaskMemoryHold.as_str();
     let detail = pending
         .submission_observation()
         .detail
@@ -475,10 +483,11 @@ fn observe_overlapping_read(
             };
             let before = loop {
                 let snapshot = read_pressure()?;
-                if snapshot["state"] == "RUNNING"
-                    && snapshot["queryStats"]["userMemoryReservation"]
-                        .as_str()
-                        .is_some_and(|bytes| bytes != "0B")
+                if context.handle().selected_query_lifecycle_fault_hit(
+                    0,
+                    action,
+                    &selected.token,
+                )? && has_live_memory(&snapshot)
                 {
                     break snapshot;
                 }
@@ -511,7 +520,7 @@ fn observe_overlapping_read(
                 );
                 let after = read_pressure()?;
                 ensure!(
-                    after["state"] == "RUNNING",
+                    !pressure.is_finished() && has_live_memory(&after),
                     "pressure query exited before the independent read completed"
                 );
                 let terminal = context
@@ -559,6 +568,12 @@ fn observe_overlapping_read(
                     .drain_query_lifecycle_statement_binding(&binding, deadline),
             )
         })();
+        let observed = combine(
+            observed,
+            context
+                .handle()
+                .end_selected_query_lifecycle_fault(0, action, &selected.token),
+        );
         let observed = observed.map_err(|error| match cancel.delete(deadline) {
             Ok(()) => error,
             Err(cleanup) => error.context(format!(
@@ -567,8 +582,11 @@ fn observe_overlapping_read(
         });
         let pressure = pressure
             .join()
-            .map_err(|_| anyhow::anyhow!("pressure query reader panicked"))?;
-        observed?;
-        pressure
+            .map_err(|_| anyhow::anyhow!("pressure query reader panicked"))
+            .and_then(|result| result);
+        match observed {
+            Ok(()) => pressure,
+            Err(error) => combine(Err(error), pressure.map(|_| ())),
+        }
     })
 }

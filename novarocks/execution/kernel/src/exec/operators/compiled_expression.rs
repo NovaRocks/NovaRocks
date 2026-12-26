@@ -74,6 +74,8 @@ pub(crate) struct RuntimeKernelControl {
     #[cfg(novarocks_dev_controls)]
     task_protocol_observation: Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
     #[cfg(novarocks_dev_controls)]
+    memory_test_control: Option<Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
+    #[cfg(novarocks_dev_controls)]
     regexp_search_observed: std::sync::OnceLock<()>,
     #[cfg(test)]
     input_adapter_observer: Option<Arc<InputAdapterObserver>>,
@@ -89,6 +91,8 @@ impl RuntimeKernelControl {
             construction: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
             #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -114,6 +118,8 @@ impl RuntimeKernelControl {
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: self.memory_test_control.clone(),
+            #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: self.input_adapter_observer.clone(),
@@ -126,6 +132,7 @@ impl RuntimeKernelControl {
         #[cfg(novarocks_dev_controls)]
         {
             self.task_protocol_observation = state.task_protocol_observation.clone();
+            self.memory_test_control = state.memory_test_control.clone();
         }
     }
 
@@ -204,13 +211,17 @@ impl RuntimeKernelControl {
     }
     #[cfg(novarocks_dev_controls)]
     fn observe_regexp(&self, marker: &str, offset: usize) {
+        self.observe_regexp_boundary(marker, offset, "");
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn observe_regexp_boundary(&self, marker: &str, offset: usize, detail: &str) {
         if let Some(facts) = &self.task_protocol_observation
             && facts.observer.is_active()
         {
             let execution = facts.execution;
             let task = facts.task_key;
             facts.observer.observe(&format!(
-                "{marker} execution_id={}:{}:{} task_key={:x}:{:x} offset={offset}",
+                "{marker} execution_id={}:{}:{} task_key={:x}:{:x} offset={offset}{detail}",
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -249,6 +260,35 @@ impl KernelEvaluationControl for RuntimeKernelControl {
         }
         Ok(())
     }
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+        let Some(control) = &self.memory_test_control else {
+            return false;
+        };
+        let held = std::cell::Cell::new(false);
+        control.before_search_flush(
+            offset,
+            &|| {
+                held.set(true);
+                self.observe_regexp(
+                    novarocks_observation_markers::REGEXP_SEARCH_BEFORE_FLUSH,
+                    offset,
+                );
+            },
+            &|| self.error.is_stopped(),
+        );
+        held.get()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+        self.observe_regexp_boundary(
+            novarocks_observation_markers::REGEXP_SEARCH_FLUSH_REFUSED,
+            offset,
+            &format!(" pending={pending}"),
+        );
+    }
+
     #[cfg(novarocks_dev_controls)]
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         if self.regexp_search_observed.get().is_none()

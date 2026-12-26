@@ -199,6 +199,40 @@ impl Drop for Action {
 }
 
 impl TaskMemoryControl for MemoryHold {
+    fn before_search_flush(&self, _offset: usize, arrived: &dyn Fn(), stopped: &dyn Fn() -> bool) {
+        if self.stop.is_stopped() || stopped() {
+            return;
+        }
+        let claim = match self
+            .controls
+            .claim_memory(self.task, MemoryPoint::BeforeSearchFlush)
+        {
+            Ok(Some((claim, _))) => claim,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(%error, "Search hold binding failed");
+                return;
+            }
+        };
+        if let Err(error) = claim.record_hit() {
+            claim.retain_failure(&error);
+            return;
+        }
+        arrived();
+        // Only the synchronous search thread may wait here. The original
+        // checkpoint following this callback is still the sole refusal owner.
+        while !stopped() && claim.cancellation().is_active() {
+            match claim.action_ended() {
+                Ok(true) => break,
+                Err(error) => {
+                    claim.retain_failure(&error);
+                    break;
+                }
+                Ok(false) => std::thread::park_timeout(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "The selected Task owns and aborts this bounded grant monitor"
