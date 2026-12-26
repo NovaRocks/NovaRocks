@@ -57,6 +57,36 @@ struct ChannelState {
     winner: Option<Vec<u8>>,
 }
 
+/// Pure channel mapping. Required-scope observers are attached by the
+/// activation owner only after the original cancellation check.
+pub(crate) struct PreparedFeedback {
+    channels: BTreeMap<u32, ChannelState>,
+    required: BTreeSet<(u32, ScanNodeKey)>,
+}
+
+impl PreparedFeedback {
+    pub(crate) fn new(
+        declaration: &CoordinatorRuntimeFilterFeedbackDeclaration,
+        resolve_task: impl FnMut(UniqueId) -> Option<TaskIdentity>,
+    ) -> Result<Self, String> {
+        let channels = channel_states(declaration, resolve_task)?;
+        let required = channels
+            .iter()
+            .flat_map(|(id, channel)| {
+                channel
+                    .required_scope_scans
+                    .iter()
+                    .map(move |scan| (*id, *scan))
+            })
+            .collect();
+        Ok(Self { channels, required })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.channels.is_empty()
+    }
+}
+
 /// A query-owned feedback admission gate without process-global registration.
 pub(crate) struct RuntimeFilterFeedbackState {
     execution_id: QueryExecutionId,
@@ -88,7 +118,7 @@ impl RuntimeFilterFeedbackState {
             execution_id,
             state: Mutex::new(FeedbackState {
                 closed: false,
-                channels: channel_states(declaration, |_| None)?,
+                channels: channel_states(&declaration, |_| None)?,
                 pending_scope_observers: BTreeMap::new(),
             }),
         })
@@ -116,14 +146,8 @@ impl RuntimeFilterFeedbackState {
         Ok(DeferredScopeBinding::new(self.execution_id, scan, observer))
     }
 
-    /// The declaration is installed before the attempt's readers and split
-    /// pump start.  Keeping the state object stable lets both owners share
-    /// one attempt-local admission domain without any process-global lookup.
-    pub(crate) fn configure(
-        &self,
-        declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
-        resolve_task: impl FnMut(UniqueId) -> Option<TaskIdentity>,
-    ) -> Result<(), String> {
+    /// Close and installation compete for the same original observers.
+    pub(crate) fn install(&self, prepared: PreparedFeedback) -> Result<(), String> {
         let mut state = self.state.lock().expect("runtime filter feedback state");
         if state.closed {
             return Err("cannot configure closed runtime filter feedback state".into());
@@ -135,16 +159,10 @@ impl RuntimeFilterFeedbackState {
         {
             return Err("cannot replace an installed required aggregate group scope".into());
         }
-        let mut channels = channel_states(declaration, resolve_task)?;
-        let expected = channels
-            .iter()
-            .flat_map(|(id, channel)| {
-                channel
-                    .required_scope_scans
-                    .iter()
-                    .map(move |scan| (*id, *scan))
-            })
-            .collect::<BTreeSet<_>>();
+        let PreparedFeedback {
+            mut channels,
+            required: expected,
+        } = prepared;
         if !expected.iter().eq(state.pending_scope_observers.keys()) {
             return Err(
                 "required aggregate group scope declaration differs from prepared scans".into(),
@@ -520,7 +538,7 @@ use novarocks_coordinator_rpc::reads::TaskFeedbackOutcome;
 pub use novarocks_coordinator_rpc::reads::TaskRuntimeFilterFeedback;
 
 fn channel_states(
-    declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
+    declaration: &CoordinatorRuntimeFilterFeedbackDeclaration,
     mut resolve_task: impl FnMut(UniqueId) -> Option<TaskIdentity>,
 ) -> Result<BTreeMap<u32, ChannelState>, String> {
     let mut channels = BTreeMap::new();
@@ -841,11 +859,27 @@ mod tests {
         let state = RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap();
         let _original_binding = state.bind_required_scope(7, scan).unwrap();
         let declaration = CoordinatorRuntimeFilterFeedbackDeclaration::new([channel]).unwrap();
-        state
-            .configure(declaration, |candidate| {
+        let prepare = || {
+            PreparedFeedback::new(&declaration, |candidate| {
                 (candidate == key).then_some(original)
             })
-            .unwrap();
+            .unwrap()
+        };
+        // Computing a late mapping never claims the source observer. Close
+        // still resolves that exact endpoint even if installation loses.
+        {
+            use crate::query_execution::attempt_initialization::AttemptScopePresence;
+            let closed = RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap();
+            let _binding = closed.bind_required_scope(7, scan).unwrap();
+            let observer = closed.state.lock().unwrap().pending_scope_observers[&(7, scan)].clone();
+            let late = prepare();
+            assert!(observer.presence().is_none());
+            closed.close();
+            assert!(observer.presence().unwrap().is_err());
+            assert!(closed.install(late).is_err());
+            assert!(closed.state.lock().unwrap().channels.is_empty());
+        }
+        state.install(prepare()).unwrap();
         let empty = boolean_presence(execution, []);
         assert!(state.admit_task_feedback_from(&empty, other).is_err());
         assert!(

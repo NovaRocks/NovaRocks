@@ -16,6 +16,7 @@
 // under the License.
 
 // Included in the original supervisor fixture; exercises its real fixed bank.
+use crate::session_control::ResidualDisposition;
 use std::task::Context;
 #[derive(Default)]
 struct BackgroundHostSignals {
@@ -29,10 +30,10 @@ impl crate::session_control::GovernedStatementResidual for BackgroundHostResidua
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, crate::api::StatementBackendHealthFailure>> {
         self.0.residual_wake.register(cx.waker());
         if self.0.release.load(Ordering::Acquire) {
-            Poll::Ready(Ok(()))
+            Poll::Ready(Ok(ResidualDisposition::Retired))
         } else {
             Poll::Pending
         }

@@ -365,8 +365,10 @@ SQL client
   见 [ADR-0335](docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md).
 
 - `novarocks/query/statements/src/cancellation/decision.rs` 保存原代次的首因、期限和外部效果。
-  `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记和来源。
-  `novarocks/server/coordinator/src/query/command_task.rs` 从开始就独立运行一次命令。
+  `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记、代次和来源。
+  `novarocks/server/coordinator/src/query/command_task.rs` 由角色监督一次命令，调用者只等待结果。
+  命令及正常残余按来源独立推进，排空检查全部登记，最后移除时通知等待者。
+  清理截止按当前阶段复核，终局仍有清单时单独保管。见 [ADR-0406](docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
   `cancellation/planning.rs::within_planning_limit` 为每段规划计时，新增规划流程要从原语句的取消视图进入。
@@ -421,7 +423,9 @@ SQL client
 
 - `novarocks/query/trino-http/src/**`
   Trino HTTP：`server.rs` 组合监听与 drain，`driver.rs` 投影原语句结果，
-  `registry.rs` 保管不可变页、重放与结算，`body.rs` 保管实际响应写出，
+  `registry.rs` 从取行到不可变页发布连续持锁，按原语句首因结算。流和 StreamSettlement
+  分开交接，`registry/observer.rs` 在条目过期后继续监督读者退出。见 ADR-0406。
+  `body.rs` 保管实际响应写出，
   `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；CountOnly 保留结束行数，
   InternalFacts 保留统计、写入提交和删除核验各自的格式。物理结果端口逐列核对结果域与逻辑类型。见 ADR-0203、ADR-0217、ADR-0325。
 
@@ -950,8 +954,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 1. `novarocks/query/statements/src/coordination/execution_task.rs` 是每段执行从受理到结束的任务。
    它先放置，再由 FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 构造写者并运行。
-   写者在注册表提交后启动逻辑核心。激活作业在数据运行时构造 attempt 核心和发送材料，
-   将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 后通知写者。
+   写者在注册表提交后启动逻辑核心。激活作业在数据运行时保管访问权与安装责任。
+   `query_execution/backend_execution_adapter/activation_cpu.rs` 在 DispatchExecutor 上准备激活材料并逐 Task 计长。
+   原作业复核停止后安装反馈，将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 再通知写者。
+   写入准备、视图展开、规划和编码的 CPU 入口见 `query_execution/dml/planning_cpu.rs` 和
+   `query_execution/completion_facts/planning_cpu.rs`。沿用原规划期限，见 ADR-0406。
    `query_execution/backend_execution_adapter.rs` 按原 Backend 快照冻结 Task 图。
    `novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
    ({QueryExecutionId, StageId, TaskId, WorkerProcessId}) per placement and a

@@ -448,3 +448,6 @@ pub fn protocol_fixture_schedule(
     crate::coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
         .map_err(|error| error.to_string())
 }
+
+mod governed_stream;
+pub use governed_stream::GovernedStreamProducer;

@@ -31,8 +31,10 @@ pub(crate) enum Fault {
     BeforeRelease,
     BeforeStatement,
     BeforeEnd,
-    /// The consumer already failed when End reaches it.
+    /// The result already failed when End reaches the consumer.
     EndRefused,
+    /// The consumer itself failed and cannot even publish the failure.
+    ConsumerFailedBeforeEnd,
     AfterEnd,
     EndJob,
     RootAckClaimed,
@@ -72,6 +74,9 @@ pub(crate) struct Probe {
     /// The writer applied the reader's report that it consumed End.
     pub(crate) end_consumed: tokio::sync::Notify,
     pub(crate) ack_joined: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
+    /// Hold the supervisor's report after an interruption at the End handoff.
+    pub(crate) after_end: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,
 }

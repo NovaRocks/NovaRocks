@@ -810,13 +810,27 @@ impl DormantAttemptOwner for RecipeDormant {
                 })
                 .collect();
             let mut plans = SubmissionTaskPlans::index_manifest(submissions, &manifest).unwrap();
+            let binding = self
+                .logical
+                .writer_binding()
+                .expect("installed before activation");
             let mut original_inputs =
                 ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
                     .unwrap();
+            let prices = original_inputs
+                .graph
+                .price_creations(
+                    binding
+                        .slot
+                        .request
+                        .wait_caps
+                        .for_kind(novarocks_execution_types::OperationKind::CreateTask),
+                )
+                .unwrap();
             // SAME graph identities reach both FrozenAttemptPlan and the
             // existing ProtocolFacts::for_graph author before any publication.
             self.root.bind_write_protocol_roles(&mut original_inputs);
-            let mut prepared = original_inputs.prepare_publications().unwrap();
+            let mut prepared = original_inputs.prepare_publications(prices).unwrap();
             #[cfg(novarocks_dev_controls)]
             let credentials = if self.original_credentials.is_none()
                 && self
@@ -968,10 +982,6 @@ impl DormantAttemptOwner for RecipeDormant {
                 assert!(target.is_none(), "the same original graph is captured once");
                 *target = Some(snapshot);
             }
-            let binding = self
-                .logical
-                .writer_binding()
-                .expect("installed before activation");
             *self.observation.root_port.lock().unwrap() = Some(root_port.clone());
             *self.observation.root.lock().unwrap() = Some(actual.root());
             *self.observation.node_executions.lock().unwrap() = actual.node_executions().to_vec();
@@ -1514,6 +1524,7 @@ pub(crate) fn install_original_recipe_with_initial<O>(
 }
 
 struct RecipeInput<O> {
+    statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
     owner: novarocks_workload_control::WorkOwner,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     description: novarocks_query::preparation::FrozenExecutionDescription,
@@ -1538,6 +1549,7 @@ impl<O> From<OriginalRecipeOperands<O>> for RecipeInput<O> {
             output,
         } = input;
         Self {
+            statement: None,
             owner,
             binding,
             description,
@@ -1550,6 +1562,7 @@ impl<O> From<OriginalRecipeOperands<O>> for RecipeInput<O> {
 }
 
 pub(crate) fn install_client_recipe(
+    statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
     context: OriginalRecipeContext<'_>,
     owner: novarocks_workload_control::WorkOwner,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -1558,6 +1571,7 @@ pub(crate) fn install_client_recipe(
     install_original_recipe_parts(
         context,
         RecipeInput {
+            statement,
             owner,
             binding,
             description,
@@ -1594,6 +1608,7 @@ fn install_original_recipe_parts<O>(
         client,
     } = context;
     let RecipeInput {
+        statement,
         owner,
         binding: result_binding,
         description,
@@ -1649,6 +1664,10 @@ fn install_original_recipe_parts<O>(
         .with_memory_control(control)
         .with_result_capacity(result_binding)
         .unwrap();
+    let request = match statement {
+        Some(statement) => statement.bind_fixture_request(request),
+        None => request,
+    };
     let request = match internal {
         Some((consumer, _)) => request.with_internal_consumer(consumer).unwrap(),
         None => request,

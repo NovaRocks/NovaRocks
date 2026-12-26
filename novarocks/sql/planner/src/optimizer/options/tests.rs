@@ -172,7 +172,7 @@ fn from_session_explicit_set_overrides_the_observed_worker_count() {
 }
 
 #[test]
-fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
+fn join_preferences_reach_the_optimizer() {
     let settings = SessionOptimizerSettings::declaration_defaults();
     let defaults = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert_eq!(
@@ -183,7 +183,6 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
         defaults.cost_options.join_max_broadcast_table_size_bytes,
         100 * 1024 * 1024
     );
-    let digest = settings.stable_digest_material();
     for override_settings in [
         SessionOptimizerSettings {
             join_distribution_type: Some(JoinDistributionType::Partitioned),
@@ -206,9 +205,14 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
             ..settings.clone()
         },
     ] {
-        assert_ne!(override_settings.stable_digest_material(), digest);
         let opts =
             OptimizerOptions::from_session(&override_settings, OptimizerWorkerCount::UNKNOWN);
+        if let Some(workers) = override_settings.cost_estimation_worker_count {
+            assert_eq!(
+                opts.cost_options.profile.effective_backend_count,
+                f64::from(workers)
+            );
+        }
         assert_eq!(
             Some(opts.cost_options.join_distribution_type),
             override_settings.join_distribution_type

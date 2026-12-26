@@ -131,7 +131,7 @@ pub(super) async fn describe_predicate_delete(
     let target_binding = load_delete_target(target, planning_pin, connector_context).await?;
     if !statement.target.branch_is_explicit() {
         return Ok((
-            super::absorption::predicate_query(target, statement.selection.clone())?,
+            super::absorption::predicate_query(target, statement.selection.as_deref().cloned())?,
             super::absorption::original_target_overlay(target, &target_binding)?,
         ));
     }
@@ -176,15 +176,21 @@ pub(super) async fn prepare_delete_statement_async(
     operation_id: ConnectorWriteOperationId,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<super::PreparedDeleteWrite, crate::dml::error::DmlExecutionError> {
+    let cpu = super::super::planning_cpu::WritePlanningCpu::new(state, &execution)?;
     let where_expr = if stmt.target.branch_is_explicit() {
-        delete_where_expr(
-            stmt,
-            &target_binding,
-            execution.prepared_parameters().map(Arc::as_ref),
-        )?
+        let predicate = stmt.selection.clone().ok_or_else(|| {
+            "Explicit branch row-level DELETE lost its original WHERE predicate".to_owned()
+        })?;
+        let columns = target_binding.dml_target_columns()?;
+        let parameters = execution.prepared_parameters().cloned();
+        cpu.run("delete_predicate", move |_| {
+            validate_bound_where(&predicate, &columns, parameters.as_deref())?;
+            Ok::<_, crate::dml::error::DmlExecutionError>(predicate)
+        })
+        .await?
     } else {
         stmt.selection
-            .as_ref()
+            .clone()
             .ok_or_else(|| "Row-level DELETE lost its original predicate".to_owned())?
     };
     // This connector author is pure over the frozen table metadata. It keeps
@@ -217,14 +223,20 @@ pub(super) async fn prepare_delete_statement_async(
     .await?;
     // The original receiving already owns this session before any fallible
     // post-begin binding or query shaping can fail.
-    let (mut delete_query, write_plan, table_bindings) = bind_delete_write(
+    let (columns, write_plan, table_bindings) = bind_delete_write(
         target,
-        target_ref,
-        where_expr,
         sink_mode,
         target_binding.planning_pin(),
         &write_session,
     )?;
+    let source = target.clone();
+    let reference = target_ref.to_owned();
+    let mut delete_query = cpu
+        .run("delete_source", move |_| {
+            build_delete_position_sink_query(&source, &where_expr, &columns, &reference)
+                .map_err(crate::dml::error::DmlExecutionError::from)
+        })
+        .await?;
     let from = super::super::mutation_match_read::mutation_match_select(&mut delete_query)?;
     let match_read = super::super::mutation_match_read::bind_mutation_match_read(
         target,
@@ -243,7 +255,7 @@ pub(super) async fn prepare_delete_statement_async(
     Ok(super::PreparedDeleteWrite {
         state: state.clone(),
         target: target.clone(),
-        delete_query,
+        delete_query: Arc::new(delete_query),
         write_plan,
         table_bindings,
         match_read: Some(match_read),
@@ -275,12 +287,17 @@ fn delete_write_mode(
 
 fn bind_delete_write(
     target: &ResolvedTableTarget,
-    target_ref: &str,
-    where_expr: &Expr,
     sink_mode: DmlWriteSinkMode,
     planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
-) -> Result<(Query, super::DeleteWritePlan, Arc<QueryTableBindingStore>), String> {
+) -> Result<
+    (
+        Vec<ColumnDef>,
+        super::DeleteWritePlan,
+        Arc<QueryTableBindingStore>,
+    ),
+    String,
+> {
     // A DELETE writes exactly one branch, so the session must have sealed
     // exactly one target and that target must carry the connector's row-mutation
     // routing facts. Both are proved here rather than assumed: a session that
@@ -331,13 +348,7 @@ fn bind_delete_write(
     let raw_input = write_target
         .position_materialization()
         .map_or_else(|| write_target.input(), |group| group.raw_input());
-    let delete_query = build_delete_position_sink_query(
-        target,
-        where_expr,
-        &write_input_columns(raw_input),
-        target_ref,
-    )?;
-    Ok((delete_query, write_plan, table_bindings))
+    Ok((write_input_columns(raw_input), write_plan, table_bindings))
 }
 
 pub(super) const fn delete_change_stream_kind() -> novarocks_sql::planning::dml::DmlChangeStreamKind

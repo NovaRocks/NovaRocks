@@ -363,6 +363,10 @@ impl GovernedStatementAction for DeleteChoice {
                 self.facts_closed = true;
             }
             let choice = self.chosen.take().expect("DELETE prefix produced a choice");
+            let choice = choice.and_then(|decision| match owner.query_cancellation().reason() {
+                Some(reason) => Err(cancellation_error(reason)),
+                None => Ok(decision),
+            });
             match choice {
                 Err(error) => self.answer = Some(Err(error)),
                 Ok((_, DeletePath::Empty)) => {

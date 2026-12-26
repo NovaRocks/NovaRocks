@@ -27,8 +27,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorDeleteCondition;
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_sql::compiler::{
-    DeleteAbsorption, RootDistributionRequirement, SqlCompileIntent, SqlDmlCatalogPreparation,
-    SqlSessionContext,
+    DeleteAbsorption, RootDistributionRequirement, SqlCompileIntent, SqlSessionContext,
 };
 use novarocks_sql_parser::{ast, build};
 
@@ -42,7 +41,7 @@ use crate::catalog_application::query_materializer::{
 use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
-use crate::query_execution::compiler::{self, DmlQueryExecutionKernel};
+use crate::query_execution::compiler;
 use crate::query_execution::completion_facts::{
     CoordinatorCompletionCustody, StatementFactScope, install_coordinator_fact_source,
 };
@@ -149,99 +148,77 @@ async fn prove_delete_path(
         Arc::clone(execution.session_property_inputs()),
     )?;
 
-    let query = predicate_query(target, Some(predicate.clone()))?;
-    let qualifications = compiler::observe_dml_catalog_qualifications(
-        &query,
-        context.session().current_catalog(),
-        context.session().current_database(),
-        &control,
-        &bindings,
-        state.catalog_application().map(Arc::as_ref),
-    )
-    .map_err(DmlExecutionError::from_compile)?;
-    let mut preparation = SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
-        execution.sql_statement_input(Box::new(query), false),
-        SqlSessionContext {
-            sql_semantics: execution.sql_semantics().clone(),
-            current_catalog: context.session().current_catalog().map(str::to_owned),
-            current_database: context.session().current_database().to_owned(),
-            optimizer_settings: execution.optimizer_settings().clone(),
-        },
-        control.clone(),
-        SqlCompileIntent::IcebergWrite {
-            root_distribution: RootDistributionRequirement::Any,
-        },
-        qualifications,
-    )
-    .map_err(DmlExecutionError::from_compile)?;
-    while !preparation.needs().is_empty() {
-        let response = facts
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(DmlExecutionError::from_compile)?;
-        preparation = preparation
-            .continue_catalog(response.into_boxed_slice())
-            .map_err(DmlExecutionError::from_compile)?;
-    }
-    bindings.seal_catalog_observations().await;
-    let bound = facts
-        .bind_dml_source(
-            preparation,
-            DmlQueryExecutionKernel::function_catalog(state),
-            Arc::clone(DmlQueryExecutionKernel::sealed_functions(state)),
-            DmlQueryExecutionKernel::constant_policy(state),
+    let cpu = crate::query_execution::dml::planning_cpu::WritePlanningCpu::new(state, execution)?;
+    let target = target.clone();
+    let predicate = predicate.clone();
+    let (bound, ()) = cpu
+        .bind(
+            state,
+            execution,
+            &bindings,
+            facts,
+            SqlSessionContext {
+                sql_semantics: execution.sql_semantics().clone(),
+                current_catalog: context.session().current_catalog().map(str::to_owned),
+                current_database: context.session().current_database().to_owned(),
+                optimizer_settings: execution.optimizer_settings().clone(),
+            },
+            SqlCompileIntent::IcebergWrite {
+                root_distribution: RootDistributionRequirement::Any,
+            },
+            true,
+            move |_| Ok((predicate_query(&target, Some((*predicate).clone()))?, ())),
+            |_, _| Ok(None),
         )
-        .await
-        .map_err(DmlExecutionError::from_compile)?;
+        .await?;
+    let planning = async {
+        let probe = cpu
+            .run("delete_probe", move |control| {
+                bound.plan()?.probe_delete_absorption(&control)
+            })
+            .await?;
+        if decision.snapshot_id.is_none() {
+            decision.path = DeletePath::Empty;
+            return Ok(decision);
+        }
+        decision.path = match probe {
+            DeleteAbsorption::Empty => DeletePath::Empty,
+            DeleteAbsorption::AllRows => DeletePath::all_rows(),
+            DeleteAbsorption::RowLevel => DeletePath::RowLevel,
+            DeleteAbsorption::Filter(need) => {
+                let answer = connector_read_facts::probe_delete_filter(
+                    &need,
+                    state.connector_control_host(),
+                    &bindings,
+                    connector,
+                    original.metadata(),
+                    &session,
+                )
+                .await
+                .map_err(project_connector_error)?;
+                match answer {
+                    ConnectorDeleteConditionOutcome::Empty => DeletePath::Empty,
+                    ConnectorDeleteConditionOutcome::Condition { payload, digest } => {
+                        for ordinal in need.filter().summary().columns() {
+                            let column = need.columns().get(*ordinal as usize).ok_or(
+                                "DELETE proof names a column outside the original projection",
+                            )?;
+                            decision.constrained_columns.push(column.name().to_owned());
+                        }
+                        DeletePath::Metadata {
+                            condition: ConnectorDeleteCondition::SealedPredicate { digest },
+                            payload: Some(payload),
+                        }
+                    }
+                    ConnectorDeleteConditionOutcome::Refused { .. } => DeletePath::RowLevel,
+                }
+            }
+        };
+        Ok(decision)
+    };
     execution
         .cancellation()
-        .within_planning_limit(
-            async {
-                let analyzed = bound.plan().map_err(DmlExecutionError::from_compile)?;
-    let probe = analyzed
-        .probe_delete_absorption(&control)
-        .map_err(DmlExecutionError::from_compile)?;
-    if decision.snapshot_id.is_none() {
-        decision.path = DeletePath::Empty;
-        return Ok(decision);
-    }
-    decision.path = match probe {
-        DeleteAbsorption::Empty => DeletePath::Empty,
-        DeleteAbsorption::AllRows => DeletePath::all_rows(),
-        DeleteAbsorption::RowLevel => DeletePath::RowLevel,
-        DeleteAbsorption::Filter(need) => {
-            let answer = connector_read_facts::probe_delete_filter(
-                &need,
-                state.connector_control_host(),
-                &bindings,
-                connector,
-                original.metadata(),
-                &session,
-            )
-            .await
-            .map_err(project_connector_error)?;
-            match answer {
-                ConnectorDeleteConditionOutcome::Empty => DeletePath::Empty,
-                ConnectorDeleteConditionOutcome::Condition { payload, digest } => {
-                    for ordinal in need.filter().summary().columns() {
-                        let column = need.columns().get(*ordinal as usize).ok_or_else(|| {
-                            "DELETE proof names a column outside the original projection".to_owned()
-                        })?;
-                        decision.constrained_columns.push(column.name().to_owned());
-                    }
-                    DeletePath::Metadata {
-                        condition: ConnectorDeleteCondition::SealedPredicate { digest },
-                        payload: Some(payload),
-                    }
-                }
-                ConnectorDeleteConditionOutcome::Refused { .. } => DeletePath::RowLevel,
-            }
-        }
-    };
-    Ok(decision)
-            },
-            DmlExecutionError::from_compile,
-        )
+        .within_planning_limit(planning, DmlExecutionError::from_compile)
         .await
 }
 

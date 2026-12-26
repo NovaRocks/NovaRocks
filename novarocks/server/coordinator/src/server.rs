@@ -1786,6 +1786,11 @@ mod tests {
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
+            // A held write and an independent Action must both be admitted.
+            .with_statement_limits(novarocks_workload_control::WorkloadConfig {
+                query_concurrency_limit: 2,
+                ..crate::workload::original_owner_test_workload()
+            })
             .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory)
             .with_session_property_registry_for_test(Arc::new(
                 SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(

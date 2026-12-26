@@ -854,49 +854,6 @@ impl QueryTableBindingStore {
             .store(true, Ordering::Release);
     }
 
-    /// Stable, redacted identity material for one admitted binding set.
-    ///
-    /// This is used to bind application-side prepared artifacts (for example
-    /// CTAS) to the exact catalog/statistics/control generation used during
-    /// compilation. Opaque connector bytes are hashed rather than embedded so
-    /// the digest cannot become a connector payload carrier.
-    pub fn stable_digest_material(&self) -> Vec<u8> {
-        use sha2::{Digest, Sha256};
-
-        let mut material = Vec::new();
-        material.extend_from_slice(&self.scope().get().get().to_be_bytes());
-        for (binding_id, binding) in self.captured_bindings() {
-            material.extend_from_slice(&binding_id.ordinal().get().to_be_bytes());
-            let identity = catalog::materialization_identity_facts(&binding.resolved).fqn();
-            material.extend_from_slice(&(identity.len() as u64).to_be_bytes());
-            material.extend_from_slice(identity.as_bytes());
-            if let Some(pin) = &binding.statistics_pin {
-                material.extend_from_slice(pin.table.owner().as_str().as_bytes());
-                material.push(0);
-                material.extend_from_slice(Sha256::digest(pin.table.payload()).as_slice());
-                material.extend_from_slice(Sha256::digest(pin.data_version.as_bytes()).as_slice());
-            }
-            if let QueryTableBindingAdmission::Exact(lease)
-            | QueryTableBindingAdmission::OriginalTableObservation(lease, _)
-            | QueryTableBindingAdmission::MvRewriteSnapshot(lease, _)
-            | QueryTableBindingAdmission::FrozenRead(lease)
-            | QueryTableBindingAdmission::RowMutationMatch(lease, ..)
-            | QueryTableBindingAdmission::RowMutationCurrent(lease, _) = &binding.admission
-            {
-                let descriptor = lease.binding().descriptor();
-                material.extend_from_slice(descriptor.connector_name.as_str().as_bytes());
-                material.push(0);
-                material.extend_from_slice(descriptor.catalog_name.as_str().as_bytes());
-                material.push(0);
-                // Prepared-artifact identity is fenced by the FE-local
-                // control runtime, never by the BE legacy execution key.
-                material.extend_from_slice(&lease.control_runtime_id().to_bytes());
-            }
-            material.push(0xff);
-        }
-        material
-    }
-
     pub fn scope(&self) -> SqlTableBindingScopeId {
         self.allocator
             .lock()
@@ -1631,25 +1588,6 @@ mod tests {
             .expect_err("topology replan must not read an unknown current binding");
         assert!(error.contains("absent from the first admitted semantic snapshot"));
         assert_eq!(loads.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn sqlx2_binding_digest_is_stable_per_request_and_scoped_across_requests() {
-        let first = QueryTableBindingStore::try_new().expect("first store");
-        let first_key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        first
-            .resolve_or_insert(first_key, || Ok(local_binding()))
-            .expect("first binding");
-
-        let first_digest = first.stable_digest_material();
-        assert_eq!(first_digest, first.stable_digest_material());
-
-        let second = QueryTableBindingStore::try_new().expect("second store");
-        let second_key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        second
-            .resolve_or_insert(second_key, || Ok(local_binding()))
-            .expect("second binding");
-        assert_ne!(first_digest, second.stable_digest_material());
     }
 
     #[test]

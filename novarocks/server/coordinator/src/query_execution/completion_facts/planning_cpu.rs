@@ -286,7 +286,13 @@ impl TableChangesArgumentsInput {
     }
 }
 
+pub(super) type WriteEncoding = Result<
+    crate::query_execution::compiler::PreparedDmlWriteAssembly,
+    crate::dml::error::DmlExecutionError,
+>;
+pub(crate) type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 enum PlanningCpuInput {
+    EncodeWrite(EncodeWrite),
     QueryContexts(Box<crate::query::session_property_computation::QueryContextsCpuInput>),
     PreparedDescription(
         Box<crate::query::trino_statement::prepared_description::DescriptionCpuInput>,
@@ -333,6 +339,7 @@ enum PlanningCpuInput {
 }
 
 enum PlanningCpuOutput {
+    Write(Box<WriteEncoding>),
     PreparedDescription(
         Box<crate::query::trino_statement::prepared_description::DescriptionCpuResult>,
     ),
@@ -495,6 +502,7 @@ impl PlanningCpuOriginal {
         body.started = true;
         let input = body.input.take().expect("original planning input");
         let output = match input {
+            PlanningCpuInput::EncodeWrite(work) => PlanningCpuOutput::Write(Box::new(work())),
             PlanningCpuInput::PreparedDescription(input) => {
                 PlanningCpuOutput::PreparedDescription(Box::new(input.run()))
             }
@@ -787,6 +795,12 @@ impl PlanningCpuOriginal {
     }
 }
 struct PlanningSubmissionFailure(novarocks_failure_types::SharedFailureCause);
+
+impl From<PlanningSubmissionFailure> for crate::dml::error::DmlExecutionError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::Compilation(error.0)
+    }
+}
 
 impl From<PlanningSubmissionFailure> for SqlCompileError {
     fn from(error: PlanningSubmissionFailure) -> Self {
@@ -1101,6 +1115,17 @@ impl CoordinatorPlanningCpuSource {
             .expect("same original planning output");
         self.retire_received();
         Ok(unpack(output))
+    }
+    pub(super) async fn encode_write(
+        &self,
+        work: EncodeWrite,
+    ) -> Result<WriteEncoding, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::EncodeWrite(work));
+        self.receive(|output| match output {
+            PlanningCpuOutput::Write(result) => *result,
+            _ => panic!("write encoding returned another phase"),
+        })
+        .await
     }
     pub(crate) async fn prepare_read_in(
         &self,
