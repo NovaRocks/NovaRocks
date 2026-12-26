@@ -152,7 +152,7 @@ impl BindingOccurrence {
     }
 }
 
-/// B5's original SQL value identity with the statement's output placement.
+/// The binding's original SQL value identity with the statement's output placement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundOutput {
     pub ordinal: u32,
