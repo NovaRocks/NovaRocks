@@ -50,6 +50,7 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 | `oss`、`data` | 前者存控制记录、源码交付和归档，后者存 SQL 数据。可以共用桶，两条前缀必须互不包含。控制端会在数据前缀下分配 `<task>/<attempt>/`。 |
 | `deadline`、`launch_overrides` | 为编译测试、上传和释放留出时间。按部署给出所需安全组、交换机等，默认沿用模板的购买方式。 |
 | `work_disk` | 选择相同可用区、`cloud_essd`、`PL0` 和容量。关闭快照时设 `snapshots=false`。原申请按已保存参数恢复。 |
+| `cargo_registry` | 独立工作盘部署的可选顶层字段。新任务默认 `aliyun`，显式选择官方源用 `crates-io`。 |
 
 ## 冷机与预制机
 
@@ -75,6 +76,14 @@ cloud dev-status --task "$task" --follow --evidence-root "$evidence"
 ```
 
 控制端核对原请求及摘要。固定候选入口 `tools/ci/ecs-regression.sh` 自管准备和收尾。在本轮目录保存 `native.json` 的运行 ID、相对目录 `regression/<run_id>`、退出码，以及独立 `cleanup.json` 的同一 ID、写者退出和清理结果。只传回这两份公开回执、请求与终态，日志和原始测试材料留在盘上。入口退出和原生退出分列。连接中断后观察同一服务。活动、未知或清理缺证时不能用普通关闭取代回收。明确取消后还需核实写者和清理。
+
+## 开发机 Cargo 源
+
+新任务首次准备时，控制端以开发账户运行配置步骤。冷装与预装镜像共用这一步。账户没有 `~/.cargo/config` 或 `config.toml` 时，默认通过 `source.crates-io.replace-with` 指向 `sparse+https://mirrors.aliyun.com/crates.io-index/`。已有文件原样保留，两者并存时 `config` 优先。保留原有构建配置检查与 `--locked` 校验。超时、缺包和校验失败均停止，使用官方源须在首次申请前设置 `"cargo_registry": "crates-io"` 并使用新任务名。
+
+原申请固定部署选择。控制端的 `cargo-registry.json` 和工作盘的 `~/.novarocks-dev/.cargo-registry.json` 记录实际源标识。换机时按原盘恢复公开源，未知自定义源只保存摘要，须在开发账户恢复原配置后继续。已有任务缺少选源记录时保持原有行为。部署默认值变化不会让已有任务重选源或盘。
+
+开启编译快照后，按实际源区分基线。构建回执须由含选源逻辑的 `preparation_sha` 生成。缺少源信息的旧回执和不可重建的自定义源无法发布。整理盘在临时 HOME 只重建公开源映射，离线复用对应的索引和包缓存。个人配置和凭据不进入快照。普通空盘任务更新控制端即可使用已封存的工具镜像。
 
 ## 镜像资格与编译快照
 

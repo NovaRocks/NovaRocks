@@ -191,6 +191,7 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
                 raise ValueError('qualification requires a system-only image binding')
             opening['image_binding'] = bound
         opening['disk_owner'] = number
+        opening['cargo_registry'] = config['cargo_registry']
         opening['record_build'] = True
         selection = None
         if settings.get('snapshots'):
@@ -199,7 +200,7 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
             if not source or not re.fullmatch('[0-9a-f]{40}', sha or '') or ecs is None:
                 raise ValueError('snapshot selection requires the committed candidate and ECS inventory')
             image = settings['snapshot_image']
-            compatibility = dev_build.candidate(source, sha, image, opening['ssh']['home'])
+            compatibility = dev_build.candidate(source, sha, image, opening['ssh']['home'], opening['cargo_registry'])
             selection = dev_snapshot.select(config, ecs, compatibility, data_disk_size_gib or settings['size_gib'])
             if (closed and selection['source'] == 'snapshot'
                     and closed.get('disk', {}).get('snapshot_id') == selection['snapshot_id']):

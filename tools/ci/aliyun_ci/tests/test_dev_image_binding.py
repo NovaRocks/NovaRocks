@@ -107,7 +107,7 @@ class SnapshotBindingTests(unittest.TestCase):
                 return self.index.call(action, **params)
             return Compute.call(self.api, action, **params)
         self.api.call = call
-        self.build = dev_build.candidate(self.repo, self.sha, image, image['home'])
+        self.build = dev_build.candidate(self.repo, self.sha, image, image['home'], self.cfg['cargo_registry'])
         record = dict(compatibility=self.build, source=dict(sha='e' * 40))
         tags = dev_snapshot.snapshot_tags(self.cfg, 'x' * 128, record, 'a' * 64, VOLUME)
         self.index.rows['s-ready'] = dict(SnapshotId='s-ready', RegionId=self.cfg['region'], SnapshotType='user',
@@ -174,6 +174,12 @@ class SnapshotBindingTests(unittest.TestCase):
         self.assertEqual(payload['snapshot'], request['selection'])
         self.assertEqual(payload['disk']['DiskId'], 'd-retained')
         self.assertEqual(payload['initial_uuid'], VOLUME)
+
+    def test_official_registry_does_not_select_the_aliyun_cache(self):
+        self.cfg = validate_config(dict(self.cfg.data, cargo_registry='crates-io'))
+        disk = self.open('different-registry')['work_disk']
+        self.assertEqual(disk['selection']['reason'], 'no_match')
+        self.assertNotEqual(disk['selection']['key'], self.build['key'])
 
     def test_empty_disk_decision_is_frozen_before_creation(self):
         small = self.open('small', 80)['work_disk']

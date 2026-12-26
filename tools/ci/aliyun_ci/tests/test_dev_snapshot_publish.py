@@ -149,6 +149,7 @@ class Guest:
         self.ecs = ecs
         self.source = source
         self.fail = None
+        self.binding = compatibility()
         self.sizes = dict(scratch_required_bytes=14 * GIB + 1, publication_required_bytes=8 * GIB)
         self.replayed = 7 * GIB
         self.bad_marker = False
@@ -159,7 +160,7 @@ class Guest:
             raise ValueError('guest refused operation')
         if operation == 'begin':
             return dict(record_sha256=self.source['record_sha256'], owner=self.source['owner'],
-                        compatibility=compatibility(), source={'sha': 'c' * 40})
+                        compatibility=self.binding, source={'sha': 'c' * 40})
         if operation == 'recover':
             return {'cleanup_only': True}
         if operation == 'estimate':
@@ -220,6 +221,12 @@ class PublicationTest(unittest.TestCase):
         selected = snapshots.select(self.config, self.ecs, compatibility(), 150)
         self.assertEqual(selected['snapshot_id'], 's-c' if expected == 'published' else 's-a')
         return result
+
+    def test_unproven_registry_releases_reservation_before_allocating_disks(self):
+        self.guest.binding['fields'].pop('registry')
+        self.publish('failed')
+        self.assertEqual(self.ecs.events, ['begin', 'finish'])
+        self.assertFalse(self.ecs.history('CreateDisk'))
 
     def test_estimate_counts_retained_regional_disks_and_never_provisions(self):
         self.auth = None
