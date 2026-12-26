@@ -155,6 +155,7 @@ impl LogicalRewriteRule for PushSemiAntiRightOnlyCondition {
         );
         let mut result = OptExpr::new(
             Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: join.output_columns.clone(),
                 naa_author: None,
                 join_type: join.join_type,
                 condition: new_condition,

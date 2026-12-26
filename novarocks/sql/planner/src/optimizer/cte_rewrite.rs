@@ -274,6 +274,9 @@ fn opt_expr_output_columns(
         }
         Operator::LogicalAggregate(node) => clone_columns(&node.output_columns, work),
         Operator::LogicalJoin(node) => {
+            if let Some(output) = &node.output_columns {
+                return clone_columns(output, work);
+            }
             let left = opt_expr_output_columns(expr.left(), scalars, work)?;
             let right = opt_expr_output_columns(expr.right(), scalars, work)?;
             join_output_columns(node.join_type, left, right, work)

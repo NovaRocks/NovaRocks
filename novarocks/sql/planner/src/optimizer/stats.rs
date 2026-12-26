@@ -238,7 +238,8 @@ pub(crate) fn derive_statistics(
                     stat.grounded.nulls = None;
                     stat.nulls_estimated = false;
                 }
-                let cols = repeat_output_columns(memo, &expr.children, repeat);
+                let cols =
+                    repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat);
                 child.append_outputs(&cols[child_output_columns(memo, &expr.children, 0).len()..]);
                 child
             }
@@ -1026,7 +1027,7 @@ fn derive_group_candidate(
     // member. The structural properties that DO vary by member shape
     // (equivalence classes, unique columns) are derived from the chosen member
     // inside `derive_for_expr` below.
-    let output_columns = derive_output_columns(memo, group_idx);
+    let output_columns = derive_output_columns(memo, group_idx)?;
 
     // Collapse the group to a single representative member by lexicographic
     // confidence argmax, then derive BOTH statistics and structural properties
@@ -2279,7 +2280,7 @@ fn match_statistics(
 ///  - FullOuter:           widen both sides to nullable
 ///  - LeftSemi, LeftAnti:  only left columns survive; no widening needed
 ///  - RightSemi, RightAnti: only right columns survive; no widening needed
-fn widen_for_join_kind(
+pub(super) fn widen_for_join_kind(
     join_type: crate::common::JoinKind,
     left_cols: Vec<crate::common::OutputColumn>,
     right_cols: Vec<crate::common::OutputColumn>,
@@ -2328,16 +2329,19 @@ fn widen_for_join_kind(
 }
 
 /// Derive output columns for a group from its first expression.
-fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::OutputColumn> {
+fn derive_output_columns(
+    memo: &Memo,
+    group_idx: usize,
+) -> Result<Vec<OutputColumn>, SqlCompileError> {
     let group = &memo.groups[group_idx];
     let expr = group.logical_exprs.first().or(group.physical_exprs.first());
 
     let Some(expr) = expr else {
-        return vec![];
+        return Ok(vec![]);
     };
 
-    match &expr.op {
-        Operator::LogicalScan(s) => s.columns.clone(),
+    Ok(match &expr.op {
+        Operator::LogicalScan(s) => s.output_columns()?,
         Operator::LogicalProject(p) => p
             .items
             .iter()
@@ -2375,7 +2379,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             cols
         }
 
-        Operator::LogicalRepeat(repeat) => repeat_output_columns(memo, &expr.children, repeat),
+        Operator::LogicalRepeat(repeat) => {
+            repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat)
+        }
 
         // Passthrough operators: inherit output columns from first child.
         Operator::LogicalFilter(_)
@@ -2397,6 +2403,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
         // Join: derive output columns with nullable widening per join kind.
         // SEMI/ANTI return only the surviving side; OUTER widens the null-producing side.
         Operator::LogicalJoin(j) => {
+            if let Some(output) = &j.output_columns {
+                return Ok(output.to_vec());
+            }
             let left_cols = expr
                 .children
                 .first()
@@ -2417,7 +2426,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
         Operator::LogicalExcept(op) => op.output_columns.clone(),
 
         // Physical operator counterparts.
-        Operator::PhysicalScan(s) => s.columns.clone(),
+        Operator::PhysicalScan(s) => s.output_columns()?,
         Operator::PhysicalProject(p) => p
             .items
             .iter()
@@ -2459,7 +2468,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             cols.extend(tf.output_columns.clone());
             cols
         }
-        Operator::PhysicalRepeat(repeat) => repeat_output_columns(memo, &expr.children, repeat),
+        Operator::PhysicalRepeat(repeat) => {
+            repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat)
+        }
         Operator::PhysicalFilter(_)
         | Operator::PhysicalSort(_)
         | Operator::PhysicalLimit(_)
@@ -2521,7 +2532,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
                 "IMV marker operators must be eliminated by the IMV rewrite stage before output-column derivation"
             )
         }
-    }
+    })
 }
 
 fn child_output_columns(
@@ -2536,12 +2547,10 @@ fn child_output_columns(
         .unwrap_or_default()
 }
 
-fn repeat_output_columns(
-    memo: &Memo,
-    children: &[usize],
+pub(super) fn repeat_output_columns(
+    mut columns: Vec<crate::common::OutputColumn>,
     repeat: &super::operator::RepeatOp,
 ) -> Vec<crate::common::OutputColumn> {
-    let mut columns = child_output_columns(memo, children, 0);
     for column in &mut columns {
         if repeat.all_rollup_column_ids.contains(&column.column_id)
             && repeat

@@ -258,6 +258,7 @@ fn folds_values_rows_join_condition_and_sort_keys() {
 
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(sum),

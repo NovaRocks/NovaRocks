@@ -223,6 +223,7 @@ fn inner_join_derivation_merges_cross_side_equality() {
     let join = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
@@ -260,6 +261,7 @@ fn left_join_derivation_does_not_merge_cross_side_equality() {
     let join = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::LeftOuter,
             condition: Some(condition),
@@ -499,6 +501,7 @@ fn joins_pass_on_equalities_of_the_rows_they_keep() {
         .collect();
         for op in [
             Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: kind,
                 condition,

@@ -386,6 +386,7 @@ impl Pass<'_, '_> {
                 let condition =
                     scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?;
                 let op = Operator::LogicalJoin(LogicalJoinOp {
+                    output_columns: None,
                     naa_author: None,
                     join_type: JoinKind::Inner,
                     condition,

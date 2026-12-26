@@ -184,6 +184,7 @@ fn semi_join(
     });
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::LeftSemi,
             condition: cond_id,
@@ -208,6 +209,7 @@ fn inner_join(
     });
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: cond_id,

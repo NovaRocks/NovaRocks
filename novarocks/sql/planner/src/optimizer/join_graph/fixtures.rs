@@ -336,6 +336,7 @@ pub(crate) fn filter(arena: &mut ScalarArena, terms: &[ScalarId], input: OptExpr
 pub(crate) fn join_op(arena: &mut ScalarArena, terms: &[ScalarId]) -> LogicalJoinOp {
     let condition = all_of(arena, terms);
     LogicalJoinOp {
+        output_columns: None,
         naa_author: None,
         join_type: if condition.is_some() {
             JoinKind::Inner

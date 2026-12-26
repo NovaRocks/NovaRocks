@@ -138,6 +138,7 @@ fn logical_join_expr(
     MExpr {
         id,
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type,
             condition,
