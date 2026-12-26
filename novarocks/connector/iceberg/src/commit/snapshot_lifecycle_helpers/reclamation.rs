@@ -224,17 +224,18 @@ async fn reclaim_round(
     let result = jobs
         .expired_files(
             live,
-            retention.removed_snapshots.iter().map(|s| {
-                (
-                    s.snapshot_id(),
-                    s.manifest_list().to_owned(),
-                    retention.format_version,
-                )
-            }),
             retention
-                .removed_statistics
+                .removed_snapshots
                 .iter()
-                .map(|(path, hint)| (path.clone(), *hint)),
+                .map(|s| {
+                    (
+                        s.snapshot_id(),
+                        s.manifest_list().to_owned(),
+                        retention.format_version,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            retention.removed_statistics.clone(),
             &mut progress,
         )
         .await;

@@ -543,7 +543,8 @@ impl<'a> ReadJobs<'a> {
         let slots = self
             .slots
             .filter(|_| sources.len() >= MIN_PARALLEL_MANIFESTS);
-        let jobs = sources.iter().map(|(_, source)| {
+        let jobs = (0..sources.len()).map(|index| {
+            let source = &sources[index].1;
             let io = self.io.clone();
             let context = self.context.clone();
             let uri = source.uri.clone();
