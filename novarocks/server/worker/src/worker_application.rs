@@ -569,6 +569,24 @@ impl WorkerApplicationHost {
         Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn memory_page_scope(
+        &self,
+    ) -> Option<(
+        novarocks_dev_controls::scope::SessionScope,
+        crate::worker_test_session::ReleaseRootBackings,
+    )> {
+        let session = self.test_session.as_ref()?;
+        let controls = session.rpc_controls.clone();
+        Some((
+            session.scope().clone(),
+            Arc::new(move |directory| {
+                controls.release_root_backings(Some(directory));
+                Ok(())
+            }),
+        ))
+    }
+
     pub fn start_refresh(&mut self) {
         self.metrics_http_server.start_refresh(
             #[cfg(novarocks_dev_controls)]

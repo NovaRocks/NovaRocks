@@ -24,6 +24,8 @@ use std::sync::Arc;
 use novarocks_execution::exec::chunk::{Chunk, validate_root_chunk};
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime::exchange::TestEventObserver;
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution::runtime::memory_test_control::RootInputObservation;
 use novarocks_execution::runtime::node_memory::NodeMemory;
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::task::io::buffer_pressure::TaskInputWait;
@@ -311,6 +313,8 @@ pub struct RootSegmentWriter {
     terminated: bool,
     #[cfg(novarocks_dev_controls)]
     completion_observer: Option<Arc<dyn TestEventObserver>>,
+    #[cfg(novarocks_dev_controls)]
+    input_observation: Option<Arc<dyn RootInputObservation>>,
 }
 
 impl RootSegmentWriter {
@@ -329,6 +333,8 @@ impl RootSegmentWriter {
             terminated: false,
             #[cfg(novarocks_dev_controls)]
             completion_observer: None,
+            #[cfg(novarocks_dev_controls)]
+            input_observation: None,
         }
     }
 
@@ -374,9 +380,20 @@ impl RootSegmentWriter {
         if self.segment.bytes.is_empty() && !end {
             return Ok(());
         }
-        self.channel
-            .publish(&mut self.segment.bytes, end.then_some(self.rows))
-            .map_err(RootChannelError::into_execution)?;
+        let terminal = end.then_some(self.rows);
+        #[cfg(novarocks_dev_controls)]
+        let result = match self.input_observation.take() {
+            Some(observer) => self.channel.publish_observed(
+                &mut self.segment.bytes,
+                terminal,
+                self.input.is_some(),
+                observer.as_ref(),
+            ),
+            None => self.channel.publish(&mut self.segment.bytes, terminal),
+        };
+        #[cfg(not(novarocks_dev_controls))]
+        let result = self.channel.publish(&mut self.segment.bytes, terminal);
+        result.map_err(RootChannelError::into_execution)?;
         self.first = false;
         if end {
             self.observe_end();
@@ -462,6 +479,11 @@ impl RootResultWriter for RootSegmentWriter {
         Ok(())
     }
 
+    #[cfg(novarocks_dev_controls)]
+    fn observe_input(&mut self, observation: Arc<dyn RootInputObservation>) {
+        self.input_observation = Some(observation);
+    }
+
     fn advance(&mut self) -> ExecutionResult<RootWriterStep> {
         if self.channel.is_closed() {
             return Ok(RootWriterStep::Closed);
@@ -480,7 +502,20 @@ impl RootResultWriter for RootSegmentWriter {
             }
         }
         let bounded = self.segment.at_bound();
+        #[cfg(novarocks_dev_controls)]
+        let observation = self
+            .input_observation
+            .as_ref()
+            .filter(|_| self.segment.bytes.is_empty());
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = observation {
+            observer.advancing();
+        }
         let turn = encoder.step(self.segment.window()?)?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = observation {
+            observer.advanced()?;
+        }
         self.segment.used += turn.emitted_bytes;
         let done = turn.status == RenderTurnStatus::InputComplete;
         if done {

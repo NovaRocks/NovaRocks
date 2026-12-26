@@ -16,8 +16,21 @@
 // under the License.
 
 //! Original Task positions that can yield to a finite development action.
+use crate::exec::chunk::Chunk;
 use crate::{exec::pipeline::step::WaitFact, runtime::task::ExecutionResult};
 use novarocks_memory::MemoryTrackingContext;
+use std::{sync::Arc, time::Instant};
+
+/// Follows just the original nonempty batch. The writer calls the observation
+/// on its Driver, outside the channel lock. An alias can only be requested for
+/// a full segment whose published payload can no longer be extended.
+pub trait RootInputObservation: Send + Sync {
+    fn wait(&self) -> ExecutionResult<Option<WaitFact>>;
+    fn advancing(&self);
+    fn advanced(&self) -> ExecutionResult<()>;
+    fn retain_segment(&self) -> bool;
+    fn published(&self, at: Instant, sequence: u64, extended: bool, alias: Option<bytes::Bytes>);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Position {
@@ -27,6 +40,16 @@ pub enum Position {
 }
 
 pub trait TaskMemoryControl: Send + Sync {
+    fn accepted_root(
+        &self,
+        _input: &Chunk,
+        _operator: usize,
+        _memory: &MemoryTrackingContext,
+        _origin: Instant,
+    ) -> ExecutionResult<Option<Arc<dyn RootInputObservation>>> {
+        Ok(None)
+    }
+
     fn before_search_flush(&self, offset: usize, arrived: &dyn Fn(), stopped: &dyn Fn() -> bool);
     fn reach(
         &self,

@@ -338,6 +338,7 @@ impl Drop for RpcReplayTargetReservation {
 /// into only the RPC domain owners. There is no process-global accessor.
 #[derive(Debug)]
 pub struct RpcTestControls {
+    pub(crate) root_backings: OnceLock<crate::memory_test_control::RootBackings>,
     observation: OnceLock<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     failure: Arc<OnceLock<String>>,
     faults: Vec<FaultGrant>,
@@ -357,6 +358,7 @@ impl RpcTestControls {
         let (faults, holds) = RpcBindings::from_grants(handles)?.into_grants();
         Ok(Self {
             failure: Arc::default(),
+            root_backings: OnceLock::new(),
             observation: OnceLock::new(),
             faults,
             holds,
@@ -748,6 +750,21 @@ impl RpcTestControls {
                 )
             });
         })
+    }
+
+    pub fn install_root_backings(
+        &self,
+        scope: &novarocks_dev_controls::scope::SessionScope,
+    ) -> Result<(), String> {
+        self.root_backings
+            .set(crate::memory_test_control::RootBackings::bind(scope)?)
+            .map_err(|_| "Root backing grants already installed".into())
+    }
+
+    pub fn release_root_backings(&self, directory: Option<&Path>) {
+        if let Some(backings) = self.root_backings.get() {
+            backings.release(directory);
+        }
     }
 
     pub(crate) fn claim_memory(

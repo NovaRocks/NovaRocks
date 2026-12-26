@@ -20,9 +20,12 @@
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_dev_controls::memory::{MemoryPoint, Signal, TaskSignals};
 use novarocks_execution::{
-    exec::pipeline::step::{WaitFact, WaitReason},
+    exec::{
+        chunk::Chunk,
+        pipeline::step::{WaitFact, WaitReason},
+    },
     runtime::{
-        memory_test_control::{Position, TaskMemoryControl},
+        memory_test_control::{Position, RootInputObservation, TaskMemoryControl},
         observable::Observable,
         task::{ExecutionFailure, ExecutionResult},
     },
@@ -30,7 +33,13 @@ use novarocks_execution::{
 use novarocks_execution_types::TaskIdentity;
 use novarocks_memory::MemoryTrackingContext;
 use novarocks_resource_api::stop::StopToken;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
+};
+mod backing;
+pub(crate) use backing::RootBackings;
+use backing::{Data, Slot};
 
 pub(crate) struct MemoryHold {
     task: TaskIdentity,
@@ -56,11 +65,12 @@ impl Drop for Active {
 #[derive(Default)]
 struct Gate {
     signal: Arc<Observable>,
-    completed: std::sync::OnceLock<ExecutionResult<()>>,
+    /// True only for a requested advance. Teardown also wakes waiters.
+    completed: OnceLock<ExecutionResult<bool>>,
 }
 
 impl Gate {
-    fn finish(&self, result: ExecutionResult<()>) {
+    fn finish(&self, result: ExecutionResult<bool>) {
         if self.completed.set(result).is_ok() {
             self.signal.notify_observers();
         }
@@ -105,13 +115,149 @@ impl MemoryHold {
     }
 }
 
-struct Action {
+/// Passive identity and memory route. This can outlive its Task, but has
+/// no permission to submit, stop or wait for any Task.
+struct Location {
     task: TaskIdentity,
-    claim: RpcFaultClaim,
+    token: String,
     position: Position,
     operator: usize,
     bytes: u64,
     memory: MemoryTrackingContext,
+    origin: Option<Instant>,
+}
+
+impl Location {
+    fn observe(
+        &self,
+        phase: &str,
+        backing: &str,
+        backing_bytes: usize,
+        sequence: u64,
+        extended: bool,
+    ) {
+        let line = self.snapshot(phase, backing, backing_bytes, sequence, extended);
+        eprintln!("{line}");
+    }
+
+    fn snapshot(
+        &self,
+        phase: &str,
+        backing: &str,
+        backing_bytes: usize,
+        sequence: u64,
+        extended: bool,
+    ) -> String {
+        let query = self.memory.query();
+        let pool = query.pool();
+        let execution = self.task.query_execution_id();
+        let restricted = self.memory.is_task_restricted();
+        let q = pool.accounted_bytes();
+        let f = pool.outstanding_growth_bytes();
+        let e = pool.capacity_bytes();
+        let task_bytes = self.memory.task_observation().accounted_bytes();
+        let pending = self.memory.pending_task_bytes();
+        let query_bytes = query.accounted_bytes();
+        let query_growth = query.outstanding_growth_bytes();
+        let at = self.origin.map(|origin| origin.elapsed().as_nanos());
+        format!(
+            "{} token={} process={} execution_id={}:{}:{} stage={} task={} operator={} phase={} point={:?} bytes={} q={q} f={f} e={e} query_bytes={query_bytes} query_growth={query_growth} task_bytes={task_bytes} pending={pending} restricted={restricted} backing={backing} backing_bytes={backing_bytes} sequence={sequence} extended={extended} at_ns={}",
+            novarocks_observation_markers::TASK_MEMORY_HOLD,
+            self.token,
+            self.task.worker_process_id(),
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get(),
+            self.task.stage_id().get(),
+            self.task.task_id().get(),
+            self.operator,
+            phase,
+            self.position,
+            self.bytes,
+            at.map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into())
+        )
+    }
+}
+
+struct RootObservation {
+    location: Arc<Location>,
+    gate: Arc<Gate>,
+    signals: TaskSignals,
+    claim: RpcFaultClaim,
+    segment: Option<Arc<Slot>>,
+    before: OnceLock<String>,
+}
+
+impl RootObservation {
+    fn permitted(&self) -> bool {
+        matches!(self.gate.completed.get(), Some(Ok(true))) && self.claim.cancellation().is_active()
+    }
+}
+
+impl RootInputObservation for RootObservation {
+    fn wait(&self) -> ExecutionResult<Option<WaitFact>> {
+        self.gate.wait()
+    }
+
+    fn advancing(&self) {
+        if self.permitted() {
+            // Record the actual Driver restriction before Segment::window.
+            // Publish only if the encoder then completes this turn.
+            self.before
+                .get_or_init(|| self.location.snapshot("advanced", "none", 0, 0, false));
+        }
+    }
+
+    fn advanced(&self) -> ExecutionResult<()> {
+        if self.permitted()
+            && let Some(line) = self.before.get()
+        {
+            eprintln!("{line}");
+            self.signals.publish(Signal::Advanced).map_err(|error| {
+                self.claim.retain_failure(&error.to_string());
+                invalid(error)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn retain_segment(&self) -> bool {
+        self.permitted() && self.segment.as_ref().is_some_and(|slot| slot.open())
+    }
+
+    fn published(&self, at: Instant, sequence: u64, extended: bool, alias: Option<bytes::Bytes>) {
+        if !self.permitted() {
+            return;
+        }
+        if let (Some(slot), Some(bytes)) = (&self.segment, alias) {
+            slot.retain(Data::Segment(bytes), &self.location, sequence);
+        }
+        let location = &self.location;
+        let execution = location.task.query_execution_id();
+        eprintln!(
+            "{} token={} process={} execution_id={}:{}:{} stage={} task={} operator={} phase=published point={:?} sequence={sequence} extended={extended} at_ns={}",
+            novarocks_observation_markers::TASK_MEMORY_HOLD,
+            location.token,
+            location.task.worker_process_id(),
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get(),
+            location.task.stage_id().get(),
+            location.task.task_id().get(),
+            location.operator,
+            location.position,
+            at.saturating_duration_since(location.origin.expect("Root time origin"))
+                .as_nanos(),
+        );
+    }
+}
+
+struct Action {
+    location: Arc<Location>,
+    backing_bytes: usize,
+    backing: Option<Arc<Slot>>,
+    claim: RpcFaultClaim,
     gate: Arc<Gate>,
     signals: TaskSignals,
     stop: StopToken,
@@ -119,32 +265,15 @@ struct Action {
 
 impl Action {
     fn observe(&self, phase: &str) {
-        let query = self.memory.query();
-        let pool = query.pool();
-        eprintln!(
-            "{} token={} process={} stage={} task={} operator={} phase={} point={:?} bytes={} q={} f={} e={} query_bytes={} query_growth={} task_bytes={} pending={} restricted={}",
-            novarocks_observation_markers::TASK_MEMORY_HOLD,
-            self.claim.token,
-            self.task.worker_process_id(),
-            self.task.stage_id().get(),
-            self.task.task_id().get(),
-            self.operator,
-            phase,
-            self.position,
-            self.bytes,
-            pool.accounted_bytes(),
-            pool.outstanding_growth_bytes(),
-            pool.capacity_bytes(),
-            query.accounted_bytes(),
-            query.outstanding_growth_bytes(),
-            self.memory.task_observation().accounted_bytes(),
-            self.memory.pending_task_bytes(),
-            self.memory.is_task_restricted()
-        );
+        let (backing, bytes) = match (self.location.position, phase) {
+            (Position::AcceptedRoot(_), "arrived") => ("input", self.backing_bytes),
+            _ => ("none", 0),
+        };
+        self.location.observe(phase, backing, bytes, 0, false);
     }
 
     async fn run(&self) -> ExecutionResult<()> {
-        let mut balance = self.memory.growth();
+        let mut balance = self.location.memory.growth();
         let cancellation = self.claim.cancellation();
         self.claim.record_hit().map_err(invalid)?;
         self.observe("arrived");
@@ -158,26 +287,26 @@ impl Action {
             {
                 return Ok(());
             }
-            if self.bytes != 0
+            if self.location.bytes != 0
                 && balance.remaining_bytes() == 0
                 && self.signals.received(Signal::Reserve).map_err(invalid)?
             {
                 if self.stop.is_stopped() || !cancellation.is_active() {
                     return Ok(());
                 }
-                balance
-                    .set_bytes(self.bytes)
-                    .map_err(|cause| ExecutionFailure::growth_refusal(&self.memory, cause))?;
+                balance.set_bytes(self.location.bytes).map_err(|cause| {
+                    ExecutionFailure::growth_refusal(&self.location.memory, cause)
+                })?;
                 self.observe("reserved");
                 self.signals.publish(Signal::Reserved).map_err(invalid)?;
             }
             if self.gate.completed.get().is_none()
                 && self.signals.received(Signal::Advance).map_err(invalid)?
             {
-                if balance.remaining_bytes() != self.bytes {
+                if balance.remaining_bytes() != self.location.bytes {
                     return Err(invalid("advance before reservation"));
                 }
-                self.gate.finish(Ok(()));
+                self.gate.finish(Ok(true));
             }
             tokio::select! {
                 _ = self.stop.stopped() => return Ok(()),
@@ -190,7 +319,14 @@ impl Action {
 
 impl Drop for Action {
     fn drop(&mut self) {
-        self.gate.finish(Ok(()));
+        self.gate.finish(Ok(false));
+        // A normal Task stop leaves the role's reference intact. A failed
+        // control or a closed scope must not require any further request.
+        if let Some(slot) = &self.backing
+            && (std::thread::panicking() || !self.claim.cancellation().is_active())
+        {
+            slot.close();
+        }
         self.observe("released");
         if let Err(error) = self.signals.publish(Signal::Released) {
             self.claim.retain_failure(&error.to_string());
@@ -233,16 +369,49 @@ impl TaskMemoryControl for MemoryHold {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "The selected Task owns and aborts this bounded grant monitor"
-    )]
     fn reach(
         &self,
         position: Position,
         operator: usize,
         memory: &MemoryTrackingContext,
     ) -> ExecutionResult<Option<WaitFact>> {
+        if matches!(position, Position::AcceptedRoot(_)) {
+            return Err(invalid("Root holds require the accepted input"));
+        }
+        match self.start(position, operator, memory, None)? {
+            Some((gate, _)) => gate.wait(),
+            None => Ok(None),
+        }
+    }
+
+    fn accepted_root(
+        &self,
+        input: &Chunk,
+        operator: usize,
+        memory: &MemoryTrackingContext,
+        origin: Instant,
+    ) -> ExecutionResult<Option<Arc<dyn RootInputObservation>>> {
+        let position = Position::AcceptedRoot(input.len() as u64);
+        Ok(self
+            .start(position, operator, memory, Some((input, origin)))?
+            .and_then(|(_, observer)| observer))
+    }
+}
+
+type Started = (Arc<Gate>, Option<Arc<dyn RootInputObservation>>);
+
+impl MemoryHold {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The selected Task owns and aborts this bounded grant monitor"
+    )]
+    fn start(
+        &self,
+        position: Position,
+        operator: usize,
+        memory: &MemoryTrackingContext,
+        root: Option<(&Chunk, Instant)>,
+    ) -> ExecutionResult<Option<Started>> {
         let mut active = self
             .active
             .lock()
@@ -251,7 +420,7 @@ impl TaskMemoryControl for MemoryHold {
             if current.position != position || current.operator != operator {
                 return Ok(None);
             }
-            return current.gate.wait();
+            return Ok(Some((current.gate.clone(), None)));
         }
         let point = match position {
             Position::BeforeBlock(_) => MemoryPoint::BeforeBlock,
@@ -271,31 +440,57 @@ impl TaskMemoryControl for MemoryHold {
         let signals =
             TaskSignals::new(claim.root(), &claim.token, claim.backend_index).map_err(invalid)?;
         let gate = Arc::new(Gate::default());
-        let action = Action {
+        let location = Arc::new(Location {
             task: self.task,
-            claim,
+            token: claim.token.clone(),
             position,
             operator,
             bytes,
             memory: memory.clone(),
+            origin: root.map(|(_, origin)| origin),
+        });
+        let mut backing_bytes = 0;
+        let slot = root.and_then(|_| self.controls.root_backings.get()?.selected(&claim));
+        let observer = root.map(|(input, _)| {
+            let batch = input.record_batch();
+            backing_bytes = backing::payload_bytes(batch);
+            if let Some(slot) = slot.as_ref().filter(|slot| slot.input) {
+                slot.retain(Data::Input(batch.clone()), &location, 0);
+            }
+            Arc::new(RootObservation {
+                location: location.clone(),
+                gate: gate.clone(),
+                signals: signals.clone(),
+                claim: claim.clone(),
+                before: OnceLock::new(),
+                segment: slot.clone().filter(|slot| !slot.input),
+            }) as Arc<dyn RootInputObservation>
+        });
+        let action = Action {
+            location,
+            backing: slot,
+            backing_bytes,
+            claim,
             gate: gate.clone(),
             signals,
             stop: self.stop.clone(),
         };
         let monitor = self.runtime.spawn(async move {
             if let Err(error) = action.run().await {
+                if let Some(slot) = &action.backing {
+                    slot.close();
+                }
                 action.claim.retain_failure(&error.to_string());
                 action.gate.finish(Err(error));
             }
         });
-        let wait = gate.wait();
         *active = Some(Active {
             position,
             operator,
-            gate,
+            gate: gate.clone(),
             monitor,
         });
-        wait
+        Ok(Some((gate, observer)))
     }
 }
 

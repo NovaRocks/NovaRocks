@@ -264,3 +264,31 @@ impl TaskSignals {
         self.0.with_extension(format!("{signal:?}")).try_exists()
     }
 }
+
+pub const PAGE_DOMAIN: &str = "memory-pages";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PagePlan {
+    Correction,
+    Normal,
+    SlowExit,
+    Competition,
+    Escalation,
+    Overlap,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageWindow {
+    pub plan: PagePlan,
+    pub directory: PathBuf,
+    pub root: PathBuf,
+    pub participants: Vec<String>,
+    pub backend_index: usize,
+    pub process_bytes: u64,
+    pub page_bytes: u64,
+    pub chunks: Vec<u64>,
+    pub budget_bytes: u64,
+    pub other_bytes: u64,
+}

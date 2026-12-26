@@ -103,3 +103,128 @@ fn reservation_survives_advance_and_returns_once_on_end_or_stop() {
         assert_eq!(query.outstanding_growth_bytes(), 0);
     }
 }
+
+fn root_batch() -> Chunk {
+    use arrow::{
+        array::StringArray,
+        datatypes::{DataType, Field},
+    };
+    use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
+    let value = FunctionValueType::new(DataType::Utf8, true);
+    let slot = ChunkSlotSchema::try_new_typed(
+        SlotId::new(1),
+        Arc::new(Field::new("value", DataType::Utf8, true)),
+        value.typed_binding().clone(),
+        None,
+        ValueTypeStorageLifetime::pure(),
+    )
+    .unwrap();
+    let schema = ChunkSchema::try_new_typed(vec![slot], ValueTypeStorageLifetime::pure()).unwrap();
+    Chunk::try_new_with_columns(
+        Arc::new(schema),
+        vec![Arc::new(StringArray::from(vec!["materialized input"]))],
+    )
+    .unwrap()
+}
+
+/// Inspect private claim ownership and lifetime after the original Task stops.
+#[tokio::test]
+async fn retained_root_is_independent_of_task_exit_and_cannot_reopen_after_release() {
+    use crate::test_controls::testkit::controlled_root_backing;
+    for (first, fail) in [(true, false), (true, true), (false, false)] {
+        let fixture = controlled_root_backing(first);
+        fixture
+            .controls
+            .install_root_backings(fixture.role.scope())
+            .unwrap();
+        bind_fixture(&fixture, QueryLifecycleFaultKind::TaskMemoryHold);
+        let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
+        let query = manager.open_query(ExternalRef::new(71, 73), None).unwrap();
+        let memory = query
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let stop = StopSource::new();
+        let hold = MemoryHold::new(
+            task(&fixture, 1),
+            fixture.controls.clone(),
+            stop.view(),
+            tokio::runtime::Handle::current(),
+        );
+        let signals = TaskSignals::new(fixture.directory.path(), &fixture.token, 0).unwrap();
+        // An existing arrival makes the actual publication fail.
+        if fail {
+            signals.publish(Signal::Arrived).unwrap();
+        }
+        let input = root_batch();
+        let array = Arc::downgrade(&input.columns()[0]);
+        let observer = hold
+            .accepted_root(&input, 0, &memory, Instant::now())
+            .unwrap()
+            .unwrap();
+        let wait = observer.wait().unwrap().unwrap();
+        if fail {
+            drop(input);
+            until(|| signals.received(Signal::Released).unwrap()).await;
+            assert!(observer.wait().is_err());
+            assert!(array.upgrade().is_none());
+            continue;
+        }
+        until(|| signals.received(Signal::Arrived).unwrap()).await;
+        assert_eq!(wait.reason, WaitReason::Dependency);
+        assert!(!signals.received(Signal::Advanced).unwrap());
+        assert!(
+            hold.accepted_root(&input, 0, &memory, Instant::now())
+                .unwrap()
+                .is_none()
+        );
+        drop(input);
+        let segment = bytes::Bytes::from(vec![9u8; 1024]);
+        if !first {
+            signals.publish(Signal::Advance).unwrap();
+            until(|| wait.observable.generation() != wait.observed_generation).await;
+            assert!(observer.wait().unwrap().is_none());
+            assert!(!signals.received(Signal::Advanced).unwrap());
+            observer.advancing();
+            observer.advanced().unwrap();
+            assert!(signals.received(Signal::Advanced).unwrap());
+            assert!(observer.retain_segment());
+            observer.published(Instant::now(), 1, false, Some(segment.clone()));
+            assert!(!segment.is_unique());
+        }
+        stop.request_stop();
+        until(|| signals.received(Signal::Released).unwrap()).await;
+        drop(hold);
+        fixture
+            .controls
+            .release_root_backings(Some(&fixture.directory.path().join("foreign")));
+        assert_eq!(array.upgrade().is_some(), first);
+        assert_eq!(segment.is_unique(), first);
+        fixture
+            .controls
+            .release_root_backings(Some(fixture.directory.path()));
+        assert!(array.upgrade().is_none());
+        assert!(segment.is_unique());
+        assert!(!observer.retain_segment());
+        observer.published(Instant::now(), 2, false, Some(segment.clone()));
+        assert!(segment.is_unique());
+        fixture.controls.release_root_backings(None);
+    }
+}
+
+#[test]
+fn materialized_root_bytes_exclude_repeated_views_and_overlapping_slices() {
+    use arrow::array::{ArrayRef, RecordBatch, StringArray};
+    let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "bc", "def"]));
+    let batch = RecordBatch::try_from_iter([
+        ("left", values.slice(0, 2)),
+        ("right", values.slice(1, 2)),
+        ("alias", values),
+    ])
+    .unwrap();
+    assert_eq!(backing::payload_bytes(&batch), 6);
+}

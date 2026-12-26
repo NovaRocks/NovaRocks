@@ -496,6 +496,9 @@ impl Drop for GrowthWait {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+type RootObservation = Arc<dyn crate::runtime::memory_test_control::RootInputObservation>;
+
 pub struct DriverStep<'a> {
     control: &'a RuntimeErrorState,
     work: &'a mut DriverTurn,
@@ -583,6 +586,23 @@ impl<'a> DriverStep<'a> {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn root_input_control(
+        &self,
+    ) -> Option<
+        impl FnOnce(&crate::exec::chunk::Chunk) -> ExecutionResult<Option<RootObservation>> + '_,
+    > {
+        let runtime = self.work.runtime.as_ref()?;
+        let control = runtime.memory_test_control.as_ref()?;
+        let memory = self.memory_context?;
+        let operator = self.site?.operator_ordinal;
+        let origin = runtime
+            .execution_runtime()?
+            .node_memory()
+            .observation_origin();
+        Some(move |input| control.accepted_root(input, operator, memory, origin))
+    }
+
     // Design: ADR-0345 (docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn hold_memory_position(
@@ -650,7 +670,7 @@ impl<'a> DriverStep<'a> {
                 let trace = Arc::new(GrowthTrace {
                     observer,
                     identity: format!(
-                        "growth_id={} remaining_bytes={} query_high={} query_low={} attempt={} stage={} task={} operator={} registration_q={} registration_e={} process={}",
+                        "growth_id={} remaining_bytes={} query_high={} query_low={} attempt={} stage={} task={} operator={} registration_q={} registration_e={} step_growth={} task_restricted={} process={}",
                         node.allocate_identity(),
                         balance.remaining_bytes(),
                         query.high(),
@@ -661,6 +681,8 @@ impl<'a> DriverStep<'a> {
                         site.operator_ordinal,
                         pool.accounted_bytes(),
                         pool.capacity_bytes(),
+                        context.peek_step_growth(),
+                        context.is_task_restricted(),
                         task.worker_process_id()
                     ),
                     parks: AtomicU64::new(0),
