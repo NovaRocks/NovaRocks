@@ -118,6 +118,10 @@ pub struct StatementDecision {
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
     usage: StatementUsageWriter,
+    #[cfg(any(test, novarocks_dev_controls))]
+    on_return: OnceLock<Box<dyn Fn(crate::statement_usage::StatementUsage) + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) settlement_results: Mutex<Vec<bool>>,
     state: Mutex<State>,
     changed: Notify,
     rules: StatementRuleSummaries,
@@ -150,6 +154,10 @@ impl StatementDecision {
             timeout,
             place: cancellation.requester().place().clone(),
             usage: StatementUsageWriter::new(),
+            #[cfg(any(test, novarocks_dev_controls))]
+            on_return: OnceLock::new(),
+            #[cfg(test)]
+            settlement_results: Mutex::default(),
             state: Mutex::default(),
             changed: Notify::new(),
             rules: StatementRuleSummaries::default(),
@@ -476,10 +484,34 @@ impl StatementDecision {
         Some(StatementCut { first, facts })
     }
 
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn observe_permit_return(
+        &self,
+        observer: impl Fn(crate::statement_usage::StatementUsage) + Send + Sync + 'static,
+    ) {
+        assert!(self.on_return.set(Box::new(observer)).is_ok());
+    }
+
+    pub(crate) fn settle_admission(&self) -> bool {
+        #[cfg(any(test, novarocks_dev_controls))]
+        let before = self
+            .on_return
+            .get()
+            .map(|observer| (observer, self.usage_reader().read()));
+        let returned = self.requester.settle();
+        #[cfg(test)]
+        self.settlement_results.lock().unwrap().push(returned);
+        #[cfg(any(test, novarocks_dev_controls))]
+        if returned && let Some((observer, usage)) = before {
+            observer(usage);
+        }
+        returned
+    }
+
     /// Complete the notification tail only after the original registry has
     /// published the conclusion and released its lock.
     pub(crate) fn publish_settlement(&self) {
-        self.requester.settle();
+        self.settle_admission();
         self.changed.notify_waiters();
     }
 

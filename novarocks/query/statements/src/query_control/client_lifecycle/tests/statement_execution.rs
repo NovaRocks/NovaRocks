@@ -1487,3 +1487,95 @@ async fn replacement_ends_only_the_matching_process_observation() {
     assert_eq!(snapshot.counters.physical_input_bytes, None);
     assert_eq!(snapshot.nodes, None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn deadline_returns_only_the_usage_already_observed_on_the_original_statement() {
+    use crate::statement_usage::StatementUsage;
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture
+        .service
+        .begin_queued_governed_query_statement(
+            session.token(),
+            &fixture.workload.root_admission(),
+            Some(tokio::time::Instant::now() + Duration::from_secs(5)),
+            Some(5000),
+            None,
+        )
+        .await
+        .unwrap();
+    let decision = statement.decision();
+    let (sender, received) = std::sync::mpsc::channel();
+    decision.observe_permit_return(move |value| sender.send(value).unwrap());
+    let writer = decision.usage_writer();
+    let reader = decision.usage_reader();
+    writer.add(28_000_000, 18 << 20);
+    decision.due().await;
+    fixture.service.cut_statement(decision, None).unwrap();
+    assert_eq!(*decision.settlement_results.lock().unwrap(), [true]);
+    writer.add(5_000_000, 1 << 20);
+    fixture
+        .service
+        .settle_client_query(&registration, user_canceled(), fixture.at(6000))
+        .unwrap();
+    assert_eq!(*decision.settlement_results.lock().unwrap(), [true, false]);
+    assert_eq!(
+        received.try_iter().collect::<Vec<_>>(),
+        [StatementUsage {
+            cpu_time_millis: 28,
+            physical_input_bytes: 18 << 20
+        }]
+    );
+    assert_eq!(
+        reader.read(),
+        StatementUsage {
+            cpu_time_millis: 33,
+            physical_input_bytes: 19 << 20
+        }
+    );
+}
+
+#[tokio::test]
+async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() {
+    for granted in [false, true] {
+        let fixture = Fixture::with_workload(
+            None,
+            WorkloadConfig {
+                query_concurrency_limit: 1,
+                waiting_limit: 1,
+                ..WorkloadConfig::default()
+            },
+        );
+        let first = fixture.post(None);
+        let holder = fixture.session(&first);
+        let second = fixture.post(None);
+        let next = fixture.session(&second);
+        let admission = fixture.workload.root_admission();
+        let _running = fixture
+            .service
+            .begin_queued_governed_query_statement(holder.token(), &admission, None, None, None)
+            .await
+            .unwrap();
+        let mut waiting = Box::pin(fixture.service.begin_queued_governed_query_statement(
+            next.token(),
+            &admission,
+            None,
+            None,
+            None,
+        ));
+        assert!(futures::poll!(&mut waiting).is_pending());
+        let decision = second.decision().unwrap();
+        let (sender, received) = std::sync::mpsc::channel();
+        decision.observe_permit_return(move |value| sender.send(value).unwrap());
+        if granted {
+            fixture
+                .service
+                .settle_client_query(&first, user_canceled(), fixture.at(1))
+                .unwrap();
+        }
+        assert_eq!(decision.settle_place(), granted);
+        assert!(!decision.settle_place());
+        assert_eq!(received.try_iter().count(), usize::from(granted));
+    }
+}
