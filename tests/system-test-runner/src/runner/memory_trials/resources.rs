@@ -30,6 +30,7 @@ fn limit(available: u64, max: &str, current: &str) -> Result<u64> {
 fn linux() -> Result<(u64, Value)> {
     let info = fs::read_to_string("/proc/meminfo")?;
     let host = bytes(&info, "MemAvailable:")?;
+    let total = bytes(&info, "MemTotal:")?;
     let mut available = host;
     let groups = fs::read_to_string("/proc/self/cgroup")?;
     let relative = groups
@@ -50,13 +51,15 @@ fn linux() -> Result<(u64, Value)> {
         for key in ["memory.max", "memory.high"] {
             let max = read(key)?;
             available = limit(available, &max, &current)?;
-            limits.push(json!({"controller":key,"limit":max.trim(),"current":current.trim()}));
+            limits.push(
+                json!({"group":level,"controller":key,"limit":max.trim(),"current":current.trim()}),
+            );
         }
     }
     let pressure = fs::read_to_string("/proc/pressure/memory")?;
     Ok((
         available,
-        json!({"host_available":host,"cgroups":limits,"pressure":pressure}),
+        json!({"host_total":total,"host_available":host,"cgroups":limits,"pressure":pressure}),
     ))
 }
 
@@ -78,8 +81,10 @@ fn mac() -> Result<(u64, Value)> {
     let page = output("/usr/sbin/sysctl", &["-n", "hw.pagesize"])?
         .trim()
         .parse::<u64>()?;
-    let available = (count("Pages free:")? + count("Pages inactive:")?)
-        .checked_mul(page)
+    let inactive = count("Pages inactive:")?;
+    let available = count("Pages free:")?
+        .checked_add(inactive)
+        .and_then(|pages| pages.checked_mul(page))
         .context("host memory overflow")?;
     let level = output(
         "/usr/sbin/sysctl",
@@ -92,31 +97,57 @@ fn mac() -> Result<(u64, Value)> {
     ))
 }
 
+/// The original requests and retained query buffers are already live at
+/// this point. Only the new extents and their metadata are still pending.
+pub(crate) fn pending_pages(bytes: u64, copies: u64) -> Result<Value> {
+    check(&[("pending physical pages and descriptors", bytes)], copies)
+}
+
+fn required(roles: &[(&str, u64)], copies: u64) -> Result<u64> {
+    let one = roles
+        .iter()
+        .try_fold(0u64, |n, (_, v)| n.checked_add(*v))
+        .context("memory trial budget overflow")?;
+    one.checked_mul(copies).context("paired budget overflow")
+}
+
+fn check_headroom(required: u64, available: u64, readings: &Value) -> Result<()> {
+    ensure!(
+        available >= required,
+        "memory trial needs at least {required} available bytes, found {available}: {readings}"
+    );
+    Ok(())
+}
+
 pub(crate) fn check(roles: &[(&str, u64)], copies: u64) -> Result<Value> {
+    let required = required(roles, copies)?;
     let (available, readings) = match std::env::consts::OS {
         "linux" => linux()?,
         "macos" => mac()?,
         _ => bail!("cannot establish memory trial host capacity"),
     };
-    let one = roles
-        .iter()
-        .try_fold(0u64, |n, (_, v)| n.checked_add(*v))
-        .context("memory trial budget overflow")?;
-    let required = one.checked_mul(copies).context("paired budget overflow")?;
-
+    let cpus = std::thread::available_parallelism().ok();
     let storage = output("/bin/df", &["-Pk", "."])?;
-    ensure!(
-        available >= required,
-        "memory trial needs at least {required} available bytes, found {available}: {readings}"
-    );
+    check_headroom(required, available, &readings)?;
     Ok(
-        json!({"available":available,"copies":copies,"roles":roles,"required":required,"memory":readings,"storage":storage}),
+        json!({"available":available,"copies":copies,"roles":roles,"required":required,"memory":readings,"storage":storage,"available_parallelism":cpus}),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_allocations_use_current_headroom_for_the_whole_pair() {
+        let pages = [("pages", 8192), ("descriptors", 4096)];
+        let one = required(&pages, 1).unwrap();
+        let both = required(&pages, 2).unwrap();
+        assert_eq!(both, 24576);
+        check_headroom(one, both - 1, &Value::Null).unwrap();
+        assert!(check_headroom(both, both - 1, &Value::Null).is_err());
+        check_headroom(both, both, &Value::Null).unwrap();
+        assert!(required(&[("pages", u64::MAX), ("descriptors", 1)], 1).is_err());
+    }
     #[test]
     fn nested_job_limits_and_host_pressure_are_not_additive() {
         let available = bytes("MemAvailable:   1024 kB\n", "MemAvailable:").unwrap();

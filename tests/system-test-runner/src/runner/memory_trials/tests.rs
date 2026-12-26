@@ -84,3 +84,42 @@ fn both_failure_records_survive_cleanup() {
     assert!(result.contains("cleanup 0") && result.contains("cleanup 1"));
     assert!(paired(|_| Ok(()), &mut vec![]).is_err());
 }
+
+#[test]
+fn page_permission_belongs_only_to_the_last_confirmed_original_step() {
+    let mut order = Order::default();
+    order.advance(Phase::Bound, "bindings").unwrap();
+    assert!(order.advance(Phase::Pages(4096), "slow").is_err());
+    order.advance(Phase::Active, "slow").unwrap();
+    assert!(order.advance(Phase::Pages(4096), "slow").is_err());
+    order.advance(Phase::Confirm, "slow").unwrap();
+    order.advance(Phase::Pages(4096), "slow").unwrap();
+    assert!(order.advance(Phase::Pages(4096), "slow").is_err());
+    order.advance(Phase::Active, "normal").unwrap();
+    order.advance(Phase::Confirm, "normal").unwrap();
+    assert!(order.advance(Phase::Pages(4096), "slow").is_err());
+}
+
+#[test]
+fn neither_worker_starts_if_the_pair_disagrees_or_exceeds_the_combined_budget() {
+    for (sizes, cause) in [
+        ([4096, 8192], "different paired phases"),
+        ([u64::MAX; 2], "paired budget overflow"),
+    ] {
+        let started = AtomicBool::new(false);
+        let mut history = vec![];
+        let error = paired(
+            |peer| {
+                peer.bound(Duration::from_secs(10))?;
+                peer.overlap("slow", deadline(), || Ok(()))?;
+                peer.before_pages("slow", sizes[peer.side], deadline())?;
+                started.store(true, Ordering::Release);
+                Ok(())
+            },
+            &mut history,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(cause), "{error:#}");
+        assert!(!started.load(Ordering::Acquire));
+    }
+}

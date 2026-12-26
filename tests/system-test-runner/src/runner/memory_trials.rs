@@ -26,6 +26,9 @@ enum Phase {
     Enter,
     Active,
     Confirm,
+    /// Both Workers still owe the same physical allocation. Neither may
+    /// start until the parent has checked the sum against current headroom.
+    Pages(u64),
 }
 struct Ready {
     side: usize,
@@ -77,6 +80,9 @@ impl Peer {
     }
     pub(crate) fn enter(&self, step: &str, deadline: Instant) -> Result<()> {
         self.request(step, Phase::Enter, deadline)
+    }
+    pub(crate) fn before_pages(&self, step: &str, bytes: u64, deadline: Instant) -> Result<()> {
+        self.request(step, Phase::Pages(bytes), deadline)
     }
     pub(crate) fn overlap(
         &self,
@@ -155,10 +161,14 @@ struct Order {
     pending: Option<String>,
     confirming: bool,
     complete: BTreeSet<String>,
+    just_confirmed: Option<String>,
 }
 impl Order {
     fn advance(&mut self, phase: Phase, step: &str) -> Result<()> {
-        ensure!(!self.complete.contains(step), "repeated paired step {step}");
+        let previous = self.just_confirmed.take();
+        if !matches!(phase, Phase::Pages(_)) {
+            ensure!(!self.complete.contains(step), "repeated paired step {step}");
+        }
         match phase {
             Phase::Bound => {
                 ensure!(!self.bound, "second binding");
@@ -188,8 +198,12 @@ impl Order {
                 );
                 self.complete.insert(step.to_owned());
                 self.confirming = false;
-                self.pending = None;
+                self.just_confirmed = self.pending.take();
             }
+            Phase::Pages(_) => ensure!(
+                previous.as_deref() == Some(step),
+                "page allocation without a fresh paired confirmation for {step}"
+            ),
         }
         Ok(())
     }
@@ -228,6 +242,14 @@ fn coordinate(rx: Receiver<Event>, history: &mut Vec<Value>, origin: Instant) ->
             b.step
         );
         order.advance(a.phase, &a.step)?;
+        if let Phase::Pages(bytes) = a.phase {
+            ensure!(
+                Instant::now() < a.deadline.min(b.deadline),
+                "paired page deadline"
+            );
+            let host = resources::pending_pages(bytes, 2)?;
+            history.push(json!({"step":a.step,"page_headroom":host}));
+        }
         let now = Instant::now();
         ensure!(now < a.deadline.min(b.deadline), "paired memory deadline");
         history.push(json!({"phase":format!("{:?}",a.phase),"step":a.step,"first":a.side,

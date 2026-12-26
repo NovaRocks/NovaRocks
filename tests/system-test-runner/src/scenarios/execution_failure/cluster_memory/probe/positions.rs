@@ -75,6 +75,7 @@ fn read_page_result(page: &PageWindow) -> Result<Option<Value>> {
 
 fn pages(
     context: &mut ScenarioContext,
+    step: &str,
     page: &PageWindow,
     h: &mut History,
     initial: &str,
@@ -89,6 +90,16 @@ fn pages(
                 .map(|_| ()))
         })?;
     }
+    // Initial preflight predates cluster startup, fixture preparation and
+    // the live Root buffers. Recheck the outstanding allocation in situ.
+    if let Some(peer) = &context.memory_peer {
+        peer.before_pages(step, page.budget_bytes, context.deadline())?;
+    } else {
+        let host = crate::runner::memory_trials::resources::pending_pages(page.budget_bytes, 1)?;
+        h.timeline
+            .push(json!({"event":"page_headroom","host":host}));
+    }
+    context.remaining("start physical page allocation")?;
     fs::create_dir(page.directory.join("start"))?;
     let result = (|| {
         if correction {
@@ -349,7 +360,7 @@ impl Probe {
             )?;
         } else {
             let page = intent.page_window(if correction { 0 } else { trial })?;
-            pages(context, &page, h, initial)?;
+            pages(context, load.name, &page, h, initial)?;
         }
         if let Some(ids) = originals {
             arbitration(context, h, initial, held, &ids)?;
