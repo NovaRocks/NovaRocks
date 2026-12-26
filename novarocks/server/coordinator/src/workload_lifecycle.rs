@@ -485,7 +485,10 @@ mod tests {
         );
         control.admission.close();
         assert!(matches!(
-            control.statement(None).submit(None),
+            control.statement(None).submit(
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                None
+            ),
             Err(novarocks_query_admission::AdmissionError::Closed)
         ));
         let cut = tokio::time::Instant::now();

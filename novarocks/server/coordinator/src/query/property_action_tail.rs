@@ -18,6 +18,7 @@
 //! Keep the original property CPU and its actual exit through command handoff.
 
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
@@ -125,7 +126,7 @@ impl<T: Send + 'static> GovernedStatementResidual for PropertyActionTail<T> {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health() {
             return Poll::Ready(Err(health));
         }
@@ -137,6 +138,6 @@ impl<T: Send + 'static> GovernedStatementResidual for PropertyActionTail<T> {
         if let Some(residual) = self.inner_residual.as_mut() {
             return residual.poll_retirement(cx);
         }
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }

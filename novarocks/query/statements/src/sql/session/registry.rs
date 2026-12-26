@@ -26,10 +26,12 @@ use crate::session_error::QueryServiceError;
 use novarocks_config_value::{DurationValue, parse_data_size, parse_duration};
 use novarocks_connector_types::ConnectorName;
 use novarocks_query_admission::PlanningTimeLimit;
+use novarocks_resource_group_types::{PriorityOrigin, QueryPriority};
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 mod catalog;
 const TIME_ZONE_ID: &str = "time_zone_id";
+const QUERY_PRIORITY: &str = "query_priority";
 
 mod baseline;
 mod constant;

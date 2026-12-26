@@ -178,13 +178,7 @@ async fn unknown_cleanup_batch_allows_next_send_and_keeps_confirmed_publication(
     let (control, service, workload) = governed_control();
     let session = register(&control, "root");
     let owner = service
-        .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(session, &workload, None, None, None)
         .await
         .unwrap();
     let decision = owner.decision().clone();

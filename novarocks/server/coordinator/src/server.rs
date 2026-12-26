@@ -1847,7 +1847,7 @@ mod tests {
                 crate::application::test_constant_policy(),
             )
             // A held write and an independent Action must both be admitted.
-            .with_statement_limits(novarocks_workload_control::WorkloadConfig {
+            .with_statement_limits(novarocks_query_admission::AdmissionConfig {
                 query_concurrency_limit: 2,
                 ..crate::workload::original_owner_test_workload()
             })
@@ -2705,7 +2705,10 @@ mod tests {
         assert!(
             host.statement_service()
                 .statement(None)
-                .submit(None)
+                .submit(
+                    novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                    None
+                )
                 .is_err()
         );
         assert!(active.statement.place().is_granted());
@@ -2747,7 +2750,10 @@ mod tests {
             assert!(
                 host.statement_service()
                     .statement(None)
-                    .submit(None)
+                    .submit(
+                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        None
+                    )
                     .is_err()
             );
             host.mark_serving_stopping();

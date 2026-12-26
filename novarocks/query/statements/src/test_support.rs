@@ -22,7 +22,7 @@ use crate::cancellation::deadlines::StatementContext;
 use crate::cancellation::deadlines::StatementService;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::ResultPacketSequence;
-use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason, StatementScheduling};
 use novarocks_query_results::{ResultWindowClass, ResultWindowGrant};
 use tokio::sync::watch;
 
@@ -468,7 +468,7 @@ impl StatementService {
         use futures::FutureExt;
         let statement = self.statement(deadline);
         let window = statement
-            .submit(class)
+            .submit(StatementScheduling::GLOBAL_DEFAULT, class)
             .unwrap()
             .now_or_never()
             .expect("fixture needs a free running position")
@@ -476,3 +476,6 @@ impl StatementService {
         (AdmittedQuery { statement }, window)
     }
 }
+
+mod governed_stream;
+pub use governed_stream::GovernedStreamProducer;

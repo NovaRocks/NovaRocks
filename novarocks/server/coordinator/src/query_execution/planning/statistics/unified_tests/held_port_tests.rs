@@ -241,7 +241,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             None,
             None,
             class,
-            novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
         ))
         .unwrap();
 

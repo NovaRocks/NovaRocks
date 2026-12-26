@@ -73,7 +73,7 @@ pub(super) fn source_view(method: &str) -> Option<Reply> {
 
 async fn check_isolation(lake: &Lake<'_>, sql: &str, stage: &'static str, expected_reads: usize) {
     // Release the client sessions, result, cancellation view and polling
-    // futures before waiting for the last original Root reference.
+    // futures before checking admission and result positions.
     tokio::time::timeout(
         Duration::from_secs(60),
         exercise_pause(lake, sql, stage, expected_reads),
@@ -82,20 +82,17 @@ async fn check_isolation(lake: &Lake<'_>, sql: &str, stage: &'static str, expect
     .unwrap_or_else(|_| {
         panic!(
             "{sql} at {stage} did not settle: {:?}",
-            lake.workload.snapshot()
+            lake.workload.admission.snapshot()
         )
     });
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        lake.workload.wait_until_no_root_responsibilities(),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "{sql} at {stage} retained a Root: {:?}",
-            lake.workload.snapshot()
-        )
-    });
+    tokio::time::timeout(Duration::from_secs(30), lake.workload.wait_until_idle())
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{sql} at {stage} retained a statement or result position: {:?}",
+                lake.workload.admission.snapshot()
+            )
+        });
 }
 
 async fn exercise_pause(lake: &Lake<'_>, sql: &str, stage: &'static str, expected_reads: usize) {

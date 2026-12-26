@@ -1333,7 +1333,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();

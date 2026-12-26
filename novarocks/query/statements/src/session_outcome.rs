@@ -167,7 +167,8 @@ pub fn governed_statement_begin_error(
         }
         GovernedQueryStatementBeginError::Admission(
             error @ (StatementError::Admission(
-                novarocks_query_admission::AdmissionError::QueryQueueFull(_),
+                novarocks_query_admission::AdmissionError::QueryQueueFull(_)
+                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority,
             )
             | StatementError::Capacity(_)
             | StatementError::ArithmeticOverflow),

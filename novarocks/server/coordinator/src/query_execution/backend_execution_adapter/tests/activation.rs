@@ -22,7 +22,7 @@ use super::super::{
     activation_cpu::{ActivationWork, ComputedActivation},
     child_tests,
 };
-use super::{CancellationReason, WorkClass, WorkRequest, governed_cancellation};
+use super::{CancellationReason, governed_cancellation};
 use crate::{
     fixtures::{
         recipe::HoldGate,
@@ -321,17 +321,10 @@ async fn interrupted(at: Pause, expires: bool) {
     let dispatcher = owner.executor();
     let (control, _) = child_tests::fixture();
     let deadline = expires.then(|| tokio::time::Instant::now() + Duration::from_secs(30));
-    let root = control
-        .try_begin_root(WorkRequest {
-            class: WorkClass::Query,
-            deadline,
-        })
-        .unwrap();
-    let other = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let first = root.owner.scope().cancellation().unwrap();
-    let second = other.owner.scope().cancellation().unwrap();
+    let (root, _) = control.test_admit(None, deadline);
+    let other = control.test_query();
+    let first = root.statement.cancellation();
+    let second = other.statement.cancellation();
     let probe = Probe::new(at);
     let release = probe.gate.release_guard();
     let (mut pending, feedback) = work(11, Some(probe.clone()));
@@ -371,7 +364,8 @@ async fn interrupted(at: Pause, expires: bool) {
         if expires {
             tokio::time::advance(Duration::from_secs(30)).await;
         } else {
-            root.owner.cancel(CancellationReason::ClientDisconnected);
+            root.statement
+                .cancel(CancellationReason::ClientDisconnected);
         }
         probe.resume.notify_one();
         let result = original.await;
@@ -425,8 +419,7 @@ async fn interrupted(at: Pause, expires: bool) {
     data.shutdown_connector_io_until(end).await.unwrap();
     assert_eq!(log.counts(), (0, 1, 1));
     drop((first, second));
-    other.owner.complete();
-    other.business.release();
+    other.statement.settle();
     child_tests::finish(control, root);
     if let Err(panic) = result.expect("activation stalled") {
         std::panic::resume_unwind(panic);
@@ -468,7 +461,9 @@ async fn cancellation_before_submission_and_dispatch_refusals_preserve_the_origi
         let (control, root, cancellation) = governed_cancellation();
         let (input, feedback) = work(13, None);
         match expected {
-            QueryFailureReason::Cancelled => root.owner.cancel(CancellationReason::Requested),
+            QueryFailureReason::Cancelled => {
+                root.statement.cancel(CancellationReason::Requested);
+            }
             QueryFailureReason::DispatchExecutorClosed => owner.request_shutdown_for_process_exit(),
             QueryFailureReason::ExecutorThreadSpawnFailed => dispatcher
                 .submitter()

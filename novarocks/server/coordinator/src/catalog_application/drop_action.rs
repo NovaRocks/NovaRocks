@@ -34,6 +34,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
@@ -524,7 +525,9 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.0.poll_close(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.0
+            .poll_close(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }

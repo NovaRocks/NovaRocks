@@ -35,7 +35,7 @@ impl GovernedStatementAction for Bound {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit() {
     crate::server::with_statement_service(
-        novarocks_workload_control::WorkloadConfig {
+        novarocks_query_admission::AdmissionConfig {
             query_concurrency_limit: 1,
             ..Default::default()
         },
@@ -49,7 +49,7 @@ async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit(
                     .query_control
                     .begin_queued_governed_query_statement(
                         session.token().unwrap(),
-                        &service.workload_root_admission,
+                        &service.statement_service,
                         None,
                         None,
                         None,
@@ -121,17 +121,14 @@ async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit(
                     .unwrap();
                 let first = decision.first().unwrap();
                 release.send(()).unwrap();
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    workload.wait_until_no_root_responsibilities(),
-                )
-                .await
-                .unwrap();
+                tokio::time::timeout(Duration::from_secs(5), workload.wait_until_idle())
+                    .await
+                    .unwrap();
                 drop(cpu_release);
                 cpu_exited.await.unwrap();
                 session.close();
                 assert_eq!(decision.first().unwrap(), first);
-                assert_eq!(workload.snapshot().admitted_queries, 0);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
                 assert_eq!(service.query_reaper.retained_count(), 0);
                 assert!(decision.take_command_exits().is_empty());
             }

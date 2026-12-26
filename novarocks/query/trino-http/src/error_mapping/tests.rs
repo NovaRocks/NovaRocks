@@ -2549,7 +2549,7 @@ fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
 #[tokio::test]
 async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
     use novarocks_query::session_control::GovernedQueryStatementBeginError;
-    use novarocks_query_admission::{AdmissionConfig, QueryAdmission};
+    use novarocks_query_admission::{AdmissionConfig, QueryAdmission, StatementScheduling};
     let admission = QueryAdmission::new(
         AdmissionConfig {
             query_concurrency_limit: 1,
@@ -2560,9 +2560,15 @@ async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
     .unwrap();
     admission.open();
     let running = admission.statement();
-    running.submit(None).unwrap().await.unwrap();
+    running
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap()
+        .await
+        .unwrap();
     let queued = admission.statement();
-    let waiter = queued.submit(None).unwrap();
+    let waiter = queued
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     admission.close();
     assert!(queued.observation().queued_at().is_some());
     assert!(queued.observation().dequeued_at().is_some());
@@ -2585,7 +2591,7 @@ async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
 fn non_positive_priority_uses_only_the_public_queue_message() {
     let error = novarocks_query::session_outcome::governed_statement_begin_error(
         novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(
-            novarocks_workload_control::WorkError::NonPositiveQueryPriority,
+            novarocks_query_admission::AdmissionError::NonPositiveQueryPriority.into(),
         ),
     );
     let wire = query_error(TrinoErrorSource::Service {

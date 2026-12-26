@@ -27,10 +27,10 @@ use std::{
 mod statement_action;
 pub(crate) use statement_action::StatementProgressCursor;
 pub use statement_action::{
-    GovernedStatementAction, GovernedStatementResidual, StatementActionAttempt,
-    StatementActionFailure, StatementActionReady, StatementActionReceipt, StatementActionValue,
-    StatementActionWaitError, StatementActionWaiter, StatementCommandCompletion,
-    StatementCommandRowCount, StatementCompletionProjection,
+    GovernedStatementAction, GovernedStatementResidual, ResidualDisposition,
+    StatementActionAttempt, StatementActionFailure, StatementActionReady, StatementActionReceipt,
+    StatementActionValue, StatementActionWaitError, StatementActionWaiter,
+    StatementCommandCompletion, StatementCommandRowCount, StatementCompletionProjection,
 };
 #[doc(hidden)]
 pub use statement_action::{StatementActionSource, StatementProgressSlot};
@@ -51,10 +51,13 @@ use crate::query_control::{
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
-use novarocks_query_admission::{CancellationReason, StatementPlace};
+use novarocks_query_admission::{
+    CancellationReason, ResourceGroup, StatementPlace, StatementScheduling,
+};
 use novarocks_query_results::{
     ResultClosingCut, ResultWindowAlias, ResultWindowClass, ResultWindowGrant,
 };
+use novarocks_resource_group_types::QueryPriority;
 
 /// Query-application identity, never reused during this control owner's lifetime.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -320,13 +323,25 @@ impl std::fmt::Display for GovernedQueryStatementBeginError {
 
 impl std::error::Error for GovernedQueryStatementBeginError {}
 
+#[doc(hidden)]
+pub enum StatementCutTarget<'a> {
+    Exact(Option<&'a Arc<StatementActionSource>>),
+    Command,
+}
+
+#[doc(hidden)]
+pub struct StatementCutReceipt {
+    pub cut: crate::cancellation::StatementCut,
+    pub source: Option<Arc<StatementActionSource>>,
+}
+
 pub trait QueryControlPort: Send + Sync + 'static {
     fn termination_timeout(&self) -> std::time::Duration;
     fn cut_statement(
         &self,
         decision: &Arc<crate::cancellation::StatementDecision>,
-        source: Option<&Arc<StatementActionSource>>,
-    ) -> Option<crate::cancellation::StatementCut>;
+        target: StatementCutTarget<'_>,
+    ) -> Option<StatementCutReceipt>;
 
     #[doc(hidden)]
     fn client_query_lifecycle(&self) -> Option<&dyn ClientQueryLifecyclePort> {
@@ -517,7 +532,24 @@ impl QueryControlService {
         decision: &Arc<crate::cancellation::StatementDecision>,
         source: Option<&Arc<StatementActionSource>>,
     ) -> Option<crate::cancellation::StatementCut> {
-        self.port.cut_statement(decision, source)
+        self.port
+            .cut_statement(decision, StatementCutTarget::Exact(source))
+            .map(|receipt| receipt.cut)
+    }
+
+    /// Transfer the bound source together with the command's original Join.
+    pub fn cut_command(
+        &self,
+        decision: &Arc<crate::cancellation::StatementDecision>,
+    ) -> Option<(
+        crate::cancellation::StatementCut,
+        Option<crate::reclaim::RemainingQueryWork>,
+    )> {
+        let receipt = self
+            .port
+            .cut_statement(decision, StatementCutTarget::Command)?;
+        let work = receipt.source.map(|source| source.cleanup(self.clone()));
+        Some((receipt.cut, work))
     }
 
     pub fn mint_client_query_id(&self) -> ClientQueryId {
@@ -855,6 +887,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             None,
+            StatementScheduling::GLOBAL_DEFAULT,
         )
         .now_or_never()
         .expect("fixture must provision an available query position")
@@ -878,6 +911,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             None,
+            StatementScheduling::GLOBAL_DEFAULT,
         )
         .await
     }
@@ -893,6 +927,7 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         class: ResultWindowClass,
+        scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         self.begin_queued(
             session,
@@ -901,6 +936,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             Some(class),
+            scheduling,
         )
         .await
     }
@@ -913,12 +949,13 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         window: Option<ResultWindowClass>,
+        scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         let scope = admission.statement(deadline);
         let registration = self.register_query(&scope, session, timeout_ms, statement_text)?;
         let retention = (window == Some(ResultWindowClass::Internal))
             .then(|| StatementResultCapacity::RootRetention(scope.results().preparation()));
-        let admitted = queue_original_query(&scope, window);
+        let admitted = queue_original_query(&scope, window, scheduling);
         let queue = match admitted {
             Ok(value) => value,
             Err(error) => {
@@ -958,6 +995,7 @@ impl QueryControlService {
         admission: &StatementService,
         statement_text: Arc<str>,
         class: ResultWindowClass,
+        group: ResourceGroup,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         if class == ResultWindowClass::Closing {
             return Err(GovernedQueryStatementBeginError::Admission(
@@ -971,6 +1009,7 @@ impl QueryControlService {
         owner.result_window = Some(StatementResultCapacity::RootRetention(retention));
         owner.session_query_admission = Some(SessionQueryAdmissionSlots {
             class,
+            group,
             queue_started: false,
         });
         Ok(owner)
@@ -1036,6 +1075,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             Some(window),
+            StatementScheduling::GLOBAL_DEFAULT,
         )
         .now_or_never()
         .expect("fixture must provision an available query position")
@@ -1232,8 +1272,9 @@ pub struct QueuedQueryGrant {
 fn queue_original_query(
     scope: &StatementContext,
     class: Option<ResultWindowClass>,
+    scheduling: StatementScheduling,
 ) -> Result<SessionQueryAdmission, StatementError> {
-    let pending = scope.submit(class)?;
+    let pending = scope.submit(scheduling, class)?;
     let place = scope.place().clone();
     Ok(Box::pin(async move {
         let window = pending.await?;
@@ -1242,6 +1283,7 @@ fn queue_original_query(
 }
 
 struct SessionQueryAdmissionSlots {
+    group: ResourceGroup,
     class: ResultWindowClass,
     queue_started: bool,
 }
@@ -1385,6 +1427,7 @@ impl<'a> GovernedActionContext<'a> {
     pub fn queue_after_session_preparation(
         &mut self,
         timeout: Option<Duration>,
+        priority: QueryPriority,
     ) -> Result<SessionQueryAdmission, SessionQueryAdmissionError> {
         let slots = self
             .session_query_admission
@@ -1398,7 +1441,14 @@ impl<'a> GovernedActionContext<'a> {
             .bind_timeout(timeout)
             .map_err(|e| SessionQueryAdmissionError::BindDeadline(e.into()))?;
         slots.queue_started = true;
-        let result = queue_original_query(self.scope, Some(slots.class));
+        let result = queue_original_query(
+            self.scope,
+            Some(slots.class),
+            StatementScheduling {
+                group: slots.group,
+                priority,
+            },
+        );
         result.map_err(SessionQueryAdmissionError::Queue)
     }
 
@@ -1828,8 +1878,8 @@ impl QueryControlPort for TestQueryControlPort {
     fn cut_statement(
         &self,
         _decision: &Arc<crate::cancellation::StatementDecision>,
-        _source: Option<&Arc<StatementActionSource>>,
-    ) -> Option<crate::cancellation::StatementCut> {
+        _target: StatementCutTarget<'_>,
+    ) -> Option<StatementCutReceipt> {
         None
     }
 
@@ -1940,6 +1990,14 @@ pub struct StatementRequestGuard<'a> {
 }
 
 impl StatementMemoryControl {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn statement_token(&self) -> Option<StatementToken> {
+        match &self.root {
+            MemoryRoot::Statement(_, token) => Some(*token),
+            MemoryRoot::Independent(_) => None,
+        }
+    }
+
     pub(crate) fn request(
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,

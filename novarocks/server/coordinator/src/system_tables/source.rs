@@ -22,9 +22,8 @@ use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
     DiscoveryRelationKind,
 };
-use novarocks_mv::freshness::MvSourceObservation;
 use novarocks_mv::management::MvListedManageability;
-use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
+use novarocks_mv::persistence::codec::BindingDocument;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
@@ -106,8 +105,6 @@ pub(crate) struct MaterializedViewFacts {
     pub unavailable: bool,
     pub manageability: Option<MvListedManageability>,
     pub qualified_freshness: Option<&'static str>,
-    pub occurrences: Vec<BindingOccurrence>,
-    pub publication: Option<Vec<PublicationInput>>,
     pub state: Option<MaterializedViewStateFacts>,
 }
 #[derive(Clone)]
@@ -323,11 +320,6 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         binding: &BindingDocument,
         context: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError>;
-    async fn current_sources(
-        &self,
-        occurrences: &[BindingOccurrence],
-        context: &ConnectorRequestContext,
-    ) -> Result<Vec<MvSourceObservation>, SystemTableError>;
     /// Begin one snapshot in the original stable CPU body; no payload is copied here.
     fn begin_snapshot(
         &self,

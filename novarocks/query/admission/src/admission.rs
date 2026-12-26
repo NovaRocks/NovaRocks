@@ -22,6 +22,7 @@ use crate::{
 #[cfg(all(test, loom))]
 use loom::sync::Mutex;
 use novarocks_resource_api::{CountedPosition, PositionCount};
+use novarocks_resource_group_types::{QueryPriority, SelectionCriteria};
 #[cfg(not(all(test, loom)))]
 use std::sync::Mutex;
 use std::{
@@ -48,6 +49,26 @@ impl ResourceGroup {
             Self::Global => "global",
         }
     }
+}
+
+/// Default mode has one configured group. Selection never occupies a place.
+pub fn select_resource_group(_criteria: SelectionCriteria<'_>) -> ResourceGroup {
+    ResourceGroup::Global
+}
+
+/// Only the selection result and the effective priority cross the queue boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatementScheduling {
+    pub group: ResourceGroup,
+    pub priority: QueryPriority,
+}
+
+impl StatementScheduling {
+    /// For work submitted without a client session.
+    pub const GLOBAL_DEFAULT: Self = Self {
+        group: ResourceGroup::Global,
+        priority: QueryPriority::DEFAULT,
+    };
 }
 
 /// Read-only admission facts. History may retain these without keeping a root,
@@ -288,6 +309,7 @@ impl StatementPlace {
 
     pub fn submit(
         self: &Arc<Self>,
+        StatementScheduling { group, priority }: StatementScheduling,
         window: Option<PositionCount>,
     ) -> Result<StatementClaim, AdmissionError> {
         self.scheduler.update(|queue, _| {
@@ -300,12 +322,19 @@ impl StatementPlace {
             if !queue.open || state.record.outcome != DecisionOutcome::Open {
                 return Err(self.request.reject(&mut state, AdmissionError::Closed, now));
             }
+            // Design: ADR-0410 (docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)
             if queue.running < self.scheduler.0.config.query_concurrency_limit {
                 self.request.grant(&mut state, queue, window, now);
             } else if queue.waiting.len() >= self.scheduler.0.config.waiting_limit {
                 return Err(self.request.reject(
                     &mut state,
-                    AdmissionError::QueryQueueFull(ResourceGroup::Global),
+                    AdmissionError::QueryQueueFull(group),
+                    now,
+                ));
+            } else if priority.value <= 0 {
+                return Err(self.request.reject(
+                    &mut state,
+                    AdmissionError::NonPositiveQueryPriority,
                     now,
                 ));
             } else {

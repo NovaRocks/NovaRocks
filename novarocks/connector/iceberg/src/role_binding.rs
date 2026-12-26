@@ -157,7 +157,7 @@ impl novarocks_connector_api::connector::ConnectorCatalogControlFactory
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "FE catalog-control work uses this shared connector service carrier; see ADR-0406."
+        reason = "FE catalog-control work uses this shared connector service carrier; see ADR-0411."
     )]
     fn materialize(
         &self,

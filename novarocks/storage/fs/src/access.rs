@@ -1173,7 +1173,7 @@ impl ObjectStoreProviderPool {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The provider pool owns its janitor service; see ADR-0406."
+        reason = "The provider pool owns its janitor service; see ADR-0411."
     )]
     fn start(
         options: ObjectStoreProviderPoolOptions,

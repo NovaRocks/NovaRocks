@@ -47,9 +47,21 @@ fn loom_grant_cancellation_and_late_wake_return_one_running_place() {
         let waker = Waker::from(Arc::new(Signal));
         let mut cx = Context::from_waker(&waker);
         let poll = |claim: &mut StatementClaim, cx: &mut Context<'_>| Pin::new(claim).poll(cx);
-        assert!(poll(&mut first.submit(None).unwrap(), &mut cx).is_ready());
-        let mut waiting = second.submit(None).unwrap();
-        let mut next = last.submit(None).unwrap();
+        assert!(
+            poll(
+                &mut first
+                    .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                    .unwrap(),
+                &mut cx
+            )
+            .is_ready()
+        );
+        let mut waiting = second
+            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .unwrap();
+        let mut next = last
+            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .unwrap();
         assert!(poll(&mut waiting, &mut cx).is_pending());
         let cancel = loom::thread::spawn(move || {
             second.record_cancel(CancellationReason::Requested, None);
@@ -71,13 +83,20 @@ fn loom_grant_cancellation_and_late_wake_return_one_running_place() {
 fn closing_rejects_all_queued_requests_and_retains_the_unclaimed_grant() {
     let admission = scheduler(257);
     let running = admission.statement();
-    let grant = running.submit(None).unwrap();
+    let grant = running
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     let mut requests = (0..257)
-        .map(|_| admission.statement().submit(None).unwrap())
+        .map(|_| {
+            admission
+                .statement()
+                .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                .unwrap()
+        })
         .collect::<Vec<_>>();
     let full = admission.statement();
     assert!(matches!(
-        full.submit(None),
+        full.submit(StatementScheduling::GLOBAL_DEFAULT, None),
         Err(AdmissionError::QueryQueueFull(_))
     ));
     assert_eq!(full.observation().queued_at(), None);
@@ -106,7 +125,11 @@ fn closing_rejects_all_queued_requests_and_retains_the_unclaimed_grant() {
 async fn original_deadline_wins_over_late_grant_and_shutdown() {
     let control = scheduler(2);
     let first = control.statement();
-    first.submit(None).unwrap().await.unwrap();
+    first
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap()
+        .await
+        .unwrap();
     let second = control.statement();
     let deadline = Instant::now() + Duration::from_millis(500);
     second.bind_deadline(Some(deadline));
@@ -114,9 +137,13 @@ async fn original_deadline_wins_over_late_grant_and_shutdown() {
         deadline,
         PlanningTimeLimit::new(Duration::from_millis(500), "500ms"),
     )));
-    let waiting = second.submit(None).unwrap();
+    let waiting = second
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     let last = control.statement();
-    let next = last.submit(None).unwrap();
+    let next = last
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     tokio::time::advance(Duration::from_millis(501)).await;
     first.settle();
     control.close();
@@ -146,7 +173,7 @@ fn cancel_before_submission_preserves_the_winning_reason() {
     }));
     control.close();
     assert!(matches!(
-        place.submit(None),
+        place.submit(StatementScheduling::GLOBAL_DEFAULT, None),
         Err(AdmissionError::Cancelled(
             CancellationReason::ExplicitKill {
                 requester_session: 9
@@ -173,12 +200,20 @@ fn delayed_grant_notification_cannot_reclaim_the_next_position() {
     let second = admission.statement();
     let third = admission.statement();
     assert!(
-        Pin::new(&mut first.submit(None).unwrap())
-            .poll(&mut context)
-            .is_ready()
+        Pin::new(
+            &mut first
+                .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                .unwrap()
+        )
+        .poll(&mut context)
+        .is_ready()
     );
-    let mut waiting = second.submit(None).unwrap();
-    let mut next = third.submit(None).unwrap();
+    let mut waiting = second
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
+    let mut next = third
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     assert!(Pin::new(&mut waiting).poll(&mut context).is_pending());
     assert!(Pin::new(&mut next).poll(&mut context).is_pending());
     assert!(first.settle());
@@ -211,9 +246,14 @@ fn replacing_a_waiter_drops_its_callback_outside_both_locks() {
         }
     }
     let control = scheduler(1);
-    let first = control.statement().submit(None).unwrap();
+    let first = control
+        .statement()
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     let place = control.statement();
-    let mut waiting = place.submit(None).unwrap();
+    let mut waiting = place
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     let waker = Waker::from(Arc::new(Probe(place.clone())));
     assert!(
         Pin::new(&mut waiting)

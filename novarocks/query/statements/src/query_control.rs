@@ -73,12 +73,42 @@ struct QueryControlState {
     statement_actions_open: bool,
     statement_progress_installed: bool,
     statement_sources: BTreeMap<usize, Arc<crate::session_control::StatementActionSource>>,
+    command_sources: BTreeMap<usize, Arc<crate::session_control::StatementActionSource>>,
     sessions: BTreeMap<ClientSessionKey, SessionEntry>,
     by_client_query: BTreeMap<ClientQueryId, ClientSessionKey>,
     client_queries: ClientQueries,
 }
 
 impl QueryControlState {
+    fn has_sources(&self) -> bool {
+        !self.statement_sources.is_empty() || !self.command_sources.is_empty()
+    }
+
+    fn sources(&self) -> impl Iterator<Item = &Arc<crate::session_control::StatementActionSource>> {
+        self.statement_sources
+            .values()
+            .chain(self.command_sources.values())
+    }
+
+    fn remove_source(
+        &mut self,
+        source: &Arc<crate::session_control::StatementActionSource>,
+    ) -> Option<Arc<crate::session_control::StatementActionSource>> {
+        let sources = if source.independent() {
+            &mut self.command_sources
+        } else {
+            &mut self.statement_sources
+        };
+        sources.remove(&Arc::as_ptr(source).addr())
+    }
+
+    fn drain_waiter(&self) -> Option<Arc<crate::session_control::StatementProgressSlot>> {
+        if self.statement_actions_open || self.has_sources() {
+            return None;
+        }
+        self.statement_progress.upgrade()
+    }
+
     fn remove_session(&mut self, key: ClientSessionKey) {
         if let Some(entry) = self.sessions.remove(&key) {
             let SessionOrigin::ClientStatement(query) = entry.origin;
@@ -440,8 +470,9 @@ impl QueryControlPort for QueryApplicationControl {
     fn cut_statement(
         &self,
         decision: &Arc<crate::cancellation::StatementDecision>,
-        source: Option<&Arc<crate::session_control::StatementActionSource>>,
-    ) -> Option<crate::cancellation::StatementCut> {
+        target: crate::session_control::StatementCutTarget<'_>,
+    ) -> Option<crate::session_control::StatementCutReceipt> {
+        use crate::session_control::{StatementCutReceipt, StatementCutTarget};
         let token = decision.token();
         let mut state = self.lock();
         let entry = state.sessions.get_mut(&token.session().key())?;
@@ -451,25 +482,35 @@ impl QueryControlPort for QueryApplicationControl {
         {
             return None;
         }
-        match (&active.action, source) {
-            (None, None) => {}
-            (Some(original), Some(source)) if Arc::ptr_eq(original, source) => {}
-            _ => return None,
-        }
-        let cut = match source {
-            Some(source) => source.cut_if_due(decision)?,
-            None => decision.cut_if_due()?,
+        let (cut, source) = match target {
+            StatementCutTarget::Exact(expected) => match (&active.action, expected) {
+                (None, None) => (decision.cut_if_due()?, None),
+                (Some(original), Some(source)) if Arc::ptr_eq(original, source) => {
+                    (source.cut_if_due(decision)?, Some(source.clone()))
+                }
+                _ => return None,
+            },
+            StatementCutTarget::Command if decision.command_pending() => match &active.action {
+                Some(source) => source.cut_command_if_due(decision)?,
+                None => (decision.cut_if_due()?, None),
+            },
+            StatementCutTarget::Command => return None,
         };
         let retired = entry.active.take();
         if entry.unregister_pending {
             state.remove_session(token.session().key());
         }
-        let removed =
-            source.and_then(|source| state.statement_sources.remove(&Arc::as_ptr(source).addr()));
+        let removed = source
+            .as_ref()
+            .and_then(|source| state.remove_source(source));
+        let drain = state.drain_waiter();
         drop(state);
         decision.publish_settlement();
+        if let Some(slot) = drain {
+            slot.notify();
+        }
         drop((removed, retired));
-        Some(cut)
+        Some(StatementCutReceipt { cut, source })
     }
 
     fn termination_timeout(&self) -> std::time::Duration {
@@ -553,9 +594,12 @@ impl QueryControlPort for QueryApplicationControl {
         active.action = Some(Arc::clone(source));
         // The registry keeps the allocation live until removal. New sources
         // also signal the next turn if inserted behind the current cursor.
-        state
-            .statement_sources
-            .insert(Arc::as_ptr(source).addr(), Arc::clone(source));
+        let sources = if source.independent() {
+            &mut state.command_sources
+        } else {
+            &mut state.statement_sources
+        };
+        sources.insert(Arc::as_ptr(source).addr(), Arc::clone(source));
         Ok(())
     }
     fn next_statement_action(
@@ -573,16 +617,19 @@ impl QueryControlPort for QueryApplicationControl {
         &self,
         source: &Arc<crate::session_control::StatementActionSource>,
     ) -> bool {
-        let retired = {
+        let (retired, drain) = {
             let mut state = self.lock();
             if !source.can_retire() && !source.is_detached() {
                 return false;
             }
-            let Some(retired) = state.statement_sources.remove(&Arc::as_ptr(source).addr()) else {
+            let Some(retired) = state.remove_source(source) else {
                 return false;
             };
-            retired
+            (retired, state.drain_waiter())
         };
+        if let Some(slot) = drain {
+            slot.notify();
+        }
         // The polling caller still owns the same Source; no foreign Drop under State.
         drop(retired);
         true
@@ -656,20 +703,22 @@ impl QueryControlPort for QueryApplicationControl {
     fn close_statement_actions(&self) {
         let mut state = self.lock();
         state.statement_actions_open = false;
-        for source in state.statement_sources.values() {
+        let sources: Vec<_> = state.sources().cloned().collect();
+        for source in &sources {
             source.stop();
+        }
+        drop(state);
+        for source in sources {
+            source.wake_driver();
         }
     }
     fn statement_action_failure(
         &self,
     ) -> Option<Arc<crate::session_control::StatementActionFailure>> {
-        self.lock()
-            .statement_sources
-            .values()
-            .find_map(|source| source.failure())
+        self.lock().sources().find_map(|source| source.failure())
     }
     fn has_statement_actions(&self) -> bool {
-        !self.lock().statement_sources.is_empty()
+        self.lock().has_sources()
     }
 
     fn register_session(
@@ -1024,6 +1073,7 @@ impl QueryControlPort for QueryApplicationControl {
 
 #[cfg(test)]
 mod tests {
+    mod command_progress;
     use super::*;
     use crate::cancellation::deadlines::StatementService;
     use crate::session_control::{GovernedQueryStatementBeginError, QueryControlPort};
@@ -1363,6 +1413,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Internal,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .now_or_never()
             .expect("Root retention must not wait for a compute position")
@@ -1426,6 +1477,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Client,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
@@ -2385,6 +2437,9 @@ mod tests {
             fn continue_cleanup(&self, _: DetachedQuery, original: RemainingQueryWork) {
                 assert!(self.0.lock().unwrap().replace(original).is_none());
             }
+            fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("unexpected terminal inventory")
+            }
             fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
                 panic!("the original action can still make progress")
             }
@@ -3245,6 +3300,7 @@ mod tests {
                 None,
                 None,
                 novarocks_query_results::ResultWindowClass::Local,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap()
@@ -3353,9 +3409,10 @@ mod tests {
                         return Poll::Pending;
                     }
                     self.release.take();
-                    match owner
-                        .queue_after_session_preparation(Some(Duration::from_millis(TIMEOUT_MS)))
-                    {
+                    match owner.queue_after_session_preparation(
+                        Some(Duration::from_millis(TIMEOUT_MS)),
+                        novarocks_resource_group_types::QueryPriority::DEFAULT,
+                    ) {
                         Ok(queue) => self.queue = Some(queue),
                         Err(SessionQueryAdmissionError::BindDeadline(error)) => {
                             assert!(owner.cancellation().deadline().is_none());
@@ -3444,6 +3501,7 @@ mod tests {
                     &workload.clone(),
                     Arc::<str>::from("WITH SESSION query_max_run_time = '500ms' SELECT 1"),
                     ResultWindowClass::Client,
+                    novarocks_query_admission::ResourceGroup::Global,
                 )
                 .unwrap(),
         );
@@ -3830,6 +3888,9 @@ mod tests {
             fn continue_cleanup(&self, _: DetachedQuery, original: RemainingQueryWork) {
                 self.0.lock().unwrap().push(original);
             }
+            fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("unexpected terminal inventory")
+            }
             fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
                 panic!("the original residual can progress")
             }
@@ -3848,8 +3909,12 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 assert!(
                     self.control
                         .upgrade()
@@ -3865,7 +3930,7 @@ mod tests {
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("actual retirement sender");
-                    Ok(())
+                    Ok(crate::session_control::ResidualDisposition::Retired)
                 })
             }
         }
@@ -3943,6 +4008,7 @@ mod tests {
                         None,
                         None,
                         ResultWindowClass::Local,
+                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
                     )
                     .await
                     .expect("same session can start its next real statement"),
@@ -4096,8 +4162,12 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 std::panic::panic_any(self.cause.take().expect("original opaque cause"));
             }
@@ -4219,8 +4289,12 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 std::panic::panic_any(self.cause.take().expect("original retirement cause"));
             }
@@ -4733,12 +4807,16 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("same original residual exit sender");
-                    Ok(())
+                    Ok(crate::session_control::ResidualDisposition::Retired)
                 })
             }
         }

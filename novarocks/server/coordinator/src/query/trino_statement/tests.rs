@@ -358,8 +358,8 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
             assert!(session.execute_statement("EXECUTE missing").await.is_err());
             assert!(session.selected_queries.lock().unwrap().is_empty());
             session.close();
-            assert_eq!(workload.snapshot().admitted_queries, 0);
-            assert_eq!(workload.snapshot().queued_queries, 0);
+            assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+            assert_eq!(workload.admission.snapshot().queued_queries, 0);
         },
     )
     .await;
@@ -373,7 +373,7 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
     };
 
     crate::server::with_statement_service(
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
@@ -388,7 +388,7 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
                 .execute_statement("SET SESSION query_priority = 1")
                 .await
                 .unwrap();
-            assert_eq!(workload.snapshot().admitted_queries, 1);
+            assert_eq!(workload.admission.snapshot().admitted_queries, 1);
 
             for (outer, inner) in [(3, 0), (0, 3)] {
                 let target = format!("WITH SESSION query_priority = {inner} SELECT 1");
@@ -423,7 +423,7 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
                         tokio::select! {
                             result = &mut run => (false, result),
                             () = async {
-                                while workload.snapshot().queued_queries == 0 {
+                                while workload.admission.snapshot().queued_queries == 0 {
                                     tokio::task::yield_now().await;
                                 }
                             } => {
@@ -466,8 +466,8 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
                         "{sql}"
                     );
                     session.close();
-                    assert_eq!(workload.snapshot().admitted_queries, 1);
-                    assert_eq!(workload.snapshot().queued_queries, 0);
+                    assert_eq!(workload.admission.snapshot().admitted_queries, 1);
+                    assert_eq!(workload.admission.snapshot().queued_queries, 0);
                 }
             }
             let (result, terminal) = held.into_parts();
@@ -479,7 +479,7 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
             let _ = owner.complete();
             terminal.complete();
             holder.close();
-            assert_eq!(workload.snapshot().admitted_queries, 0);
+            assert_eq!(workload.admission.snapshot().admitted_queries, 0);
         },
     )
     .await;
@@ -492,7 +492,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
         ClientQueryConclusion, ClientQueryStart, ClientQueryTime, ManagementCancellationRequest,
     };
     crate::server::with_statement_service(
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
             ..Default::default()
         },
@@ -537,8 +537,8 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     _ = &mut run => panic!("statement escaped property authorization"),
                 }
                 assert!(registration.admission().is_none());
-                assert_eq!(workload.snapshot().admitted_queries, 0);
-                assert_eq!(workload.snapshot().queued_queries, 0);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+                assert_eq!(workload.admission.snapshot().queued_queries, 0);
                 let checked = control
                     .authorize_query_cancellation(
                         &session.access,
@@ -584,8 +584,8 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     ),
                     Some(ClientQueryConclusion::ManagementCancellation(receipt))
                 );
-                assert_eq!(workload.snapshot().admitted_queries, 0);
-                assert_eq!(workload.snapshot().queued_queries, 0);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+                assert_eq!(workload.admission.snapshot().queued_queries, 0);
                 let successor = service
                     .open_coordinator_statement_session(request(control, "alice"))
                     .unwrap();
@@ -593,7 +593,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     .await
                     .unwrap();
                 successor.close();
-                assert_eq!(workload.snapshot().admitted_queries, 0);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
             }
         },
     )

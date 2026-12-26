@@ -273,7 +273,7 @@ async fn inventory_uses_its_fixed_publication_even_after_the_same_view_advances(
     assert_eq!(read.windows.load(Ordering::SeqCst), 2);
     assert_eq!(connector.initial_observations.load(Ordering::SeqCst), 1);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -317,7 +317,7 @@ async fn inventory_classifies_missing_or_rejected_definitions_and_broken_history
             source.scope.bindings.mv_inventory_reads.lock().await[&key].for_row(&connector.current);
         assert_eq!(decision, Some(MvReadFreshness::Ineligible(reason)));
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -362,7 +362,7 @@ async fn inventory_shares_mapping_and_history_and_rewrite_rechecks_the_source() 
         assert_eq!(read.windows.load(Ordering::SeqCst), 2);
         drop(catalog);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -415,7 +415,7 @@ async fn inventory_keeps_native_record_damage_and_provider_errors_when_freshness
             }
         }
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -493,5 +493,5 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
         .unwrap();
     assert_eq!(row.qualified_freshness, Some("FRESH"));
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }

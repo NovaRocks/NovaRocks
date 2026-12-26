@@ -57,6 +57,7 @@ pub enum AdmissionError {
     InvalidConfig(&'static str),
     Closed,
     QueryQueueFull(ResourceGroup),
+    NonPositiveQueryPriority,
     Cancelled(CancellationReason),
     AlreadySubmitted,
     DeadlineOverflow,
@@ -67,6 +68,7 @@ impl std::fmt::Display for AdmissionError {
         match self {
             Self::InvalidConfig(key) => write!(f, "Invalid admission setting: {key}"),
             Self::Closed => f.write_str("Server is shutting down"),
+            Self::NonPositiveQueryPriority => f.write_str("Query priority must be positive"),
             Self::QueryQueueFull(group) => write!(
                 f,
                 "Too many queued queries for resource group '{}'",
@@ -89,11 +91,17 @@ use std::num::NonZeroU16;
 pub const QUERY_QUEUE_FULL: FailureReason =
     FailureReason::new(domain::WORKLOAD, NonZeroU16::new(15).unwrap());
 
+pub const NON_POSITIVE_QUERY_PRIORITY: FailureReason =
+    FailureReason::new(domain::WORKLOAD, NonZeroU16::new(16).unwrap());
+
 impl FailureProjection for AdmissionError {
     fn failure_fact(&self) -> FailureFact {
         let reason = |code| FailureReason::new(domain::WORKLOAD, NonZeroU16::new(code).unwrap());
         match self {
             Self::QueryQueueFull(_) => FailureFact::new(FailureClass::Resource, QUERY_QUEUE_FULL),
+            Self::NonPositiveQueryPriority => {
+                FailureFact::new(FailureClass::Data, NON_POSITIVE_QUERY_PRIORITY)
+            }
             Self::DeadlineOverflow | Self::InvalidConfig(_) => {
                 FailureFact::new(FailureClass::Invariant, reason(1))
             }

@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0230]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0406
+  - id: ADR-0411
     scope: "Separate admission, result accounting and management observations. Retain the single grant and settlement conditions."
-    link: "ADR-0406-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0411-own-statement-admission-delivery-and-execution-separately.md"
   - id: ADR-0362
     scope: "Check EXECUTE before parsing on first receipt and KILL outside query locks. Preserve admission, original decisions and settlement."
     link: "ADR-0362-authorize-original-operations-with-role-local-policies.md"

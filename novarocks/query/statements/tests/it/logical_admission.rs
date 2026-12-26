@@ -409,7 +409,14 @@ async fn a_deadline_stops_an_execution_without_a_writer() {
     let scope = service
         .control
         .statement(Some((Instant::now() + Duration::from_millis(25)).into()));
-    scope.submit(None).unwrap().await.unwrap();
+    scope
+        .submit(
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            None,
+        )
+        .unwrap()
+        .await
+        .unwrap();
     let root = novarocks_query::test_support::AdmittedQuery {
         statement: scope.clone(),
     };

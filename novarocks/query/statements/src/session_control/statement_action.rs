@@ -78,8 +78,16 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::task::{Context, Poll, Wake};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResidualDisposition {
+    Retired,
+    /// No further polls are possible. The role must keep the original
+    /// inventory, diagnostics and its charged execution work together.
+    Retained,
+}
+
 /// An original accepted responsibility after its business result is delivered.
-/// Pending retains that exact responsibility; only actual retirement is Ready.
+/// Pending retains that exact responsibility; Ready ends scheduling for this source.
 /// This source has no default timeout disposition and grants no new capacity.
 pub trait GovernedStatementResidual: Send + 'static {
     /// True only for a local continuation after business delivery. A client
@@ -91,7 +99,7 @@ pub trait GovernedStatementResidual: Send + 'static {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::StatementBackendHealthFailure>>;
+    ) -> Poll<Result<ResidualDisposition, crate::api::StatementBackendHealthFailure>>;
 }
 
 /// FA implements the business state machine. Polling may only borrow its same
@@ -458,7 +466,7 @@ impl StatementActionReceipt {
             self.service.port.detach_statement_action(
                 destination.as_ref().expect("stable receiver").owner.token(),
                 &self.source
-            ),
+            ) || (self.source.independent() && self.source.decision.is_frozen()),
             "same original statement source"
         );
         self.transferred = true;
@@ -467,7 +475,7 @@ impl StatementActionReceipt {
         Ok(StatementActionAttempt {
             result: Ok(()),
             root,
-            pending: true,
+            pending: !self.source.independent(),
         })
     }
 }
@@ -484,6 +492,10 @@ impl std::future::Future for StatementActionWaiter {
         assert!(!self.completed, "a statement observer is consumed once");
         let source = Arc::clone(&self.source);
         source.waiter.register(cx.waker());
+        if source.independent() {
+            source.wake.command.register(cx.waker());
+            source.poll();
+        }
         {
             let state = source.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.detached {
@@ -540,6 +552,7 @@ struct StatementActionState {
     detached: bool,
     extra_failures: u64,
     driving: bool,
+    retained: bool,
     local_since: Option<tokio::time::Instant>,
     // Passive result backing drops before its original owner/window/payload.
     result: Option<Result<StatementActionValue, QueryServiceError>>,
@@ -573,19 +586,22 @@ pub struct StatementActionSource {
 }
 struct StatementActionWake {
     root: Weak<StatementProgressSlot>,
-    // Once custody moves to the reclaimer the same waker must still
-    // reach the detached poller when the original action makes progress.
-    detached: AtomicWaker,
+    independent: bool,
+    command: AtomicWaker,
+    takeover: AtomicWaker,
 }
 impl Wake for StatementActionWake {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        if let Some(root) = self.root.upgrade() {
+        if !self.independent
+            && let Some(root) = self.root.upgrade()
+        {
             root.notify();
         }
-        self.detached.wake();
+        self.command.wake();
+        self.takeover.wake();
     }
 }
 impl StatementActionSource {
@@ -594,6 +610,7 @@ impl StatementActionSource {
         decision: Arc<crate::cancellation::StatementDecision>,
         completion_projection: StatementCompletionProjection,
     ) -> Arc<Self> {
+        let independent = decision.command_pending();
         Arc::new(Self {
             decision,
             changed: tokio::sync::Notify::new(),
@@ -602,6 +619,7 @@ impl StatementActionSource {
                 detached: false,
                 extra_failures: 0,
                 driving: false,
+                retained: false,
                 local_since: None,
                 owner: None,
                 action: None,
@@ -625,7 +643,9 @@ impl StatementActionSource {
             cancel_requested: AtomicBool::new(false),
             wake: Arc::new(StatementActionWake {
                 root: Arc::downgrade(root),
-                detached: AtomicWaker::new(),
+                independent,
+                command: AtomicWaker::new(),
+                takeover: AtomicWaker::new(),
             }),
         })
     }
@@ -703,6 +723,9 @@ impl StatementActionSource {
                 crate::session_error::QueryServiceErrorKind::Internal,
                 "statement action could not confirm local exit",
             ));
+            if self.independent() {
+                self.decision.shorten_cleanup(tokio::time::Instant::now());
+            }
         }
         self.changed.notify_one();
         if let Some((packet, extra_failures)) = overflow {
@@ -773,6 +796,14 @@ impl StatementActionSource {
             let _ = cancellation.requester().cancel(reason);
         }
     }
+    pub(crate) fn independent(&self) -> bool {
+        self.wake.independent
+    }
+
+    pub(crate) fn wake_driver(&self) {
+        self.wake.wake_by_ref();
+    }
+
     pub(crate) fn stop(&self) {
         self.abandoned.store(true, Ordering::Release);
     }
@@ -1008,7 +1039,17 @@ impl StatementActionSource {
                 drop(loan);
                 self.waiter.wake();
             }
-            Ok(Poll::Ready(Ok(()))) => {
+            Ok(Poll::Ready(Ok(ResidualDisposition::Retained))) => {
+                // A detached cleanup must return the original as unproven. A
+                // normal handoff owns only the inventory and its execution work.
+                let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                state.retained = true;
+                state.local_since = None;
+                drop(state);
+                drop(loan);
+                self.hold_inventory();
+            }
+            Ok(Poll::Ready(Ok(ResidualDisposition::Retired))) => {
                 // Keep the original statement while dropping a foreign residual.
                 // A poisoned residual must never be polled again.
                 let residual = loan.residual.take();
@@ -1035,6 +1076,39 @@ impl StatementActionSource {
             }
         }
     }
+    fn hold_inventory(&self) {
+        let Some(control) = self.wake.root.upgrade().and_then(|slot| slot.control()) else {
+            return;
+        };
+        let Some(reclaimer) = control.reclaimer() else {
+            return;
+        };
+        let (residual, work) = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.detached {
+                return;
+            }
+            (
+                state.residual.take().unwrap(),
+                state.residual_work.take().unwrap(),
+            )
+        };
+        let decision = &self.decision;
+        reclaimer.hold(
+            crate::reclaim::DetachedQuery {
+                query_id: decision.query_id().clone(),
+                kind: crate::reclaim::QueryWorkKind::ArtifactCleanup,
+                waited: std::time::Duration::ZERO,
+                effects: decision.facts(),
+            },
+            Box::new((residual, work)),
+        );
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retirement_complete = true;
+    }
+
     pub(crate) fn can_retire(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.closed
@@ -1224,7 +1298,11 @@ impl StatementRetirementLoan {
     fn take(source: Arc<StatementActionSource>) -> Option<Self> {
         let residual = {
             let mut state = source.state.lock().unwrap_or_else(|p| p.into_inner());
-            if !state.closed || state.polling || state.failure.is_some() || state.residual.is_none()
+            if !state.closed
+                || state.polling
+                || state.retained
+                || state.failure.is_some()
+                || state.residual.is_none()
             {
                 return None;
             }
@@ -1301,7 +1379,7 @@ impl StatementProgressSlot {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         self.ready.store(true, Ordering::Release);
         self.wake.wake();
     }
@@ -1420,7 +1498,7 @@ impl QueryControlService {
                 completed: false,
             });
         }
-        let pending = result.is_ok();
+        let pending = result.is_ok() && !source.independent();
         Ok(StatementActionAttempt {
             result,
             root,

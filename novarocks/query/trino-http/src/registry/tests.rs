@@ -235,7 +235,7 @@ async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refuse
                 None,
                 None,
                 ResultWindowClass::Client,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             ),
     )
     .expect("available statement slot")
@@ -546,7 +546,7 @@ async fn publish_complete_prefix_before_a_split_row_and_resume_after_actual_repl
                 None,
                 None,
                 ResultWindowClass::Client,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             ),
     )
     .expect("available statement slot")
@@ -737,7 +737,7 @@ async fn internal_root_tracks_source_and_published_rows_separately() {
             None,
             None,
             ResultWindowClass::Internal,
-            novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
         )
         .await
         .unwrap();

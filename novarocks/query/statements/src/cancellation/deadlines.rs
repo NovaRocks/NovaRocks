@@ -21,7 +21,7 @@
 use crate::statement_error::StatementError;
 use novarocks_query_admission::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, PlanningTimeLimit,
-    QueryAdmission, StatementPlace,
+    QueryAdmission, StatementPlace, StatementScheduling,
 };
 use novarocks_query_results::{
     QueryResults, ResultWindowClass, ResultWindowGrant, StatementResults,
@@ -413,6 +413,7 @@ impl StatementContext {
     /// moves into the result path without a second accounting transition.
     pub fn submit(
         &self,
+        scheduling: StatementScheduling,
         class: Option<ResultWindowClass>,
     ) -> Result<
         impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<>,
@@ -425,7 +426,7 @@ impl StatementContext {
             .map_err(|_| AdmissionError::InvalidConfig("query result window"))?;
         let pending = self
             .place()
-            .submit(count)
+            .submit(scheduling, count)
             .inspect_err(|_| self.propagate())?;
         let original = self.clone();
         Ok(async move {
@@ -592,7 +593,10 @@ mod tests {
             statement.bind_timeout(None).unwrap();
             let position = statement
                 .place()
-                .submit(Some(results.admission_count(class).unwrap()))
+                .submit(
+                    StatementScheduling::GLOBAL_DEFAULT,
+                    Some(results.admission_count(class).unwrap()),
+                )
                 .unwrap()
                 .await
                 .unwrap()
@@ -625,10 +629,17 @@ mod tests {
         let first = service.statement(None);
         let second = service.statement(None);
         let third = service.statement(None);
-        let grant = first.submit(Some(ResultWindowClass::Client)).unwrap();
-        let queued = second.submit(None).unwrap();
+        let grant = first
+            .submit(
+                StatementScheduling::GLOBAL_DEFAULT,
+                Some(ResultWindowClass::Client),
+            )
+            .unwrap();
+        let queued = second
+            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .unwrap();
         assert!(matches!(
-            third.submit(None),
+            third.submit(StatementScheduling::GLOBAL_DEFAULT, None),
             Err(AdmissionError::QueryQueueFull(_))
         ));
         assert!(matches!(

@@ -17,11 +17,10 @@
 
 //! Check the original execution handoff and the cancellation cell at destruction.
 use super::*;
+use crate::cancellation::deadlines::StatementService;
 use crate::query_control::QueryApplicationControl;
 use crate::session_control::{QueryControlService, SessionIdentity};
-use novarocks_workload_control::{
-    CancellationReason, ResourceConfig, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -35,20 +34,13 @@ async fn explicit_client_cancel_preserves_sealed_success_and_specific_unsealed_c
                 crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
         let mut statement = service
             .begin_queued_governed_query_statement(
                 session.token(),
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
@@ -58,8 +50,8 @@ async fn explicit_client_cancel_preserves_sealed_success_and_specific_unsealed_c
         let owner = statement.take_execution_owner().unwrap();
         let scope = statement.scope().clone();
         // Keep the original read-only facts before settlement releases Work.
-        let cancellation = scope.cancellation().unwrap();
-        owner.complete();
+        let cancellation = scope.cancellation();
+        drop(owner);
         let mut protocol = GovernedProtocolOwner::new(statement);
         if sealed {
             assert_eq!(
@@ -85,9 +77,8 @@ async fn explicit_client_cancel_preserves_sealed_success_and_specific_unsealed_c
             }
         );
         drop(cancellation);
-        scope.wait_released().await;
-        assert_eq!(workload.snapshot().admitted_queries, 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        scope.settle();
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
     }
 }
 
@@ -102,20 +93,13 @@ async fn real_output_handoff_guards_preserve_cancel_and_original_work_exit() {
                 crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
         let mut statement = service
             .begin_queued_governed_query_statement(
                 session.token(),
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
@@ -124,10 +108,8 @@ async fn real_output_handoff_guards_preserve_cancel_and_original_work_exit() {
             .unwrap();
         let scope = statement.scope().clone();
         let owner = statement.take_execution_owner().unwrap();
-        let mut execution = ExecutionOutputObligation::new(
-            owner.cancellation_requester(),
-            ExecutionOutput::Completion,
-        );
+        let mut execution =
+            ExecutionOutputObligation::new(owner.clone(), ExecutionOutput::Completion);
         if already_transferred {
             assert!(matches!(
                 execution.take_output(),
@@ -160,13 +142,11 @@ async fn real_output_handoff_guards_preserve_cancel_and_original_work_exit() {
             }
         );
         assert_eq!(
-            scope.cancellation().unwrap().reason(),
+            scope.cancellation().reason(),
             Some(CancellationReason::Requested)
         );
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
-        owner.complete();
-        scope.wait_released().await;
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        drop(owner);
+        scope.settle();
     }
 }
 
@@ -181,23 +161,15 @@ async fn only_unfinished_stream_settlement_interrupts_the_original_execution() {
                 crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
         let mut statement = control
-            .begin_queued_governed_query_statement(
-                lease.token(),
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(lease.token(), &workload, None, None, None)
             .await
             .unwrap();
         let owner = statement.take_execution_owner().unwrap();
-        let scope = owner.scope();
-        let cancellation = scope.cancellation().unwrap();
+        let cancellation = owner.cancellation();
         let (_transport, schema, _sender, stream) = QueryResultStream::try_channel(
             novarocks_execution_types::QueryId::new(17, 23),
             ResultSchema::new(Vec::<ResultField>::new()),
@@ -206,10 +178,7 @@ async fn only_unfinished_stream_settlement_interrupts_the_original_execution() {
             1,
         )
         .unwrap();
-        let output = ExecutionOutputObligation::new(
-            owner.cancellation_requester(),
-            ExecutionOutput::Rows(stream),
-        );
+        let output = ExecutionOutputObligation::new(owner.clone(), ExecutionOutput::Rows(stream));
         let result = StreamingStatementResult::try_from_execution(output, statement).unwrap();
         if mode == "before split" {
             drop(result);
@@ -217,7 +186,7 @@ async fn only_unfinished_stream_settlement_interrupts_the_original_execution() {
             let (reader, mut settlement) = result.into_parts();
             drop(reader);
             assert_eq!(cancellation.reason(), None);
-            assert_eq!(workload.snapshot().admitted_queries, 1);
+            assert_eq!(workload.admission.snapshot().admitted_queries, 1);
             match mode {
                 "cancel" => {
                     settlement.client_cancel_requested();
@@ -241,8 +210,7 @@ async fn only_unfinished_stream_settlement_interrupts_the_original_execution() {
                 _ => Some(CancellationReason::Requested),
             }
         );
-        assert_eq!(workload.snapshot().admitted_queries, 0);
-        owner.complete_after_terminal_cancel_settled();
-        scope.wait_released().await;
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+        drop(owner);
     }
 }

@@ -33,6 +33,7 @@ use crate::query_execution::{
 use crate::wake::StatusIntakeWake;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
@@ -664,8 +665,10 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.state.poll_close(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.state
+            .poll_close(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }
 

@@ -96,7 +96,7 @@ impl RpcDnsResolver {
     /// standard library resolver. It runs only for DNS reference hosts.
     #[expect(
         clippy::disallowed_methods,
-        reason = "The DNS service retains its blocking permit through actual resolver work; see ADR-0406."
+        reason = "The DNS service retains its blocking permit through actual resolver work; see ADR-0411."
     )]
     pub(crate) async fn resolve_with<F>(
         &self,

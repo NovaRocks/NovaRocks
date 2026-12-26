@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 novarocks-query-admission.workspace = true
 novarocks-query-results.workspace = true
+novarocks-resource-group-types.workspace = true
 novarocks-access-control.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
@@ -47,6 +48,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+loom.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
@@ -63,3 +65,8 @@ tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []
+ignored = [
+    { filter = "test(=query_control::tests::command_progress::loom_command_cut_and_return_share_the_original_decision)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=query_control::tests::command_progress::loom_expiry_rechecks_phase_and_takeover_waits_for_turn_return)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=query_control::tests::command_progress::loom_last_removal_after_subscription_wakes_drain)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]

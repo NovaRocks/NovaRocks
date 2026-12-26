@@ -1933,9 +1933,10 @@ fn consumer_publications_are_immediate_except_diagnostics() {
 
 #[tokio::test]
 async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
+    use crate::cancellation::deadlines::StatementService;
     use crate::session_control::{QueryControlService, SessionIdentity};
+    use novarocks_query_admission::AdmissionConfig;
     use novarocks_result_types::{ClientRowProfile, RootProfileV1};
-    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
     for mode in ["count", "startup", "exposed"] {
         let control = QueryControlService::new(Arc::new(
             crate::query_control::QueryApplicationControl::default(),
@@ -1946,18 +1947,11 @@ async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
                 crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
         let statement = control
-            .begin_queued_governed_query_statement(
-                lease.token(),
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(lease.token(), &workload, None, None, None)
             .await
             .unwrap();
         let consumer = if mode == "count" {

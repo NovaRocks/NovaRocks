@@ -184,7 +184,7 @@ impl<F> Drop for RpcBlockingDispatch<F> {
     }
 }
 
-// Design: ADR-0406 (docs/adr/ADR-0406-own-statement-admission-delivery-and-execution-separately.md)
+// Design: ADR-0411 (docs/adr/ADR-0411-own-statement-admission-delivery-and-execution-separately.md)
 // RPC blocking dispatch belongs to the listener service. Its captured ingress
 // ownership remains live until the handler actually returns; query operations
 // still enter their original Worker owner and its admission/exit gates.
@@ -202,7 +202,7 @@ fn serve_blocking<T: Send + 'static>(
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The owning RPC listener joins its blocking jobs during runtime shutdown; see ADR-0406."
+    reason = "The owning RPC listener joins its blocking jobs during runtime shutdown; see ADR-0411."
 )]
 fn serve_blocking_on<T: Send + 'static>(
     runtime: &tokio::runtime::Handle,

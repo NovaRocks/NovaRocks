@@ -133,7 +133,7 @@ impl CoordinatorQuerySession {
             .lock()
             .unwrap()
             .push((criteria.query_text.to_owned(), criteria.query_type));
-        let group = novarocks_workload_control::select_resource_group(criteria);
+        let group = novarocks_query_admission::select_resource_group(criteria);
         let source = statement_source.sql().clone();
         let result = async {
             match action {

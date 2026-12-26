@@ -17,7 +17,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0406."
+    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0411."
 )]
 
 //! Verify physical ownership of selected JSON and membership backing.

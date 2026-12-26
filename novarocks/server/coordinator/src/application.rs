@@ -2245,7 +2245,13 @@ mod tests {
         let work = runtime.statements.statement(Some(
             tokio::time::Instant::now() + Duration::from_millis(20),
         ));
-        work.submit(None).unwrap().await.unwrap();
+        work.submit(
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            None,
+        )
+        .unwrap()
+        .await
+        .unwrap();
         let cancellation = work.cancellation();
 
         assert_eq!(

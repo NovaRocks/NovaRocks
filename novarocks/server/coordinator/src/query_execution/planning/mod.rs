@@ -289,7 +289,7 @@ mod dependency_projection_tests {
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();

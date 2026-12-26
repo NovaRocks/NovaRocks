@@ -33,9 +33,15 @@ async fn only_the_original_cut_returns_a_claimed_position() {
     let count = PositionCount::default();
     let first = control.statement();
     let history = first.observation();
-    let original = first.submit(Some(count.clone())).unwrap().await.unwrap();
+    let original = first
+        .submit(StatementScheduling::GLOBAL_DEFAULT, Some(count.clone()))
+        .unwrap()
+        .await
+        .unwrap();
     let second = control.statement();
-    let waiting = second.submit(None).unwrap();
+    let waiting = second
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     assert!(
         first
             .record_cancel(CancellationReason::ClientDisconnected, None)
@@ -67,9 +73,13 @@ async fn unclaimed_grant_is_retracted_once_without_waiting_for_a_poll() {
     control.open();
     let first = control.statement();
     let count = PositionCount::default();
-    let grant = first.submit(Some(count.clone())).unwrap();
+    let grant = first
+        .submit(StatementScheduling::GLOBAL_DEFAULT, Some(count.clone()))
+        .unwrap();
     let second = control.statement();
-    let next = second.submit(None).unwrap();
+    let next = second
+        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .unwrap();
     assert_eq!(count.get(), 1);
     assert!(!first.record_if_waiting(CancellationReason::ClientDisconnected));
     first.record_cancel(CancellationReason::Requested, None);
@@ -86,4 +96,68 @@ async fn unclaimed_grant_is_retracted_once_without_waiting_for_a_poll() {
             .0
     );
     assert!(second.settle());
+}
+
+#[tokio::test(start_paused = true)]
+async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
+    use novarocks_resource_group_types::{PriorityOrigin, QueryPriority};
+    use std::time::Duration;
+    use tokio::time::Instant;
+    let schedule = |value| StatementScheduling {
+        group: ResourceGroup::Global,
+        priority: QueryPriority {
+            value,
+            origin: PriorityOrigin::Statement,
+        },
+    };
+    let control = QueryAdmission::new(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 2,
+        },
+        Waker::wake,
+    )
+    .unwrap();
+    control.open();
+    let held = control.statement();
+    held.submit(schedule(0), None).unwrap().await.unwrap();
+    assert_eq!(control.snapshot().admitted_queries, 1);
+
+    let refuse = |value, error| {
+        let place = control.statement();
+        let result = place.submit(schedule(value), None);
+        assert!(matches!(result, Err(actual) if actual == error));
+        let history = place.observation();
+        assert_eq!(history.group(), ResourceGroup::Global);
+        assert!(history.queued_at().is_none());
+        assert!(history.dequeued_at().is_none());
+        assert!(history.granted_at().is_none());
+        assert!(history.released_at().is_none());
+        assert_eq!(history.wait_duration(Instant::now()), Duration::ZERO);
+        assert!(!place.settle());
+    };
+    for value in [0, -1, i32::MIN] {
+        refuse(value, AdmissionError::NonPositiveQueryPriority);
+        assert_eq!(control.snapshot().queued_queries, 0);
+    }
+
+    let early = control.statement();
+    let late = control.statement();
+    let one = early.submit(schedule(1), None).unwrap();
+    let mut two = late.submit(schedule(i32::MAX), None).unwrap();
+    refuse(0, AdmissionError::QueryQueueFull(ResourceGroup::Global));
+    assert_eq!(control.snapshot().queued_queries, 2);
+    assert!(held.settle());
+    assert!(early.is_granted());
+    assert!(
+        std::pin::Pin::new(&mut two)
+            .poll(&mut std::task::Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    one.await.unwrap();
+    assert!(early.settle());
+    two.await.unwrap();
+    assert!(late.settle());
+    assert_eq!(control.snapshot().queued_queries, 0);
+    assert_eq!(control.snapshot().admitted_queries, 0);
 }

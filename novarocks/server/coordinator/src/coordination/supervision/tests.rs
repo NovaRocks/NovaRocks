@@ -53,6 +53,8 @@ mod isolation;
 mod job_panic;
 mod placement;
 mod split_takeover;
+#[cfg(novarocks_dev_controls)]
+mod stream;
 mod supervisor_failure;
 mod writer_failure;
 
@@ -89,6 +91,8 @@ fn retain(original: impl std::any::Any + Send) {
 }
 
 pub(crate) struct Rig {
+    #[cfg(novarocks_dev_controls)]
+    control: novarocks_query::session_control::QueryControlService,
     bootstrap: Option<Box<PreparedOriginalRecipeProcess>>,
     process: Arc<Process>,
     data: CoordinatorDataRuntime,
@@ -117,16 +121,20 @@ impl Rig {
             Duration::from_secs(5),
         );
         let process = bootstrap.process.clone();
+        let control = novarocks_query::session_control::QueryControlService::new(Arc::new(
+            novarocks_query::query_control::QueryApplicationControl::with_client_query_history(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                Default::default(),
+            ),
+        ))
+        .with_reclaimer(process.reaper.clone());
         bootstrap
             .supervisor
-            .install_statement_control(
-                novarocks_query::session_control::QueryControlService::new(Arc::new(
-                    novarocks_query::query_control::QueryApplicationControl::default(),
-                ))
-                .with_reclaimer(process.reaper.clone()),
-            )
+            .install_statement_control(control.clone())
             .unwrap();
         Self {
+            #[cfg(novarocks_dev_controls)]
+            control,
             data,
             bootstrap: Some(Box::new(bootstrap)),
             process,
@@ -222,6 +230,7 @@ impl Rig {
         };
         let (logical, output) = if class == ResultWindowClass::Client {
             let logical = crate::fixtures::recipe::install_client_recipe(
+                None,
                 context,
                 original.statement,
                 binding,
@@ -498,7 +507,11 @@ pub(in crate::coordination) fn interrupt_job(
     };
     if writer.slot.probe.take(fault) {
         let work = job.work;
+        let gate = (fault == Fault::Split).then(|| writer.slot.probe.split_panic.clone());
         job.work = Work::Future(Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             drop(work);
             panic!("attempt job failed at {fault:?}")
         }));
