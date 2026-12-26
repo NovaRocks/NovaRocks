@@ -364,7 +364,6 @@ impl AnalyzerScope {
             .insert(name, (column_id, value_type.clone()));
     }
 
-    /// Rebind visible fields only; hidden lineage lookup retains its own names.
     /// A system table column list names only the visible fields. Policies
     /// have already bound the complete declaration, including hidden fields.
     pub(super) fn apply_system_column_aliases(
@@ -379,6 +378,7 @@ impl AnalyzerScope {
         self.apply_column_aliases(aliases, span)
     }
 
+    /// Rebind visible fields only; hidden lineage lookup retains its own names.
     pub(super) fn apply_column_aliases(
         &mut self,
         aliases: &[novarocks_sql_parser::ast::Ident],

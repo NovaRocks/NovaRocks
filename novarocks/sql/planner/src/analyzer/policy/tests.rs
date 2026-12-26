@@ -224,3 +224,23 @@ fn independent_references_do_not_share_the_filters_raw_access() {
     assert_eq!(columns(2), Names::from(["k1".into(), "v1".into()]));
     assert_eq!(columns(3), Names::from(["k2".into()]));
 }
+
+#[test]
+fn each_deferred_mask_resumes_its_own_relation_path_after_filtering() {
+    let (_, reads) = inspect(
+        "SELECT k1, k2 FROM t1",
+        &["EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k2)"],
+        &[("k1", "(SELECT k1 FROM t2)"), ("k2", "(SELECT k2 FROM t3)")],
+    )
+    .unwrap();
+    assert_eq!(
+        reads[0].relation().unwrap().columns,
+        Names::from(["k1".into(), "k2".into()])
+    );
+    for (table, column) in [("t1", "k2"), ("t2", "k1"), ("t3", "k2")] {
+        assert!(reads.iter().skip(1).any(|record| {
+            matches!(&record.context.subject, CheckSubject::Explicit(subject) if subject.user().as_ref() == "policy_reader")
+                && record.relation().is_some_and(|r| r.relation.table == table && r.columns.contains(column))
+        }), "{table}.{column}");
+    }
+}

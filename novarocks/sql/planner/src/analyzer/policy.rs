@@ -79,6 +79,9 @@ impl AnalyzerContext<'_> {
         scope: &AnalyzerScope,
         pending: Vec<DeferredPolicy<'_>>,
     ) -> Result<(), AnalyzeError> {
+        if pending.is_empty() {
+            return Ok(());
+        }
         let mut scope = scope.clone();
         for deferred in pending {
             self.factory
