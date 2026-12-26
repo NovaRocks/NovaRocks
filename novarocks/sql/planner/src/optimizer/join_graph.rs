@@ -69,6 +69,8 @@ struct Condition {
     expr: ScalarId,
     /// Positions of the inputs it reads, ascending and never empty.
     inputs: Vec<usize>,
+    /// The actual operands of a term that cannot be reduced to a class.
+    columns: HashSet<ColumnId>,
     /// The compared columns, smaller id first, if it is a replaceable equality.
     equates: Option<[ColumnId; 2]>,
 }
@@ -191,7 +193,10 @@ impl JoinGraph {
         let mut delayed = Vec::new();
         for &term in terms {
             control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
-            let Some(reads) = graph.inputs_of(arena, term) else {
+            let Some(columns) = scalar_expr::collect_column_ids_strict(arena, term) else {
+                return Ok(None);
+            };
+            let Some(reads) = graph.inputs_of(&columns) else {
                 return Ok(None);
             };
             if arena.effects(term).may_fail() {
@@ -218,6 +223,7 @@ impl JoinGraph {
             graph.conditions.push(Condition {
                 expr: term,
                 inputs: reads,
+                columns,
                 equates: equality.map(|[(a, _), (b, _)]| [a.min(b), a.max(b)]),
             });
         }
@@ -238,8 +244,8 @@ impl JoinGraph {
         Ok(Some(graph))
     }
 
-    fn inputs_of(&self, arena: &ScalarArena, term: ScalarId) -> Option<Vec<usize>> {
-        let reads: Option<BTreeSet<usize>> = scalar_expr::collect_column_ids_strict(arena, term)?
+    fn inputs_of(&self, columns: &HashSet<ColumnId>) -> Option<Vec<usize>> {
+        let reads: Option<BTreeSet<usize>> = columns
             .iter()
             .map(|column| self.owner.get(column).copied())
             .collect();
@@ -342,6 +348,39 @@ impl JoinGraph {
         })
     }
 
+    // Classes are sorted by ColumnId. The same representative has to be
+    // available however this side was assembled.
+    fn representative(class: &[(ColumnId, usize)], side: &impl InputSet) -> Option<ColumnId> {
+        class
+            .iter()
+            .find(|(_, input)| side.has(*input))
+            .map(|&(id, _)| id)
+    }
+
+    /// Columns that a later split will read from this subset. Top filters and
+    /// the region's result are handled separately, since they never move.
+    pub(crate) fn crossing_columns(&self, side: u64) -> HashSet<ColumnId> {
+        let mut needed = HashSet::new();
+        for class in &self.classes {
+            if class.iter().any(|&(_, input)| !side.has(input))
+                && let Some(column) = Self::representative(class, &side)
+            {
+                needed.insert(column);
+            }
+        }
+        for term in &self.conditions {
+            if term.inputs.iter().any(|&input| !side.has(input)) {
+                needed.extend(
+                    term.columns
+                        .iter()
+                        .copied()
+                        .filter(|column| side.has(self.owner[column])),
+                );
+            }
+        }
+        needed
+    }
+
     /// Conditions of the join between two disjoint sets of inputs: one equality
     /// for every class with columns on both sides, then the terms whose inputs
     /// first meet here, in written order.
@@ -357,9 +396,9 @@ impl JoinGraph {
             .classes
             .iter()
             .filter_map(|class| {
-                let least = |side: &S| class.iter().find(|(_, input)| side.has(*input));
-                let ((a, _), (b, _)) = least(left).zip(least(right))?;
-                Some([*a.min(b), *a.max(b)])
+                let a = Self::representative(class, left)?;
+                let b = Self::representative(class, right)?;
+                Some([a.min(b), a.max(b)])
             })
             .collect();
         self.conditions_with(catalog, arena, pairs, control, |condition| {

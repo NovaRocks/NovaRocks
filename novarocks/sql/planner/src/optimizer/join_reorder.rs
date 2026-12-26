@@ -26,6 +26,7 @@ mod partitions;
 mod region;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -323,13 +324,17 @@ impl Pass<'_, '_> {
                 .expect("the terms of a region read only its inputs");
         let functions = self.memo.function_catalog().snapshot();
 
-        let mut needed: HashSet<_> = partition.outputs.iter().map(|&(_, base)| base).collect();
-        for &term in &partition.terms {
-            needed.extend(
+        // Root occurrences and terms that must run after the last join read
+        // the partition's base names. Other terms expire at their own split.
+        let mut above: HashSet<_> = partition.outputs.iter().map(|&(_, base)| base).collect();
+        let roots = above.len();
+        for &term in graph.top() {
+            above.extend(
                 scalar_expr::collect_column_ids_strict(&self.memo.scalars, term)
                     .expect("the terms of a region have known columns"),
             );
         }
+        let restored = self.restoring_items(root, partition, above.len() != roots)?;
         let mut done: HashMap<u64, Subset> = HashMap::new();
         for (position, input) in partition.inputs.iter().enumerate() {
             let guaranteed = props(self.memo, input.group).equivalence_classes.clone();
@@ -342,8 +347,11 @@ impl Pass<'_, '_> {
                 |column| levels.of(column),
                 self.control,
             )?;
+            let side = 1u64 << position;
+            let mut needed = graph.crossing_columns(side);
+            needed.extend(above.iter().copied());
             let group = self.input(input, terms, &needed)?;
-            done.insert(1 << position, self.subset(group));
+            done.insert(side, self.subset(group));
         }
 
         let neighbors: Vec<u64> = (0..graph.len())
@@ -351,12 +359,29 @@ impl Pass<'_, '_> {
             .collect();
         let whole = u64::MAX >> (64 - graph.len());
         // The splits belong to the root itself if they already return its rows.
-        let restored = self.restoring_items(root, partition, &done)?;
         let direct = graph.top().is_empty() && restored.is_none();
         let mut result = None;
         let (mut subset_count, mut split_count) = (0, 0);
         for subset in connected_subsets(&neighbors, self.work)? {
             let mut group = (subset == whole && direct).then_some(root);
+            // Every split of a subset publishes the same ordered occurrences.
+            // A final join can also select and reorder the root's columns
+            // directly, unless a rename or a late filter needs a projection.
+            let output: Arc<[OutputColumn]> = if subset == whole && restored.is_none() {
+                Arc::from(props(self.memo, root).output_columns.as_slice())
+            } else {
+                let crossing = graph.crossing_columns(subset);
+                (0..graph.len())
+                    .filter(|position| subset >> position & 1 == 1)
+                    .flat_map(|position| {
+                        &props(self.memo, done[&(1 << position)].group).output_columns
+                    })
+                    .filter(|column| {
+                        above.contains(&column.column_id) || crossing.contains(&column.column_id)
+                    })
+                    .cloned()
+                    .collect()
+            };
             let mut estimate = SubsetEstimate::default();
             for left in splits(&neighbors, subset, self.work)? {
                 let right = subset & !left;
@@ -386,7 +411,7 @@ impl Pass<'_, '_> {
                 let condition =
                     scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?;
                 let op = Operator::LogicalJoin(LogicalJoinOp {
-                    output_columns: None,
+                    output_columns: Some(Arc::clone(&output)),
                     naa_author: None,
                     join_type: JoinKind::Inner,
                     condition,
@@ -404,23 +429,10 @@ impl Pass<'_, '_> {
             let group = group.expect("a connected subset has a split");
             self.memo.reordered_joins.insert(group);
             let stats = estimate.finish().expect("a connected subset has a split");
+            let props = self.split_props(group, &output, stats);
             if group == root {
-                result = Some(self.split_props(group, self.output_of(root), stats));
+                result = Some(props);
             } else {
-                let members = || {
-                    (0..graph.len())
-                        .filter(|position| subset >> position & 1 == 1)
-                        .map(|position| props(self.memo, done[&(1 << position)].group))
-                };
-                let output = Output {
-                    layout: members()
-                        .flat_map(|props| props.row_layout.iter().copied())
-                        .collect(),
-                    columns: members()
-                        .flat_map(|props| props.output_columns.iter().cloned())
-                        .collect(),
-                };
-                let props = self.split_props(group, output, stats);
                 self.memo.groups[group].logical_props = Some(props);
                 done.insert(subset, self.subset(group));
             }
@@ -476,12 +488,7 @@ impl Pass<'_, '_> {
         terms: Vec<ScalarId>,
         needed: &HashSet<ColumnId>,
     ) -> Result<GroupId, SqlCompileError> {
-        let Output { layout, columns } = self.output_of(input.group);
-        let produced: Vec<_> = layout
-            .iter()
-            .filter_map(|id| columns.iter().find(|column| column.column_id == *id))
-            .cloned()
-            .collect();
+        let produced = props(self.memo, input.group).output_columns.clone();
         let steps = input_steps(
             &mut self.memo.scalars,
             produced,
@@ -501,29 +508,20 @@ impl Pass<'_, '_> {
         Ok(group)
     }
 
-    fn output_of(&self, group: GroupId) -> Output {
-        let props = props(self.memo, group);
-        Output {
-            layout: props.row_layout.clone(),
-            columns: props.output_columns.clone(),
-        }
-    }
-
     /// Properties of a group from its splits. All of them join the same
     /// classes, so any one derives the same structure. The last one is never
     /// the original plan.
     fn split_props(
         &self,
         group: GroupId,
-        output: Output,
-        mut stats: Statistics,
+        output: &[OutputColumn],
+        stats: Statistics,
     ) -> LogicalProperties {
-        stats.row_layout = output.layout;
         let expr = self.memo.groups[group]
             .logical_exprs
             .last()
             .expect("the subset has a split");
-        logical_props::derive_for_expr(expr, self.memo, output.columns, stats)
+        logical_props::derive_for_expr(expr, self.memo, output.to_vec(), stats)
     }
 
     /// The projection that turns the joined inputs into the rows of the root,
@@ -532,35 +530,23 @@ impl Pass<'_, '_> {
         &mut self,
         root: GroupId,
         partition: &Partition,
-        inputs: &HashMap<u64, Subset>,
+        filter_needs_extra_columns: bool,
     ) -> Result<Option<Vec<ScalarProjectItem>>, SqlCompileError> {
-        let joined: HashSet<_> = inputs
-            .values()
-            .flat_map(|input| input.stats.row_layout.iter().copied())
-            .collect();
         let outputs = &partition.outputs;
-        if joined.len() == outputs.len()
-            && outputs
-                .iter()
-                .all(|(output, base)| output == base && joined.contains(output))
-        {
+        if !filter_needs_extra_columns && outputs.iter().all(|(output, base)| output == base) {
             return Ok(None);
         }
-        let columns = self.output_of(root).columns;
+        let columns = props(self.memo, root).output_columns.clone();
         let mut items = Vec::with_capacity(outputs.len());
-        for &(output, base) in outputs {
-            let column = columns
-                .iter()
-                .find(|column| column.column_id == output)
-                .expect("the layout of a group lists its output columns");
+        for (column, &(output, base)) in columns.into_iter().zip(outputs) {
             let expr = self.memo.scalars.intern_observed(
                 ScalarNode::ColumnRef(base),
-                column.value_type.clone(),
+                column.value_type,
                 self.control,
             )?;
             items.push(ScalarProjectItem {
                 expr,
-                output_name: column.name.clone(),
+                output_name: column.name,
                 output_column_id: output,
                 expr_display: None,
             });
@@ -592,11 +578,10 @@ impl Pass<'_, '_> {
             op: op.clone(),
             children: vec![full],
         };
-        let mut stats =
+        let stats =
             stats::derive_statistics(&expr, self.memo, self.stats_input, self.work, self.control)?;
-        let output = self.output_of(root);
-        stats.row_layout = output.layout;
-        let props = logical_props::derive_for_expr(&expr, self.memo, output.columns, stats);
+        let output = props(self.memo, root).output_columns.clone();
+        let props = logical_props::derive_for_expr(&expr, self.memo, output, stats);
         let children = vec![full];
         self.memo
             .add_expr_to_group(root, NewExpr { op, children }, self.work)?;
@@ -609,11 +594,6 @@ fn project_op(items: Vec<ScalarProjectItem>) -> Operator {
         items,
         output_qualifier: None,
     })
-}
-
-struct Output {
-    layout: Vec<ColumnId>,
-    columns: Vec<OutputColumn>,
 }
 
 #[cfg(test)]

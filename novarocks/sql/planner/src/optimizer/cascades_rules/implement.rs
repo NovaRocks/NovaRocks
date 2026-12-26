@@ -544,15 +544,18 @@ fn choose_hash_join(
 fn project_join_side(
     memo: &mut Memo,
     group: GroupId,
-    keys: &mut [PhysicalHashJoinEqCondition],
+    hash: &mut PhysicalHashJoinOp,
     side: novarocks_physical_plan::JoinSide,
     mixed_keys: bool,
+    join_output: Option<&[OutputColumn]>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<GroupId, crate::compiler::SqlCompileError> {
     use crate::optimizer::logical_props::{derive_for_group, make_column_ref_expr};
     use novarocks_physical_plan::JoinSide;
     use novarocks_scalar_types::CompilePhase;
 
+    let residual = *hash.condition.residual();
+    let keys = hash.condition.keys_mut();
     let needs_projection = |key: &PhysicalHashJoinEqCondition, arena: &ScalarArena| {
         let operand = match side {
             JoinSide::Left => key.left,
@@ -569,17 +572,8 @@ fn project_join_side(
             .to_owned()
             .into());
     };
-    let mut items = Vec::new();
-    for column in &props.output_columns {
-        items.push(ScalarProjectItem {
-            expr: make_column_ref_expr(&mut memo.scalars, column, control)?,
-            output_name: column.name.clone(),
-            output_column_id: column.column_id,
-            expr_display: None,
-        });
-    }
     let input_stats = props.statistics();
-    let mut outputs = props.output_columns;
+    let mut generated = Vec::new();
     for (ordinal, key) in keys.iter_mut().enumerate() {
         control.checkpoint(CompilePhase::Validate, 1)?;
         if !needs_projection(key, &memo.scalars) {
@@ -613,6 +607,45 @@ fn project_join_side(
         };
         *private = Some(column.column_id);
         *operand = make_column_ref_expr(&mut memo.scalars, &column, control)?;
+        generated.push((column, expr));
+    }
+
+    // Key expressions consume their sources below this projection. Above it,
+    // only the actual comparisons, residual and published values need slots.
+    let mut needed: HashSet<_> = match join_output {
+        Some(output) => output.iter().map(|column| column.column_id).collect(),
+        None if matches!(
+            (hash.join_type, side),
+            (JoinKind::LeftSemi | JoinKind::LeftAnti, JoinSide::Right)
+                | (JoinKind::RightSemi | JoinKind::RightAnti, JoinSide::Left)
+        ) =>
+        {
+            HashSet::new()
+        }
+        None => props.row_layout.iter().copied().collect(),
+    };
+    if let Some(predicate) = residual {
+        needed.extend(scalar_expr::collect_column_ids(&memo.scalars, predicate));
+    }
+    for key in keys {
+        let operand = match side {
+            JoinSide::Left => key.left,
+            JoinSide::Right => key.right,
+        };
+        needed.extend(scalar_expr::collect_column_ids(&memo.scalars, operand));
+    }
+    let mut outputs = props.output_columns;
+    outputs.retain(|column| needed.contains(&column.column_id));
+    let mut items = Vec::with_capacity(outputs.len() + generated.len());
+    for column in &outputs {
+        items.push(ScalarProjectItem {
+            expr: make_column_ref_expr(&mut memo.scalars, column, control)?,
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+            expr_display: None,
+        });
+    }
+    for (column, expr) in generated {
         items.push(ScalarProjectItem {
             expr,
             output_name: column.name.clone(),
@@ -658,9 +691,7 @@ impl Rule for JoinToHashJoin {
             return Ok(vec![]);
         };
         let mut children = expr.children.clone();
-        if let novarocks_physical_plan::HashJoinCondition::Ordinary { keys, .. } =
-            &mut hash.condition
-        {
+        if let novarocks_physical_plan::HashJoinCondition::Ordinary { keys, .. } = &hash.condition {
             use crate::optimizer::derive::hash_join::shuffle_join_eq_condition_is_supported;
             use novarocks_physical_plan::JoinSide;
             // Only materialize ordinary expressions to preserve an existing
@@ -671,8 +702,15 @@ impl Rule for JoinToHashJoin {
                         || shuffle_join_eq_condition_is_supported(&memo.scalars, key)
                 });
             for (index, side) in [JoinSide::Left, JoinSide::Right].into_iter().enumerate() {
-                children[index] =
-                    project_join_side(memo, children[index], keys, side, mixed_keys, control)?;
+                children[index] = project_join_side(
+                    memo,
+                    children[index],
+                    &mut hash,
+                    side,
+                    mixed_keys,
+                    op.output_columns.as_deref(),
+                    control,
+                )?;
             }
         }
         Ok(vec![NewExpr {

@@ -1257,6 +1257,7 @@ mod tests {
             .collect::<Vec<_>>();
         PhysicalPlanNode {
             kind: PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+                output_hash_keys: None,
                 join_type: JoinKind::Inner,
                 build_side: crate::planner::physical::PhysicalHashJoinBuildSide::Right,
                 distribution: JoinDistribution::Broadcast,
@@ -1521,6 +1522,7 @@ mod tests {
             .collect::<Vec<_>>();
         PhysicalPlanNode {
             kind: PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+                output_hash_keys: None,
                 join_type: JoinKind::Inner,
                 build_side: crate::planner::physical::PhysicalHashJoinBuildSide::Right,
                 distribution: JoinDistribution::Broadcast,

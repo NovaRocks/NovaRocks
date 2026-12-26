@@ -105,3 +105,59 @@ fn computed_json_join_operands_remain_in_the_original_pair_domain() {
             .any(|node| matches!(node.kind, NodeKind::NestLoopJoin { .. }))
     }));
 }
+
+#[test]
+fn counting_json_matches_exchanges_only_canonical_operands() {
+    let source = sql_source_in(
+        installed![Value, Json, Aggregate],
+        "WITH l AS (SELECT json_parse(k) j FROM fixture), \
+              r AS (SELECT json_parse(k) j FROM fixture) \
+         SELECT count(*) FROM l FULL JOIN r ON l.j = r.j",
+        DataType::Utf8,
+    );
+    let plan = source.plan();
+    let (fragment, join, key) = plan
+        .fragments()
+        .values()
+        .find_map(|fragment| {
+            fragment.nodes().values().find_map(|node| match &node.kind {
+                NodeKind::HashJoin {
+                    distribution: JoinDistribution::Partitioned,
+                    condition,
+                    ..
+                } => condition
+                    .keys()
+                    .iter()
+                    .find(|key| key.match_relation == JoinKeyMatch::JsonCanonical)
+                    .map(|key| (fragment, node, key)),
+                _ => None,
+            })
+        })
+        .expect("a partitioned JSON equality");
+    assert!(join.output.columns.is_empty());
+    for root in [key.left, key.right] {
+        let value = expression_value(fragment, join.id, root).unwrap();
+        let Some(JsonJoinKeySource::Exchange { edge, source }) =
+            json_join_key_source(fragment, value)
+        else {
+            panic!("expected a canonical key exchange");
+        };
+        let stream = &plan.edges()[&edge];
+        assert_eq!(stream.source.projection.as_ref(), &[source]);
+        assert_eq!(
+            stream.destination.receive_mapping.as_ref(),
+            &[(source, value)]
+        );
+        let producer = &plan.fragments()[&stream.source.fragment];
+        assert!(matches!(
+            json_join_key_source(producer, source),
+            Some(JsonJoinKeySource::Project { .. })
+        ));
+        assert!(
+            matches!(&stream.partitioning.source, Distribution::Hash { keys, .. } if keys.as_ref() == [source])
+        );
+        assert!(
+            matches!(&stream.partitioning.destination, Distribution::Hash { keys, .. } if keys.as_ref() == [value])
+        );
+    }
+}

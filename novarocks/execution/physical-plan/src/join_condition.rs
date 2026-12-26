@@ -201,3 +201,98 @@ pub fn retain_join_distribution_keys(
         Distribution::Unconstrained
     }
 }
+
+/// Matching on these two operands proves identical hash inputs. Both
+/// expressions must also be direct references to the values being exchanged.
+pub fn join_partition_keys_interchangeable(
+    algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
+    relation: JoinKeyMatch,
+    null_safe: bool,
+    left: &crate::ValueType,
+    right: &crate::ValueType,
+) -> bool {
+    !null_safe
+        && relation == JoinKeyMatch::Grouping
+        && !matches!(
+            left.data_type(),
+            DataType::Float16 | DataType::Float32 | DataType::Float64
+        )
+        && left.data_type() == right.data_type()
+        && left.value_type().kind() == right.value_type().kind()
+        && relation.supports_typed(left, false)
+        && relation.supports_typed(right, false)
+        && algorithm.supports_partition_value_type(left)
+        && algorithm.supports_partition_value_type(right)
+}
+
+// Design: ADR-0405 (docs/adr/ADR-0405-bind-partition-keys-before-costing-pruned-joins.md)
+/// Check the FE's optional replacement without choosing a replacement here.
+/// Private-key eligibility is known only to the planner. Both initial validation
+/// and final property derivation must preserve its decision to omit a guarantee.
+pub(crate) fn checked_join_output_distribution(
+    fragment: &Fragment,
+    node: &crate::PhysicalNode,
+    inherited: Distribution,
+) -> Option<Distribution> {
+    let output = &node.output.columns;
+    let (
+        NodeKind::HashJoin {
+            kind: crate::JoinKind::Inner,
+            condition:
+                HashJoinCondition::Ordinary {
+                    keys: comparisons, ..
+                },
+            build_side,
+            ..
+        },
+        Distribution::Hash { keys, scheme },
+    ) = (&node.kind, &inherited)
+    else {
+        return Some(retain_join_distribution_keys(inherited, output));
+    };
+    if keys.iter().all(|key| output.contains(key)) {
+        return Some(inherited);
+    }
+    let declared = &node.output_properties.distribution;
+    let Distribution::Hash {
+        keys: selected,
+        scheme: selected_scheme,
+    } = declared
+    else {
+        return (*declared == Distribution::Unconstrained).then_some(Distribution::Unconstrained);
+    };
+    if selected_scheme != scheme || selected.len() != keys.len() {
+        return None;
+    }
+    for (&original, &published) in keys.iter().zip(selected.iter()) {
+        if output.contains(&original) {
+            if original != published {
+                return None;
+            }
+            continue;
+        }
+        if !output.contains(&published) {
+            return None;
+        }
+        let (left, right) = match build_side {
+            crate::JoinSide::Right => (original, published),
+            crate::JoinSide::Left => (published, original),
+        };
+        let left_ty = &fragment.values().get(&left)?.ty;
+        let right_ty = &fragment.values().get(&right)?.ty;
+        if !comparisons.iter().any(|key| {
+            crate::expression_value(fragment, node.id, key.left) == Some(left)
+                && crate::expression_value(fragment, node.id, key.right) == Some(right)
+                && join_partition_keys_interchangeable(
+                    scheme.definition.algorithm,
+                    key.match_relation,
+                    key.null_safe,
+                    left_ty,
+                    right_ty,
+                )
+        }) {
+            return None;
+        }
+    }
+    Some(declared.clone())
+}

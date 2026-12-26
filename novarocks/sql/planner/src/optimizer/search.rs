@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::cost::{CostInput, CostOptions, compute_cost_estimate};
 use super::derive::PropertyAlternativeKind;
+use super::derive::hash_join::{PartitionKeyBinding, partition_key_bindings};
 use super::memo::{GroupId, Memo, TotalCost};
 #[cfg(test)]
 use super::operator::*;
@@ -73,6 +74,8 @@ pub(crate) struct Winner {
     pub(crate) alt_kind: PropertyAlternativeKind,
     pub(crate) child_props: Vec<PhysicalPropertySet>,
     pub(crate) child_outputs: Vec<PhysicalPropertySet>,
+    /// Request order and actual endpoints of the winning partitioned join.
+    pub(crate) partition_keys: Box<[PartitionKeyBinding]>,
 }
 
 impl Winner {
@@ -94,6 +97,7 @@ impl Winner {
         alt_kind: PropertyAlternativeKind,
         child_props: Vec<PhysicalPropertySet>,
         child_outputs: Vec<PhysicalPropertySet>,
+        partition_keys: Box<[PartitionKeyBinding]>,
     ) -> Self {
         let total_cost = cost_estimate.total_with_options(cost_options);
         Self {
@@ -110,6 +114,7 @@ impl Winner {
             alt_kind,
             child_props,
             child_outputs,
+            partition_keys,
         }
     }
 
@@ -147,6 +152,7 @@ impl Winner {
             alt_kind,
             child_props,
             child_outputs,
+            partition_keys: Box::default(),
         }
     }
 
@@ -165,6 +171,7 @@ impl Winner {
             alt_kind: PropertyAlternativeKind::Default,
             child_props: vec![],
             child_outputs: vec![],
+            partition_keys: Box::default(),
         }
     }
 }
@@ -173,10 +180,7 @@ impl Winner {
 #[derive(Clone, Debug)]
 pub(crate) struct EnforcerInfo {
     pub(crate) kind: EnforcerKind,
-    /// The child properties that the enforcer's input was optimized for.
-    /// Kept for debugging / future cross-checks; extract.rs walks the
-    /// underlying expr via `winner.expr_index` instead.
-    #[allow(dead_code)]
+    /// Properties delivered by the chosen expression before this enforcer.
     pub(crate) child_props: PhysicalPropertySet,
 }
 
@@ -315,6 +319,7 @@ impl<'a> SearchContext<'a> {
         let mut best_alt_kind = PropertyAlternativeKind::Default;
         let mut best_child_props = Vec::new();
         let mut best_child_outputs = Vec::new();
+        let mut best_partition_keys = Box::default();
 
         // All equivalent forms share the group's output statistics. Join
         // cost also depends on the actual child groups of each form.
@@ -388,11 +393,33 @@ impl<'a> SearchContext<'a> {
                     continue;
                 }
 
+                let partition_keys = match (&expr.op, &alt.kind) {
+                    (
+                        super::operator::Operator::PhysicalHashJoin(join),
+                        PropertyAlternativeKind::ShuffleJoin,
+                    ) => partition_key_bindings(
+                        &memo.scalars,
+                        join.condition.keys(),
+                        &child_reqs,
+                        &child_outputs,
+                        work,
+                    )?,
+                    _ => Box::default(),
+                };
                 let mut child_output_refs = Vec::with_capacity(child_outputs.len());
                 for output in &child_outputs {
                     work.step()?;
                     child_output_refs.push(output);
                 }
+                let provided = super::derive::derive_output_for_alternative(
+                    &expr.op,
+                    &memo.scalars,
+                    &child_output_refs,
+                    &alt.kind,
+                    &own_stats.row_layout,
+                    &partition_keys,
+                );
+
                 let cost_input = CostInput {
                     op: &expr.op,
                     own_stats: &own_stats,
@@ -406,13 +433,6 @@ impl<'a> SearchContext<'a> {
                 let operator_cumulative_cost =
                     child_cost_estimate.add_sanitized(&operator_estimate);
                 let mut candidate_estimate = operator_cumulative_cost.clone();
-                let provided = super::derive::derive_output_for_alternative(
-                    &expr.op,
-                    &memo.scalars,
-                    &child_output_refs,
-                    &alt.kind,
-                );
-
                 // Bridge provided → required via enforcer if needed.
                 let (actual_output, enforcer_info, candidate_materialized_enforcer_estimate) =
                     if provided.satisfies_in_group(required, group.logical_props.as_ref()) {
@@ -478,6 +498,7 @@ impl<'a> SearchContext<'a> {
                     best_alt_kind = alt.kind;
                     best_child_props = child_reqs;
                     best_child_outputs = child_outputs;
+                    best_partition_keys = partition_keys;
                 }
             }
         }
@@ -501,6 +522,7 @@ impl<'a> SearchContext<'a> {
                 best_alt_kind,
                 best_child_props,
                 best_child_outputs,
+                best_partition_keys,
             )
         };
         Ok(winner)

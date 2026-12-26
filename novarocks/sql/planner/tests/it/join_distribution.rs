@@ -262,3 +262,193 @@ fn window_keeps_single_key_until_composite_join_requests_both() {
     );
     assert!(plan.edges().values().any(|edge|edge.source.fragment == fragment.id() && matches!(&edge.partitioning.source,Distribution::Hash{keys,..} if keys.len()==2)));
 }
+
+#[test]
+fn hidden_probe_key_is_replaced_only_on_the_inner_side_of_a_window() {
+    for (kind, expected) in [
+        ("JOIN", vec![vec!["ak"], vec!["bk"]]),
+        ("LEFT JOIN", vec![vec!["ak"], vec!["bk"], vec!["bk"]]),
+    ] {
+        let sql = format!(
+            "SELECT sum(a.revenue) OVER (PARTITION BY b.bk)
+                           FROM a {kind} b ON a.ak = b.bk"
+        );
+        let compiled = partitioned_query(&sql, &["ak", "revenue", "bk"]);
+        let plan = compiled.plan();
+        let (fragment, join) = plan
+            .fragments()
+            .values()
+            .find_map(|f| {
+                f.nodes()
+                    .values()
+                    .find(|n| matches!(n.kind, NodeKind::HashJoin { .. }))
+                    .map(|n| (f, n))
+            })
+            .unwrap();
+        let output = join
+            .output
+            .columns
+            .iter()
+            .map(|&v| name(plan, fragment.id(), v))
+            .collect::<Vec<_>>();
+        assert_eq!(output, ["revenue", "bk"], "{sql}");
+        if kind == "JOIN" {
+            let Distribution::Hash { keys, .. } = &join.output_properties.distribution else {
+                panic!("inner equality preserves partitioning")
+            };
+            assert_eq!(keys.as_ref(), &join.output.columns[1..]);
+        } else {
+            assert_eq!(
+                join.output_properties.distribution,
+                Distribution::Unconstrained
+            );
+        }
+        assert_eq!(hash_edges(plan), expected, "{sql}");
+    }
+}
+
+#[test]
+fn only_consumed_columns_survive_join_extraction_and_reuse() {
+    use novarocks_sql::compiler::JoinReorderingStrategy;
+    let fields = ["ak", "bk", "revenue", "region"].map(|n| Field::new(n, DataType::Int64, false));
+    for reuse in [false, true] {
+        for strategy in [
+            JoinReorderingStrategy::None,
+            JoinReorderingStrategy::Automatic,
+        ] {
+            for (sql, width, hash) in [
+                ("SELECT count(*) FROM a JOIN b ON a.ak=b.bk", 0, true),
+                ("SELECT count(*) FROM a JOIN b ON a.ak<b.bk", 0, false),
+                (
+                    "SELECT a.revenue, a.revenue AS price FROM a JOIN b ON a.ak=b.bk AND a.revenue>b.region",
+                    1,
+                    true,
+                ),
+                ("SELECT a.revenue FROM a JOIN b ON a.ak<b.bk", 1, false),
+                (
+                    "WITH q AS (SELECT a.revenue AS price, b.bk FROM a JOIN b ON a.ak=b.bk) SELECT price FROM q",
+                    1,
+                    true,
+                ),
+            ] {
+                let compiled = try_sql_source_with_optimizer_in(
+                    installed![Numeric, Value, Aggregate],
+                    sql,
+                    &fields,
+                    Default::default(),
+                    SessionOptimizerSettings {
+                        join_reordering_strategy: Some(strategy),
+                        enable_materialized_view_rewrite: Some(false),
+                        enable_common_subexpr_reuse: Some(reuse),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+                let joins = compiled
+                    .plan()
+                    .fragments()
+                    .values()
+                    .flat_map(|f| f.nodes().values())
+                    .filter_map(|n| match &n.kind {
+                        NodeKind::HashJoin { .. } => Some((n.output.columns.len(), true)),
+                        NodeKind::NestLoopJoin { .. } => Some((n.output.columns.len(), false)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(joins, [(width, hash)], "{sql}, reuse={reuse}");
+            }
+        }
+    }
+}
+
+#[test]
+fn broadcast_transports_keys_and_live_payload_but_no_filter_only_columns() {
+    use novarocks_sql::compiler::{JoinDistributionType, JoinReorderingStrategy};
+    let fields = [
+        "supplier",
+        "customer",
+        "part",
+        "date_key",
+        "revenue",
+        "cost",
+        "sk",
+        "region",
+        "ck",
+        "nation",
+        "pk",
+        "manufacturer",
+        "dk",
+        "year_no",
+    ]
+    .map(|name| Field::new(name, DataType::Int64, false));
+    let compiled = try_sql_source_with_optimizer_in(
+        installed![Numeric, Value, Aggregate],
+        "SELECT d.year_no, c.nation, sum(f.revenue) - sum(f.cost) AS profit
+         FROM fact f JOIN suppliers s ON f.supplier=s.sk
+           JOIN customers c ON f.customer=c.ck
+           JOIN parts p ON f.part=p.pk
+           JOIN dates d ON f.date_key=d.dk
+         WHERE s.region=1 AND c.region=1 AND p.manufacturer=2
+         GROUP BY d.year_no, c.nation",
+        &fields,
+        Default::default(),
+        SessionOptimizerSettings {
+            disabled_rules: vec!["JoinCommutativity".into()],
+            join_reordering_strategy: Some(JoinReorderingStrategy::None),
+            join_distribution_type: Some(JoinDistributionType::Broadcast),
+            enable_materialized_view_rewrite: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let plan = compiled.plan();
+    let mut broadcasts = Vec::new();
+    for edge in plan
+        .edges()
+        .values()
+        .filter(|e| e.partitioning.source == Distribution::Broadcast)
+    {
+        let sent = &edge.source.projection;
+        let received = &edge.destination.receive_mapping;
+        assert_eq!(sent.len(), received.len());
+        let mut columns = Vec::new();
+        for (&id, &(source, target)) in sent.iter().zip(received) {
+            assert_eq!(id, source);
+            let column = name(plan, edge.source.fragment, source);
+            assert_eq!(column, name(plan, edge.destination.fragment, target));
+            columns.push(column);
+        }
+        columns.sort();
+        broadcasts.push(columns);
+    }
+    broadcasts.sort();
+    assert_eq!(
+        broadcasts,
+        [
+            vec!["ck", "nation"],
+            vec!["dk", "year_no"],
+            vec!["pk"],
+            vec!["sk"]
+        ]
+    );
+    // Identify each join by the key it consumes, independent of physical node numbering.
+    let mut widths = std::collections::BTreeMap::new();
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::HashJoin { condition, .. } = &node.kind {
+                let value = expression_value(fragment, node.id, condition.keys()[0].left).unwrap();
+                widths.insert(name(plan, fragment.id(), value), node.output.columns.len());
+            }
+        }
+    }
+    assert_eq!(
+        widths,
+        [
+            ("supplier", 5),
+            ("customer", 5),
+            ("part", 4),
+            ("date_key", 4)
+        ]
+        .into()
+    );
+}

@@ -1701,6 +1701,7 @@ fn hash_join_node(
         .collect::<Vec<_>>();
     PhysicalPlanNode {
         kind: PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+            output_hash_keys: None,
             join_type,
             build_side: match join_type {
                 JoinKind::RightSemi | JoinKind::RightAnti => {

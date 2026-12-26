@@ -518,6 +518,24 @@ fn joins_pass_on_equalities_of_the_rows_they_keep() {
             });
             let props = derive_for_group(&memo, join, columns.clone(), Statistics::default());
             assert_eq!(classes(&props), expected, "{kind:?}");
+            if kind == JoinKind::Inner {
+                let mut stats = Statistics {
+                    output_row_count: 7.,
+                    ..Default::default()
+                };
+                for id in 1..=4 {
+                    stats.column_statistics.insert(
+                        ColumnId(id),
+                        crate::optimizer::statistics::ColumnStatistic::unknown(),
+                    );
+                }
+                let result =
+                    derive_for_group(&memo, join, vec![output(4, "r"), output(2, "l")], stats);
+                assert_eq!(classes(&result), vec![vec![2, 4]]);
+                assert_eq!(result.row_layout, [ColumnId(4), ColumnId(2)]);
+                assert_eq!(result.column_statistics.len(), 2);
+                assert_eq!(result.row_count, 7.);
+            }
         }
     }
 }

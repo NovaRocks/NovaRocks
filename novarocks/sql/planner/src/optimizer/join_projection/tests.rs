@@ -258,8 +258,8 @@ fn a_filter_runs_before_the_columns_it_does_not_read() {
         vec![small, same_city],
         &[1, 11],
     );
-    // The weight is only read by the ratio and ends there.
-    assert_eq!(outline(&steps), [Err(1), Ok(vec![1, 2, 11]), Err(1)]);
+    // The destination ends at the first filter and weight at the ratio.
+    assert_eq!(outline(&steps), [Err(1), Ok(vec![1, 11]), Err(1)]);
     assert_eq!(steps[0], InputStep::Filter(vec![same_city]));
     let plan = build(&mut arena, scan(&[1, 2, 3]), &steps);
     let rows = orders().try_run(&arena, &plan).unwrap();
@@ -287,10 +287,7 @@ fn a_filter_between_two_projections_protects_the_upper_one() {
         } else {
             vec![1, 3, 11]
         };
-        assert_eq!(
-            outline(&steps),
-            [Ok(after_weight), Err(1), Ok(vec![1, 11, 12])]
-        );
+        assert_eq!(outline(&steps), [Ok(after_weight), Err(1), Ok(vec![1, 12])]);
         let plan = build(&mut arena, scan(&[1, 2, 3]), &steps);
         let rows = orders().try_run(&arena, &plan).unwrap();
         let total: i64 = rows.iter().map(|row| row[&id(12)].unwrap()).sum();
@@ -312,17 +309,30 @@ fn a_filter_between_two_projections_protects_the_upper_one() {
 }
 
 #[test]
-fn an_input_without_layers_only_gets_its_filter() {
+fn an_input_without_layers_drops_spent_columns_after_filtering() {
     let mut arena = ScalarArena::new();
     let same_city = equal(&mut arena, 1, 2);
-    assert!(steps(&mut arena, vec![], vec![], &[1]).is_empty());
+    assert!(steps(&mut arena, vec![], vec![], &[1, 2, 3]).is_empty());
     assert_eq!(
-        steps(&mut arena, vec![], vec![same_city], &[1]),
-        [InputStep::Filter(vec![same_city])]
+        outline(&steps(&mut arena, vec![], vec![], &[1])),
+        [Ok(vec![1])]
+    );
+    let filtered = steps(&mut arena, vec![], vec![same_city], &[1]);
+    assert_eq!(outline(&filtered), [Err(1), Ok(vec![1])]);
+    assert_eq!(filtered[0], InputStep::Filter(vec![same_city]));
+    let plan = build(&mut arena, scan(&[1, 2, 3]), &filtered);
+    let rows = orders().run(&arena, &plan);
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .all(|row| row.len() == 1 && row.contains_key(&id(1)))
     );
     // Nobody reads the computed column, so nothing computes it.
     let unused = item(11, share(&mut arena, 100, 3));
-    assert!(steps(&mut arena, vec![vec![unused]], vec![], &[1]).is_empty());
+    assert_eq!(
+        outline(&steps(&mut arena, vec![vec![unused]], vec![], &[1])),
+        [Ok(vec![1])]
+    );
 }
 
 #[test]

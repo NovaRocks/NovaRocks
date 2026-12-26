@@ -384,6 +384,10 @@ fn make_join_over_prepartitioned_children_for_test() -> (Memo, GroupId, GroupId,
         }),
         children: vec![left, right],
     });
+    memo.groups[root].logical_props = Some(crate::optimizer::memo::LogicalProperties::new(
+        vec![key_column(10), key_column(20)],
+        1.,
+    ));
     (memo, root, left, right)
 }
 
@@ -852,6 +856,7 @@ fn winner_new_keeps_total_cost_in_sync_with_estimate() {
         PropertyAlternativeKind::Default,
         vec![PhysicalPropertySet::any()],
         vec![PhysicalPropertySet::any()],
+        Box::default(),
     );
 
     assert_eq!(winner.cost_estimate.cpu_cost, estimate.cpu_cost);
@@ -880,6 +885,7 @@ fn cost_estimate_for_total_preserves_large_finite_total() {
         PropertyAlternativeKind::Default,
         vec![PhysicalPropertySet::any()],
         vec![PhysicalPropertySet::any()],
+        Box::default(),
     );
 
     let tolerance = best_cost * 1.0e-12;
@@ -1267,11 +1273,20 @@ fn only_the_input_group_can_prove_a_join_partition() {
             join.build_side = exact_hash_join_build_side(kind).unwrap();
             *join.condition.keys_mut() = vec![key];
             for id in [root, left] {
-                let mut props = crate::optimizer::memo::LogicalProperties::new(
-                    vec![key_column(10), key_column(11)],
-                    1.,
-                );
-                if proven || (id == root && kind == JoinKind::Inner) {
+                let columns = match kind {
+                    JoinKind::RightSemi | JoinKind::RightAnti if id == root => vec![key_column(20)],
+                    JoinKind::Inner
+                    | JoinKind::RightOuter
+                    | JoinKind::LeftOuter
+                    | JoinKind::FullOuter
+                        if id == root =>
+                    {
+                        vec![key_column(10), key_column(11), key_column(20)]
+                    }
+                    _ => vec![key_column(10), key_column(11)],
+                };
+                let mut props = crate::optimizer::memo::LogicalProperties::new(columns, 1.);
+                if (id == left && proven) || (id == root && kind == JoinKind::Inner) {
                     props
                         .equivalence_classes
                         .merge_pair(ColumnId(10), ColumnId(11));
@@ -1367,3 +1382,106 @@ fn reversed_join_key_positions_need_an_exchange() {
 }
 
 mod distribution_policy;
+
+#[test]
+fn only_the_actual_build_operand_can_describe_a_hidden_probe_partition() {
+    use crate::optimizer::derive::scalar_expr_to_column_id;
+    use crate::optimizer::memo::LogicalProperties;
+
+    for visible in [20, 21] {
+        let (mut memo, root, left, right) = make_join_over_prepartitioned_children_for_test();
+        for (group, columns) in [
+            (left, vec![key_column(10)]),
+            (right, vec![key_column(20), key_column(21)]),
+        ] {
+            let input = memo.groups[group].physical_exprs[0].children[0];
+            let Operator::PhysicalValues(values) = &mut memo.groups[input].physical_exprs[0].op
+            else {
+                unreachable!()
+            };
+            values.columns = columns.clone();
+            let mut props = LogicalProperties::new(columns, 10.);
+            if group == right {
+                props
+                    .equivalence_classes
+                    .merge_pair(ColumnId(20), ColumnId(21));
+            }
+            memo.groups[input].logical_props = Some(props.clone());
+            memo.groups[group].logical_props = Some(props);
+        }
+        let Operator::PhysicalDistribution(exchange) = &mut memo.groups[right].physical_exprs[0].op
+        else {
+            unreachable!()
+        };
+        exchange.spec = DistributionSpec::shuffle_join([ColumnId(21)]);
+        let Operator::PhysicalHashJoin(join) = &mut memo.groups[root].physical_exprs[0].op else {
+            unreachable!()
+        };
+        join.distribution = JoinDistribution::Shuffle;
+        memo.groups[root].logical_props =
+            Some(LogicalProperties::new(vec![key_column(visible)], 10.));
+        let required = hash_request(&[visible], HashSource::ShuffleJoin);
+        let mut ctx = SearchContext::new_for_test(empty_stats_input());
+        ctx.optimize_group(&memo, root, &required).unwrap();
+        let w = &ctx.winners[&(root, required.clone())];
+        assert_eq!(
+            w.child_props[1],
+            hash_request(&[20], HashSource::ShuffleJoin)
+        );
+        assert_eq!(
+            w.child_outputs[1],
+            hash_request(&[21], HashSource::ShuffleJoin)
+        );
+        assert_eq!(
+            &*w.partition_keys,
+            &[PartitionKeyBinding {
+                comparison: 0,
+                columns: [ColumnId(10), ColumnId(21)]
+            }]
+        );
+        let before_exchange = if visible == 20 {
+            assert!(w.enforcer_cost_estimate.as_ref().unwrap().network_cost > 0.);
+            assert_eq!(
+                w.enforcer.as_ref().unwrap().child_props,
+                PhysicalPropertySet::any()
+            );
+            PhysicalPropertySet::any()
+        } else {
+            assert!(w.enforcer_cost_estimate.is_none() && w.enforcer.is_none());
+            required.clone()
+        };
+        assert_eq!(w.output, required);
+        let plan = crate::optimizer::extract::extract_best(
+            &mut memo,
+            root,
+            &required,
+            &ctx.winners,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+        assert_eq!(plan.execution_props.output_property, required);
+        let inner = if visible == 20 {
+            assert!(matches!(plan.op, Operator::PhysicalDistribution(_)));
+            &plan.children[0]
+        } else {
+            &plan
+        };
+        assert_eq!(inner.execution_props.output_property, before_exchange);
+        let Operator::PhysicalHashJoin(actual) = &inner.op else {
+            unreachable!()
+        };
+        let key = &actual.condition.keys()[0];
+        assert!(key.facts.runtime_filter_eligible);
+        assert_eq!(
+            [key.left, key.right].map(|id| scalar_expr_to_column_id(&memo.scalars, id)),
+            [Some(ColumnId(10)), Some(ColumnId(21))]
+        );
+        let Operator::PhysicalHashJoin(original) = &memo.groups[root].physical_exprs[0].op else {
+            unreachable!()
+        };
+        assert_eq!(
+            scalar_expr_to_column_id(&memo.scalars, original.condition.keys()[0].right),
+            Some(ColumnId(20))
+        );
+    }
+}

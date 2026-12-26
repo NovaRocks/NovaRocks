@@ -104,7 +104,19 @@ impl Tables {
             Operator::LogicalJoin(join) => {
                 assert!(matches!(join.join_type, JoinKind::Inner | JoinKind::Cross));
                 let rows = product(&children[0], &children[1]);
-                keep(arena, rows, join.condition.as_slice())?
+                let mut rows = keep(arena, rows, join.condition.as_slice())?;
+                if let Some(output) = &join.output_columns {
+                    for row in &mut rows {
+                        *row = output
+                            .iter()
+                            .map(|column| {
+                                let id = column.column_id;
+                                (id, row[&id])
+                            })
+                            .collect();
+                    }
+                }
+                rows
             }
             other => panic!("the evaluator has no rows for {other:?}"),
         };

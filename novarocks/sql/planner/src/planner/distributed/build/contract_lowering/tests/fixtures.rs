@@ -137,6 +137,7 @@ pub(super) fn hash_join(
     PhysicalPlanNode {
         kind: PhysicalPlanKind::HashJoin(Box::new(
             crate::planner::physical::PhysicalHashJoinNode {
+                output_hash_keys: None,
                 join_type,
                 build_side,
                 distribution,

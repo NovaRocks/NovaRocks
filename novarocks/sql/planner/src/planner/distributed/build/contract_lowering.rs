@@ -5666,8 +5666,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             hash_join_output_distribution(kind, build_side, left, right)
         };
-        let output_distribution =
-            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output);
+        let output_distribution = bind_join_distribution(
+            join,
+            output_distribution,
+            &output,
+            &columns,
+            &left_key_values,
+            &right_key_values,
+        )?;
         self.fragment_mut().add_join(
             node,
             [left.node, right.node],
@@ -11449,6 +11455,73 @@ fn hash_join_required_inputs(
             ]))
         }
     }
+}
+
+/// A partition key can be renamed only by a comparison executed by this
+/// join. Keep the original partition space and every position, in order.
+fn bind_join_distribution(
+    join: &crate::planner::physical::PhysicalHashJoinNode,
+    mut inherited: Distribution,
+    output: &[ValueId],
+    columns: &BTreeMap<ColumnId, ValueId>,
+    left: &[Option<ValueId>],
+    right: &[Option<ValueId>],
+) -> Result<Distribution, ContractLoweringError> {
+    if join.join_type == crate::common::JoinKind::Inner
+        && let Distribution::Hash { keys, scheme } = &mut inherited
+    {
+        let (probe, build) = match join.build_side {
+            PhysicalHashJoinBuildSide::Right => (left, right),
+            PhysicalHashJoinBuildSide::Left => (right, left),
+        };
+        for key in keys.iter_mut() {
+            if output.contains(key) {
+                continue;
+            }
+            let replacement =
+                join.condition
+                    .keys()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, comparison)| {
+                        let candidate = build[i]?;
+                        (probe[i] == Some(*key)
+                            && output.contains(&candidate)
+                            && !comparison.facts.has_private_columns()
+                            && novarocks_physical_plan::join_partition_keys_interchangeable(
+                                scheme.definition.algorithm,
+                                comparison.match_relation,
+                                comparison.null_safe,
+                                &comparison.left.value_type,
+                                &comparison.right.value_type,
+                            ))
+                        .then_some(candidate)
+                    });
+            if let Some(replacement) = replacement {
+                *key = replacement;
+            }
+        }
+    }
+    let result = novarocks_physical_plan::retain_join_distribution_keys(inherited, output);
+    if let Some(promised) = &join.output_hash_keys {
+        let matches = match &result {
+            Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. } => {
+                keys.len() == promised.len()
+                    && promised
+                        .iter()
+                        .zip(keys.iter())
+                        .all(|(id, key)| columns.get(id) == Some(key))
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(ContractLoweringError::InvalidJoin {
+                node: "HashJoin",
+                detail: "bound join output does not deliver the selected hash key positions",
+            });
+        }
+    }
+    Ok(result)
 }
 
 fn hash_join_output_distribution(
