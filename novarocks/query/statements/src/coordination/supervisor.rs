@@ -35,7 +35,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution_types::{
@@ -49,9 +49,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::api::logical_runtime::{
-    AcceptedExecution, LogicalInstallRefusal, LogicalRuntimeInstall,
-};
+use crate::api::logical_runtime::{LogicalInstallRefusal, LogicalRuntimeInstall};
 use crate::api::{
     LogicalExecutionBackendPort, QueryExecutionClient, QueryExecutionDriver, QueryExecutionError,
     QueryExecutionErrorKind, QueryExecutionFuture, QueryExecutionRequest,
@@ -70,52 +68,9 @@ use novarocks_coordination_types::MonotonicClock;
 
 static NEXT_PROCESS_QUERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Explicit process bounds used by the logical execution supervisor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalExecutionSupervisorConfig {
-    pub(super) operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
-    pub(super) rows: LogicalExecutionRowsConfig,
-    pub(super) remote_cleanup_timeout: Duration,
-}
-
-/// Process-fixed bounds for every row-producing logical execution.
-///
-/// The carrier capacity is fixed by role composition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalExecutionRowsConfig {
-    pub(super) delivery_capacity: NonZeroUsize,
-}
-
-impl LogicalExecutionRowsConfig {
-    pub const fn new(delivery_capacity: NonZeroUsize) -> Self {
-        Self { delivery_capacity }
-    }
-}
-
-impl LogicalExecutionSupervisorConfig {
-    /// Cleanup starts with its own full remote error budget. The client
-    /// counter window has its own clock. Every other observation of the
-    /// attempt ends with this same budget.
-    pub const fn new(
-        max_error_duration: Duration,
-        operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
-        rows: LogicalExecutionRowsConfig,
-    ) -> Self {
-        assert!(
-            !max_error_duration.is_zero(),
-            "remote error duration must be nonzero"
-        );
-        Self {
-            operation_wait_caps,
-            rows,
-            remote_cleanup_timeout: max_error_duration,
-        }
-    }
-
-    pub const fn remote_cleanup_timeout(self) -> Duration {
-        self.remote_cleanup_timeout
-    }
-}
+pub use novarocks_coordination::execution::{
+    LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LogicalExecutionSupervisorShutdownError {
@@ -409,15 +364,10 @@ impl LogicalExecutionSupervisor {
         self.statements.install(service)?;
         if let Some(port) = reclaimer {
             assert!(
-                self.reclaimer.set(port.clone()).is_ok()
-                    && self
-                        .registry
-                        .recovery()
-                        .port
-                        .set(Arc::new(RoleRecovery(port)))
-                        .is_ok(),
-                "one role reclaimer"
+                self.reclaimer.set(port.clone()).is_ok(),
+                "one statement reclaimer"
             );
+            self.registry.install_recovery(Arc::new(RoleRecovery(port)));
         }
         Ok(())
     }
@@ -725,8 +675,11 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         let internal_cut = request.description().finish_boundary()
             == crate::preparation::ExecutionFinishBoundary::ComputationReady;
         let decision = StatementFeedback::bind(request.decision.as_ref(), &self.reclaimer);
-        let source =
-            OriginalLogicalExit::with_backend(request, decision, Arc::clone(&self.backend));
+        let source = OriginalLogicalExit::with_backend(
+            request.into_execution(),
+            decision,
+            Arc::clone(&self.backend),
+        );
         Ok(OriginalLogicalStartInput {
             source,
             installer,
@@ -775,23 +728,18 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         })?;
         let cancellation = work.scope().cancellation().map_err(work_error)?;
         let execution = self.query_ids.identity(original.reserved.as_ref())?;
-        let (accepted, materials) = oneshot::channel();
-        original
-            .installer
-            .accept(
-                execution,
-                AcceptedExecution {
-                    cancel: work.cancellation_requester(),
-                    task: Box::pin(super::execution_task::run(materials)),
-                },
-            )
-            .map_err(acceptance_error)?;
+        let accepted = novarocks_coordination::execution::accept_execution(
+            original.installer.as_ref(),
+            execution,
+            work,
+        )
+        .map_err(acceptance_error)?;
         // The task is registered. From here on only it can end the execution.
         let original = input.take().expect("checked start source");
         let owner = owner.take().expect("checked work owner");
         let (reply, response) = oneshot::channel();
         let source = Arc::clone(&original.source);
-        let start = super::execution_task::ExecutionStart {
+        let start = novarocks_coordination::execution::ExecutionStart {
             dispatch: Box::new(super::placement_dispatch::PlacementDispatch {
                 executor: self.dispatch.clone(),
                 cancellation: cancellation.clone(),
@@ -868,17 +816,17 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         // Allocate all fixed shared headers while the caller's original slots
         // remain intact. There is no callback or asynchronous work here.
         let source = StatementActionSource::empty_background();
-        let mut original = OriginalLogicalExit::with_background(Arc::clone(&source));
-        Arc::get_mut(&mut original).unwrap().decision = StatementFeedback::bind(
+        let decision = StatementFeedback::bind(
             context.as_ref().unwrap().cancellation().decision(),
             &self.reclaimer,
         );
+        let original = OriginalLogicalExit::with_background(decision, source.clone());
         let custody = BackgroundActionCustody::take_in(owner, context, permit, timeout)
             .map_err(work_error)?;
         source.install_background(custody, requester, action);
         *destination = Some(OriginalBackgroundActionInput {
             input: Some(BackgroundRoleInput {
-                original_exit: Arc::downgrade(&original),
+                action: Arc::downgrade(&source),
                 shutdown: self.shutdown.clone(),
             }),
             context: Some(original),
@@ -921,12 +869,13 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
             ));
         }
         let context = Arc::clone(original.context.as_ref().unwrap());
-        let source = Arc::clone(
-            context
-                .background
-                .as_ref()
-                .expect("typed background context"),
-        );
+        let source = original
+            .input
+            .as_ref()
+            .unwrap()
+            .action
+            .upgrade()
+            .expect("original background bank context");
         if !owner
             .as_ref()
             .is_some_and(|owner| source.validate_background_owner(owner))
@@ -953,10 +902,12 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
             });
         }
         *ready = Some(crate::session_control::BackgroundActionReady {
-            source,
+            source: source.clone(),
             completed: false,
         });
-        *exit = Some(LogicalExecutionExitObserver::new(context));
+        *exit = Some(LogicalExecutionExitObserver::with_background(
+            context, source,
+        ));
         Ok(LogicalExecutionStartAttempt {
             attempt: Some(attempt),
             cancellation: None,
@@ -1065,33 +1016,11 @@ fn start_cancellation_error(reason: CancellationReason) -> QueryExecutionError {
     )
 }
 
-/// Project only the actual workload cancellation verdict, without inventing a Task phase.
-pub(super) fn cancellation_error(
-    reason: CancellationReason,
-    detail: &'static str,
-) -> QueryExecutionError {
-    let reason = match reason {
-        CancellationReason::ClusterMemory(_)
-        | CancellationReason::PlanningTimeExceeded { .. }
-        | CancellationReason::CoordinatorDrainDeadlineExceeded => {
-            return QueryExecutionError::from_execution(
-                crate::session_outcome::governed_cancellation_failure_input(reason),
-            );
-        }
-        CancellationReason::DeadlineExceeded => QueryFailureReason::DeadlineExceeded,
-        _ => QueryFailureReason::Cancelled,
-    };
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(detail),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
+use novarocks_coordination::execution::{cancellation_error, work_error};
 /// Input to the one background role factory. The original WorkOwner is
 /// supplied separately; these aliases retain their existing runtime owners.
 struct BackgroundRoleInput {
-    original_exit: Weak<OriginalLogicalExit>,
+    action: Weak<crate::session_control::StatementActionSource>,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -1173,19 +1102,7 @@ fn observe_background_completion(
             ),
         )),
     };
-    source.role_ended_silent(matches!(
-        completion.completion(),
-        PollCompletion::Panicked(_)
-    ));
-    source.retire_background_after_bank_exit_silent(completion.completion());
-    let (_, result) = completion.into_parts();
-    source.receive_role_silent(&mut Some(result));
-    if let Some(error) = error {
-        source.report_failure(error);
-    }
-    source.report_exit(registry.recovery());
-    registry.mark_original_exit_ready();
-    source.notify();
+    source.complete_background(registry, completion, error);
 }
 
 #[cold]
@@ -1222,12 +1139,15 @@ where
     async move {
         let (outcome, cleanup) = {
             let statements = Arc::clone(&original_bank.statements);
-            let mut service = Box::pin(run_supervisor(
-                registry,
-                original_bank.bank_mut(),
+            let mut service = Box::pin(registry.supervise_until(
+                run_supervisor(
+                    registry.clone(),
+                    original_bank.bank_mut(),
+                    turn_budget,
+                    shutdown,
+                    statements,
+                ),
                 turn_budget,
-                shutdown,
-                statements,
             ));
             let outcome = std::future::poll_fn(|cx| {
                 match catch_unwind(AssertUnwindSafe(|| service.as_mut().poll(cx))) {
@@ -1262,7 +1182,6 @@ where
     M: Fn(WorkOwner, BackgroundRoleInput) -> F + Send + 'static,
 {
     let mut stopping = false;
-    let mut original_exit_cursor = super::runtime_registry::OriginalExitCursor::default();
     let mut statement_cursor = crate::session_control::StatementProgressCursor::default();
     loop {
         if !stopping && (*shutdown.borrow() || shutdown.has_changed().is_err()) {
@@ -1281,14 +1200,8 @@ where
         if let Some(completion) = bank.progress_turn(turn_budget) {
             observe_background_completion(&registry, completion);
         }
-        std::future::poll_fn(|cx| {
-            let _ = registry.poll_original_exit_turn(&mut original_exit_cursor, turn_budget, cx);
-            Poll::Ready(())
-        })
-        .await;
         if stopping
             && !bank.has_owned_sources_after_stop().map_err(work_error)?
-            && !registry.original_exit_pending()
             && !statements.has_sources()
         {
             break;
@@ -1301,10 +1214,7 @@ where
         tokio::select! {
             biased;
             _ = shutdown.changed(), if !stopping => {}
-            _ = registry.original_exit_changed() => {}
             _ = std::future::poll_fn(|cx| statements.poll_turn(&mut statement_cursor, turn_budget, cx)) => {}
-            _ = std::future::poll_fn(|cx| registry.poll_original_exit_turn(
-                &mut original_exit_cursor, turn_budget, cx)) => {}
             _ = std::future::poll_fn(|cx| bank.poll_ready(cx)) => {}
         }
     }
@@ -1318,19 +1228,8 @@ fn make_background_role(
     owner: WorkOwner,
     input: BackgroundRoleInput,
 ) -> impl Future<Output = Result<(), QueryExecutionError>> + Send {
-    let BackgroundRoleInput {
-        original_exit,
-        shutdown,
-    } = input;
-    let source = original_exit
-        .upgrade()
-        .expect("original background bank context");
-    let action = Arc::clone(
-        source
-            .background
-            .as_ref()
-            .expect("background source installed"),
-    );
+    let BackgroundRoleInput { action, shutdown } = input;
+    let action = action.upgrade().expect("original background bank context");
     // Synchronous pure move from MountedInput to the stable context,
     // before the borrowed role F exists or any background action poll.
     action.install_background_owner(&mut Some(owner));
@@ -1367,22 +1266,8 @@ fn acceptance_error(refusal: LogicalInstallRefusal) -> QueryExecutionError {
     }
 }
 
-pub(super) fn work_error(error: WorkError) -> QueryExecutionError {
-    if let WorkError::Cancelled(CancellationReason::ClusterMemory(reason)) = error {
-        return QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(reason));
-    }
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        error.failure_fact(),
-        SafeDetail::truncating("query workload control refused the operation"),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::execution_task::{
-        backend_open_error, backend_prepare_error, pre_install_cancellation_error,
-    };
     use super::{
         BackgroundRoleInput, LogicalExecutionRowsConfig, LogicalExecutionSupervisor,
         LogicalExecutionSupervisorConfig, LogicalExecutionSupervisorShutdownError,
@@ -1409,6 +1294,10 @@ mod tests {
         FrozenExecutionDescription, OutputContract,
     };
     use novarocks_cluster_types::CoordinatorProcessId;
+    use novarocks_coordination::execution::runtime_registry::fixture;
+    use novarocks_coordination::execution::{
+        backend_open_error, backend_prepare_error, pre_install_cancellation_error,
+    };
     use novarocks_coordination_types::MonotonicClock;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryProcessNamespace};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};

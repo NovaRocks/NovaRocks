@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod backend;
 mod binding_receipt;
 mod command;
 mod execution;
@@ -24,7 +23,6 @@ mod local_result;
 mod local_result_buffer;
 pub(crate) mod result;
 
-pub use backend::*;
 pub use binding_receipt::*;
 pub use command::*;
 pub use execution::*;
@@ -34,11 +32,12 @@ pub use local_result_buffer::{LocalResultBuffer, PreparedLocalArrow};
 pub use novarocks_coordination::delivery::{
     InternalComputationConsumer, InternalConsumerFuture, StatementBackendHealthFailure,
 };
+pub use novarocks_coordination::execution::backend::*;
 pub use result::*;
 
 pub use crate::execution_error::{
     ExecutionFailureInput, ExecutionFailurePresentation, ExecutionFailureSite,
 };
 
-pub mod logical_runtime;
 pub use logical_runtime::*;
+pub use novarocks_coordination::execution::logical_runtime;

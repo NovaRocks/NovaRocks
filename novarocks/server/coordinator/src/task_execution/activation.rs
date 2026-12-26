@@ -25,7 +25,6 @@ use novarocks_coordination::{
 pub(crate) mod release;
 
 use super::{
-    diagnostics::collector::{Collector, CollectorInput, CollectorParts},
     filters::DynamicFilters,
     manifest_projection::{AttemptManifestProjection, PreparedManifestAttempt},
     profile_diagnostics::ProfileDiagnosticSnapshot,
@@ -48,6 +47,7 @@ use crate::{
 use novarocks_attempt::{AttemptCore, Core, input::MembershipView, start::PayloadRef};
 use novarocks_coordination::WorkerProcessObservationService;
 use novarocks_coordination::closing::ClosingRoster;
+use novarocks_coordination::diagnostics::collector::{Collector, CollectorInput, CollectorParts};
 use novarocks_coordination::send::FrozenSendRequests;
 use novarocks_coordination::send::SendPayloads;
 use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
@@ -294,7 +294,9 @@ impl Activation<'_> {
                     .collect(),
                 transport: self.transport,
                 clock: self.clock,
-                details: statement.clone(),
+                details: statement.clone().map(|s| {
+                    Arc::new(s) as Arc<dyn novarocks_coordination::diagnostics::TaskDetails>
+                }),
                 snapshot: self.profile,
                 rollup,
                 split: split_reader,

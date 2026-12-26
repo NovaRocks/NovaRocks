@@ -162,8 +162,8 @@ async fn observed_real_open_panic_survives_cancelled_wait_and_registry_retiremen
             0,
             "query receiver still retains original payload"
         );
-        assert_eq!(registry.recovery().count(), 1);
-        registry.recovery().release_fixture();
+        assert_eq!(fixture::retained(&registry), 1);
+        fixture::release_retained(&registry);
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             1,

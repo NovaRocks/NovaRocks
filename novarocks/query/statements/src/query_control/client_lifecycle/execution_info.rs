@@ -219,6 +219,36 @@ impl std::fmt::Debug for StatementExecutionWriter {
     }
 }
 
+use novarocks_coordination::diagnostics::profile::ProfileDiagnosticMissing;
+use novarocks_execution_types::OperationOutcome;
+
+impl novarocks_coordination::diagnostics::TaskDetails for StatementExecutionWriter {
+    fn observe(
+        &self,
+        task: TaskIdentity,
+        result: &Result<Arc<FinalTaskInfo>, ProfileDiagnosticMissing>,
+    ) {
+        let written = match result {
+            Ok(info) => self.observe_final_task_info(info.clone()),
+            Err(missing) => self.observe_missing_task_info(task, detail_reason(*missing)),
+        };
+        if let Err(error) = written {
+            tracing::error!(%task, %error, "Query details refused the final task info");
+        }
+    }
+}
+
+fn detail_reason(missing: ProfileDiagnosticMissing) -> StatementDetailMissingReason {
+    match missing {
+        ProfileDiagnosticMissing::Unavailable(OperationOutcome::Gone)
+        | ProfileDiagnosticMissing::ReadFailed => StatementDetailMissingReason::Lost,
+        ProfileDiagnosticMissing::Unavailable(OperationOutcome::ResourceExhausted) => {
+            StatementDetailMissingReason::StorageUnavailable
+        }
+        _ => StatementDetailMissingReason::Unavailable,
+    }
+}
+
 impl StatementExecutionWriter {
     pub(super) fn new(info: Arc<StatementExecutionInfo>) -> Self {
         Self(info)

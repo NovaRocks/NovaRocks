@@ -29,12 +29,13 @@ pub(crate) mod activation;
 pub(crate) mod blocking_io;
 pub(crate) mod clock;
 pub(crate) mod creation;
+#[cfg(test)]
 pub(crate) mod diagnostics;
 #[cfg(test)]
 mod error;
 pub(crate) mod filters;
 pub(crate) mod manifest_projection;
-pub(crate) mod profile_diagnostics;
+pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnostics;
 pub(crate) mod publish;
 pub(crate) mod send;
 pub(crate) mod sources;

@@ -63,7 +63,7 @@ pub mod post_compile;
 pub mod preparation;
 pub(crate) mod profile;
 pub mod required_constant_eval;
-pub(crate) mod runtime_filter_terminal_rollup;
+pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
 pub(crate) mod schedule;
 pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;

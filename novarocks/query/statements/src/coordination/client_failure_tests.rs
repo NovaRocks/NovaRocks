@@ -148,3 +148,29 @@ async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
         drop((consumer, statement));
     }
 }
+
+#[test]
+fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_task_location() {
+    use novarocks_coordination_types::{
+        ExecutionFailureSite, QueryExecutionErrorKind, QueryFailureReason,
+    };
+    // The same pure author is invoked by the public Core's initial
+    // activation-result sequences. Presentation remains QA-owned.
+    let error = novarocks_logical_execution::failure::missing_rows_runtime();
+    assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
+    let input = error.execution_failure().unwrap();
+    assert_eq!(
+        input.fact(),
+        QueryFailureReason::ResultProtocol.failure_fact()
+    );
+    assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
+    assert_eq!(
+        input.user_error().phase(),
+        novarocks_user_error::ErrorPhase::Execution
+    );
+    assert_eq!(input.user_error().location(), None);
+    assert_eq!(
+        error.message(),
+        "backend activated a row execution without its root result runtime"
+    );
+}

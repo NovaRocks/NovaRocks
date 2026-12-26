@@ -150,26 +150,22 @@ async fn owner_error_reaches_the_original_statement_and_observer_once() {
             None,
         )
         .unwrap();
-    let mut source = OriginalLogicalExit::new();
-    Arc::get_mut(&mut source).unwrap().decision =
-        super::StatementFeedback::bind(Some(statement.decision()), &supervisor.reclaimer);
+    let source = fixture::original(super::StatementFeedback::bind(
+        Some(statement.decision()),
+        &supervisor.reclaimer,
+    ));
     let original_id = client.reserve_identity().unwrap().execution();
-    let (_, _, release) =
-        crate::coordination::runtime_registry::install_backend_component_runtime_for_original(
-            &supervisor.registry.handle(),
-            original_id,
-            vec![],
-            Some(source.clone()),
-        );
+    let release =
+        fixture::install_original(&supervisor.registry.handle(), original_id, source.clone());
     let mut exit = crate::api::LogicalExecutionExitObserver::new(source.clone());
     let error =
         QueryExecutionError::from_execution(fixture_execution_input("failed logical owner"));
-    source.report_failure(error.clone());
-    source.report_failure(QueryExecutionError::new(
-        QueryExecutionErrorKind::Failed,
-        "late report",
-    ));
-    source.report_exit(supervisor.registry.recovery());
+    fixture::report_failure(&source, error.clone());
+    fixture::report_failure(
+        &source,
+        QueryExecutionError::new(QueryExecutionErrorKind::Failed, "late report"),
+    );
+    fixture::report_exit(&source, &supervisor.registry);
     let first = statement
         .decision()
         .first()
@@ -179,14 +175,14 @@ async fn owner_error_reaches_the_original_statement_and_observer_once() {
     };
     assert_eq!(cause.execution_failure(), error.execution_failure());
     release();
-    supervisor.registry.mark_original_exit_ready();
+    fixture::notify_exit(&supervisor.registry);
     assert_eq!(
         exit.poll_owner_failure(&mut std::task::Context::from_waker(
             futures::task::noop_waker_ref()
         )),
         Some(error)
     );
-    assert_eq!(supervisor.registry.recovery().count(), 0);
+    assert_eq!(fixture::retained(&supervisor.registry), 0);
     assert!(!supervisor.service_has_exited());
     let _ = statement.finish();
     drop((session, service));
@@ -194,7 +190,7 @@ async fn owner_error_reaches_the_original_statement_and_observer_once() {
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    assert_eq!(supervisor.registry.recovery().count(), 0);
+    assert_eq!(fixture::retained(&supervisor.registry), 0);
     drop((source, exit, client, supervisor));
     control.finish().await;
 }
@@ -313,8 +309,8 @@ async fn registry_shutdown_error_retries_without_promoting_logical_failure() {
         // The reclaimer keeps what the panic left. The statement's own work is
         // released without it.
         scope.wait_released().await;
-        assert_eq!(supervisor.registry.recovery().count(), 1);
-        supervisor.registry.recovery().release_fixture();
+        assert_eq!(fixture::retained(&supervisor.registry), 1);
+        fixture::release_retained(&supervisor.registry);
 
         _control
     };

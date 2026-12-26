@@ -431,7 +431,7 @@ impl PreparedQueryCompletion {
                     diagnostics.push("RuntimeFilter diagnostics unavailable: node execution contributions incomplete".to_string());
                 }
                 for (process, telemetry) in snapshot.runtime_filters.contributions() {
-                    if matches!(telemetry.as_proto().telemetry, Some(novarocks_proto::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Unavailable(_))) {
+                    if matches!(telemetry, novarocks_coordination::diagnostics::rollup::RuntimeFilterParticipantTerminalTelemetryValue::Unavailable(_)) {
                         diagnostics.push(format!("RuntimeFilter diagnostics unavailable: worker={process}"));
                     }
                     profiles.apply_runtime_filter_contribution(ready.ready_token().root().query_execution_id(), *process, telemetry)

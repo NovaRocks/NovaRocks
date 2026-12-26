@@ -40,12 +40,9 @@ use crate::{
         CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceSnapshot,
         RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
     },
-    task_execution::{
-        activation::{
-            ActivatedMaterial, ActivationSlot,
-            release::{Release, ReleaseReport},
-        },
-        diagnostics::collector::CollectorInput,
+    task_execution::activation::{
+        ActivatedMaterial, ActivationSlot,
+        release::{Release, ReleaseReport},
     },
 };
 use novarocks_attempt::{
@@ -54,6 +51,7 @@ use novarocks_attempt::{
     failure::HostFailureRef,
     input::{AttemptInput, ExecutorFact},
 };
+use novarocks_coordination::diagnostics::collector::CollectorInput;
 use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination::send::report::SendFailures;
 use novarocks_coordination::send::report::SendState;

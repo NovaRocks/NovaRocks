@@ -223,7 +223,7 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
                 "same Root remains stable through bank reception"
             );
             observe_background_completion(&registry.handle(), completion);
-            assert_eq!(registry.recovery().count(), 0);
+            assert_eq!(fixture::retained(&registry), 0);
             let actual = tokio::time::timeout(
                 Duration::from_secs(2),
                 std::future::poll_fn(|cx| exit.poll_exit(cx)),

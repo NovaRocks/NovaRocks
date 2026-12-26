@@ -106,7 +106,7 @@ impl StartSink {
     ) -> Self {
         Self(Box::new(publish))
     }
-    pub fn send(self, result: Result<StartedOutput, QueryExecutionError>) {
+    pub(crate) fn send(self, result: Result<StartedOutput, QueryExecutionError>) {
         (self.0)(result)
     }
 }
