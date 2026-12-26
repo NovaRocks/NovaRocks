@@ -8,7 +8,7 @@ license.workspace = true
 workspace = true
 
 [features]
-test-support = []
+test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
 novarocks-access-control.workspace = true

@@ -41,7 +41,7 @@ use crate::{
 use novarocks_coordination::{WorkerTopologyError, WorkerTopologyService};
 
 /// Shared topology fixture for this crate's white-box tests and other crates.
-#[cfg(any(test, novarocks_dev_controls))]
+#[cfg(any(test, feature = "test-support"))]
 pub mod testkit;
 
 /// Session settings of the wait. A deployment supplies their defaults.
