@@ -141,7 +141,7 @@ impl<A: Bindings> SplitTurn<'_, A> {
             return Ok(());
         };
         self.splits.report_failure(&error);
-        let error = TaskExecutionError::SplitAssignment(error);
+        let error = TaskExecutionError::SplitAssignment(Box::new(error));
         self.fail(error.preparation_input(), |original| {
             project_task_error(original, &error)
         })

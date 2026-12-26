@@ -256,7 +256,10 @@ fn cluster_memory_failed_read_retains_only_d2_evidence_not_trigger() {
 async fn cluster_memory_pending_shutdown_retains_the_same_join() {
     let (stop, mut closing) = watch::channel(false);
     let (release, done) = tokio::sync::oneshot::channel();
-    let worker = tokio::spawn(async move {
+    let worker = novarocks_coordination_runtime::CoordinationExecutor::for_test(
+        tokio::runtime::Handle::current(),
+    )
+    .spawn_supervisor(async move {
         closing.changed().await.unwrap();
         done.await.unwrap();
     });

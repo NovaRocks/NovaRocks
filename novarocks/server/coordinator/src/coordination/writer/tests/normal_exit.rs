@@ -60,7 +60,7 @@ async fn a_pending_statement_job_does_not_hold_local_release_after_the_last_atte
     jobs.disposals = 0;
     assert!(jobs.attempt_exited());
     let mut release = Release::default();
-    let exit = ResourceExit::new();
+    let exit = ResourceExit::default();
     let wait = exit.wait();
     tokio::pin!(wait);
     assert!(release.begin());

@@ -85,7 +85,7 @@ pub struct Manager {
 impl Manager {
     pub fn start(
         topology: Arc<CoordinatorNodeManager>,
-        runtime: &tokio::runtime::Handle,
+        spawn: impl FnOnce(BoxFuture<'static, ()>) -> JoinHandle<()>,
         reader: impl MemoryReader,
         registry: OriginalRegistry,
         limits: ClusterMemoryLimits,
@@ -100,7 +100,7 @@ impl Manager {
             published,
             membership: changes.clone(),
         };
-        let worker = runtime.spawn(async move {
+        let worker = spawn(Box::pin(async move {
             let mut sampler = Sampler::default();
             let mut arbitration = Arbitration::new(registry, limits, policy, telemetry);
             let mut timer = tokio::time::interval(PERIOD);
@@ -130,7 +130,7 @@ impl Manager {
                     Some(completion) = sampler.calls.next(), if !sampler.calls.is_empty() => sampler.complete(completion),
                 }
             }
-        });
+        }));
         Self {
             stop,
             worker: Some(worker),

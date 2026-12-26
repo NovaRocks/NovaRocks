@@ -85,7 +85,8 @@ fn split_source_failures_preserve_the_original_neutral_input_including_resource_
             detail: detail.clone(),
         },
     ] {
-        let projected = TaskExecutionError::SplitAssignment(split_error).preparation_input();
+        let projected =
+            TaskExecutionError::SplitAssignment(Box::new(split_error)).preparation_input();
         assert_eq!(projected, original);
         assert_ne!(
             projected.fact(),
@@ -134,7 +135,7 @@ fn plain_split_failures_are_distinct_nonrecoverable_facts_with_fixed_safe_detail
             detail: raw.to_owned(),
         },
     ] {
-        let input = TaskExecutionError::SplitAssignment(error).preparation_input();
+        let input = TaskExecutionError::SplitAssignment(Box::new(error)).preparation_input();
         assert_eq!(
             input.fact(),
             QueryFailureReason::SplitAssignmentFailed.failure_fact()

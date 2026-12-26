@@ -129,13 +129,14 @@ async fn foreign_claim_and_second_reservation_leave_the_original_waiter_unchange
     assert!(offers.reserve(execution(1)).is_err());
 }
 #[cfg(novarocks_dev_controls)]
-fn staged(
-    key: ClaimKey,
-) -> (
+type StagedHandoff = (
     AttemptHandoffProducer<Arc<()>>,
     Arc<Mailbox<Arc<()>>>,
     Weak<()>,
-) {
+);
+
+#[cfg(novarocks_dev_controls)]
+fn staged(key: ClaimKey) -> StagedHandoff {
     let (offer, claims) = attempt_handoff_mailbox::<Arc<()>>();
     let execution = key.activation.execution();
     let mut producer = offer.reserve(execution).unwrap();

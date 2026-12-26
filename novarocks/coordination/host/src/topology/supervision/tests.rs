@@ -56,7 +56,10 @@ async fn read_loop_restart_is_independent_delayed_and_cancelled_at_the_boundary(
     service.events.set(events).unwrap();
     let (tx, mut starts) = mpsc::unbounded_channel();
     let owner = service.clone();
-    let root = tokio::spawn(async move {
+    let root = novarocks_coordination_runtime::CoordinationExecutor::for_test(
+        tokio::runtime::Handle::current(),
+    )
+    .spawn_supervisor(async move {
         owner
             .supervise(
                 JobExecutor::data(Handle::current()),

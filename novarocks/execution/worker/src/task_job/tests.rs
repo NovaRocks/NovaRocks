@@ -292,8 +292,8 @@ impl Run {
         self.probe.event().await
     }
     async fn installed(&mut self) {
-        assert!(matches!(self.next().await, NodeMessage::Installed { .. }));
-        assert!(matches!(self.next().await, NodeMessage::ReadyToRun { .. }));
+        assert!(matches!(self.next().await, NodeMessage::Installed));
+        assert!(matches!(self.next().await, NodeMessage::ReadyToRun));
     }
     async fn join(self, drops: usize) {
         self.probe.join().await;
@@ -315,7 +315,7 @@ async fn queued_stop_returns_position_and_bytes_before_disposal() {
 async fn compilation_panic_reports_only_the_original_task_and_keeps_the_thread_alive() {
     let mut run = Run::new(Some(Stage::Preparing), false);
     run.host.prepare.release();
-    assert!(matches!(run.next().await, NodeMessage::Proposals { .. }));
+    assert!(matches!(run.next().await, NodeMessage::Proposals));
     run.probe.check_thread().await;
     run.join(0).await;
 }
@@ -351,8 +351,8 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
     let mut stopped = false;
     loop {
         match run.next().await {
-            NodeMessage::Proposals { .. } => failures += 1,
-            NodeMessage::DriversStopped { .. } => {
+            NodeMessage::Proposals => failures += 1,
+            NodeMessage::DriversStopped => {
                 assert!(!stopped);
                 stopped = true;
                 let ack = run.probe.stopped.take().unwrap();
@@ -367,7 +367,7 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
                     ack.send(()).unwrap()
                 }
             }
-            NodeMessage::ExecutionOutcome { .. } => {
+            NodeMessage::ExecutionOutcome => {
                 assert!(stopped);
                 let mode = run.probe.retirement.take().unwrap();
                 if disconnect == Some(Stage::AwaitRetirement) {
@@ -477,11 +477,11 @@ async fn finish_job(mut run: Run, failures: usize) -> Arc<Host> {
     let mut seen = 0;
     loop {
         match run.next().await {
-            NodeMessage::Proposals { .. } => seen += 1,
-            NodeMessage::DriversStopped { .. } => {
+            NodeMessage::Proposals => seen += 1,
+            NodeMessage::DriversStopped => {
                 run.probe.stopped.take().unwrap().send(()).unwrap();
             }
-            NodeMessage::ExecutionOutcome { .. } => {
+            NodeMessage::ExecutionOutcome => {
                 let mode = run.probe.retirement.take().unwrap();
                 mode.send(TaskIngressRetirement::FailureStop).unwrap();
                 break;
@@ -609,7 +609,7 @@ fn a_failed_preparation_is_submitted_before_its_rollback_waits() {
         run.host.fail_preparation.store(true, Ordering::SeqCst);
         run.host.prepare.release();
         run.host.started.notified().await;
-        assert!(matches!(run.next().await, NodeMessage::Proposals { .. }));
+        assert!(matches!(run.next().await, NodeMessage::Proposals));
         tokio::task::spawn_blocking(|| ()).await.unwrap();
         run.probe.assert_pending();
         let usage = run.probe.usage();

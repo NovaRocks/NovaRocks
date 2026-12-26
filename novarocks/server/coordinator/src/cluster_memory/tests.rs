@@ -41,7 +41,7 @@ async fn cluster_memory_stop_releases_inflight_dial_and_joins_the_original_runne
     );
     let mut manager = Manager::start(
         topology.clone(),
-        runtime.handle(),
+        |job| runtime.spawn(job),
         runtime.calls.clone(),
         registry.handle(),
         Default::default(),

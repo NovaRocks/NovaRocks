@@ -55,13 +55,15 @@ impl<A: Bindings> ReleaseInputs<A> {
 /// before or after the writer (or its supervisor) has joined the release.
 #[derive(Clone)]
 pub struct ResourceExit(watch::Sender<Option<Health>>);
+impl Default for ResourceExit {
+    fn default() -> Self {
+        Self(watch::channel(None).0)
+    }
+}
 impl ResourceExit {
     #[cfg(all(feature = "test-support", novarocks_dev_controls))]
     pub fn confirmed(&self) -> bool {
         matches!(&*self.0.borrow(), Some(Ok(())))
-    }
-    pub fn new() -> Self {
-        Self(watch::channel(None).0)
     }
     pub async fn wait(&self) -> Health {
         let mut receiver = self.0.subscribe();

@@ -32,7 +32,7 @@ use novarocks_execution_types::{DescriptorError, RequestError};
 #[derive(Clone, Debug)]
 pub enum TaskExecutionError {
     /// A local owner has already projected its own fact and safe detail.
-    SplitAssignment(crate::split::SplitAssignmentSchedulerError),
+    SplitAssignment(Box<crate::split::SplitAssignmentSchedulerError>),
     /// The static schedule cannot be turned into a legal task graph.
     Schedule(String),
     /// A descriptor built from the static schedule is not a legal value.
@@ -63,7 +63,7 @@ impl fmt::Display for TaskExecutionError {
 impl std::error::Error for TaskExecutionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::SplitAssignment(error) => Some(error),
+            Self::SplitAssignment(error) => Some(error.as_ref()),
             _ => None,
         }
     }

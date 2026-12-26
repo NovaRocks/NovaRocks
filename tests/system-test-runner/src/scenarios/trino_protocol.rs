@@ -225,7 +225,7 @@ impl Scenario for TrinoProtocol {
                     RoleTarget::Fe,
                     RoleFile::Sidecar,
                     "novarocks.server.coordinator-drain-timeout-ms",
-                    &COUNT_DRAIN.as_millis().to_string(),
+                    COUNT_DRAIN.as_millis().to_string(),
                 );
                 overlay.set(
                     RoleTarget::Fe,

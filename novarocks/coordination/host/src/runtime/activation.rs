@@ -78,7 +78,7 @@ impl<A: Bindings> ActivationSlot<A> {
             material: Mutex::new(None),
             result: Mutex::new(None),
             release: Arc::default(),
-            exit: ResourceExit::new(),
+            exit: ResourceExit::default(),
         })
     }
 

@@ -174,7 +174,6 @@ fn pages_of_open_streams_cross_tasks_in_order_and_skip_closed_inputs() {
 }
 
 /// Holds a delivery at the moment its first unit was taken.
-
 struct HeldDelivery {
     reached: std::sync::atomic::AtomicBool,
     gate: std::sync::Barrier,

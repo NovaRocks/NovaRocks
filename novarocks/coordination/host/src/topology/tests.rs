@@ -552,9 +552,14 @@ async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
 async fn shared_deadline_retains_the_original_membership_root_for_retry() {
     let service = CoordinatorNodeManager::new_transient_for_test(1);
     let (release, held) = tokio::sync::oneshot::channel();
-    *service.root.lock().await = Some(tokio::spawn(async {
-        held.await.unwrap();
-    }));
+    *service.root.lock().await = Some(
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        )
+        .spawn_supervisor(async {
+            held.await.unwrap();
+        }),
+    );
     let error = service.shutdown_until(Instant::now()).await.unwrap_err();
     assert!(error.contains("shared shutdown deadline"));
     assert!(service.root.lock().await.is_some());

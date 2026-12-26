@@ -103,7 +103,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
     let mut inputs = ReleaseInputs::default();
     inputs.originals.credentials = Some(credentials);
     let inputs = Arc::new(AsyncMutex::new(inputs));
-    let exit = ResourceExit::new();
+    let exit = ResourceExit::default();
     let mut progress = Release::default();
     assert!(progress.begin());
     let job = tokio::spawn(ReleaseInputs::run(inputs.clone(), Some(split)));
@@ -136,7 +136,7 @@ async fn release_panic_leaves_remaining_originals_after_the_exit_error() {
     let mut inputs = ReleaseInputs::default();
     inputs.originals.credentials = Some(credentials);
     let slot = Arc::new(AsyncMutex::new(inputs));
-    let exit = ResourceExit::new();
+    let exit = ResourceExit::default();
     let mut progress = Release::default();
     assert!(progress.begin());
     let job = tokio::spawn(ReleaseInputs::release_with(slot.clone(), |originals| {
