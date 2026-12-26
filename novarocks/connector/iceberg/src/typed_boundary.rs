@@ -6484,8 +6484,7 @@ mod prepared_source_relation_tests {
         ] {
             let error = boundary
                 .project_prepared_source_read(&session, &current, &source, projection)
-                .err()
-                .expect("a window cannot change its original projection");
+                .expect_err("a window cannot change its original projection");
             assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         }
     }
