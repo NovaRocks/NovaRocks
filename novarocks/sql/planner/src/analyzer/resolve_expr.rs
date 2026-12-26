@@ -2172,17 +2172,6 @@ impl<'a> super::AnalyzerContext<'a> {
             .map(|arg| arg.value_type.data_type().clone())
             .collect::<Vec<_>>();
 
-        if is_distinct
-            && let Some(leaf) = args_typed
-                .iter()
-                .find_map(|arg| arg.value_type.value_type().non_comparable_leaf())
-        {
-            return Err(AnalyzeError::type_mismatch(
-                format!("DISTINCT requires comparable arguments, but {leaf} is not comparable"),
-                func.span,
-            ));
-        }
-
         // The named merge has a single nominal input, even for UNKNOWN.
         if name == "merge_set_digest" && arg_types.as_slice() == [DataType::Null] {
             let target = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
@@ -2194,6 +2183,17 @@ impl<'a> super::AnalyzerContext<'a> {
             let argument = self.coerce_common_value(args_typed.remove(0), &target, func.span)?;
             args_typed.push(argument);
             arg_types[0] = DataType::Binary;
+        }
+
+        if is_distinct
+            && let Some(leaf) = args_typed
+                .iter()
+                .find_map(|arg| arg.value_type.value_type().non_comparable_leaf())
+        {
+            return Err(AnalyzeError::type_mismatch(
+                format!("DISTINCT requires comparable arguments, but {leaf} is not comparable"),
+                func.span,
+            ));
         }
 
         // Trino has several digest families. UNKNOWN cannot choose a merge family.
@@ -2463,6 +2463,21 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         };
 
+        // Trino checks aggregate modifiers before physical specialization.
+        // Only revisit them here when selection could not produce a binding.
+        let check_modifiers = |error: AnalyzeError| {
+            if error.kind() == AnalyzeErrorKind::FunctionImplementationMissing
+                && let Some(call) = func.original
+            {
+                if call.window.is_some() {
+                    self.validate_window_modifiers(call, true)?;
+                } else if let Some(filter) = &call.filter {
+                    self.analyze_aggregate_filter(filter, scope)?;
+                }
+            }
+            Err(error)
+        };
+
         // Check for window function: func(...) OVER (...)
         if let Some((window_type, window)) = analyzed_window {
             let window_only = self.function_catalog.contains_window(&name);
@@ -2502,7 +2517,8 @@ impl<'a> super::AnalyzerContext<'a> {
                     self.constant_policy,
                     self.purpose,
                     AggregateCallSite::Window(func.span),
-                )?;
+                )
+                .or_else(check_modifiers)?;
                 let retained = if binding
                     .aggregate_semantics()
                     .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order)
@@ -2687,7 +2703,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.constant_policy,
                 self.purpose,
                 AggregateCallSite::Group(func.span),
-            )?;
+            )
+            .or_else(check_modifiers)?;
             if self.purpose.materializes_mv_sketch_accuracy()
                 && !is_distinct
                 && func_order_by.is_empty()
@@ -4608,7 +4625,7 @@ pub(super) fn resolve_aggregate_function_call_with_order(
         finalizer.control,
     )
     .map_err(map_error)?;
-    let logical = crate::functions::select_sql_aggregate(
+    let logical = match crate::functions::select_sql_aggregate(
         finalizer.catalog,
         name,
         distinct,
@@ -4619,25 +4636,22 @@ pub(super) fn resolve_aggregate_function_call_with_order(
             expected_result_type: None,
         },
         finalizer.control,
-    )
-    .map_err(|error| {
-        // Selection found the public generic signature. Only failure to
-        // specialize its physical argument has this Trino error identity.
-        if name == "make_set_digest"
-            && matches!(
-                error,
-                novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
-            )
+    ) {
+        Ok(logical) => logical,
+        Err(error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_))
+            if name == "make_set_digest" =>
         {
-            AnalyzeError::at(
+            // The generic signature accepts this type. Its ORDER BY expressions
+            // are still subject to name resolution and DISTINCT constraints.
+            analyze_order(true)?;
+            return Err(AnalyzeError::at(
                 AnalyzeErrorKind::FunctionImplementationMissing,
                 format!("Unsupported type parameters for make_set_digest: {error}"),
                 span,
-            )
-        } else {
-            map_error(error)
+            ));
         }
-    })?;
+        Err(error) => return Err(map_error(error)),
+    };
     let ignores_order = logical
         .aggregate_semantics()
         .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order);
