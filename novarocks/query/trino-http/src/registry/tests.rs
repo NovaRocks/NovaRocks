@@ -1372,22 +1372,24 @@ async fn invalid_get_does_not_refresh_original_client_heartbeat_or_claim() {
 mod replay;
 
 mod settlement;
+pub(crate) mod stream;
+
+use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+#[derive(Default)]
+struct Observer(Mutex<Vec<(DetachedQuery, RemainingQueryWork)>>);
+impl QueryReclaimer for Observer {
+    fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
+        self.0.lock().unwrap().push((query, work));
+    }
+    fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+        panic!("both delivery jobs must have a join")
+    }
+}
 
 /// Real delivery owns a live protocol window after the application has
 /// handed it over. Neither one nor two blocked joins can extend drain.
 #[tokio::test(start_paused = true)]
 async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
-    use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
-    #[derive(Default)]
-    struct Observer(Mutex<Vec<(DetachedQuery, RemainingQueryWork)>>);
-    impl QueryReclaimer for Observer {
-        fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
-            self.0.lock().unwrap().push((query, work));
-        }
-        fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
-            panic!("both delivery jobs must have a join")
-        }
-    }
     let observer = Arc::new(Observer::default());
     let mut fixture = Fixture::configured(
         false,

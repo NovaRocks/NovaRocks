@@ -354,13 +354,13 @@ fn prepare_from_preflight(
     let source_input = Arc::new(GovernedCtasSourceInput {
         kernel: kernel.clone(),
         preflight: preflight.handle.clone(),
-        request: PrepareCtasSourceRequest {
+        request: Arc::new(PrepareCtasSourceRequest {
             command,
             current_catalog,
             current_database,
             query_options: Some(input.query_options),
             execution: input.context.execution().clone(),
-        },
+        }),
         context: context.clone(),
         connector: connector.clone(),
     });
@@ -945,6 +945,9 @@ impl CtasSource {
                             continue;
                         }
                         Poll::Ready(Ok(())) => {}
+                    }
+                    if self.check_cancel(&cancellation) {
+                        continue;
                     }
                     if let Err(error) = self.prepared_write.as_ref().unwrap().claim_execution() {
                         self.failure(error);

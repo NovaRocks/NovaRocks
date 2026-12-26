@@ -193,18 +193,26 @@ impl StatementDecision {
     /// Only final failures belong here. A connector still resolving an
     /// ambiguous result or a retryable intermediate step must not call this.
     pub fn fail(&self, error: QueryServiceError) -> bool {
-        self.record(error, false)
+        self.record(error, false, |_| {})
     }
 
     /// A real delivery error is possible after the session effect was sealed.
     pub fn protocol_fail(&self, error: QueryServiceError) -> bool {
-        self.record(error, true)
+        self.record(error, true, |_| {})
     }
 
-    fn record(&self, error: QueryServiceError, delivery: bool) -> bool {
+    /// The adapter holds its delivery lock until it has associated the wire
+    /// error with the winner. Release that lock in `publish`, before any wake.
+    pub fn protocol_fail_with(&self, error: QueryServiceError, publish: impl FnOnce(bool)) -> bool {
+        self.record(error, true, publish)
+    }
+
+    fn record(&self, error: QueryServiceError, delivery: bool, publish: impl FnOnce(bool)) -> bool {
         let cause = StatementFailure::Error(Arc::new(error));
         let mut state = self.state.lock().unwrap();
         if state.frozen.is_some() || state.failure.is_some() {
+            drop(state);
+            publish(false);
             return false;
         }
         let outcome = self
@@ -225,6 +233,7 @@ impl StatementDecision {
             state.failure = Some(FirstFailure { at, cause });
         }
         drop(state);
+        publish(won);
         if !matches!(outcome, Ok(WorkCancellationRequestOutcome::SuccessSealed)) {
             let _ = self.requester.request(CancellationReason::Requested);
         }

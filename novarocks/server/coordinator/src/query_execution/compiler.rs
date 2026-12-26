@@ -50,60 +50,6 @@ pub fn query_catalog_service_snapshot(
     catalog_service_snapshot(query_kernel)
 }
 
-/// Leaf ports used by admitted asynchronous DML compilation and final encoding.
-pub(crate) trait DmlQueryExecutionKernel:
-    CatalogServiceSource + crate::query_execution::planning::statistics::QueryStatisticsResolver
-{
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog;
-    fn sealed_functions(&self) -> &std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>;
-    fn constant_policy(&self) -> novarocks_functions::ConstantValidation;
-    /// The static carrier the kernel's composition chose for every plan.
-    fn static_plan_carrier(
-        &self,
-    ) -> &crate::query_execution::package_freeze::CompiledPackageCarrier;
-}
-
-impl DmlQueryExecutionKernel for domain::DmlExecutionKernel {
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog {
-        self.function_catalog().as_ref()
-    }
-
-    fn sealed_functions(&self) -> &std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        self.sealed_functions()
-    }
-
-    fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy()
-    }
-
-    fn static_plan_carrier(
-        &self,
-    ) -> &crate::query_execution::package_freeze::CompiledPackageCarrier {
-        self.static_plan_carrier()
-    }
-}
-
-/// The query kernel exposes the same pure compiler facts for final encoding.
-impl DmlQueryExecutionKernel for domain::QueryPreparationKernel {
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog {
-        self.function_catalog().as_ref()
-    }
-
-    fn sealed_functions(&self) -> &std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        self.sealed_functions()
-    }
-
-    fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy()
-    }
-
-    fn static_plan_carrier(
-        &self,
-    ) -> &crate::query_execution::package_freeze::CompiledPackageCarrier {
-        self.static_plan_carrier()
-    }
-}
-
 #[cfg(test)]
 pub(crate) struct TestConnectorControlRegistry {
     active: std::sync::Mutex<
@@ -964,26 +910,6 @@ pub(crate) fn iceberg_write_shuffle_by_output_name(
     novarocks_sql::compiler::RootDistributionRequirement::ShuffleOutputName(output_name.into())
 }
 
-/// Capture SQL's demanded catalog qualifications in the same binding store
-/// that will supply the original DML source's catalog relations.
-pub(crate) fn observe_dml_catalog_qualifications(
-    query: &Query,
-    current_catalog: Option<&str>,
-    current_database: &str,
-    control: &novarocks_sql::compiler::SqlCompileControl,
-    bindings: &QueryTableBindingStore,
-    catalog_application: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
-) -> Result<novarocks_sql::compiler::CatalogQualifications, novarocks_sql::compiler::SqlCompileError>
-{
-    let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
-        query,
-        current_catalog,
-        current_database,
-        control,
-    )?;
-    bindings.observe_catalog_qualifications(&candidates, catalog_application)
-}
-
 /// Compile the original INSERT source after asynchronously observing its
 /// catalog, statistics and connector facts. The statement action must retain
 /// `connector_source` until its close proves the original creator actually exited.
@@ -995,9 +921,9 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     state: &domain::DmlExecutionKernel,
     current_catalog: Option<&str>,
     current_database: &str,
-    query: &Query,
+    query: Arc<Query>,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
-    table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+    table_bindings: Arc<QueryTableBindingStore>,
     query_opts: Option<QueryOptions>,
     root_distribution: novarocks_sql::compiler::RootDistributionRequirement,
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
@@ -1034,137 +960,89 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         connector_session(connector_context)?,
         Arc::clone(execution.session_property_inputs()),
     )?;
-    let prepared = match execution.prepared_parameters() {
-        Some(parameters) => parameters
-            .complete_query(query.clone())
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?,
-        None => query.clone(),
-    };
-    let compile_control =
-        crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    let qualifications = observe_dml_catalog_qualifications(
-        &prepared,
-        current_catalog,
-        current_database,
-        &compile_control,
-        table_bindings.as_ref(),
-        state.catalog_application().map(Arc::as_ref),
-    )
-    .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let mut statement =
-        novarocks_sql::compiler::SqlStatementInput::parsed_query(Box::new(prepared));
-    if let Some(parameters) = execution.prepared_parameters() {
-        statement = statement.with_prepared_parameters(parameters.clone());
-    }
-    let assignments = sink
-        .root_write_assignments(&compile_control)
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let mut preparation =
-        novarocks_sql::compiler::SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
-            statement,
+    let cpu = crate::query_execution::dml::planning_cpu::WritePlanningCpu::new(state, execution)?;
+    let parameters = execution.prepared_parameters().cloned();
+    let (bound, sink) = cpu
+        .bind(
+            state,
+            execution,
+            &table_bindings,
+            connector_source,
             novarocks_sql::compiler::SqlSessionContext {
                 sql_semantics: execution.sql_semantics().clone(),
                 current_catalog: current_catalog.map(str::to_string),
                 current_database: current_database.to_string(),
                 optimizer_settings: execution.optimizer_settings().clone(),
             },
-            compile_control.clone(),
             novarocks_sql::compiler::SqlCompileIntent::IcebergWrite { root_distribution },
-            qualifications,
+            false,
+            move |_| {
+                let query = (*query).clone();
+                let prepared = match parameters {
+                    Some(parameters) => parameters.complete_query(query)?,
+                    None => query,
+                };
+                Ok((prepared, sink))
+            },
+            |sink, control| sink.root_write_assignments(control),
         )
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    if let Some(assignments) = assignments {
-        preparation = preparation
-            .with_write_assignments(assignments)
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    }
-    while !preparation.needs().is_empty() {
-        let facts = connector_source
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-        preparation = preparation
-            .continue_catalog(facts.into_boxed_slice())
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    }
-    let bound = connector_source
-        .bind_dml_source(
-            preparation,
-            DmlQueryExecutionKernel::function_catalog(state),
-            Arc::clone(DmlQueryExecutionKernel::sealed_functions(state)),
-            DmlQueryExecutionKernel::constant_policy(state),
+        .await?;
+    let workers = crate::query_execution::planning::wait_for_workers(execution).await?;
+    let planning = async {
+        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_sql::compiler::SqlOptimizeRequest;
+        use novarocks_sql::planning::dml::DmlFinalizedWriteTarget;
+        let analyzed = cpu.run("logical", move |_| bound.plan()).await?;
+        let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
+            state,
+            Arc::clone(&table_bindings),
+            connector_context,
+        )
+        .await?;
+        let ordinal = write_session.sole_target()?.ordinal();
+        let requirements = write_session
+            .statistics_requirements(ordinal)
+            .map_err(|error| error.to_string())?
+            .to_vec();
+        let write_handle = write_session
+            .writer_payload(ordinal)
+            .map_err(|error| error.to_string())?;
+        let settings = execution.optimizer_settings().clone();
+        let (completion, needs) = cpu
+            .run("optimize", move |control| {
+                let request = SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
+                let policy = request.decimal_overflow_policy();
+                novarocks_sql::planning::dml::begin_final_connector_write_plan(
+                    request,
+                    sink,
+                    ordinal,
+                    &requirements,
+                    &settings,
+                    policy,
+                )
+            })
+            .await?;
+        complete_write(
+            state,
+            &cpu,
+            connector_source,
+            completion,
+            needs,
+            move |_| {
+                Ok(DmlFinalizedWriteTarget {
+                    ordinal,
+                    handle: write_handle,
+                })
+            },
+            query_opts,
+            write_session,
+            capacity,
         )
         .await
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let workers = crate::query_execution::planning::wait_for_workers(execution).await?;
+    };
     execution
         .cancellation()
-        .within_planning_limit(
-            async {
-                let analyzed = bound.plan().map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let statistics = crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
-        state, Arc::clone(&table_bindings), connector_context,
-    ).await?;
-    let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
-        analyzed,
-        &statistics,
-        workers,
-        compile_control.clone(),
-    );
-    let ordinal = write_session.sole_target()?.ordinal();
-    let requirements = write_session
-        .statistics_requirements(ordinal)
-        .map_err(|error| error.to_string())?;
-    let write_handle = write_session
-        .writer_payload(ordinal)
-        .map_err(|error| error.to_string())?;
-    let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
-    let (mut completion, needs) = novarocks_sql::planning::dml::begin_final_connector_write_plan(
-        optimize_request,
-        sink,
-        ordinal,
-        requirements,
-        execution.optimizer_settings(),
-        decimal_overflow_policy,
-    )
-    .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let access_sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = connector_source
-        .resolve_connector_reads(&needs, &access_sink)
-        .await?;
-    let system_facts = connector_source
-        .resolve_write_snapshots(completion.system_table_needs())
-        .await
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    completion
-        .install_system_tables(system_facts.into_boxed_slice(), &compile_control)
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    // The original Connector retains every pending creator. Do not extract the
-    // final access set until its local creator exit is proven by the same source.
-    connector_source
-        .close()
-        .await
-        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
-    let access = access_sink
-        .try_into_access()
-        .map_err(|(error, _returned)| error.to_string())?;
-    finish_prepared_iceberg_write_assembly(
-        state,
-        completion,
-        facts,
-        access,
-        novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
-            ordinal,
-            handle: write_handle,
-        },
-        query_opts,
-        write_session,
-        &compile_control,
-        &capacity,
-    )
-            },
-            crate::dml::error::DmlExecutionError::from_compile,
-        )
+        .within_planning_limit(planning, crate::dml::error::DmlExecutionError::from_compile)
         .await
 }
 
@@ -1246,8 +1124,60 @@ impl PreparedDmlWriteAssembly {
     }
 }
 
+pub(crate) async fn complete_write(
+    state: &domain::DmlExecutionKernel,
+    cpu: &crate::query_execution::dml::planning_cpu::WritePlanningCpu,
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    mut completion: novarocks_sql::planning::dml::DmlWriteCompletion,
+    needs: Box<[novarocks_sql::compiler::ConnectorReadNeed]>,
+    target: impl FnOnce(
+        &crate::query_execution::write_session::ConnectorWriteSession,
+    ) -> Result<novarocks_sql::planning::dml::DmlFinalizedWriteTarget, String>
+    + Send,
+    query_opts: Option<QueryOptions>,
+    write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
+    capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
+    let access_sink = novarocks_query::preparation::ReadAccessSink::new();
+    let facts = connector_source
+        .resolve_connector_reads(&needs, &access_sink)
+        .await?;
+    let system_facts = connector_source
+        .resolve_write_snapshots(completion.system_table_needs())
+        .await?;
+    let completion = cpu
+        .run("snapshots", move |control| {
+            completion.install_system_tables(system_facts.into_boxed_slice(), &control)?;
+            Ok::<_, novarocks_sql::compiler::SqlCompileError>(completion)
+        })
+        .await?;
+    connector_source
+        .close()
+        .await
+        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
+    let access = access_sink
+        .try_into_access()
+        .map_err(|(error, _)| error.to_string())?;
+    let target = target(&write_session)?;
+    let state = state.clone();
+    cpu.encode(connector_source, move |control| {
+        finish_prepared_iceberg_write_assembly(
+            &state,
+            completion,
+            facts,
+            access,
+            target,
+            query_opts,
+            write_session,
+            &control,
+            &capacity,
+        )
+    })
+    .await
+}
+
 fn finish_prepared_iceberg_write_assembly(
-    state: &impl DmlQueryExecutionKernel,
+    state: &domain::DmlExecutionKernel,
     completion: novarocks_sql::planning::dml::DmlWriteCompletion,
     facts: Vec<novarocks_sql::compiler::ConnectorReadFact>,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
@@ -1284,7 +1214,7 @@ fn finish_prepared_iceberg_write_assembly(
         .map_err(|(error, _returned)| error.to_string())?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
         paired,
-        DmlQueryExecutionKernel::static_plan_carrier(state),
+        state.static_plan_carrier(),
         Some(&write_target_facts),
         completion_control,
         capacity,

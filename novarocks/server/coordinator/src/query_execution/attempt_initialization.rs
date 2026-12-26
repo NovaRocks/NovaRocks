@@ -1334,14 +1334,13 @@ impl AttemptReady {
     pub(crate) fn with_open_sources(
         execution_id: QueryExecutionId,
         plan: RoundSplitAssignmentPlan,
+        feedback: Arc<RuntimeFilterFeedbackState>,
     ) -> Self {
         Self {
             execution_id,
             artifacts: None,
             schedule: None,
-            feedback: Arc::new(
-                RuntimeFilterFeedbackState::new(execution_id, Default::default()).unwrap(),
-            ),
+            feedback,
             split_assignment_plan: Some(plan),
             closed_split_remainder: None,
             credential_leases: None,
@@ -1356,19 +1355,40 @@ impl AttemptReady {
         PreparedDistributedQuery,
         ValidatedFragmentSchedule,
         Arc<RuntimeFilterFeedbackState>,
-        QueryCredentialLeases,
+        Vec<novarocks_connector_api::connector::CredentialLeaseDescriptor>,
     ) {
         (
             self.execution_id,
             self.artifacts.take().unwrap(),
             self.schedule.take().unwrap(),
             Arc::clone(&self.feedback),
-            self.credential_leases.take().unwrap(),
+            self.credential_leases
+                .as_ref()
+                .unwrap()
+                .leases()
+                .iter()
+                .map(|lease| lease.descriptor().clone())
+                .collect(),
         )
+    }
+
+    /// Only the secret-free descriptors crossed the CPU boundary. The original
+    /// table, including an empty one, stays here until installation succeeds.
+    pub(crate) fn take_terminal_storage(
+        &mut self,
+    ) -> Arc<super::lifecycle_plan::AttemptCredentialStorage> {
+        self.credential_leases.take().unwrap().into_storage()
     }
 
     pub(crate) fn split_plan_mut(&mut self) -> &mut Option<RoundSplitAssignmentPlan> {
         &mut self.split_assignment_plan
+    }
+
+    /// No filter pump took ownership. Release any deferred observers before
+    /// closing the same opened sources, including an interrupted CPU wait.
+    pub(crate) async fn close_unstarted(&mut self) -> Result<(), StatementBackendHealthFailure> {
+        self.feedback.close();
+        self.close().await
     }
 
     /// Close the SAME empty/no-source plan while this object still lives in

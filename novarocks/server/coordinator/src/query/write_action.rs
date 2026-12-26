@@ -245,6 +245,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => result?,
             }
+            if let Some(reason) = owner.query_cancellation().reason() {
+                return Poll::Ready(Err(cancellation_error(reason)));
+            }
             self.computation
                 .install_assembly(self.assembly.take().ok_or_else(|| {
                     internal_error("write statement has no original frozen assembly")

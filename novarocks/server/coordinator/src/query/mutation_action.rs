@@ -386,6 +386,13 @@ impl MutationAction {
                         }
                         PhaseValue::Mor(prepared) => {
                             self.mor = Some(prepared);
+                            if let Some(reason) = cancellation.reason() {
+                                self.fail(cancellation_error(reason));
+                            }
+                            if self.selected.is_some() {
+                                self.phase = Phase::Publication;
+                                continue;
+                            }
                             let p = Arc::clone(self.mor.as_ref().unwrap());
                             self.compile(|c| PhaseRequest::CompileMor(p, c));
                         }

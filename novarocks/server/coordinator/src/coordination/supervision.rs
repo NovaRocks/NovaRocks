@@ -166,6 +166,15 @@ pub(super) async fn run(
             _ => failed(),
         }
     };
+    // End woke the reader on this runtime. Let it run while the original
+    // supervisor still owns the failed writer and has not reported its failure.
+    #[cfg(all(test, novarocks_dev_controls))]
+    {
+        let release = task.writer.slot.probe.after_end.lock().take();
+        if let Some(release) = release {
+            let _ = release.await;
+        }
+    }
     let recovery = AssertUnwindSafe(recover(task, handle, error.clone()))
         .catch_unwind()
         .await;
