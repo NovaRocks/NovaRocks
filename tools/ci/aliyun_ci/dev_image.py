@@ -82,6 +82,10 @@ def get_version(ecs, region, template, version):
     return rows[0]['LaunchTemplateData']
 
 
+class BakeFailed(ValueError):
+    """The original systemd unit itself reported failure."""
+
+
 def observe_bake(guest, unit, deadline):
     # Only systemd owns the long-running job. Reconnecting must never restart it.
     while guest.now() < parse_time(deadline):
@@ -94,7 +98,7 @@ def observe_bake(guest, unit, deadline):
         if fields.get('LoadState') != 'loaded':
             raise RuntimeError('original bake unit status is unknown')
         if fields.get('ActiveState') == 'failed':
-            raise ValueError('image preparation failed: ' + fields.get('Result', 'unknown'))
+            raise BakeFailed('image preparation failed: ' + fields.get('Result', 'unknown'))
         if (fields.get('ActiveState') == 'active' and fields.get('SubState') == 'exited'
                 and fields.get('Result') == 'success' and fields.get('ExecMainStatus') == '0'):
             return
@@ -339,7 +343,15 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
         raise ValueError('original builder was released without a capture; use a fresh build ID')
 
     def release_builder():
-        delete_exact(config, ecs, identifier, opening['tags'], deadline=opening['auto_release'], now=now, sleep=sleep)
+        instance = cloud.exact(config, ecs, opening, identifier, ownership_only=True)
+        if instance and instance['Status'] != 'Stopped':
+            if instance['Status'] == 'Running':
+                ecs.call('StopInstance', RegionId=opening['region'], InstanceId=identifier, ForceStop=False)
+            elif instance['Status'] != 'Stopping':
+                raise ValueError('builder cannot be released before normal shutdown')
+            wait_stopped(config, cloud.instance_plan(opening), ecs, identifier, now=now, sleep=sleep)
+        delete_exact(config, ecs, identifier, opening['tags'], deadline=opening['auto_release'],
+                     now=now, sleep=sleep, force=False)
         oss.put(attempt + '/closed.json', cloud.encode({
             'task': task, 'instance_id': identifier, 'compute': 'released'}), write_once=True)
 
@@ -387,7 +399,7 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
                     cloud.encode({'instance_id': identifier, 'error': cause}), write_once=True)
             # Neither a disconnected observer nor an unresolved asynchronous capture
             # establishes failure. Its original token, disk set and auto-release remain valid.
-            if (identifier and isinstance(error, (ValueError, subprocess.CalledProcessError))
+            if (identifier and isinstance(error, BakeFailed)
                     and not cloud.optional(oss, key + '/capture-intent.json')):
                 release_builder()
             raise

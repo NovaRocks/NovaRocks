@@ -243,6 +243,18 @@ class BuildRecoveryTest(unittest.TestCase):
                                evidence_root=self.directory, now=lambda: NOW,
                                sleep=lambda _: None)
 
+    def test_observer_error_keeps_machine_and_only_failed_unit_triggers_normal_cleanup(self):
+        dev_image.guest_bake.side_effect = [dev_image.AssistantRestarted('unknown'), dev_image.BakeFailed('failed')]
+        with self.assertRaises(dev_image.AssistantRestarted):
+            self.build()
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        self.assertFalse(self.ecs.calls_for('StopInstance'))
+        with self.assertRaises(dev_image.BakeFailed):
+            self.build()
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        self.assertFalse(self.ecs.calls_for('StopInstance')[0]['ForceStop'])
+        self.assertFalse(self.ecs.calls_for('DeleteInstance')[0]['Force'])
+
     def test_lost_snapshot_response_recovers_only_the_original_system_disk(self):
         self.ecs.drop_snapshot_response = True
         with self.assertRaises(TimeoutError):
