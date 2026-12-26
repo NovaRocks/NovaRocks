@@ -4,7 +4,7 @@
 use super::{probe::*, *};
 use novarocks_observation_markers::{
     EXCHANGE_CREDIT_ADVANCED, EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_UNIT_APPLIED,
-    ROOT_QUEUE_PROGRESS, TASK_PREPARED_DOP,
+    EXCHANGE_WINDOW_OPENED, ROOT_QUEUE_PROGRESS, TASK_PREPARED_DOP,
 };
 
 pub(super) fn declaration() -> ScenarioDeclaration {
@@ -108,6 +108,26 @@ pub(super) fn await_dispatch(
                 let receiver = since(&receiver, initial_receiver, true)?;
                 row["source_task_key"] = json!(task_key(source, &row, "source")?);
                 row["destination_task_key"] = json!(task_key(receiver, &row, "destination")?);
+                let Some(open) = records(receiver, &[EXCHANGE_SNAPSHOT])
+                    .into_iter()
+                    .find(|r| {
+                        r["event"] == EXCHANGE_WINDOW_OPENED
+                            && [
+                                "execution_id",
+                                "destination",
+                                "destination_stage",
+                                "destination_task",
+                                "node_id",
+                            ]
+                            .iter()
+                            .all(|k| !row[*k].is_null() && r[*k] == row[*k])
+                    })
+                else {
+                    pause_for(context, Duration::from_millis(20))?;
+                    continue;
+                };
+                check_window(&open, bytes)?;
+                row["receiver_open"] = open;
                 row["token"] = json!(token);
                 return Ok(row);
             }
@@ -257,46 +277,6 @@ pub(super) fn verify(h: &History) -> Result<()> {
     ensure!(*park == resume["park"], "growth selection changed");
     let (start, end, allowed) = h.window(park)?;
     ensure!(allowed, "selected growth was abandoned");
-    let same_original = |row: &&Value| {
-        row["token"] == stream["token"]
-            && row["execution_id"] == *execution
-            && row["process"] == process
-            && row["marker"] == novarocks_observation_markers::TASK_MEMORY_HOLD
-    };
-    let advance = after
-        .iter()
-        .filter(same_original)
-        .find(|r| r["phase"] == "advanced")
-        .context("missing original Root advance")?;
-    let at = num(advance, "at_ns")?;
-    ensure!(
-        start < at
-            && at < end
-            && advance["restricted"] == "true"
-            && num(advance, "q")? >= num(advance, "e")?
-            && num(advance, "bytes")? == 2 * UNIT_BYTES,
-        "original Root did not advance under restriction"
-    );
-    ensure!(
-        after
-            .iter()
-            .filter(same_original)
-            .any(|r| r["phase"] == "published"
-                && r["point"] == advance["point"]
-                && r["stage"] == advance["stage"]
-                && r["task"] == advance["task"]
-                && r["operator"] == advance["operator"]
-                && num(r, "at_ns").is_ok_and(|t| at <= t && t < end)
-                && after.iter().any(|p| p["marker"] == ROOT_QUEUE_PROGRESS
-                    && (p["event"] == "published" || p["event"] == "extended")
-                    && p["backend"] == process
-                    && p["execution_id"] == *execution
-                    && p["stage"] == r["stage"]
-                    && p["task"] == r["task"]
-                    && p["sequence"] == r["sequence"]
-                    && p["at_ns"] == r["at_ns"])),
-        "missing publication of held Root input"
-    );
     ensure!(
         !before.iter().any(|r| same_stream(r, stream)
             && (r["event"] == EXCHANGE_CREDIT_ADVANCED || r["event"] == EXCHANGE_UNIT_APPLIED)),
@@ -306,6 +286,28 @@ pub(super) fn verify(h: &History) -> Result<()> {
     ensure!(
         progress(after, stream, process, start, end)?,
         "missing original grant, receipt or Root acknowledgement in {park}"
+    );
+    Ok(())
+}
+
+// At endpoint creation no competing Unit can have arrived. Reserve the
+// complete encoding envelope of every other branch, including data that
+// may already have arrived by the time the held sender is released.
+fn check_window(open: &Value, head: u64) -> Result<()> {
+    let senders = num(open, "senders")?;
+    ensure!(
+        (1..=3).contains(&senders) && head > 0 && head <= budget::WINDOW / 3,
+        "invalid drain roster or head extent: {open}"
+    );
+    let competing = (senders - 1) * (budget::WINDOW / 3);
+    let required = num(open, "granted_before")?
+        .checked_add(num(open, "queued_before")?)
+        .and_then(|n| n.checked_add(competing))
+        .and_then(|n| n.checked_add(head))
+        .context("receive window budget overflow")?;
+    ensure!(
+        num(open, "window_bytes")? >= required,
+        "drain receiver cannot admit first Unit under competing demand: {open}"
     );
     Ok(())
 }
@@ -362,16 +364,50 @@ pub(super) fn progress(
     });
     // Root emits one acknowledgement marker per retired payload. The
     // acknowledgement need not retire the newly published payload.
+    let same_original = |row: &&Value| {
+        row["token"] == stream["token"]
+            && row["execution_id"] == *execution
+            && row["process"] == process
+            && row["marker"] == novarocks_observation_markers::TASK_MEMORY_HOLD
+    };
+    let Some(advance) = after
+        .iter()
+        .filter(same_original)
+        .find(|r| r["phase"] == "advanced")
+    else {
+        return Ok(false);
+    };
+    let at = num(advance, "at_ns")?;
+    ensure!(
+        start < at
+            && at < end
+            && advance["restricted"] == "true"
+            && num(advance, "q")? >= num(advance, "e")?
+            && num(advance, "bytes")? == 2 * UNIT_BYTES,
+        "original Root did not advance under restriction"
+    );
     let root = events.iter().any(|publish| {
         publish["marker"] == ROOT_QUEUE_PROGRESS
             && (publish["event"] == "published" || publish["event"] == "extended")
             && publish["backend"] == process
+            && after.iter().filter(same_original).any(|r| {
+                r["phase"] == "published"
+                    && r["point"] == advance["point"]
+                    && r["stage"] == advance["stage"]
+                    && r["task"] == advance["task"]
+                    && r["operator"] == advance["operator"]
+                    && num(r, "at_ns").is_ok_and(|t| at <= t && t < end)
+                    && ["stage", "task", "sequence", "at_ns"]
+                        .iter()
+                        .all(|k| publish[*k] == r[*k])
+            })
             && events.iter().any(|ack| {
                 ack["marker"] == ROOT_QUEUE_PROGRESS
                     && (ack["event"] == "ack_only" || ack["event"] == "fetch_ack")
                     && ["task", "stage", "backend"]
                         .iter()
                         .all(|k| !ack[*k].is_null() && ack[*k] == publish[*k])
+                    && num(ack, "at_ns").ok() >= num(publish, "at_ns").ok()
                     && num(ack, "sequence").is_ok_and(|seq| {
                         seq > 0
                             && num(ack, "accepted_consumed").is_ok_and(|a| {
@@ -467,6 +503,17 @@ mod tests {
     }
 
     #[test]
+    fn preflight_covers_every_competing_branch_at_the_first_unit_boundary() {
+        let mut open =
+            json!({"senders":3,"window_bytes":budget::WINDOW,"granted_before":0,"queued_before":0});
+        check_window(&open, budget::WINDOW / 3).unwrap();
+        open["queued_before"] = json!(1);
+        assert!(check_window(&open, budget::WINDOW / 3).is_err());
+        open["senders"] = json!(4);
+        assert!(check_window(&open, 1).is_err());
+    }
+
+    #[test]
     fn drain_arms_only_the_remote_branch_of_the_main_read() {
         let specs = Probe::Drain.statements();
         assert_eq!(specs[0].faults, [(SOURCE, HOLD)]);
@@ -531,6 +578,7 @@ mod tests {
             (4, "task", "2"),
             (4, "accepted_consumed", "0"),
             (4, "sequence", "0"),
+            (4, "at_ns", "15"),
             (4, "at_ns", "21"),
         ] {
             let mut h = example();

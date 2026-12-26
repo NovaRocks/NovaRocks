@@ -312,6 +312,11 @@ struct Candidate {
 }
 
 impl Window {
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn initial_occupancy(&self) -> (u64, u64) {
+        (self.granted_bytes, self.queued_bytes)
+    }
+
     pub(super) fn new(streams: Vec<ExchangeStreamIdentity>) -> Self {
         Self {
             ready_streams: Vec::with_capacity(streams.len()),

@@ -15,7 +15,7 @@ const ROOT: u64 = BATCH * (64 * 6 + 20 + 4) + 2 * SEGMENT;
 const SCANS: u64 = 3 * KEYS * (8 + 8);
 const GROUPS: u64 = KEYS * (8 + 8 + 8 + 2 * 8) + STATE_BLOCK;
 const INITIAL: u64 = SCANS + 2 * GROUPS + ROOT + 2 * WINDOW;
-pub(super) const UNIT_BYTES: u64 = INITIAL.div_ceil(MIB) * MIB;
+pub(in super::super) const UNIT_BYTES: u64 = INITIAL.div_ceil(MIB) * MIB;
 const UNIT_MB: u64 = UNIT_BYTES / MIB;
 const POOL_MB: u64 = 12 * UNIT_MB;
 // Nine independent creates, each with wire, request and decoded ownership.

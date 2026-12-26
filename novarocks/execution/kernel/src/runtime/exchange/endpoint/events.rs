@@ -35,6 +35,29 @@ pub struct ExchangeEndpointObserver {
 }
 
 impl ExchangeReceiveEndpoint {
+    /// Capture the unshared window before any sender can register demand.
+    pub(super) fn observe_open(&self, senders: usize, (granted, queued): (u64, u64)) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        let task = self.key.task;
+        let execution = task.query_execution_id();
+        emit_exchange_snapshot_marker(Some(observer.observer.as_ref()), || {
+            format!(
+                "event={} execution_id={}:{}:{} destination={} destination_stage={} destination_task={} node_id={} window_bytes={} senders={senders} granted_before={granted} queued_before={queued}",
+                novarocks_observation_markers::EXCHANGE_WINDOW_OPENED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                task.worker_process_id(),
+                task.stage_id().get(),
+                task.task_id().get(),
+                self.key.node_id,
+                self.window_bytes
+            )
+        });
+    }
+
     /// Observers may synchronize a bounded test: call this without a lock.
     pub(in crate::runtime) fn observe_unit(
         &self,

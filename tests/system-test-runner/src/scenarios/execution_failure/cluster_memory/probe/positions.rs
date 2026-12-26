@@ -155,7 +155,11 @@ fn drain(
         context,
         "await restricted credit, first receipt and Root ACK",
         |context| {
-            let events = control::fresh_events(context, initial)?;
+            let log = context.handle().be_current_log_contents(0)?;
+            // Delimit only stdout with the earlier cursor. The original
+            // Task's publication receipt is on the independent stderr stream.
+            let mut events = lines(since(&log, initial, true)?);
+            events.extend(lines(since(&log, initial, false)?));
             let process = process.to_string();
             ensure!(
                 pool_drain::live_park(&events, &process, &id)? == Some(&park),

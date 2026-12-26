@@ -104,6 +104,7 @@ use ObservationAction::{
 };
 
 // Event names carried inside the ExchangeSnapshot observation marker.
+pub const EXCHANGE_WINDOW_OPENED: &str = "receive_window_opened";
 pub const EXCHANGE_CREDIT_ADVANCED: &str = "unit_credit_advanced";
 pub const EXCHANGE_UNIT_APPLIED: &str = "unit_applied";
 pub const EXCHANGE_DEMAND_GRANTED: &str = "unit_demand_granted";
