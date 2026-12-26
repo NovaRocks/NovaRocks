@@ -23,6 +23,9 @@
 //! memory grant. Nested body frames borrow the original host at their use.
 
 use input_source::FrameInput;
+use novarocks_functions::kernel_input::{
+    RequiredValueCheck, required_value_check, validate_non_null_input_observed,
+};
 
 use crate::{CompiledExprSet, StaticExprKind};
 use arrow::{
@@ -820,13 +823,26 @@ impl CompiledExpressionInstance {
                 let array = input
                     .original_column(ordinal)
                     .ok_or_else(|| invalid("slot source ordinal is absent"))?;
-                validate_column(layout, ordinal, array, selection, work)?;
+                let ty = layout
+                    .ordinal_type(ordinal)
+                    .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+                match required_value_check(array, ty.typed_binding()) {
+                    RequiredValueCheck::None => work.step()?,
+                    RequiredValueCheck::TopLevel => {
+                        work.flush()?;
+                        validate_non_null_input_observed(array, selection, work.control)?;
+                    }
+                    RequiredValueCheck::Complete => validate_column(ty, array, selection, work)?,
+                }
             }
         } else {
             // Standalone roots keep the complete materialized input contract.
             check_columns(input, self.required_input_columns(), work)?;
             for (ordinal, array) in input.columns_with_ordinals() {
-                validate_column(layout, ordinal, array, selection, work)?;
+                let ty = layout
+                    .ordinal_type(ordinal)
+                    .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+                validate_column(ty, array, selection, work)?;
             }
         }
         if allow_dictionary
@@ -1033,15 +1049,11 @@ fn check_columns(
 }
 
 fn validate_column(
-    layout: &crate::ScopeLayout,
-    ordinal: usize,
+    ty: &novarocks_functions::FunctionValueType,
     array: &ArrayRef,
     selection: Selection<'_>,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<(), KernelFailure> {
-    let ty = layout
-        .ordinal_type(ordinal)
-        .ok_or_else(|| invalid("missing exact incoming scope type"))?;
     work.flush()?;
     if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
         let argument = EvaluatedArgument::Column(array);

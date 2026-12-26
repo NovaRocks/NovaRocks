@@ -1497,3 +1497,52 @@ fn target_requirements_use_the_same_active_parent_rule_without_masking_layout() 
         )))
     ));
 }
+
+#[test]
+fn selected_value_checks_distinguish_flat_carriers_from_encoded_and_nested_values() {
+    for array in [
+        Arc::new(Int32Array::from(vec![Some(2), None])) as ArrayRef,
+        Arc::new(arrow_array::Float64Array::from(vec![None, Some(1.5)])),
+    ] {
+        let ty = array.data_type().clone();
+        assert_eq!(
+            required_value_check(&array, &binding(ty.clone(), true)),
+            RequiredValueCheck::None
+        );
+        assert_eq!(
+            required_value_check(&array, &binding(ty, false)),
+            RequiredValueCheck::TopLevel
+        );
+    }
+    let encoded = dictionary(vec![Some("unused"), None], vec![None, Some(1)]);
+    assert_eq!(
+        required_value_check(&encoded, &binding(DataType::Utf8View, true)),
+        RequiredValueCheck::Complete
+    );
+    let fields = vec![Field::new("item", DataType::Int32, true)];
+    let parent: ArrayRef = Arc::new(StructArray::new(
+        fields.into(),
+        vec![Arc::new(Int32Array::from(vec![None, None]))],
+        Some(NullBuffer::from(vec![false, true])),
+    ));
+    let ty = binding(
+        DataType::Struct(vec![Field::new("item", DataType::Int32, false)].into()),
+        true,
+    );
+    assert_eq!(
+        required_value_check(&parent, &ty),
+        RequiredValueCheck::Complete
+    );
+    let check = |row| {
+        validate_required_rows_in_proven_carrier_observed(&parent, &ty, [row], &mut |_| {
+            Ok::<_, Infallible>(())
+        })
+    };
+    check(0).unwrap();
+    assert!(matches!(
+        check(1),
+        Err(ValueFailure::Value(ValueError::Invariant(
+            ValueViolation::RequiredNull
+        )))
+    ));
+}
