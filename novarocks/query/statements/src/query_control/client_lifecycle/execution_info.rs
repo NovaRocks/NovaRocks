@@ -1857,6 +1857,7 @@ impl Aggregation {
             task.internal_network_input_bytes,
         );
         sum.physical_written_bytes = add(sum.physical_written_bytes, task.physical_written_bytes);
+        sum.cpu_time_nanos = add(sum.cpu_time_nanos, task.cpu_time_nanos);
         if include_rows {
             sum.processed_rows = add(sum.processed_rows, task.processed_rows);
         }

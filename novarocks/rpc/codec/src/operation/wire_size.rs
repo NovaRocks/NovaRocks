@@ -142,6 +142,15 @@ fn failure_fact_bound() -> SizeResult {
     ])
 }
 
+fn task_resource_facts_bound() -> usize {
+    // Peak reservation and cumulative user memory (fixed64) may coexist.
+    max_u32(2) + max_u64(3) + max_u64(5) + 1 + 8
+}
+
+fn task_execution_counters_bound() -> SizeResult {
+    sum((1..=9).map(max_u64))
+}
+
 fn task_status_reply_bound() -> SizeResult {
     use novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
 
@@ -152,14 +161,11 @@ fn task_status_reply_bound() -> SizeResult {
     ])?;
     let termination = message(3, task_failure)?;
     let output = uint(1, 1) + max_u64(2) + max_u64(3);
-    // Peak reservation and cumulative user memory (fixed64) may coexist.
-    let resources = max_u32(2) + max_u64(3) + max_u64(4) + max_u64(5) + 1 + 8;
     let progress = max_u32(1) + sum((2..=6).map(max_u64))? + uint(7, 1);
     let nodes = message(12, progress)?
         .checked_mul(novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES)
         .ok_or(WireSizeError::Overflow)?;
     let writer = max_u64(1) + max_u64(2) + max_u32(3);
-    let counters = sum((1..=8).map(max_u64))?;
     sum([
         message(1, maximum_task_identity()?)?,
         max_u64(2),
@@ -168,10 +174,10 @@ fn task_status_reply_bound() -> SizeResult {
         max_u64(5),
         max_u32(6),
         message(7, output)?,
-        message(8, resources)?,
+        message(8, task_resource_facts_bound())?,
         message(9, writer)?,
         uint(10, 1),
-        message(11, counters)?,
+        message(11, task_execution_counters_bound()?)?,
         nodes,
     ])
 }
