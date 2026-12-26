@@ -290,3 +290,19 @@ CREATE TABLE ${case_db}.invalid_td (v ARRAY(tdigest));
 -- query 59
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT tdigest_agg(1e0) = tdigest_agg(2e0);
+
+-- query 60
+SELECT i,
+       value_at_quantile(tdigest_agg(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND n FOLLOWING EXCLUDE CURRENT ROW), 1e0) AS other_max,
+       value_at_quantile(tdigest_agg(x,1.5e0) OVER (ORDER BY k GROUPS CURRENT ROW EXCLUDE TIES), 0e0) AS own_min
+FROM (VALUES (1,1,2,2e0),(2,1,1,2e0),(3,1,0,3e0),(4,2,1,4e0),(5,2,0,4e0)) t(i,k,n,x)
+ORDER BY i;
+
+-- query 61
+WITH sketches AS (
+    SELECT i,k,tdigest_agg(x) AS d
+    FROM (VALUES (1,1,2e0),(2,1,7e0),(3,2,3e0),(4,2,9e0),(5,3,11e0)) t(i,k,x)
+    GROUP BY i,k
+)
+SELECT i, values_at_quantiles(merge(d) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP), ARRAY[0e0,1e0]) AS prior_range
+FROM sketches ORDER BY i;
