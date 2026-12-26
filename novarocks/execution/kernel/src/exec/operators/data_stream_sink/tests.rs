@@ -3599,6 +3599,55 @@ fn exchange_v1_routes_year_month_intervals_in_their_declared_carrier() {
 }
 
 #[test]
+fn equal_v1_partition_keys_reach_the_same_stream_destination() {
+    use crate::exec::hash_table::partition_keys::colocation::equal_pairs;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
+    let fixture = Fixture::new();
+    let mut sink = make_test_operator(&fixture);
+    sink.input.output_partition_type = DataStreamPartitionType::HashPartitioned;
+    sink.input.destinations = (1..=3)
+        .map(|id| destination_with_task_id(&fixture, id))
+        .collect();
+    prepare_test_operator(&fixture, &mut sink);
+    let source = typed_int64_chunk(4);
+    let state = fixture.state();
+    let control = state.error_state();
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
+    let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+    let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
+    for (array, ty) in equal_pairs() {
+        for route in [
+            CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::ExchangeV1),
+            CompiledPartitionRoute::HierarchicalV1,
+        ] {
+            assert!(route.admits_key(array.data_type(), &ty));
+            let keys = CompiledPartitionBatch {
+                arrays: vec![array.clone()],
+                types: vec![ty.clone()],
+                route,
+                selected_rows: None,
+                owner: sink
+                    .construction_factory
+                    .as_ref()
+                    .unwrap()
+                    .begin_input_construction(&source)
+                    .unwrap(),
+            };
+            let parts = sink
+                .partition_rows(&mut ctx, &source, Some(&keys))
+                .unwrap_or_else(|e| panic!("{route:?} {ty:?}: {e}"));
+            assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), source.len());
+            for pair in [[0, 1], [2, 3]] {
+                assert!(
+                    parts.iter().any(|rows| rows.windows(2).any(|w| w == pair)),
+                    "{route:?} {ty:?}: {parts:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn hierarchical_network_uses_frozen_instance_domain_and_keeps_ordinary_mapping() {
     let fixture = Fixture::new();
     let source = typed_int64_chunk(3);
