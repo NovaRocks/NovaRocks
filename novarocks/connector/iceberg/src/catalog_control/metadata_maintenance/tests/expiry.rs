@@ -149,6 +149,61 @@ fn expiry_reprepares_when_a_real_drop_removes_an_observed_branch() {
 }
 
 #[test]
+fn applied_expiry_reclaims_after_the_publication_retry_budget_expires() {
+    let (intercept, held) = hold_request(is_expiry_race_commit);
+    let (executor, _warehouse, base, key) =
+        adapter_with_catalog(RestTestCatalog::with_interceptor(intercept));
+    let (table, old) = expiry_race_table(&executor, &base);
+    let list = novarocks_fs::FsLocation::parse(
+        table
+            .metadata()
+            .snapshot_by_id(old)
+            .unwrap()
+            .manifest_list(),
+    )
+    .unwrap();
+    assert!(std::path::Path::new(list.path()).exists());
+    let budget_ms = 1000;
+    foreign_properties(
+        base.runtime.resources().catalog_runtime().clone(),
+        competing_adapter(&base),
+        table.identifier().clone(),
+        HashMap::from([(
+            "commit.retry.total-timeout-ms".into(),
+            budget_ms.to_string(),
+        )]),
+    );
+    let lease = expiry_race_maintenance_session(&base);
+    let plan = executor
+        .block_on(lease.plan_maintenance(explicit_expiry_request(&key, false)))
+        .unwrap();
+    let execute = ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap();
+    let expired = std::thread::scope(|scope| {
+        let mut held = held;
+        let expire = scope.spawn(|| executor.block_on(lease.execute(execute)).unwrap());
+        executor.block_on(held.reached());
+        // The catalog already owns this send. Exhaust the retry budget only
+        // after seeing the actual expiration, before returning its receipt.
+        std::thread::sleep(std::time::Duration::from_millis(budget_ms + 10));
+        held.release();
+        expire.join().unwrap()
+    });
+    let ExternalMutationOutcome::KnownCommitted {
+        effect: ExternalMutationEffect::Applied,
+        receipt,
+        finalization: ExternalMutationFinalization::Complete,
+        cleanup: ExternalMutationFinalization::Complete,
+    } = expired
+    else {
+        panic!("reclamation lost the statement deadline: {expired:?}")
+    };
+    assert_eq!(receipt.summary().affected_versions, 1);
+    assert_eq!(receipt.summary().cleanup_failed, 0);
+    assert!(receipt.summary().cleanup_succeeded >= 1);
+    assert!(!std::path::Path::new(list.path()).exists());
+}
+
+#[test]
 fn expiry_audits_a_late_tag_and_protects_its_manifest_list() {
     let (intercept, held) = hold_request(is_expiry_race_commit);
     let (executor, warehouse, base, key) =

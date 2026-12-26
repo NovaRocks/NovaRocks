@@ -401,13 +401,6 @@ impl fmt::Debug for ResponseBody {
 }
 
 impl ResponseBody {
-    pub(crate) fn header(
-        &self,
-        name: reqwest::header::HeaderName,
-    ) -> Option<&reqwest::header::HeaderValue> {
-        self.response.headers().get(name)
-    }
-
     /// Reads the next chunk; `None` once the body is complete.
     ///
     /// Each chunk is followed by a Tokio cooperative-budget checkpoint and a

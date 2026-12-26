@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::iceberg::spec::{Snapshot, SnapshotRetention, TableMetadata, TableProperties};
 use crate::iceberg::{Error, ErrorKind, Result, TableRequirement, TableUpdate};
 
+use super::reclamation::FormatHint;
+
 /// One attempt's metadata-only decision at the operation's fixed evaluation time.
 #[derive(Clone, Debug)]
 pub(crate) struct RetentionPlan {
@@ -32,9 +34,7 @@ pub(crate) struct RetentionPlan {
     pub protected_snapshots: BTreeSet<i64>,
     pub requirements: Vec<TableRequirement>,
     pub statistics_removals: Vec<TableUpdate>,
-    pub removed_statistics_lengths: BTreeMap<String, u64>,
-    pub removed_statistics_puffin: BTreeSet<String>,
-    pub removed_statistics_paths: BTreeSet<String>,
+    pub removed_statistics: BTreeMap<String, FormatHint>,
 }
 impl RetentionPlan {
     /// Project first-party record and text payloads before compute and journal
@@ -96,11 +96,6 @@ impl RetentionPlan {
             )?;
             let statistics = metadata.statistics_for_snapshot(snapshot.snapshot_id());
             let partition = metadata.partition_statistics_for_snapshot(snapshot.snapshot_id());
-            if statistics.is_some() {
-                // Only statistics have a Puffin entry and a recorded length.
-                add(&mut total, std::mem::size_of::<String>())?;
-                add(&mut total, std::mem::size_of::<(String, u64)>())?;
-            }
             for path in [
                 statistics.map(|s| s.statistics_path.as_str()),
                 partition.map(|s| s.statistics_path.as_str()),
@@ -108,13 +103,8 @@ impl RetentionPlan {
             .into_iter()
             .flatten()
             {
-                add(&mut total, std::mem::size_of::<String>())?;
-                add(
-                    &mut total,
-                    path.len()
-                        .checked_mul(4)
-                        .ok_or_else(|| invalid("retention statistics overflow"))?,
-                )?;
+                add(&mut total, std::mem::size_of::<(String, FormatHint)>())?;
+                add(&mut total, path.len())?;
             }
         }
         // The current decision, its original journal clone and updates tail
@@ -286,33 +276,29 @@ impl RetentionPlan {
             .collect::<Vec<_>>();
         removed_snapshots.sort_by_key(Snapshot::snapshot_id);
         let mut statistics_removals = Vec::new();
-        let mut removed_statistics_paths = BTreeSet::new();
-        let mut removed_statistics_puffin = BTreeSet::new();
-        let mut removed_statistics_lengths = BTreeMap::new();
+        let mut removed_statistics = BTreeMap::new();
         for snapshot in &removed_snapshots {
             let id = snapshot.snapshot_id();
             if let Some(statistics) = metadata.statistics_for_snapshot(id) {
                 statistics_removals.push(TableUpdate::RemoveStatistics { snapshot_id: id });
-                removed_statistics_puffin.insert(statistics.statistics_path.clone());
-                removed_statistics_lengths.insert(
-                    statistics.statistics_path.clone(),
-                    u64::try_from(statistics.file_size_in_bytes)
-                        .map_err(|_| invalid("Statistics inline length is negative"))?,
-                );
-                removed_statistics_paths.insert(statistics.statistics_path.clone());
+                if statistics.file_size_in_bytes < 0 {
+                    return Err(invalid("Statistics inline length is negative"));
+                }
+                removed_statistics
+                    .entry(statistics.statistics_path.clone())
+                    .or_insert(FormatHint::Puffin);
             }
             if let Some(statistics) = metadata.partition_statistics_for_snapshot(id) {
                 statistics_removals
                     .push(TableUpdate::RemovePartitionStatistics { snapshot_id: id });
-                removed_statistics_paths.insert(statistics.statistics_path.clone());
+                removed_statistics
+                    .insert(statistics.statistics_path.clone(), FormatHint::MayBeData);
             }
         }
         Ok(Self {
             format_version: metadata.format_version(),
             statistics_removals,
-            removed_statistics_paths,
-            removed_statistics_puffin,
-            removed_statistics_lengths,
+            removed_statistics,
             removed_refs,
             removed_snapshots,
             #[cfg(test)]

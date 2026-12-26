@@ -55,6 +55,8 @@ type Result = std::result::Result<(), WorkerApplicationError>;
 pub(super) struct Supervisor {
     request: RoleStopRequest,
     task: JoinHandle<Result>,
+    #[cfg(novarocks_dev_controls)]
+    pages: Option<pages::Owner>,
 }
 
 fn join_error(error: tokio::task::JoinError) -> WorkerApplicationError {
@@ -97,11 +99,20 @@ impl Supervisor {
                 scheduled = now + next_delay(now.duration_since(scheduled));
             }
         });
-        Self { request, task }
+        Self {
+            request,
+            task,
+            #[cfg(novarocks_dev_controls)]
+            pages: None,
+        }
     }
 
     pub(super) fn stop(&self) {
         self.request.request();
+        #[cfg(novarocks_dev_controls)]
+        if let Some(pages) = &self.pages {
+            pages.stop();
+        }
     }
 
     pub(super) fn exited(&self) -> bool {
@@ -112,7 +123,21 @@ impl Supervisor {
         let outcome = tokio::time::timeout_at(deadline.into(), &mut self.task)
             .await
             .ok()?;
-        (Instant::now() < deadline).then(|| outcome.unwrap_or_else(|error| Err(join_error(error))))
+        let result = outcome.unwrap_or_else(|error| Err(join_error(error)));
+        #[cfg(novarocks_dev_controls)]
+        let result = if let Some(pages) = &mut self.pages {
+            let cleanup = pages.finish_before(deadline).await?;
+            match (result, cleanup) {
+                (Err(error), Err(cleanup)) => Err(WorkerApplicationError::new(
+                    WorkerApplicationErrorKind::Shutdown,
+                    format!("{error}; page action cleanup: {cleanup}"),
+                )),
+                (primary, cleanup) => primary.and(cleanup),
+            }
+        } else {
+            result
+        };
+        (Instant::now() < deadline).then_some(result)
     }
 }
 
@@ -253,22 +278,47 @@ pub(super) fn install(
     };
     #[cfg(novarocks_dev_controls)]
     let (origin, controls) = host.memory_test_observation();
-    Supervisor::start(role, move |stop| {
+    #[cfg(novarocks_dev_controls)]
+    let (pages, submissions) = pages::install(role, host, layout, origin, &worker.memory);
+    #[cfg(novarocks_dev_controls)]
+    let mut cycle = 0u64;
+    let supervisor = Supervisor::start(role, move |stop| {
         #[cfg(novarocks_dev_controls)]
         let started = Instant::now();
+        #[cfg(novarocks_dev_controls)]
+        let mut samples = [None; 2];
+        #[cfg(novarocks_dev_controls)]
+        let mut sample_count = 0;
         if let Some((decision, elapsed, protection)) = controller.tick(
             stop,
             Instant::now,
-            crate::memory_observation::sample_allocator,
+            || {
+                #[cfg(novarocks_dev_controls)]
+                let begin = Instant::now();
+                let sample = crate::memory_observation::sample_allocator();
+                #[cfg(novarocks_dev_controls)]
+                {
+                    samples[sample_count] = Some((begin, Instant::now()));
+                    sample_count += 1;
+                }
+                sample
+            },
             crate::memory_observation::purge_all_arenas,
             |limit, resident| {
-                worker.task_control.protect_process_memory(
+                let result = worker.task_control.protect_process_memory(
                     worker.process,
                     &worker.memory,
                     limit,
                     resident,
                     || stop.open(),
-                )
+                );
+                #[cfg(novarocks_dev_controls)]
+                if let (Some(notify), Some(target), Some(submission)) =
+                    (&submissions, result.selected, result.submission)
+                {
+                    let _ = notify.send((target.task.query_execution_id(), submission.at));
+                }
+                result
             },
         ) {
             if let Some(report) = &protection {
@@ -284,10 +334,15 @@ pub(super) fn install(
             }
             #[cfg(novarocks_dev_controls)]
             if let Some(controls) = &controls {
+                cycle += 1;
                 evidence::publish(
                     controls,
-                    origin,
-                    started,
+                    evidence::Cycle {
+                        origin,
+                        started,
+                        samples,
+                        cycle,
+                    },
                     worker.process,
                     &decision,
                     elapsed,
@@ -296,8 +351,17 @@ pub(super) fn install(
             }
             observation.publish(decision, worker.process, protection);
         }
-    })
+    });
+    #[cfg(novarocks_dev_controls)]
+    let supervisor = Supervisor {
+        pages,
+        ..supervisor
+    };
+    supervisor
 }
+
+#[cfg(novarocks_dev_controls)]
+mod pages;
 
 #[cfg(novarocks_dev_controls)]
 mod evidence;

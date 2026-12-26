@@ -67,6 +67,9 @@ pub struct RuntimeState {
     #[cfg(novarocks_dev_controls)]
     pub(crate) task_protocol_observation: Option<TaskProtocolTestObservation>,
     #[cfg(novarocks_dev_controls)]
+    pub(crate) memory_test_control:
+        Option<std::sync::Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
+    #[cfg(novarocks_dev_controls)]
     join_build_control:
         Option<std::sync::Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
     #[cfg(novarocks_dev_controls)]
@@ -317,6 +320,8 @@ impl Default for RuntimeState {
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
+            #[cfg(novarocks_dev_controls)]
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
@@ -345,6 +350,8 @@ impl Clone for RuntimeState {
             exchange_test_observer: self.exchange_test_observer.clone(),
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: self.memory_test_control.clone(),
             #[cfg(novarocks_dev_controls)]
             join_build_control: self.join_build_control.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -443,6 +450,8 @@ impl RuntimeState {
             exchange_test_observer: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
             #[cfg(novarocks_dev_controls)]
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]

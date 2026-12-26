@@ -410,11 +410,10 @@ impl NovaRocksCatalog for AdmittedCatalog {
         &self,
         table: CatalogTableName,
         binding: crate::access_binding::IcebergReadBinding,
-        validator: Option<&super::CatalogMetadataValidator>,
-    ) -> Result<super::CatalogMetadataLoad, ConnectorError> {
+    ) -> Result<super::CatalogCommitBase, ConnectorError> {
         self.trace_snapshot_loading(super::SnapshotLoading::All);
         self.inner
-            .load_complete_metadata_for_read(table, binding, validator)
+            .load_complete_metadata_for_read(table, binding)
             .await
     }
 

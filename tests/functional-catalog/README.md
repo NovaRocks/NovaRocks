@@ -2242,6 +2242,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 **System secondary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:catalog-publication/expiry-concurrency` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 
 ### `task.lifecycle`
 

@@ -15,67 +15,78 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Refresh as the owner, on every refresh path and across an in-flight refresh."""
+"""Refresh as the caller, on every refresh path and across an in-flight refresh."""
+from contextlib import nullcontext
 from copy import deepcopy
 import json
 
 from client import ALL, PROVIDE, check
-from mvs import (FULL, append, at, ddl, grant, head, lake, owner_denied, partition, refresh, rows,
+from mvs import (FULL, append, at, ddl, grant, head, lake, partition, refresh, rows,
                  rules, same, seed, steps, storage, unchanged, version)
 
 BOTH = ("rows", "totals")
-ETL = owner_denied("etl")
 
 
 def limited(p, prefix, base=("SELECT",), denied=(), refresher=("UPDATE",), extra=()):
-    """etl reaches the base table through a group and has no right on its views."""
     views = f"{prefix}_(rows|totals)"
-    rules(p, *extra,
-          grant(prefix + "_orders", ".*", base, group="loaders", denied=denied),
+    rules(p, *extra, grant(prefix + "_orders", "scheduler", base, denied=denied),
           grant(views, "scheduler", refresher), grant(views, "carol", ["OWNERSHIP"]))
 
 
 def identity(p, c):
     private = seed(p, c, "who")
-    append(c, "who_orders", 3)
     scheduler = c.as_user("scheduler")
-    caller = [grant("who_orders", "scheduler")]
     names = ["who_" + kind for kind in BOTH]
-    if not c.nova:
-        # Stock 484 reads the definition of a refresh as its caller.
-        limited(p, "who")
-        for name in names:
-            scheduler.reject(refresh(c, name), "who_orders")
-        limited(p, "who", base=[], extra=caller)
-        for name in names:
-            scheduler.sql(refresh(c, name))
-            same(c, name, "who_orders")
-        return
-    before = {name: {key: head(p, key.split("/")[1]) for key in private[name]} for name in names}
-    views = {name: p.view(name, "etl", p.schema) for name in names}
+    views = {name: p.view(name, "etl", p.schema) for name in names} if c.nova else {}
 
     def refused(*objects):
         for name in names:
-            with unchanged(p):
-                scheduler.reject(refresh(c, name), *(objects or ("Cannot refresh", name)))
+            with unchanged(p) if c.nova else nullcontext():
+                for prefix in ("", "EXPLAIN "):
+                    scheduler.reject(prefix + refresh(c, name), *objects)
+                    error = scheduler.last["error"]
+                    check("Materialized view owner" not in error["message"], "wrong principal")
+                    check(not error.get("errorLocation"), "stored SQL position in refresh error")
 
     limited(p, "who", refresher=[])
-    refused()
+    for name in names:
+        with unchanged(p) if c.nova else nullcontext():
+            scheduler.reject(refresh(c, name), "Cannot refresh", name)
+    limited(p, "who", base=[], extra=[grant("who_orders", "etl")])
+    refused("who_orders")
+    append(c, "who_orders", 3)
+    refused("who_orders")
     limited(p, "who", denied=["amount"])
-    refused(ETL, "who_orders")
-    limited(p, "who", base=[], extra=caller)
-    refused(ETL, "who_orders")
-    limited(p, "who")
-    p.groups("etl")
+    refused("who_orders")
+
+    # Only group membership changes between POST and dispatch.
+    rules(p, grant("who_orders", ".*", group="jobs"),
+          grant("who_(rows|totals)", "scheduler", ["UPDATE"]))
+    pending = [scheduler.submit(refresh(c, name)) for name in names]
+    check(all(page.get("nextUri") and not page.get("data") for page, _ in pending),
+          "expected unconsumed refresh responses")
     try:
-        refused(ETL, "who_orders")
+        p.groups("scheduler")
+        for first in pending:
+            scheduler.finish(first)
+        refused("who_orders")
     finally:
         p.groups()
     for name in names:
+        same(c, name, "who_orders")
+
+    # The caller now reads directly. The target owner has no source privileges.
+    append(c, "who_orders", 4)
+    limited(p, "who")
+    for name in names:
+        before = {key: head(p, key.split("/")[1]) for key in private.get(name, [])}
+        with unchanged(p) if c.nova else nullcontext():
+            check(scheduler.sql("EXPLAIN " + refresh(c, name)), "missing refresh plan")
         scheduler.sql(refresh(c, name))
-        for key, snapshot in before[name].items():
+        for key, snapshot in before.items():
             check(steps(p, key.split("/")[1], snapshot), f"{key} did not advance")
-        check(p.view(name, "etl", p.schema) == views[name], "refresh changed the public view")
+        if c.nova:
+            check(p.view(name, "etl", p.schema) == views[name], "refresh changed the public view")
         same(c, name, "who_orders")
 
 
@@ -98,7 +109,7 @@ def paths(p, c):
         for name in names:
             with unchanged(p):
                 for actor, sql, headers in commands(name):
-                    actor.reject(sql, ETL, "path_orders", headers=headers)
+                    actor.reject(sql, "path_orders", headers=headers)
     for name in names:
         limited(p, "path")
         incremental, plan, full, repartition = commands(name)
@@ -116,6 +127,9 @@ def paths(p, c):
         check(operations if name.endswith("totals") else operations == ["append", "delete"],
               "full refresh did not replace the rows")
         same(c, name, "path_orders")
+        with unchanged(p):
+            carol.reject(repartition[1], "path_orders")
+        limited(p, "path", extra=[grant("path_orders", "carol")])
         repartition[0].sql(repartition[1])
         doc = p.metadata(table, p.schema)["metadata"]
         spec = next(s for s in doc["partition-specs"] if s["spec-id"] == doc["default-spec-id"])
@@ -137,7 +151,7 @@ def reset(p, c):
         etl.sql(ddl(c, name, body, replace=True))
         limited(p, "reset", base=[])
         with unchanged(p):
-            scheduler.reject(refresh(c, name), ETL, "reset_orders")
+            scheduler.reject(refresh(c, name), "reset_orders")
         limited(p, "reset")
         scheduler.sql(refresh(c, name))
         p.view(name, "etl", p.schema)
@@ -147,7 +161,7 @@ def reset(p, c):
 
 
 def invoker(p, c):
-    """The owner reads an INVOKER view, and whatever it reads now."""
+    """The caller reads an INVOKER view, and whatever it reads now."""
     bob, scheduler = c.as_user("bob"), c.as_user("scheduler")
     admin = c.as_user("admin")
     seed(p, c, "inv")
@@ -161,12 +175,12 @@ def invoker(p, c):
 
     def allow(view=("SELECT",), base=("SELECT",)):
         rules(p, grant("inv_.*", "bob", ALL), grant("inv_mv", "scheduler", ["UPDATE"]),
-              grant("inv_source", "etl", view), grant("inv_orders", "etl", base),
-              grant("inv_open", "etl"))
+              grant("inv_source", "scheduler", view), grant("inv_orders", "scheduler", base),
+              grant("inv_open", "scheduler"))
 
     def refused(name):
         with unchanged(p):
-            scheduler.reject(refresh(c, "inv_mv"), ETL, name)
+            scheduler.reject(refresh(c, "inv_mv"), name)
 
     def refreshed(expected):
         scheduler.sql(refresh(c, "inv_mv"))
@@ -189,10 +203,10 @@ def invoker(p, c):
 HELD = ["held_rows", "held_totals", "held_swap"]
 
 
-def held_rules(p, dana=(), carol=("SELECT",)):
+def held_rules(p, carol=("SELECT",)):
     views = "|".join(HELD)
-    rules(p, grant("held_orders", "etl"), grant("held_orders", "carol", carol),
-          grant("held_orders", "dana", dana), grant(views, "alice"),
+    rules(p, grant("held_orders", "etl|scheduler"), grant("held_orders", "carol", carol),
+          grant(views, "alice"),
           grant(views, "scheduler", ["UPDATE"]), grant(views, "etl|carol", ALL),
           authorization=[dict(original_user="etl", new_user="dana")])
 
@@ -218,7 +232,7 @@ def held(p, c):
     old = [[1, "east", 10], [2, "west", 20], [3, "east", 30]]
     for name in HELD[:2]:
         check(outcomes[name]["refresh"] is None, f"{name} refresh failed after a transfer")
-        # Only the owner changed, and the result computed for etl is in place.
+        # Only the owner changed, and the result computed by scheduler is in place.
         expected = deepcopy(record["views"][name])
         expected["properties"]["trino.run-as-owner"] = "dana"
         check(p.view(name, "dana", p.schema)["metadata"] == expected, "transfer changed the view")
@@ -235,9 +249,10 @@ def held(p, c):
     c.expect(f"SELECT c, s FROM {at(c, 'held_totals')} WHERE region = 'east'", [[2, 40]])
     for name in HELD[:2]:
         with unchanged(p):
-            scheduler.reject(refresh(c, name), owner_denied("dana"), "held_orders")
+            scheduler.sql(refresh(c, name))
     append(c, "held_orders", 4)
-    held_rules(p, dana=["SELECT"])
+    for name in HELD[:2]:
+        c.reject(f"SELECT * FROM {at(c, name)} LIMIT 1", "'dana'", "held_orders")
     for name in HELD[:2]:
         table = storage(p, name)
         before = head(p, table)
@@ -264,9 +279,6 @@ def replaced(p, c, scheduler, outcome, known):
     held_rules(p, carol=PROVIDE)
     c.expect(read, new)
     held_rules(p, carol=[])
-    with unchanged(p):
-        scheduler.reject(refresh(c, "held_swap"), owner_denied("carol"), "held_orders")
-    held_rules(p)
     scheduler.sql(refresh(c, "held_swap"))
     c.expect(read, new)
     admin = c.as_user("admin")

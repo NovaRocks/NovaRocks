@@ -21,7 +21,7 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-调整物化视图的名称、所有者或支持的属性。修改分区方式可能涉及结果存储的重组。
+调整物化视图的名称、所有者或支持的属性。修改分区方式可能涉及结果存储的重组。改分区需要目标的 `OWNERSHIP`，并从执行者开始检查定义中引用的对象，无需另授目标的 `UPDATE`。
 
 ## 语法
 
@@ -51,16 +51,18 @@ ALTER MATERIALIZED VIEW lake.demo_shop.mv_sales SET AUTHORIZATION USER NewOwner;
 EXPLAIN REFRESH MATERIALIZED VIEW lake.demo_shop.mv_sales;
 ```
 
-已有结果继续可读，不需要重算，输入没有变化时计划显示 `MV refresh: NoChange`。下一次刷新改用 `NewOwner` 的权限读取基表。转让不会给新所有者授予任何权限，应先核对其基表权限和[受托权限](../security/access.md#物化视图的所有者和刷新权限)。
+转让保留已有结果，不触发重算。读者需要展开定义时，系统检查 `NewOwner` 的权限。转让不会给新所有者授权，应先核对其[读取和受托权限](../security/access.md#物化视图的所有者和刷新权限)。
 
-文件规则要求执行者对物化视图有 `OWNERSHIP`，且 `authorization` 允许转给目标用户。用户名保留大小写，系统不查验它是否存在。没有所有者的旧物化视图也可以这样补上。其他引擎创建的物化视图同样可以转让。
+转让不改变刷新身份。在途刷新和后续刷新都从各自的执行用户开始检查。上例第二条语句还要求执行者有目标的 `UPDATE` 并通过定义的读取检查。输入没有变化时，计划显示 `MV refresh: NoChange`。
+
+文件规则要求执行者对物化视图有 `OWNERSHIP`，且 `authorization` 允许转给目标用户。用户名保留大小写，系统不查验它是否存在。缺少所有者属性的物化视图也可以这样补上。其他引擎创建的物化视图同样可以转让。
 
 | 错误码 | 检查项 |
 |---|---|
 | `TABLE_NOT_FOUND` | 名称不存在，或指向基表、普通视图等其他对象。普通视图用 [ALTER VIEW](alter-view.md) |
 | `NOT_SUPPORTED` | 目标是 `ROLE` |
 | `INVALID_ARGUMENTS` | 目标用户名全为空白 |
-| `PERMISSION_DENIED` | 核对执行者的 `OWNERSHIP` 和转让规则 |
+| `PERMISSION_DENIED` | 核对执行者的 `OWNERSHIP`。转让时还要检查转让规则，改变分区时还要检查源对象权限 |
 
 同一物化视图的替换和转让以最后提交的为准。需要确定的顺序时串行执行。
 

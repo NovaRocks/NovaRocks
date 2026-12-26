@@ -482,9 +482,9 @@ pub(crate) async fn analyze_visible_refresh_query(
 }
 
 // Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
-/// Analyze the definition as its owner and check everything it reads. `public`
-/// is the view just observed. Without it the statement reuses the owner fixed
-/// by its first analysis.
+// Design: ADR-0407 (docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)
+/// Start each analysis as the caller. Layout reanalysis follows the initial
+/// target check and does not need to load the public view again.
 pub(crate) async fn capture_visible_refresh_analysis(
     io: &MvRefreshPreparationIo,
     ports: &IcebergMvCorePorts,
@@ -501,13 +501,14 @@ pub(crate) async fn capture_visible_refresh_analysis(
     ),
     PreparationError,
 > {
-    let owner = match public {
-        Some(public) => {
-            io.definition_owner(ports, public, connector_context)
-                .await?
-        }
-        None => io.fixed_definition_owner()?,
-    };
+    if let Some(public) = public {
+        super::definition_access::require_target_owner(public)?;
+    }
+    let caller = crate::query_execution::completion_facts::caller_access(
+        connector_context,
+        ports.connector_control_host().access_control(),
+    )?
+    .subject;
     let captured_catalog = super::async_original::capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(visible_query.clone())),
@@ -533,12 +534,12 @@ pub(crate) async fn capture_visible_refresh_analysis(
             &captured_catalog.bindings,
         )?;
     }
-    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
+    let mut analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
         captured_catalog.catalog.provider(),
         current_database,
         visible_query,
-        novarocks_sql::compiler::CheckSubject::Owner(owner.clone()),
+        novarocks_sql::compiler::CheckSubject::Explicit(caller),
         ports.function_catalog().as_ref(),
         ports.sealed_functions().clone(),
         ports.constant_policy(),
@@ -547,7 +548,11 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ),
     )
     .map_err(PreparationError::from)?;
-    io.check_definition_access(ports, &analysis.access, Some(&owner), connector_context)
+    // Stored SQL positions do not refer to the submitted refresh statement.
+    for record in &mut analysis.access {
+        record.span = novarocks_sql_parser::SYNTHETIC;
+    }
+    io.check_definition_access(ports, &analysis.access, connector_context)
         .await?;
     Ok((analysis, captured_catalog.bindings))
 }

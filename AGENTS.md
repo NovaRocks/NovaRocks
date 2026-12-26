@@ -294,8 +294,10 @@ SQL client
   经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
   同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
   见 [ADR-0369](docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)。
-  物化视图的每次刷新分析都在 `query_execution/mv_assembly/refresh_preparation/definition_access.rs`
-  按所有者检查，存储结果可用的读取只检查读者。见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
+  物化视图的刷新分析入口是 `query_execution/mv_assembly/refresh_preparation/pure_reader.rs`
+  的 `capture_visible_refresh_analysis`。每轮分析从执行用户及其提交时的组开始逐层检查，
+  见 [ADR-0407](docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)。
+  存储结果可用时的查询只检查读者，见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
@@ -359,7 +361,7 @@ SQL client
 - `novarocks/query/trino-http/src/request/resource_estimate.rs` 在 POST 登记前解码估计。
   `novarocks/server/coordinator/src/query/trino_statement.rs::execute_trino_one_statement` 准备后按原身份、
   完整正文和有效类别选组。顶层查询属性整批生效后申请名额。只有需要入队且有等待位时才要求正优先级。
-  默认组仍按 FIFO，见 [ADR-0407](docs/adr/ADR-0407-select-statement-groups-before-applying-session-overrides.md)。
+  默认组仍按 FIFO，见 [ADR-0410](docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)。
 
 - `novarocks/resource/workload-control/src/admission.rs` 与 Query Application 的
   `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
@@ -1078,6 +1080,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。
   Execution 的 `runtime/query_memory.rs` 通过 `OperatorMemoryContext` 按需创建实例子上下文，
   测量行只保留 `MemoryTrackingObservation`。
+  开发态压力测试由 `novarocks/observation/dev-controls/src/memory.rs` 声明动作，
+  FE 的 `cluster_memory/manager/probes.rs` 控制新读，Worker 的 `memory_test_control.rs`
+  在原输入位置等待。池等待、通道进展与物理回收分别验证，见
+  [ADR-0409](docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。
 
 - `TaskIdentity` / `NodeExecutionRef`:
   `novarocks/execution/types/src/identity.rs`
@@ -1143,7 +1149,7 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   `iceberg.add-files-procedure.enabled` 接受字符串 `true` 或 `false`，默认 `false`。
   [ADD FILES](docs/guides/zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
 
-- Iceberg 清单读取的并发由 `iceberg.planning-threads`（规划统计）和 `iceberg.split-manager-threads`（扫描取分片）限制，
+- Iceberg 清单读取的并发由 `iceberg.planning-threads`（规划统计）和 `iceberg.split-manager-threads`（扫描取分片与快照过期后的文件回收）限制，
   同一 catalog 代次的语句共用，0 表示逐份读取。作业在 `novarocks/connector/iceberg/src/read_snapshot/manifest_jobs.rs`，
   见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
   普通扫描由 `novarocks/connector/iceberg/src/typed_read/manifest_split_source.rs` 在取批时读清单，读完删除清单后边读边交，
@@ -1661,7 +1667,8 @@ the guide differ.
   读 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)、[ADR-0179](docs/adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md) 与 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 后再改身份、字段继承、派发或清理授权。
   BE seal 先不可回退撤销 writer 删除权；FE 收齐后做本地交接。缺产物清单不能报 cleanup Complete。
   `rest_protocol/http.rs::send_once` 在最后一次本地 I/O 准入之后、交给传输之前领取变更授权。
-  `catalog_control/orphan_files.rs::delete_candidates` 按实际批调用或单文件调用分别授权。
+  孤儿清理与快照过期回收共用 `catalog/object_deletion.rs::ObjectDeletion::send`，按实际批调用或单文件调用分别授权。
+  回收按物理对象核对存活引用，见 [ADR-0408](docs/adr/ADR-0408-reclaim-expired-iceberg-files-by-physical-reference.md)。
   领取 journal、候选分组和授权均不代表已确认提交。分离后不能启动新业务变更。
   精确 operation-owned cleanup 与扫描 GC 各自使用原授权。显式 `EXECUTE remove_orphan_files`
   由原 Iceberg Connector 核对准确表对象、固定截止时间、完整有效文件名后逐批删除，

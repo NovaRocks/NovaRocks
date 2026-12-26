@@ -26,6 +26,7 @@ use novarocks_worker_execution::test_observation_controls::NodeExecutionObservat
 use std::sync::Arc;
 
 use novarocks_worker_execution::test_observation_controls::WriterFragmentPathDigest;
+pub type ReleaseRootBackings = Arc<dyn Fn(&std::path::Path) -> std::io::Result<()> + Send + Sync>;
 pub type ConnectorCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub type ConnectorBindHook =
     Arc<dyn Fn(&SessionScope) -> Result<Option<ConnectorCloseHook>, String> + Send + Sync>;
@@ -65,6 +66,7 @@ impl BackendTestSessionConfig {
         let scope = role.scope();
         let allowed = [
             "native",
+            novarocks_dev_controls::memory::PAGE_DOMAIN,
             "subscription-probe",
             "execution-observation",
             "iceberg-observation",
@@ -94,6 +96,7 @@ impl BackendTestSessionConfig {
                 scope.grants_for("native"),
             )?,
         );
+        rpc_controls.install_root_backings(scope)?;
         let observation_grants = scope.grants_for("execution-observation");
         let observation = if observation_grants.is_empty() {
             None
@@ -189,6 +192,7 @@ impl BackendTestSession {
         if let Some(output) = &self.node_execution_output {
             output.close_ingress();
         }
+        self.rpc_controls.release_root_backings(None);
         if let Err(error) = self.role.close_and_join() {
             self.failures.push(error.to_string());
         }

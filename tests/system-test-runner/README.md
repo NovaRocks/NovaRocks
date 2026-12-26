@@ -216,8 +216,7 @@ on the same Worker. Each query returns one BIGINT value and a final page.
 `concurrent-frame-receive` withholds a final DATA byte from each stream,
 checks the Worker receipt times against two fresh allocator epochs, then
 verifies completion, reset and deadline outcomes in separate rounds.
-`execution-failure/pool-drain` also runs its three-query workload while
-nine real first batches are incomplete on the receiving Worker.
+`execution-failure/pool-drain` 在同一条真实增长等待期间核对远端首个 Unit 的授信与接收、已接收 Root 输入的受限续写、发布和客户端确认。另在接收端同时持有九个未收全的首批请求时重复排空。校正阶段在另一 Worker 触碰独立的真实分配页。
 
 `async-scheduling-pressure` runs four distributed SQL queries, waits for real
 Exchange shuffle bytes while one remains active, and checks a small control
@@ -376,6 +375,16 @@ default suite. Select each exact name with a fresh `--artifact-root`:
   boundary, adds a tag pointing to an exact candidate snapshot externally,
   observes the original CAS conflict, and requires reprepare to retain that
   ref, snapshot, and manifest-list object. Exact source rows remain readable.
+  Manual expiration also checks all four data files from `$files` and five
+  manifest lists from REST metadata against MinIO. The tag keeps rows 1 and 2,
+  main keeps row 4, and the unreferenced file for row 3 disappears.
+  A second 1FE+3BE cluster then shares the same REST proxy and warehouse for
+  an untagged table. Its commit waits until the first FE finishes expiration
+  and the scenario verifies the objects. After release, both clusters must
+  read row 4 without a cleanup warning from either expiration. The scenario
+  records the held request's actual REST status and whether it committed or
+  encountered a conflict and reloaded the table in `expiry-peer-branch.json`.
+  Separate FE logs and object inventories are kept with the scenario evidence.
 - `catalog-publication/manifest-reprepare` freezes rewrite manifests, appends
   through a separate logical catalog, observes a real CAS conflict, then
   requires successful reprepare to preserve the append snapshot, its exact
@@ -431,3 +440,23 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 `execution-failure/cluster-memory-pressure` 和 `execution-failure/cluster-memory-limits` 为显式 1FE+3BE 场景。每次独占三个本地 REST 仓库，需要 Docker 和启动前的语句观察授权。前者要求只有 A 满池，Q1 在 A 上占用较多，Q2 的集群占用更大。后者要求单节点占用低于会话限额，跨节点合计超过限额，撤销覆盖后读完全部结果。
 
 场景用独立 Control 读取核对实际放置和余额，再按同一 FE 版本重算集群合计及满池合计。材料目录的 `effective-memory.json` 记录节点池容量、上限和进程身份，`memory-*.json` 保存客户端结果、原查询详情、独立取样、仲裁轮及退出观察。单独运行时使用 `--cluster-size 3` 和相应的 `--only`。
+
+#### 内存压力的受控运行
+
+使用开发构建、独立产物目录和一次明确的 `--only` 选择。保持原来的成员注册与依赖。下表中的短名均位于 `execution-failure/`，另有 `memory-attribution/observation-families`。先用相同参数执行 `--check-run-inputs`。运行时使用 `--launch-profile fault-scenario --cluster-size 3`。不要用多次重试替代一次失败的证据。
+
+| 成员 | 核对内容 |
+|---|---|
+| `pool-drain` | 同一等待区间内的真实排空，撤出持有者后原查询获准继续 |
+| `pool-arbitration` | 两条原查询同时等待，按同一 FE 报告重算选择，保留另一条的最终结果 |
+| `cluster-memory-pressure`、`cluster-memory-limits` | 跨节点排名、单机与集群上限和会话恢复 |
+| `process-memory` | 真实进程保护、慢退出期间重选和自然竞争 |
+| `resource-recovery-policy`、`heterogeneous-query-memory-limits-per-node` | JOIN 接管、失败归属、不同 Worker 上限与恢复 |
+
+- `--memory-trial warm` 在同一集群先完成一次读取和资源收束。`--memory-trial pair` 在两个独立集群运行同一成员，保留 `left/`、`right/` 和父级 `memory-pair.json`。父级要求两侧原工作均在运行并再次确认，任一侧失败都保留双方结果。CTE 查询限额成员尚未提供这两个模式。
+- `--memory-high second` 只用于单独的 `pool-arbitration`，交换两条语句的增长量。不能与预热或成对运行合用。
+- `--measure-pool-reclaim` 只用于 `pool-arbitration`，核对同一 Worker 双等待期间的真实回收。`--measure-process-rise` 只用于 `process-memory`，核对首次提交后第三条原工作的实占净增、第二次取样及进程驻留量上升。两项均依赖真实分配器。启动前检查本机和容器余量。触页前按尚未分配的物理页和描述符重新核算。双集群须双方到达同一阶段，父进程按两份用量核算后才允许启动。检查不预留内存，其他进程仍可能消耗余量。
+- `memory-inputs.json` 的 `budget_scope=declared_inputs` 只计声明的输入。排空报告的 `drain_budget.scope=observed_window` 限于同一次原等待。首个 Unit 在选中时的实际占用必须在竞争预算内，提交时还要核对原接收容量。单次结果不能证明所有分批方式或全机常驻开销，专项须另核静态上界。
+- 在 `memory-*.json` 中分别检查 `failure`、原观察与 `physical_coverage`。只有 `covered` 且执行、结果、退出和清理均成功才能计为专项通过。`not-covered` 表示联合条件未出现，空值不能证明覆盖。日常仲裁通过不能推出物理联合条件成立。
+
+设计与开销见 [ADR-0409](../../docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。
