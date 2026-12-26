@@ -28,6 +28,9 @@ use std::num::NonZeroU16;
 pub const QUERY_QUEUE_FULL: FailureReason =
     FailureReason::new(domain::WORKLOAD, NonZeroU16::new(15).unwrap());
 
+pub const NON_POSITIVE_QUERY_PRIORITY: FailureReason =
+    FailureReason::new(domain::WORKLOAD, NonZeroU16::new(16).unwrap());
+
 impl FailureProjection for WorkError {
     fn failure_fact(&self) -> FailureFact {
         let (class, code, observed_stop) = match self {
@@ -37,6 +40,9 @@ impl FailureProjection for WorkError {
             Self::Released => (FailureClass::Control, 4, true),
             Self::ForeignAuthority => (FailureClass::Invariant, 5, false),
             Self::Cancelled(_) => (FailureClass::Control, 6, true),
+            Self::NonPositiveQueryPriority => {
+                return FailureFact::new(FailureClass::Data, NON_POSITIVE_QUERY_PRIORITY);
+            }
             Self::QueryQueueFull(_) => {
                 return FailureFact::new(FailureClass::Resource, QUERY_QUEUE_FULL);
             }

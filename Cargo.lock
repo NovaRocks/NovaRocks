@@ -3549,6 +3549,7 @@ dependencies = [
  "novarocks-proto",
  "novarocks-query",
  "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -3783,6 +3784,7 @@ version = "0.1.0"
 dependencies = [
  "novarocks-config-value",
  "novarocks-java-pattern",
+ "novarocks-resource-group-types",
  "serde_json",
 ]
 
@@ -4339,6 +4341,7 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-process-stop",
  "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -4361,6 +4364,13 @@ version = "0.1.0"
 dependencies = [
  "loom",
  "url",
+]
+
+[[package]]
+name = "novarocks-resource-group-types"
+version = "0.1.0"
+dependencies = [
+ "indexmap 2.12.1",
 ]
 
 [[package]]
@@ -4927,6 +4937,7 @@ dependencies = [
  "novarocks-access-control-rules",
  "novarocks-access-control-testkit",
  "novarocks-cluster-types",
+ "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-execution-types",
@@ -4934,6 +4945,7 @@ dependencies = [
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-query",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-sql",
@@ -5197,6 +5209,7 @@ dependencies = [
  "loom",
  "novarocks-failure-types",
  "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "tokio",
 ]
 

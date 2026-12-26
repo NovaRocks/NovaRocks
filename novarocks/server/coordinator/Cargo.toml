@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-resource-group-types.workspace = true
 novarocks-access-control.workspace = true
 novarocks-coordination-runtime.workspace = true
 parking_lot.workspace = true

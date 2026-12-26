@@ -2159,9 +2159,9 @@ mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let rejected = session
-            .execute_trino_one_statement(Arc::from(
+            .execute_trino_one_statement(
                 "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test'); SELECT 1",
-            ))
+            )
             .await;
         let Err(error) = rejected else {
             panic!("syntax rejection must precede catalog publication");
@@ -2177,9 +2177,9 @@ mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let created = session
-            .execute_trino_one_statement(Arc::from(
+            .execute_trino_one_statement(
                 "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test')",
-            ))
+            )
             .await
             .expect("typed CREATE CATALOG admission");
         settle_governed_completion(created);
@@ -2194,7 +2194,7 @@ mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let dropped = session
-            .execute_trino_one_statement(Arc::from("DROP CATALOG warehouse"))
+            .execute_trino_one_statement("DROP CATALOG warehouse")
             .await
             .expect("typed DROP CATALOG admission");
         settle_governed_completion(dropped);
