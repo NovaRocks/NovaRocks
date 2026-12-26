@@ -336,6 +336,7 @@ fn memory_windows_and_reservations_are_launch_private() {
     use novarocks_dev_controls::memory::{MemoryPoint, ProbeStep};
     let owner = SqlIntentOwner::default();
     let mut schedule = MemorySchedule {
+        pages: vec![],
         probes: vec![(ProbePlan::Pause, 0..1), (ProbePlan::Trigger, 0..1)],
         tasks: BTreeMap::from([(
             (0, 0),

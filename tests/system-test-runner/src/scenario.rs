@@ -468,6 +468,8 @@ pub struct ScenarioLaunchConfig {
 }
 
 pub struct ScenarioContext {
+    pub(crate) memory_peer: Option<crate::runner::memory_trials::Peer>,
+    pub(crate) memory_warm: bool,
     reference: ResolvedReference,
     build: crate::build_information::BuildInformation,
     name: &'static str,
@@ -592,6 +594,8 @@ impl ScenarioContext {
             handle,
             scenario_root,
             work_baseline: None,
+            memory_peer: None,
+            memory_warm: false,
             deadline: original_deadline,
             actions: Vec::new(),
             phase_observations: Vec::new(),
@@ -742,6 +746,9 @@ impl ScenarioContext {
     }
 
     pub fn remaining(&self, operation: &str) -> Result<Duration> {
+        if let Some(peer) = &self.memory_peer {
+            peer.check()?;
+        }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             bail!("scenario {} timed out before {operation}", self.name);
@@ -749,6 +756,12 @@ impl ScenarioContext {
         Ok(remaining)
     }
 
+    pub(crate) fn paired_work(&self, step: &str, live: impl FnMut() -> Result<()>) -> Result<()> {
+        if let Some(peer) = &self.memory_peer {
+            peer.overlap(step, self.deadline, live)?;
+        }
+        Ok(())
+    }
     pub fn action(&mut self, action: impl Into<String>) {
         self.actions.push(action.into());
     }

@@ -173,11 +173,16 @@ fn add(launch: &mut Launch, domain: &str, parameters: serde_json::Value) -> Stri
 #[derive(Default)]
 pub(super) struct MemorySchedule {
     pub probes: Vec<(ProbePlan, std::ops::Range<usize>)>,
+    pub pages: Vec<(
+        novarocks_dev_controls::memory::PageWindow,
+        std::ops::Range<usize>,
+    )>,
     pub tasks: BTreeMap<(usize, usize), TaskHold>,
 }
 
 struct Frozen {
     windows: Vec<ProbeWindow>,
+    pages: Vec<novarocks_dev_controls::memory::PageWindow>,
     statements: Vec<SelectedStatement>,
     _root: PathBuf,
     _references: BTreeMap<RoleSlot, RoleLaunchReference>,
@@ -538,6 +543,43 @@ impl SqlIntentOwner {
         )
     }
 
+    pub(super) fn task_signals(
+        &self,
+        statement: &SelectedStatement,
+        worker: usize,
+    ) -> Result<novarocks_dev_controls::memory::TaskSignals> {
+        let owner = self
+            .frozen
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
+        let frozen = owner.as_ref().context("SQL intent not frozen")?;
+        ensure!(
+            frozen.statements.iter().any(|s| s.token == statement.token
+                && s.sql == statement.sql
+                && s.faults.contains(&(worker, "task-memory-hold"))),
+            "no memory hold for original submission"
+        );
+        novarocks_dev_controls::memory::TaskSignals::new(&frozen._root, &statement.token, worker)
+            .map_err(anyhow::Error::msg)
+    }
+
+    pub(super) fn page_window(
+        &self,
+        index: usize,
+    ) -> Result<novarocks_dev_controls::memory::PageWindow> {
+        let owner = self
+            .frozen
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
+        owner
+            .as_ref()
+            .context("SQL intent not frozen")?
+            .pages
+            .get(index)
+            .cloned()
+            .context("undeclared page window")
+    }
+
     pub(super) fn probe_window(&self, index: usize) -> Result<ProbeWindow> {
         let owner = self
             .frozen
@@ -831,8 +873,33 @@ impl SqlIntentOwner {
             });
         }
         let mut windows = vec![];
+        let mut pages = vec![];
         if let Some(StatementRefinement::Memory(schedule, _)) = refinement {
             let mut used = BTreeSet::new();
+            for (index, (input, range)) in schedule.pages.iter().enumerate() {
+                let mut window = input.clone();
+                let participants = statements
+                    .get(range.clone())
+                    .context("page participants outside SQL plan")?;
+                ensure!(
+                    !participants.is_empty()
+                        && range.clone().all(|i| used.insert(i)
+                            && schedule.tasks.contains_key(&(i, window.backend_index))),
+                    "invalid page action participants"
+                );
+                window.root = root.clone();
+                window.directory = plan.reserve_transport(&format!("memory-pages-{index}"))?;
+                window.participants = participants.iter().map(|s| s.token.clone()).collect();
+                add(
+                    launches
+                        .get_mut(&RoleSlot::Backend(window.backend_index))
+                        .context("missing page Worker")?,
+                    novarocks_dev_controls::memory::PAGE_DOMAIN,
+                    json!(window),
+                );
+                pages.push(window);
+            }
+            used.clear();
             for (index, (mode, range)) in schedule.probes.iter().enumerate() {
                 let participants = statements
                     .get(range.clone())
@@ -924,6 +991,7 @@ impl SqlIntentOwner {
         plan.validate_selected_intents(cluster_size)?;
         *owner = Some(Frozen {
             windows,
+            pages,
             statements,
             _root: root,
             _references: references,

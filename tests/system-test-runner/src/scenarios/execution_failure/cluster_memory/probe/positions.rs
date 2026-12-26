@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Advance only on facts from the original FE round, Task or Worker cycle.
+use super::*;
+use control::{Participant, await_fact};
+use novarocks_dev_controls::memory::PageWindow;
+use std::fs;
+
+pub(super) const INPUT: &str = file!();
+
+fn align(context: &mut ScenarioContext, statement: SelectedStatement) -> Result<()> {
+    let deadline = context.deadline();
+    let session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+    let pending = session.submit(&statement.sql)?;
+    let (pending, observation) = statement.arm_pending(context, pending, &statement.sql)?;
+    let result = (|| {
+        ensure!(
+            pending.run(deadline)?.0.rows == [vec![TrinoValue::Integer(484)]],
+            "placement prelude changed"
+        );
+        let terminal = context
+            .handle()
+            .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
+        assert_healthy_terminal(&terminal)
+    })();
+    combine(
+        result,
+        context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&observation, deadline),
+    )
+}
+
+fn cycles(context: &mut ScenarioContext, node: usize, initial: &str) -> Result<Vec<Value>> {
+    let log = context.handle().be_current_log_contents(node)?;
+    observations(since(&log, initial, true)?, WORKER_MEMORY_CYCLE)
+}
+
+fn recovered(cycles: &[Value], released: u64, correction: bool) -> Result<bool> {
+    let [.., previous, current] = cycles else {
+        return Ok(false);
+    };
+    if num(previous, "at_ns")? <= released {
+        return Ok(false);
+    }
+    let target = num(current, "target")?;
+    let capacity = num(current, "capacity")?;
+    let sample = if current["after"].is_object() {
+        &current["after"]
+    } else {
+        &current["before"]
+    };
+    let q = sample["q"]
+        .as_i64()
+        .context("missing original signed balance")?;
+    Ok(current["previous"] == previous["target"]
+        && capacity == target.min(num(previous, "target")?)
+        && (!correction || current["capacity"] == current["b"])
+        && capacity > 0
+        && i128::from(q) < i128::from(capacity))
+}
+
+fn read_page_result(page: &PageWindow) -> Result<Option<Value>> {
+    let result = page.directory.join("result.json");
+    if !result.try_exists()? {
+        return Ok(None);
+    }
+    let result: Value = serde_json::from_slice(&fs::read(result)?)?;
+    ensure!(
+        result["error"].is_null(),
+        "Worker page action failed: {result}"
+    );
+    Ok(Some(result))
+}
+
+fn pages(
+    context: &mut ScenarioContext,
+    page: &PageWindow,
+    h: &mut History,
+    initial: &str,
+) -> Result<()> {
+    let node = page.backend_index;
+    let correction = page.plan == PagePlan::Correction;
+    if correction {
+        await_fact(context, "await original pool capacity", |context| {
+            Ok(cycles(context, node, initial)?
+                .last()
+                .filter(|c| c["capacity"] == c["b"])
+                .map(|_| ()))
+        })?;
+    }
+    fs::create_dir(page.directory.join("start"))?;
+    let result = (|| {
+        if correction {
+            await_fact(context, "await physical correction", |context| {
+                ensure!(
+                    read_page_result(page)?.is_none(),
+                    "correction ended before capacity fell"
+                );
+                let path = page.directory.join("ready.json");
+                if !path.try_exists()? {
+                    return Ok(None);
+                }
+                let ready: Value = serde_json::from_slice(&fs::read(path)?)?;
+                let start = num(&ready, "ready_ns")?;
+                let samples = cycles(context, node, initial)?;
+                let Some(last) = samples.last() else {
+                    return Ok(None);
+                };
+                ensure!(last["purge"] == "none", "correction entered purge range");
+                Ok(
+                    (num(last, "at_ns")? > start && num(last, "target")? < num(last, "b")?)
+                        .then_some(()),
+                )
+            })?;
+            fs::create_dir(page.directory.join("release"))?;
+        }
+        let result = await_fact(context, "await Worker page withdrawal", |_| {
+            read_page_result(page)
+        })?;
+        let end = num(&result, "released_ns")?;
+        h.timeline.push(json!({"event":"pages","result":result}));
+        await_fact(context, "await two valid post-release targets", |context| {
+            let samples = cycles(context, node, initial)?;
+            Ok(recovered(&samples, end, correction)?.then_some(()))
+        })
+    })();
+    if result.is_err() && !page.directory.join("release").try_exists()? {
+        return combine(
+            result,
+            fs::create_dir(page.directory.join("release")).map_err(Into::into),
+        );
+    }
+    result
+}
+
+fn drain(
+    context: &mut ScenarioContext,
+    check: &Check,
+    h: &mut History,
+    initial: &str,
+    clients: &[Client],
+    held: &mut [Participant],
+    stream: &Value,
+) -> Result<()> {
+    let process = check.workers[0];
+    held[2].advance()?;
+    let park = control::wait_park(context, &clients[2], initial, process)?;
+    let id = query_key(control::id(context, &clients[2], 0)?);
+    let before = control::fresh_events(context, initial)?.len();
+    h.timeline
+        .push(json!({"event":"resume","observed":before,"park":park}));
+    pool_drain::release(context, &clients[0].selected.token, false)?;
+    held[0].advance()?;
+    await_fact(
+        context,
+        "await restricted credit, first receipt and Root ACK",
+        |context| {
+            let events = control::fresh_events(context, initial)?;
+            let process = process.to_string();
+            ensure!(
+                pool_drain::live_park(&events, &process, &id)? == Some(&park),
+                "growth wait closed before restricted progress"
+            );
+            let after = events.get(before..).context("lost Worker events")?;
+            Ok(
+                pool_drain::progress(after, stream, &process, num(&park, "at_ns")?, u64::MAX)?
+                    .then_some(()),
+            )
+        },
+    )?;
+    held[1].release(context)?;
+    await_fact(context, "await actual holder withdrawal", |_| {
+        Ok(held[1].signals.received(Signal::Released)?.then_some(()))
+    })?;
+    control::wait_end(context, initial, &park, true)?;
+    Ok(())
+}
+
+fn arbitration(
+    context: &mut ScenarioContext,
+    h: &mut History,
+    initial: &str,
+    held: &mut [Participant],
+) -> Result<()> {
+    let victim = await_fact(context, "await original arbitration victim", |_| {
+        let a = held[0].signals.received(Signal::Released)?;
+        let b = held[1].signals.received(Signal::Released)?;
+        ensure!(!(a && b), "both reservations lost after arbitration");
+        Ok((a || b).then_some(usize::from(b)))
+    })?;
+    let events = await_fact(context, "await original survivor growth", |context| {
+        let events = control::fresh_events(context, initial)?;
+        ensure!(
+            !held[1 - victim].signals.received(Signal::Released)?,
+            "survivor reservation withdrawn early"
+        );
+        Ok((events.iter().any(|e| e["event"] == "growth_allowed")
+            && events.iter().any(|e| e["event"] == "growth_abandoned"))
+        .then_some(events))
+    })?;
+    h.timeline
+        .push(json!({"event":"release","index":1-victim,"observed":events.len()}));
+    held[1 - victim].release(context)
+}
+
+impl Probe {
+    pub(super) fn run_positions(
+        self,
+        check: &Check,
+        context: &mut ScenarioContext,
+        intent: &SqlIntentOwner,
+        trial: usize,
+        load: &Load,
+        select: &mut impl FnMut(usize) -> Result<SelectedStatement>,
+        drain_streams: &mut Option<crate::scenarios::rpc_ingress::receive::DrainStreams<'_>>,
+        h: &mut History,
+        initial: &str,
+        clients: &mut Vec<Client>,
+        held: &mut Vec<Participant>,
+        origin: Instant,
+    ) -> Result<()> {
+        let overlap = load.name.starts_with("overlap");
+        let natural = overlap || load.name == "competition";
+        let window = (!natural).then(|| intent.probe_window(trial)).transpose()?;
+        let correction = load.name == "correction";
+        let draining = self == Self::Drain && !correction;
+        let node = usize::from(correction);
+        let mut next = load.queries.len();
+        let mut stream = None;
+        let source = context
+            .handle()
+            .be_current_log_contents(pool_drain::SOURCE)?;
+        if let Some(w) = &window {
+            control::step(context, w, trial, ProbeStep::Drain)?;
+        }
+        for index in 0..load.queries.len() {
+            if index != 0 {
+                for _ in 1..BACKENDS {
+                    align(context, select(next)?)?;
+                    next += 1;
+                }
+            }
+            let selected = select(index)?;
+            held.push(Participant::select(intent, &selected, index, node)?);
+            clients.push(Client::start(context, selected)?);
+            let client = &clients[index];
+            held[index].wait(context, client, Signal::Arrived)?;
+            if index == 0 && draining {
+                let dispatch =
+                    pool_drain::await_dispatch(context, client, check, &source, initial)?;
+                h.timeline
+                    .push(json!({"event":"dispatch","stream":dispatch}));
+                stream = Some(dispatch);
+                let rows =
+                    await_fact(context, "observe original accepted Root input", |context| {
+                        let log = context.handle().be_current_log_contents(node)?;
+                        let records = lines(since(&log, initial, false)?);
+                        Ok(records
+                            .iter()
+                            .filter(|row| {
+                                row["token"] == held[0].token && row["phase"] == "arrived"
+                            })
+                            .find_map(|row| {
+                                row["point"]
+                                    .as_str()?
+                                    .strip_prefix("AcceptedRoot(")?
+                                    .strip_suffix(')')?
+                                    .parse::<u64>()
+                                    .ok()
+                            }))
+                    })?;
+                h.timeline.push(json!({"event":"paused","rows":rows}));
+            }
+        }
+
+        control::pair_active(context, load.name, held, clients)?;
+        check.read(context, origin, &mut h.samples)?;
+        if draining || matches!(self, Self::Arbitration { .. }) {
+            ensure!(
+                num(&h.samples.last().unwrap()["nodes"][0], "capacity")? > 6 * UNIT_BYTES,
+                "insufficient recovery margin before reservation"
+            );
+            for p in held.iter() {
+                p.reserve(context, &clients[p.index])?;
+            }
+            if matches!(self, Self::Arbitration { .. }) && !overlap {
+                for p in held.iter() {
+                    p.advance()?;
+                }
+                for client in clients.iter() {
+                    control::wait_park(context, client, initial, check.workers[0])?;
+                }
+            }
+            if !overlap {
+                check.read(context, origin, &mut h.samples)?;
+                ensure!(
+                    clients.iter().all(|client| !client.reader.is_finished()),
+                    "early client exit"
+                );
+                let sample = h.samples.last_mut().unwrap();
+                sample["phase"] = json!("trigger");
+                sample["clients_in_flight"] = json!(true);
+                ensure!(
+                    report_full(&sample["nodes"][0], check.pools[0])?,
+                    "pressure did not fill the original pool"
+                );
+            }
+        }
+        if let Some(dispatch) = stream {
+            drain(context, check, h, initial, clients, held, &dispatch)?;
+            if let Some(close) = drain_streams.take() {
+                close(context)?;
+            }
+        } else if matches!(self, Self::Arbitration { .. }) && !overlap {
+            let events = control::fresh_events(context, initial)?;
+            h.timeline
+                .push(json!({"event":"trigger","observed":events.len()}));
+            control::step(
+                context,
+                window.as_ref().context("missing trigger grant")?,
+                trial,
+                ProbeStep::Trigger,
+            )?;
+        } else {
+            let page = intent.page_window(if correction { 0 } else { trial })?;
+            pages(context, &page, h, initial)?;
+        }
+        if matches!(self, Self::Arbitration { .. }) {
+            arbitration(context, h, initial, held)?;
+        }
+        control::finish(context, held)?;
+        if let Some(w) = &window {
+            control::step(context, w, trial, ProbeStep::Resume)?;
+        }
+        Ok(())
+    }
+}

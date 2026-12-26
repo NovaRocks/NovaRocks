@@ -82,3 +82,82 @@ fn local_memory_limit_distinguishes_target_delta_and_report() {
         assert!(super::assert_query_memory_per_node_fact(fact, Some(detail), 1024).is_err());
     }
 }
+
+#[test]
+fn join_budget_uses_distinct_integral_gaps_before_submission() {
+    use super::{JOIN_CASES, join_budget::Budget};
+    let [wide, keys] = JOIN_CASES;
+    for case in [&wide, &keys] {
+        let low = case.budget.limit().unwrap();
+        assert!(
+            case.budget.prefix < low
+                && low < case.budget.build
+                && case.budget.build < case.high_limit
+        );
+        assert_eq!(
+            case.sql(low).replace(&format!("'{low}B'"), "'LIMIT'"),
+            case.sql(case.high_limit)
+                .replace(&format!("'{}B'", case.high_limit), "'LIMIT'")
+        );
+    }
+    assert_ne!(wide.budget.limit().unwrap(), keys.budget.limit().unwrap());
+    assert!(
+        wide.sql(wide.high_limit)
+            .contains("join_distribution_type = 'BROADCAST'")
+    );
+    assert_eq!(wide.budget.build, 12_288 * 2048);
+    assert!(
+        Budget {
+            prefix: 100,
+            build: 101
+        }
+        .limit()
+        .is_err()
+    );
+    assert!(
+        Budget {
+            prefix: 100,
+            build: 95
+        }
+        .limit()
+        .is_err()
+    );
+    assert_eq!(
+        Budget {
+            prefix: 100,
+            build: 102
+        }
+        .limit()
+        .unwrap(),
+        101
+    );
+}
+
+#[test]
+fn join_budget_checks_the_complete_consumer_projection_independently_of_ranking() {
+    use super::{JOIN_CONSUMER, join_budget::check_message};
+    let fact = limit_fact(512, Some(256), Some(800), true);
+    let header = "Query exceeded per-node memory limit of 1kB [Allocated: 800B, Delta: 256B";
+    let detail = format!(
+        "local-memory-consumers-v1;n{}:{JOIN_CONSUMER}512;s1:288;",
+        JOIN_CONSUMER.len()
+    );
+    let message = format!("{header}, Top Consumers: {{{JOIN_CONSUMER}=512B, Stage 0=288B}}]");
+    check_message(fact, &detail, &message).unwrap();
+    for invalid in [
+        message.replace("512B", "500B"),
+        message.replace("800B", "801B"),
+        message.replace(JOIN_CONSUMER, "Other"),
+        message.replace("}]", "}"),
+    ] {
+        assert!(check_message(fact, &detail, &invalid).is_err());
+    }
+    let other = "local-memory-consumers-v1;s1:400;s2:300;s3:100;";
+    check_message(
+        fact,
+        other,
+        &format!("{header}, Top Consumers: {{Stage 0=400B, Stage 1=300B, Stage 2=100B}}]"),
+    )
+    .unwrap();
+    assert!(check_message(fact, other, &message).is_err());
+}

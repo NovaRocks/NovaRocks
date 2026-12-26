@@ -1,5 +1,6 @@
 // Design: ADR-0314 (docs/adr/ADR-0314-dispatch-system-scenarios-from-native-declarations.md)
 mod inputs;
+pub(crate) mod memory_trials;
 
 use crate::cli::Cli;
 use crate::config::RunnerConfig;
@@ -116,6 +117,9 @@ pub(crate) fn read_only_topology(
 }
 
 pub fn run(cli: Cli, build: crate::build_information::BuildInformation) -> Result<()> {
+    if cli.memory.trial == Some(crate::cli::Trial::Pair) && !cli.check_run_inputs {
+        return memory_trials::run(cli, build);
+    }
     run_dispatch(cli, build)
 }
 
@@ -128,7 +132,8 @@ fn run_dispatch_with_reference_resolver(
     build: crate::build_information::BuildInformation,
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
 ) -> Result<()> {
-    run_with_registry(cli, build, &scenarios::all(), resolver)
+    let registry = scenarios::for_memory(cli.memory);
+    run_with_registry(cli, build, &registry, resolver)
 }
 
 fn run_with_registry(
@@ -136,6 +141,16 @@ fn run_with_registry(
     build: crate::build_information::BuildInformation,
     scenarios: &[Box<dyn Scenario>],
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
+) -> Result<()> {
+    run_registry(cli, build, scenarios, resolver, None)
+}
+
+fn run_registry(
+    cli: Cli,
+    build: crate::build_information::BuildInformation,
+    scenarios: &[Box<dyn Scenario>],
+    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
+    peer: Option<memory_trials::Peer>,
 ) -> Result<()> {
     validate_features(scenarios)?;
     if cli.list || cli.list_default {
@@ -253,6 +268,12 @@ fn run_with_registry(
         }
     };
     config.reference = reference;
+    if let Some(peer) = peer {
+        if let Err(error) = peer.bound(config.timeout) {
+            return fail_invocation(&mut invocation, "paired-preflight", error);
+        }
+        config.peer = Some(peer);
+    }
     let mut index = 0;
     for batch in batches {
         config.launch_profile = batch.profile;
@@ -840,6 +861,8 @@ fn run_one_inner(
         launch_profile: config.launch_profile,
         build: config.build,
     });
+    context.memory_peer = config.peer.clone();
+    context.memory_warm = config.memory_warm;
     context.action(if public_readiness {
         "public information and SQL topology verified with management denied"
     } else {

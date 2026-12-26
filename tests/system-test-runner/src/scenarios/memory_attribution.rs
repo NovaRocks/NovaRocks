@@ -132,6 +132,7 @@ impl Scenario for ObservationFamilies {
             "backend observation must come from three independent processes"
         );
         let baseline = query_lifecycle::resource_snapshot(context)?;
+        crate::scenarios::warm_memory(context, "TABLE(sequence(1, 1000))", 1000)?;
         let pool_baseline = memory_pools(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -326,6 +327,13 @@ fn cancel_active(
                     && !actor.is_finished(),
                 "selected Task lacks a live memory context and reader"
             );
+            context.paired_work(if regexp { "regexp" } else { "cancel" }, || {
+                ensure!(
+                    !actor.is_finished(),
+                    "cancellation target finished before paired release"
+                );
+                Ok(())
+            })?;
             Ok((arrival, during, pools))
         })();
         // Only the original continuation's DELETE can release the live hold here.

@@ -203,6 +203,11 @@ impl Scenario for QueryMemoryLimitsPerNode {
                 INPUT_ROWS as u64,
             )?;
         }
+        crate::scenarios::warm_memory(
+            context,
+            &format!("{}.ns.input", CATALOGS[0]),
+            INPUT_ROWS as i64,
+        )?;
         let baseline = resource_snapshot(context)?;
         for (slot, (backend, hint, expected)) in REJECTIONS.into_iter().enumerate() {
             let selected = self.intent.take(slot)?;
@@ -501,6 +506,13 @@ fn observe_overlapping_read(
                         .min(std::time::Duration::from_millis(20)),
                 );
             };
+            context.paired_work("heterogeneous", || {
+                ensure!(
+                    !pressure.is_finished() && has_live_memory(&read_pressure()?),
+                    "lost original active query"
+                );
+                Ok(())
+            })?;
             let backend = observer_process(context, 0, selected)?;
             let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
             let probe_pending = session.submit(&probe.sql)?;

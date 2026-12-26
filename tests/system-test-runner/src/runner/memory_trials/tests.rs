@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+#[test]
+fn original_work_is_checked_on_both_sides_of_parent_release() {
+    let mut history = vec![];
+    paired(
+        |peer| {
+            peer.bound(Duration::from_secs(10))?;
+            for step in ["low", "high"] {
+                let mut calls = 0;
+                peer.enter(step, deadline())?;
+                peer.overlap(step, deadline(), || {
+                    calls += 1;
+                    Ok(())
+                })?;
+                assert_eq!(calls, 2);
+            }
+            Ok(())
+        },
+        &mut history,
+    )
+    .unwrap();
+    assert_eq!(
+        history.iter().filter(|r| r["phase"] == "Confirm").count(),
+        2
+    );
+}
+
+#[test]
+fn repeated_wrong_or_incomplete_phases_never_prove_overlap() {
+    for side in 0..2 {
+        for broken in ["duplicate", "wrong", "early", "lost", "inactive", "timeout"] {
+            let result = paired(
+                |peer| {
+                    peer.bound(Duration::from_secs(10))?;
+                    let selected = side == peer.side;
+                    if selected && broken == "early" {
+                        return Ok(());
+                    }
+                    if selected && broken == "lost" {
+                        bail!("lost input");
+                    }
+                    let name = if selected && broken == "wrong" {
+                        "other"
+                    } else {
+                        "original"
+                    };
+                    let mut calls = 0;
+                    let until = if selected && broken == "timeout" {
+                        Instant::now()
+                    } else {
+                        deadline()
+                    };
+                    peer.overlap(name, until, || {
+                        calls += 1;
+                        ensure!(
+                            !(selected && calls == 2 && broken == "inactive"),
+                            "inactive"
+                        );
+                        Ok(())
+                    })?;
+                    if broken == "duplicate" {
+                        peer.overlap(name, deadline(), || Ok(()))?;
+                    }
+                    Ok(())
+                },
+                &mut vec![],
+            );
+            assert!(result.is_err(), "{side} {broken}");
+        }
+    }
+}
+
+#[test]
+fn both_failure_records_survive_cleanup() {
+    let result = paired(|peer| bail!("cleanup {}", peer.side), &mut vec![])
+        .unwrap_err()
+        .to_string();
+    assert!(result.contains("cleanup 0") && result.contains("cleanup 1"));
+    assert!(paired(|_| Ok(()), &mut vec![]).is_err());
+}

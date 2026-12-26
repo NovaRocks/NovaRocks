@@ -96,6 +96,8 @@ impl Scenario for Fixture {
 }
 fn configuration(root: &std::path::Path) -> RunnerConfig {
     RunnerConfig {
+        peer: None,
+        memory_warm: false,
         reference: Default::default(),
         build: crate::build_information::BuildInformation::fixture(),
         binary: root.join("no-binary"),

@@ -14,43 +14,9 @@ pub(super) fn declaration() -> ScenarioDeclaration {
     );
     d
 }
-pub(super) const LAYOUT: Layout = Layout(400, 300, 60);
-// Observed idle usage on the second Worker spans 55-69 MiB. A real
-// incomplete request keeps a separate 32 MiB outside the query pool.
-// Leave space for idle variation on both sides of the transition.
-pub(super) const CORRECTION: Layout = Layout(512, 76, 256);
-
-pub(super) fn correction_load(
-    context: &mut ScenarioContext,
-    worker: novarocks_cluster_types::WorkerProcessId,
-) -> Result<(
-    crate::scenarios::rpc::RawUnaryConnection,
-    crate::scenarios::rpc::PartialUnary,
-)> {
-    use crate::scenarios::{
-        rpc::RawUnaryConnection,
-        rpc_ingress::{ORDINARY_PATH, pad_ordinary},
-        task_creation::RawBackendSession,
-    };
-    let session = RawBackendSession::connect(context, 1, None, Some(worker))?;
-    let request = pad_ordinary(
-        session
-            .creation_header
-            .context("missing correction header")?,
-        32 * 1024 * 1024,
-    )?;
-    let connection = RawUnaryConnection::connect_until(&session.connector, context.deadline())?;
-    let prefix = connection.client().send_prefix(
-        ORDINARY_PATH,
-        &session.authorization,
-        request,
-        None,
-        None,
-        context.deadline(),
-    )?;
-    Ok((connection, prefix))
-}
-const KEYS: i64 = 262144;
+pub(super) const LAYOUT: Layout = budget::LAYOUT;
+pub(super) const CORRECTION: Layout = budget::LAYOUT;
+const KEYS: i64 = budget::KEYS as i64;
 // memory_c is the last UNION branch. The singleton gather runs on memory_a.
 pub(super) const SOURCE: usize = 2;
 pub(super) const HOLD: &str =
@@ -113,8 +79,16 @@ pub(super) fn await_dispatch(
             let source = since(&source, initial_source, true)?;
             if let Some(mut row) = records(source, &[EXCHANGE_GRANT_ONLY_PROBE])
                 .into_iter()
-                .find(|r| r["event"] == "dispatch_parked")
+                .find(|r| r["event"] == "before_demand_head")
             {
+                let bytes = num(&row, "head_bytes")?;
+                ensure!(
+                    num(&row, "head_sequence")? == 1
+                        && num(&row, "head_offset")? == 0
+                        && bytes > 0
+                        && bytes <= budget::WINDOW / 3,
+                    "invalid original first Unit {row}"
+                );
                 for index in [SOURCE, 0] {
                     let binding = single_attempt::participant(context, &client.selected, index)?
                         .context("missing read participant")?;
@@ -143,12 +117,6 @@ pub(super) fn await_dispatch(
 }
 
 pub(super) fn loads() -> Vec<Load> {
-    // At 24 and 25 MiB the initial Root refunds can end the growth wait
-    // before the remote Unit arrives. Hold 26 MiB across the directory resize.
-    let held_rows = 52;
-    // JSON writes each padding character in six bytes, so one batch spans
-    // several Root segments. The Root then still holds accepted rows when the
-    // pool restricts its next input, and must keep publishing them.
     let sql = |first: &str, second: &str| {
         format!(
             "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no AS k, rpad('x',64,chr(1)) AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,chr(1)) FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,chr(1)) FROM memory_c.ns.input LIMIT 262145)",
@@ -162,21 +130,14 @@ pub(super) fn loads() -> Vec<Load> {
                 Query {
                     sql: sql(CATALOGS[0], CATALOGS[1]),
                     expected: vec![],
-                    pause: true,
-                    offset_ms: 0,
+                    union_rows: true,
                 },
                 Query {
-                    sql: format!(
-                        "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',width / 2,'x'),IF(sleep(delay_s),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {held_rows}"
-                    ),
-                    expected: vec![held_rows],
-                    pause: false,
-                    offset_ms: 0,
+                    sql: "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad(CAST(row_no AS VARCHAR),64,'x'),CAST(row_no AS VARCHAR))) FROM memory_a.ns.input".into(),
+                    expected: vec![KEYS],
+                    union_rows: false,
                 },
-                // Cross the 114688-entry hash directory boundary but stop
-                // before the class vector doubles at 131072. A second 8 MiB
-                // reservation can keep the pool full until FE arbitration.
-                Query::groups(122_880, 0, 0),
+                Query::groups(KEYS),
             ],
         },
         Load {
@@ -184,8 +145,7 @@ pub(super) fn loads() -> Vec<Load> {
             queries: vec![Query {
                 sql: sql(CATALOGS[1], CATALOGS[0]),
                 expected: vec![],
-                pause: true,
-                offset_ms: 0,
+                union_rows: true,
             }],
         },
     ]
@@ -240,6 +200,8 @@ pub(super) fn live_park<'a>(
     }
     ensure!(
         num(park, "remaining_bytes")? > 0
+            && num(park, "step_growth")? > 0
+            && park["task_restricted"] == "true"
             && num(park, "registration_q")? >= num(park, "registration_e")?,
         "invalid growth registration {park}"
     );
@@ -295,12 +257,84 @@ pub(super) fn verify(h: &History) -> Result<()> {
     ensure!(*park == resume["park"], "growth selection changed");
     let (start, end, allowed) = h.window(park)?;
     ensure!(allowed, "selected growth was abandoned");
+    let same_original = |row: &&Value| {
+        row["token"] == stream["token"]
+            && row["execution_id"] == *execution
+            && row["process"] == process
+            && row["marker"] == novarocks_observation_markers::TASK_MEMORY_HOLD
+    };
+    let advance = after
+        .iter()
+        .filter(same_original)
+        .find(|r| r["phase"] == "advanced")
+        .context("missing original Root advance")?;
+    let at = num(advance, "at_ns")?;
+    ensure!(
+        start < at
+            && at < end
+            && advance["restricted"] == "true"
+            && num(advance, "q")? >= num(advance, "e")?
+            && num(advance, "bytes")? == 2 * UNIT_BYTES,
+        "original Root did not advance under restriction"
+    );
+    ensure!(
+        after
+            .iter()
+            .filter(same_original)
+            .any(|r| r["phase"] == "published"
+                && r["point"] == advance["point"]
+                && r["stage"] == advance["stage"]
+                && r["task"] == advance["task"]
+                && r["operator"] == advance["operator"]
+                && num(r, "at_ns").is_ok_and(|t| at <= t && t < end)
+                && after.iter().any(|p| p["marker"] == ROOT_QUEUE_PROGRESS
+                    && (p["event"] == "published" || p["event"] == "extended")
+                    && p["backend"] == process
+                    && p["execution_id"] == *execution
+                    && p["stage"] == r["stage"]
+                    && p["task"] == r["task"]
+                    && p["sequence"] == r["sequence"]
+                    && p["at_ns"] == r["at_ns"])),
+        "missing publication of held Root input"
+    );
     ensure!(
         !before.iter().any(|r| same_stream(r, stream)
             && (r["event"] == EXCHANGE_CREDIT_ADVANCED || r["event"] == EXCHANGE_UNIT_APPLIED)),
         "held stream already progressed"
     );
 
+    ensure!(
+        progress(after, stream, process, start, end)?,
+        "missing original grant, receipt or Root acknowledgement in {park}"
+    );
+    Ok(())
+}
+
+fn fits(grant: &Value, bytes: u64) -> Result<bool> {
+    let occupied = num(grant, "granted_before")?
+        .checked_add(num(grant, "queued_before")?)
+        .context("window occupancy overflow")?;
+    let selected = num(grant, "selected_occupancy")?;
+    let window = num(grant, "window_bytes")?;
+    Ok(occupied <= selected && selected.checked_add(bytes).is_some_and(|n| n <= window))
+}
+
+pub(super) fn progress(
+    after: &[Value],
+    stream: &Value,
+    process: &str,
+    start: u64,
+    end: u64,
+) -> Result<bool> {
+    let execution = &stream["execution_id"];
+    let sequence = num(stream, "head_sequence")?;
+    let offset = num(stream, "head_offset")?;
+    let bytes = num(stream, "head_bytes")?;
+    let through = offset.checked_add(bytes).context("wire extent overflow")?;
+    ensure!(
+        bytes > 0 && sequence == 1 && offset == 0,
+        "invalid first head"
+    );
     let events = after
         .iter()
         .filter(|row| {
@@ -311,12 +345,19 @@ pub(super) fn verify(h: &History) -> Result<()> {
     let has_unit = events.iter().any(|grant| {
         grant["event"] == EXCHANGE_CREDIT_ADVANCED
             && same_stream(grant, stream)
-            && num(grant, "previous_credit_end_offset").is_ok()
-            && num(grant, "credit_end_offset").ok() > num(grant, "previous_credit_end_offset").ok()
+            && ["head_sequence", "head_offset", "head_bytes"]
+                .iter()
+                .all(|key| grant[*key] == stream[*key])
+            && num(grant, "previous_credit_end_offset").ok() == Some(offset)
+            && num(grant, "credit_end_offset").is_ok_and(|n| n >= through)
+            && fits(grant, bytes).unwrap_or(false)
             && events.iter().any(|unit| {
                 unit["event"] == EXCHANGE_UNIT_APPLIED
                     && same_stream(unit, stream)
-                    && num(unit, "wire_bytes").is_ok_and(|n| n > 0)
+                    && num(unit, "sequence").ok() == Some(sequence)
+                    && num(unit, "start_offset").ok() == Some(offset)
+                    && num(unit, "wire_bytes").ok() == Some(bytes)
+                    && num(unit, "at_ns").ok() >= num(grant, "at_ns").ok()
             })
     });
     // Root emits one acknowledgement marker per retired payload. The
@@ -340,11 +381,7 @@ pub(super) fn verify(h: &History) -> Result<()> {
                     })
             })
     });
-    ensure!(
-        has_unit && root,
-        "missing drain progress in selected growth {park}: stream={has_unit} root={root}"
-    );
-    Ok(())
+    Ok(has_unit && root)
 }
 
 pub(super) fn correction(h: &History) -> Result<()> {
@@ -373,20 +410,26 @@ mod tests {
     use super::*;
 
     fn example() -> History {
-        let stream = json!({"execution_id":"1:2:1","source":"c","destination":"a",
+        let stream = json!({"token":"abc","execution_id":"1:2:1","source":"c","destination":"a",
             "source_task_key":"src","destination_task_key":"dst","sender_ordinal":"0",
-            "destination_stage":"1","destination_task":"1","node_id":"0"});
+            "destination_stage":"1","destination_task":"1","node_id":"0","head_sequence":"1","head_offset":"0","head_bytes":"12"});
         let park = json!({"event":"growth_park","process":"a","query_high":"1","query_low":"4",
             "attempt":"1","stage":"3","task":"3","operator":"2","growth_id":"7","at_ns":"10",
-            "parks":"1","registration_q":"101","registration_e":"100","remaining_bytes":"8"});
+            "parks":"1","step_growth":"8","task_restricted":"true","registration_q":"101","registration_e":"100","remaining_bytes":"8"});
         let mut grant = stream.clone();
         grant["event"] = json!(EXCHANGE_CREDIT_ADVANCED);
         grant["previous_credit_end_offset"] = json!("0");
         grant["credit_end_offset"] = json!("12");
         grant["at_ns"] = json!("12");
+        grant["granted_before"] = json!(3);
+        grant["queued_before"] = json!(4);
+        grant["selected_occupancy"] = json!(7);
+        grant["window_bytes"] = json!(19);
         let mut applied = stream.clone();
         applied["event"] = json!(EXCHANGE_UNIT_APPLIED);
         applied["wire_bytes"] = json!("12");
+        applied["sequence"] = json!(1);
+        applied["start_offset"] = json!(0);
         applied["at_ns"] = json!("14");
         let publish = json!({"marker":ROOT_QUEUE_PROGRESS,"event":"published","execution_id":"1:2:1",
             "backend":"a","stage":"1","task":"1","sequence":"2","accepted_consumed":"0","at_ns":"16"});
@@ -398,6 +441,12 @@ mod tests {
         let mut end = park.clone();
         end["event"] = json!("growth_allowed");
         end["at_ns"] = json!("20");
+        let advanced = json!({"marker":novarocks_observation_markers::TASK_MEMORY_HOLD,"token":"abc","execution_id":"1:2:1","process":"a",
+          "stage":"1","task":"1","operator":"2","point":"AcceptedRoot(1)","at_ns":"11","phase":"advanced","q":"101","e":"100","bytes":2*UNIT_BYTES,"restricted":"true"});
+        let mut published = advanced.clone();
+        published["phase"] = json!("published");
+        published["sequence"] = json!("2");
+        published["at_ns"] = json!("16");
         History {
             clients: vec![
                 json!({"terminal":{"execution_id":"1:2:1"}}),
@@ -413,7 +462,7 @@ mod tests {
                 json!({"event":"paused","rows":1}),
                 json!({"event":"resume","observed":1,"park":park}),
             ],
-            events: vec![park, grant, applied, publish, ack, end],
+            events: vec![park, grant, applied, publish, ack, end, advanced, published],
         }
     }
 
@@ -422,8 +471,14 @@ mod tests {
         let specs = Probe::Drain.statements();
         assert_eq!(specs[0].faults, [(SOURCE, HOLD)]);
         assert_eq!(specs.iter().filter(|s| !s.faults.is_empty()).count(), 2);
-        assert_eq!(specs[4].faults, [(SOURCE, HOLD)]);
-        assert_eq!(specs[0].sql, specs[4].sql);
+        let mixed = Probe::Drain
+            .loads()
+            .iter()
+            .take(2)
+            .map(Load::statements)
+            .sum::<usize>();
+        assert_eq!(specs[mixed].faults, [(SOURCE, HOLD)]);
+        assert_eq!(specs[0].sql, specs[mixed].sql);
         let dispatch =
             json!({"source":"c","source_stage":"2","source_task":"6","execution_id":"1:2:1"});
         let log = format!(
@@ -459,8 +514,16 @@ mod tests {
     #[test]
     fn drain_rejects_unrelated_or_incomplete_progress() {
         for (index, key, value) in [
+            (0, "task_restricted", "false"),
+            (0, "step_growth", "0"),
+            (6, "restricted", "false"),
+            (7, "sequence", "3"),
             (1, "source_task_key", "other"),
-            (1, "credit_end_offset", "0"),
+            (1, "credit_end_offset", "11"),
+            (1, "head_bytes", "10"),
+            (1, "window_bytes", "18"),
+            (2, "sequence", "2"),
+            (2, "wire_bytes", "13"),
             (2, "sender_ordinal", "1"),
             (2, "event", "duplicate"),
             (2, "at_ns", "20"),
