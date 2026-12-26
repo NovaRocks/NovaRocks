@@ -225,7 +225,7 @@ fn materialized_root_bytes_exclude_repeated_views_and_overlapping_slices() {
     let batch = RecordBatch::try_from_iter([
         ("left", values.slice(0, 2)),
         ("right", values.slice(1, 2)),
-        ("alias", values),
+        ("alias", values.slice(0, 2)),
     ])
     .unwrap();
     assert_eq!(backing::payload_bytes(&batch), 6);

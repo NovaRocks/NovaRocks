@@ -70,8 +70,21 @@ fn preflight_rejects_wrong_layout_or_classes_without_allocating() {
 fn linked_allocator_checks_the_class_cliff_and_live_ordinary_allocations() {
     let (os, jem) = pages().unwrap();
     let (window, layout) = fixture(os.max(jem) as u64);
-    let single = 1085 * MIB as usize;
-    assert!(size_class(single) > 1206 * MIB as usize);
+    // The linked allocator can disable geometric rounding for large
+    // requests. Inspect that independent policy before checking nallocx.
+    // SAFETY: the read-only key is NUL terminated and exposes a C bool.
+    let by_page =
+        unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"opt.disable_large_size_classes\0") }
+            .unwrap();
+    let process = 1206 * MIB as usize;
+    let single = process * 9 / 10;
+    let page_rounded = single.div_ceil(jem) * jem;
+    let geometric = single.div_ceil(256 * MIB as usize) * (256 * MIB as usize);
+    assert!(geometric > process && page_rounded < process);
+    assert_eq!(
+        size_class(single),
+        if by_page { page_rounded } else { geometric }
+    );
     let inspected = Layout::inspect(&window, layout).unwrap();
     let held = inspected.allocate(|| Ok(()), || Ok(())).unwrap();
     for (chunk, buffer) in inspected.chunks.iter().zip(&held) {
