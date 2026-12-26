@@ -275,3 +275,38 @@ fn opposite_hidden_keys_have_distinct_inputs_and_only_selected_outputs() {
     assert_eq!(keys.len(), 2);
     assert_ne!(keys[0], keys[1]);
 }
+
+#[test]
+fn partitioned_join_reads_the_original_char_window_key() {
+    use novarocks_physical_plan::{HashJoinCondition, JoinDistribution, expression_value};
+    let source = novarocks_sql_testkit::sql_source_in(
+        installed![Window, Aggregate, Value, Conversion, Text],
+        "WITH l AS (SELECT c, count(*) OVER (PARTITION BY c) n
+                    FROM (SELECT CAST(k AS CHAR(3)) c FROM fixture) s),
+              r AS (SELECT CAST(k AS CHAR(3)) c FROM fixture)
+         SELECT l.n, r.c FROM l FULL JOIN r ON l.c = r.c",
+        DataType::Utf8,
+    );
+    let plan = source.plan();
+    let (fragment, join, key) = plan
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values().map(move |node| (fragment, node)))
+        .find_map(|(fragment, node)| match &node.kind {
+            NodeKind::HashJoin {
+                distribution: JoinDistribution::Partitioned,
+                condition: HashJoinCondition::Ordinary { keys, .. },
+                ..
+            } => Some((fragment, node, &keys[0])),
+            _ => None,
+        })
+        .expect("full join must retain a partitioned CHAR key");
+    for (root, input) in [key.left, key.right].into_iter().zip(&join.required_inputs) {
+        let value = expression_value(fragment, join.id, root).expect("direct CHAR key");
+        let Distribution::Hash { keys, .. } = &input.distribution else {
+            panic!("expected a partitioned input");
+        };
+        assert_eq!(keys.as_ref(), &[value]);
+    }
+    assert_eq!(hash_widths(&source), [1, 1]);
+}

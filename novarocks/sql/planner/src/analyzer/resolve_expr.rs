@@ -2952,10 +2952,16 @@ impl<'a> super::AnalyzerContext<'a> {
                         ob.sort_key.span(),
                     ));
                 }
-                if !novarocks_functions::position_order::is_orderable_type(
-                    typed.value_type.value_type(),
-                    &mut || self.check_control(),
-                )? {
+                // ARRAY_AGG and LISTAGG diagnose JSON in overload binding,
+                // including when the payload is a prepared parameter.
+                let binding_checks_json =
+                    trino_order && typed.value_type.value_type().contains_json_leaf();
+                if !binding_checks_json
+                    && !novarocks_functions::position_order::is_orderable_type(
+                        typed.value_type.value_type(),
+                        &mut || self.check_control(),
+                    )?
+                {
                     return Err(AnalyzeError::type_mismatch(
                         "Aggregate ORDER BY requires an orderable key",
                         ob.sort_key.span(),

@@ -5580,6 +5580,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 // These positions already have the exact common key carrier.
                 // Their independent NULL declarations belong to their inputs.
                 (left_expr, right_expr)
+            } else if matches!(
+                left_key_type.value_type().kind(),
+                novarocks_scalar_types::ValueKind::BoundedCharacter(ty)
+                    if ty.kind() == novarocks_scalar_types::CharacterKind::Char
+            ) && left_key_type.value_type().kind() == right_key_type.value_type().kind()
+                && left_key_type.data_type() == right_key_type.data_type()
+            {
+                // Equal-width CHAR inputs already use the same compact keys
+                // that were hashed at exchange. Inferring a type from UTF-8
+                // alone would insert casts to VARCHAR and lose that identity.
+                (left_expr, right_expr)
             } else {
                 let compared =
                     self.common_comparison_value_type(&left_key_type, &right_key_type)?;
