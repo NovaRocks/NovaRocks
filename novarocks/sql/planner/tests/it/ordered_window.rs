@@ -1,0 +1,155 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Compare the authored exchanges and complete window signatures.
+use arrow::datatypes::{DataType, Field};
+use novarocks_physical_plan::{Distribution, NodeKind, NullOrdering, SortDirection};
+use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+
+fn compile(sql: &str) -> SqlAuthoredPhysicalPlan {
+    sql_source_with_declared_fields_in(
+        installed![Window, Aggregate, Numeric, Conversion],
+        sql,
+        &["a", "b", "k"].map(|name| Field::new(name, DataType::Int64, true)),
+    )
+}
+
+fn hash_widths(source: &SqlAuthoredPhysicalPlan) -> Vec<usize> {
+    source
+        .plan()
+        .edges()
+        .values()
+        .filter_map(|edge| match &edge.partitioning.source {
+            Distribution::Hash { keys, .. } => Some(keys.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn non_adjacent_calls_share_the_input_order_but_keep_their_frames() {
+    let source = compile(
+        "SELECT sum(k) OVER (PARTITION BY a ORDER BY b),
+        row_number() OVER (PARTITION BY b ORDER BY a DESC),
+        sum(k) OVER (PARTITION BY a ORDER BY b RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+        rank() OVER (PARTITION BY a ORDER BY b DESC) FROM fixture.source",
+    );
+    assert_eq!(hash_widths(&source), [1, 1]);
+    let mut calls = Vec::new();
+    for node in source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+    {
+        if let NodeKind::Window(w) = &node.kind {
+            calls.push(w.calls.len());
+            assert_eq!(w.partition_by[0].null_ordering, NullOrdering::First);
+            assert_eq!(w.order_by[0].null_ordering, NullOrdering::Last);
+            if w.calls.len() == 2 {
+                assert_eq!(w.order_by[0].direction, SortDirection::Ascending);
+                assert_eq!(
+                    w.calls.iter().filter(|call| call.frame.is_some()).count(),
+                    1
+                );
+            }
+        }
+    }
+    calls.sort_unstable();
+    assert_eq!(calls, [1, 1, 2]);
+}
+
+#[test]
+fn a_partition_prefix_serves_the_longer_group_before_the_global_window() {
+    let source = compile(
+        "SELECT row_number() OVER (), rank() OVER (PARTITION BY a, b ORDER BY k),
+        row_number() OVER (PARTITION BY a ORDER BY b NULLS FIRST) FROM fixture.source",
+    );
+    assert_eq!(hash_widths(&source), [1]);
+    let mut widths = Vec::new();
+    for node in source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+    {
+        if let NodeKind::Window(w) = &node.kind {
+            widths.push(w.partition_by.len());
+            match w.partition_by.len() {
+                0 => assert_eq!(node.output_properties.distribution, Distribution::Singleton),
+                _ => assert!(
+                    matches!(&node.output_properties.distribution, Distribution::Hash {keys,..} if keys.len()==1)
+                ),
+            }
+        }
+    }
+    widths.sort_unstable();
+    assert_eq!(widths, [0, 1, 2]);
+}
+
+#[test]
+fn constant_keys_stay_in_the_partition_prefix_only() {
+    for (keys, width, hashes) in [
+        ("NULL, k", 2, vec![1]),
+        ("7, k", 2, vec![1]),
+        ("NULL", 1, vec![]),
+        ("7", 1, vec![]),
+    ] {
+        let source = compile(&format!(
+            "SELECT rank() OVER (PARTITION BY {keys} ORDER BY b DESC NULLS FIRST) FROM fixture.source"
+        ));
+        assert_eq!(hash_widths(&source), hashes, "{keys}");
+        let node = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|f| f.nodes().values())
+            .find(|n| matches!(n.kind, NodeKind::Window(_)))
+            .unwrap();
+        let NodeKind::Window(w) = &node.kind else {
+            unreachable!()
+        };
+        assert_eq!(w.partition_by.len(), width);
+        assert_eq!(w.order_by[0].direction, SortDirection::Descending);
+        assert_eq!(w.order_by[0].null_ordering, NullOrdering::First);
+        assert_eq!(node.output_properties.ordering.len(), width + 1);
+    }
+}
+
+#[test]
+fn inherited_and_trailing_order_keys_share_the_named_projection() {
+    let source = compile(
+        "SELECT row_number() OVER w AS r FROM fixture.source
+        WINDOW w AS (PARTITION BY a + 1 ORDER BY b + 2), w2 AS (w)
+        ORDER BY rank() OVER w2",
+    );
+    let windows: Vec<_> = source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+        .filter_map(|node| {
+            if let NodeKind::Window(w) = &node.kind {
+                Some(w.calls.len())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(windows, [2]);
+}
