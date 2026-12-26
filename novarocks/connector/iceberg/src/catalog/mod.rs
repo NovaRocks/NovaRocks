@@ -67,6 +67,7 @@ pub(crate) mod listing_admission;
 pub(crate) mod metadata_read;
 #[cfg(test)]
 mod metadata_read_tests;
+pub(crate) mod object_deletion;
 pub(crate) mod publication;
 pub(crate) mod publication_send;
 pub(crate) mod rest;
