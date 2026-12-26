@@ -664,9 +664,12 @@ impl AnalyzeError {
         error
     }
 
-    /// Refresh reports a stale view while retaining the saved definition and cause.
-    pub fn into_stale_view(mut self) -> Self {
-        self.kind = AnalyzeErrorKind::ViewIsStale;
+    /// REFRESH exposes the direct analysis cause while retaining the saved
+    /// definition, its source position and the full diagnostic chain.
+    pub fn into_definition_cause(mut self) -> Self {
+        if let Some(StoredDefinitionCause::Analysis(cause)) = self.view_cause.as_deref() {
+            self.kind = cause.error.kind();
+        }
         self
     }
 

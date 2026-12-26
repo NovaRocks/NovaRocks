@@ -78,7 +78,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
     ConnectorTableObjectId, DdlPropertyValue, LocalConnectorBindingKey,
 };
-use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingOccurrence};
+use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingDocument, BindingOccurrence};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
@@ -531,20 +531,26 @@ fn validate_branch_union_contract(
 fn validate_union_projection_schema_contract_for_base(
     iceberg_target: &IcebergMvTarget,
     projection: &MvKeyedDocumentProjection,
+    current_binding: &BindingDocument,
     branch_count: usize,
     occurrence: &BindingOccurrence,
     base_observation: &MvSourceSchemaObservation,
     target_observation: &MvSchemaValidationObservation,
 ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
-    let source_count = projection.binding().occurrences.len();
+    let source_count = current_binding.occurrences.len();
     if source_count != branch_count {
         return Err(format!(
             "Iceberg UNION ALL MV {}.{}.{} has {source_count} bound source occurrences for {branch_count} branches",
             iceberg_target.catalog, iceberg_target.namespace, iceberg_target.table
         ).into());
     }
-    let renames =
-        validate_schema_contract(projection, occurrence, base_observation, target_observation)?;
+    let renames = validate_schema_contract(
+        projection,
+        current_binding,
+        occurrence,
+        base_observation,
+        target_observation,
+    )?;
     if renames.is_empty() {
         Ok(())
     } else {
@@ -1289,11 +1295,8 @@ fn occurrence_table(occurrence: &BindingOccurrence) -> TableIdentity {
 /// requires, and which is what pairs each entry back with the occurrence it
 /// came from. A relation named twice is two entries: two mentions of one table
 /// are two sources, and everything downstream keys them by occurrence.
-fn definition_base_refs(
-    projection: &MvKeyedDocumentProjection,
-) -> Result<Vec<TableIdentity>, String> {
-    Ok(projection
-        .binding()
+fn definition_base_refs(current_binding: &BindingDocument) -> Result<Vec<TableIdentity>, String> {
+    Ok(current_binding
         .occurrences
         .iter()
         .map(occurrence_table)
@@ -1309,10 +1312,10 @@ fn definition_has_join(query: &ast::Query) -> bool {
 /// D's occurrences in their own order, proven to describe exactly the base
 /// locators this attempt resolved.
 fn definition_occurrences_for_base_refs<'a>(
-    projection: &'a MvKeyedDocumentProjection,
+    current_binding: &'a BindingDocument,
     base_refs: &[TableIdentity],
 ) -> Result<Vec<&'a BindingOccurrence>, String> {
-    let occurrences = &projection.binding().occurrences;
+    let occurrences = &current_binding.occurrences;
     if occurrences.len() != base_refs.len() {
         return Err("MV refresh base references do not retain every D occurrence".to_string());
     }
@@ -1333,17 +1336,19 @@ fn definition_occurrences_for_base_refs<'a>(
 /// The same resolution, projected to what the planning contract carries: each
 /// base relation paired with the occurrence the documents say it is.
 fn base_relation_occurrences(
-    projection: &MvKeyedDocumentProjection,
+    current_binding: &BindingDocument,
     base_refs: &[TableIdentity],
 ) -> Result<Vec<RefreshBaseRelationOccurrence>, String> {
-    Ok(definition_occurrences_for_base_refs(projection, base_refs)?
-        .into_iter()
-        .zip(base_refs)
-        .map(|(occurrence, table)| RefreshBaseRelationOccurrence {
-            occurrence_id: SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
-            table: table.clone(),
-        })
-        .collect())
+    Ok(
+        definition_occurrences_for_base_refs(current_binding, base_refs)?
+            .into_iter()
+            .zip(base_refs)
+            .map(|(occurrence, table)| RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
+                table: table.clone(),
+            })
+            .collect(),
+    )
 }
 
 /// Applying a renamed source column needs the SQL owner's occurrence-aware

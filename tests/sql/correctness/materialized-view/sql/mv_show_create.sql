@@ -240,10 +240,14 @@ assert table_edges(upstream) == [
 PYTHON
 
 -- query 26
--- The historical binding is a hard requirement even inside D's grace period.
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
--- @expect_error=[sql.analyze.view_is_stale] Materialized view 'ice_rest.${case_db}.route_diamond' is stale
-SELECT left_total, right_total FROM ${case_db}.route_diamond;
+-- Inside the one-day grace period the reader sees the last published diamond.
+-- @skip_result_check=true
+-- @result_rows_where=row_count=1
+-- @result_rows_expect=left_total=30
+-- @result_rows_expect=right_total=36
+-- @result_rows_count=1
+SELECT count(*) AS row_count, max(left_total) AS left_total, max(right_total) AS right_total
+FROM ${case_db}.route_diamond;
 
 -- query 27
 -- @cleanup=true

@@ -93,7 +93,15 @@ WHEN STALE FAIL
 AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 ```
 
-语句按自己的开始时刻比较宽限，时间起点为适用发布的刷新开始时刻。超过宽限后，`INLINE` 展开当前定义，`FAIL` 返回 `VIEW_IS_STALE`。使用文件规则时，存储结果可用只检查读者，`INLINE` 展开时按[视图规则](../../security/access.md#物化视图的所有者和刷新权限)逐层检查。因此过期后可能返回 `PERMISSION_DENIED`。版本不符也适用点名读取的宽限，但透明改写只使用版本相符的候选。`SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值；改列注释保留策略。
+宽限从上次成功刷新的**开始时刻**算到当前语句的开始时刻。点名读取时，如果存在有效发布且定义版本一致，正宽限内直接读取上次结果，只检查读者对物化视图所选列的 `SELECT` 权限，不再分析定义或检查基表。即使基表刚删除了一列，也可能读到原来的值。若定义版本已改变，要先确认来源绑定和历史仍然适用，才能使用宽限。
+
+结果已过时且不能使用宽限，或没有可用发布时，`FAIL` 返回 `VIEW_IS_STALE`，`INLINE` 展开当前定义。使用文件规则时，展开定义按[视图规则](../../security/access.md#物化视图的所有者和刷新权限)逐层检查权限，因此可能返回 `PERMISSION_DENIED`。定义因缺表或缺列无法展开时，`INLINE` 返回 `INVALID_VIEW` 和具体原因。
+
+`REFRESH MATERIALIZED VIEW` 直接报告 `TABLE_NOT_FOUND`、`COLUMN_NOT_FOUND` 等原始错误，保留物化视图名和定义中的位置。固定输出不再匹配时，刷新仍返回 `VIEW_IS_STALE`。
+
+`system.metadata.materialized_views.freshness` 显示应用宽限前的状态。定义失效、来源绑定改变或历史断开时显示 `STALE`，暂时无法判断时显示 `UNKNOWN`。因此，点名读取仍返回上次结果时，系统表也可能显示 `STALE`。透明改写只允许版本相符且仅数据过时的候选使用宽限。
+
+`SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值。改列注释保留策略。
 
 是否改写还取决于候选定义、版本、列绑定、查询语义和允许的时效。非零宽限内，直接写基表名也可能读到上次发布，见[四行与五行的对照](#有宽限时为什么直查也只有四行)。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
 

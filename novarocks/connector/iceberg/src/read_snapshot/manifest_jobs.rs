@@ -38,7 +38,7 @@ use super::owned_backing::{self, ChargedVec, ScanBacking};
 use super::scoped_capture::{CaptureScope, ReadFailure, active as check_scoped_active};
 use super::{
     ObservedDataFileProjection, check_read_control, manifest_metrics_checked,
-    manifest_scan_read_failure, observed_data_sequence, observed_raw_delete_entry,
+    manifest_scan_read_failure, observed_data_sequence, observed_raw_delete_entry_for_projection,
     original_scan_failure, require_manifest_spec, resolved_partition_values,
 };
 use crate::activity::ActivityGuard;
@@ -60,6 +60,7 @@ pub(super) struct ObservationInputs {
     pub(super) snapshot_id: i64,
     pub(super) manifest_list: String,
     pub(super) schema: SchemaRef,
+    pub(super) historical_delete_schema: Option<SchemaRef>,
     pub(super) field_names: HashMap<i32, String>,
     /// The resolved partition type of every spec a selected manifest names.
     pub(super) partition_types: BTreeMap<i32, StructType>,
@@ -299,10 +300,11 @@ impl ObservationInputs {
                     })?;
                 }
                 DataContentType::PositionDeletes | DataContentType::EqualityDeletes => {
-                    let mut delete = observed_raw_delete_entry(
+                    let mut delete = observed_raw_delete_entry_for_projection(
                         &entry,
                         format_version,
                         &self.schema,
+                        self.historical_delete_schema.as_deref(),
                         typed_partition,
                         metrics,
                     )?;

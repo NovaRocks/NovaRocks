@@ -48,6 +48,7 @@ use file_selector::FileSelector;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::change_planning::SourceSchema;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1804,6 +1805,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
             || request.name() != source.request.name()
             || request.object_id() != source.request.object_id()
             || request.selection() != source.request.selection()
+            || request.uses_current_schema() != source.request.uses_current_schema()
             || request.from_revision() != source.request.from_revision()
             || request.to_revision() != source.request.to_revision()
             || request.exact_partition_slice() != source.request.exact_partition_slice()
@@ -4292,7 +4294,7 @@ pub(crate) fn frozen_prepared_source_relations(
     metadata: &TableMetadata,
     selection: ConnectorReadSourceSelection,
     to_schema: SchemaRef,
-    fallback_schema_id: i32,
+    projection: SourceSchema,
     window_facts: Option<&novarocks_connector_api::connector::ConnectorChangeWindowFacts>,
     integer_domains: &ScalarIntegerDomains,
 ) -> Result<PreparedRelations, ConnectorError> {
@@ -4341,13 +4343,22 @@ pub(crate) fn frozen_prepared_source_relations(
         ));
     }
     let permits_from = facts.permits(ConnectorReadSourceProjection::From);
-    if permits_from
-        && compatible_change_window_endpoint_schema(metadata, window, fallback_schema_id)?
-            != to_schema
-    {
-        return Err(corrupt(
-            "change-window endpoint schema differs from its frozen To observation",
-        ));
+    if permits_from {
+        let expected = match projection {
+            SourceSchema::Current => crate::change_planning::current_window_schema(
+                metadata,
+                window.from_snapshot_id(),
+                to,
+            )?,
+            SourceSchema::Snapshot(fallback) => {
+                compatible_change_window_endpoint_schema(metadata, window, fallback)?
+            }
+        };
+        if expected != to_schema {
+            return Err(corrupt(
+                "change-window endpoint schema differs from its frozen To observation",
+            ));
+        }
     }
     let domains = crate::scalar_integer_domain::project_domains(&to_schema, integer_domains);
     let delta = change_window_handle_with_frozen_schema(
@@ -6031,7 +6042,7 @@ mod prepared_source_relation_tests {
             &metadata,
             request.selection(),
             snapshot_schema.clone(),
-            snapshot_schema.schema_id(),
+            SourceSchema::Snapshot(snapshot_schema.schema_id()),
             Some(&window_facts),
             &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
@@ -6503,6 +6514,36 @@ mod prepared_source_relation_tests {
     }
 
     #[test]
+    fn current_and_historical_prepared_windows_cannot_exchange_receipts() {
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
+        let (_executor, _warehouse, boundary, source) = inventory_fixture();
+        let original = &source.request;
+        let current = ConnectorReadSourcePreparationRequest::current_change_window(
+            original.name().clone(),
+            original.observed_table().clone(),
+            original.observed_source_facts().clone(),
+            original.object_id().clone(),
+            ConnectorReadChangeWindow::new(41, 42),
+            original.from_revision().unwrap().clone(),
+            original.to_revision().clone(),
+        );
+        assert_eq!(original.selection(), current.selection());
+        let session =
+            ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        for projection in [
+            ConnectorReadSourceProjection::To,
+            ConnectorReadSourceProjection::From,
+            ConnectorReadSourceProjection::Delta,
+        ] {
+            let error = boundary
+                .project_prepared_source_read(&session, &current, &source, projection)
+                .expect_err("a window cannot change its original projection");
+            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        }
+    }
+
+    #[test]
     fn prepared_inventory_checks_all_occurrence_projections_before_refusal() {
         let (_executor, _warehouse, boundary, source) = inventory_fixture();
         install_inventory(&boundary, &source);
@@ -6721,7 +6762,7 @@ mod prepared_source_relation_tests {
             &private,
             ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(41, 42)),
             private.current_schema().clone(),
-            private.current_schema_id(),
+            SourceSchema::Snapshot(private.current_schema_id()),
             Some(&append_window_facts()),
             &crate::scalar_integer_domain::metadata_declarations(&private).unwrap(),
         )
@@ -6812,7 +6853,7 @@ mod prepared_source_relation_tests {
             &metadata,
             ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(41, 42)),
             metadata.current_schema().clone(),
-            metadata.current_schema_id(),
+            SourceSchema::Snapshot(metadata.current_schema_id()),
             Some(&append_window_facts()),
             &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
@@ -6852,7 +6893,7 @@ mod prepared_source_relation_tests {
                 &metadata,
                 selection,
                 metadata.current_schema().clone(),
-                metadata.current_schema_id(),
+                SourceSchema::Snapshot(metadata.current_schema_id()),
                 admission.as_ref(),
                 &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
@@ -6877,7 +6918,7 @@ mod prepared_source_relation_tests {
                     from, 42,
                 )),
                 metadata.current_schema().clone(),
-                metadata.current_schema_id(),
+                SourceSchema::Snapshot(metadata.current_schema_id()),
                 Some(&ConnectorChangeWindowFacts::NetZero(basis)),
                 &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
@@ -6901,7 +6942,7 @@ mod prepared_source_relation_tests {
                 &metadata,
                 ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(999, 42)),
                 metadata.current_schema().clone(),
-                metadata.current_schema_id(),
+                SourceSchema::Snapshot(metadata.current_schema_id()),
                 Some(&ConnectorChangeWindowFacts::NetZero(
                     ConnectorChangeWindowNetZeroBasis::EqualEndpoints
                 )),
@@ -6923,7 +6964,7 @@ mod prepared_source_relation_tests {
             &metadata,
             source.request.selection(),
             metadata.current_schema().clone(),
-            metadata.current_schema_id(),
+            SourceSchema::Snapshot(metadata.current_schema_id()),
             Some(&ConnectorChangeWindowFacts::NetZero(
                 ConnectorChangeWindowNetZeroBasis::EqualEndpoints,
             )),

@@ -1,10 +1,10 @@
--- query 5
+-- query 6
 -- types	integer	bigint	bigint
 p	rows_visible	total
 1	1	9
 2	2048	2098176
 
--- query 9
+-- query 10
 -- types	integer	bigint	bigint
 p	rows_visible	total
 1	1	9

@@ -191,6 +191,19 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
         )
     }
 
+    fn compare_source_mapping(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        published: &[u8],
+        current: &[u8],
+        from: Option<i64>,
+        context: &ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::MvSourceMappingComparison, ConnectorError> {
+        self.inspector
+            .compare_source_mapping(pin, metadata, published, current, from, context)
+    }
+
     fn observe_source_binding(
         &self,
         exact_lease: &ConnectorControlPlanningPin,
