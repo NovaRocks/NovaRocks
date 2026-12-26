@@ -95,63 +95,38 @@ def template_data(ecs, region, template):
     return versions[0]['LaunchTemplateData']
 
 
-def check_size_choice(opening, requested):
-    if requested is not None and requested != opening.get('data_disk_size_gib'):
+def check_disk_choice(config, oss, opening, size, disk_id):
+    if disk_id is not None:
+        actual = opening.get('work_disk', {}).get('DiskId')
+        if not actual and 'disk_owner' in opening:
+            actual = (dev_disk.original(config, oss, opening) or {}).get('disk_id')
+        if disk_id != actual:
+            raise ValueError('requested work disk differs from the original task')
+    if size is not None and ('handoff_from' in opening or size != opening.get('data_disk_size_gib')):
         raise ValueError('requested data disk size differs from the original attempt; use a new task or close this attempt')
 
 
-def close_snapshot_refusal(config, oss, opening, refusal, now):
-    """Close only this original attempt, even if another station has already moved on."""
-    from .dev_task import Actions, missing_result
-    actions = Actions(config, oss, opening)
-    issued = optional(oss, actions.root + '/disk-issued.json')
-    fence = elect(oss, actions.root + '/allocation.json',
-                  dict(state='cancelled', controller=issued['observer'], token=opening['token']))
-    if fence['state'] != 'cancelled' or fence['token'] != opening['token']:
-        raise ValueError('a compute request already owns the original attempt')
-    rounds = []
-    for action in actions.reserve_close(released=True)[:-1]:
-        base = actions.base(action['slot'])
-        dispatch = elect(oss, base + '/dispatch.json', dict(state='cancelled', observer=action['observer']))
-        if dispatch['state'] != 'cancelled':
-            raise ValueError('snapshot refusal conflicts with an issued round')
-        result = missing_result(actions, action, opening, None, 'not_started')
-        if result['state'] != 'not_started' or not result['writers_exited']:
-            raise ValueError('snapshot refusal conflicts with an active round')
-        facts = {k: result[k] for k in ('round', 'sha', 'sql', 'archive', 'cleanup', 'writers_exited')}
-        rounds.append(dict(facts, result_key=base + '/result.json'))
-    receipt = dict(schema=1, task=opening['task'], attempt=opening['attempt'], instance_id=None, state='closed',
-                   compute='released', allocation='not_requested', archive='not_run', rounds=rounds,
-                   released_at=timestamp(now()), disk=refusal)
-    closed = elect(oss, actions.root + '/closed.json', receipt)
-    if closed.get('disk') != refusal or closed['compute'] != 'released' or closed['instance_id'] is not None:
-        raise ValueError('original snapshot attempt was not closed with its refusal')
-
-
 def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, data_disk_size_gib=None,
-                 source=None, sha=None):
+                 data_disk_id=None):
+    if data_disk_id is not None:
+        if builder or qualifier or not config.data.get('work_disk'):
+            raise ValueError('disk handoff requires an independent development task')
+        if data_disk_size_gib is not None or not re.fullmatch(r'd-[A-Za-z0-9-]+', data_disk_id):
+            raise ValueError('specify one valid disk ID without a creation size')
     if data_disk_size_gib is not None:
         positive(data_disk_size_gib, 'data disk size in GiB')
     purpose = 'image-builder' if builder else 'development'
     opening, closed = latest(config, oss, task)
-    if opening and not closed and 'disk_owner' in opening:
-        if refusal := dev_disk.snapshot_refusal(config, ecs, oss, opening):
-            close_snapshot_refusal(config, oss, opening, refusal, now)
-            closed = optional(oss, attempt_root(config, opening) + '/closed.json')
     if opening and not closed:
         if opening['purpose'] != purpose or bool(qualifier) != opening['qualify']:
             raise ValueError('open attempt has a different development or image purpose')
-        check_size_choice(opening, data_disk_size_gib)
+        check_disk_choice(config, oss, opening, data_disk_size_gib, data_disk_id)
+        dev_disk.accept_handoff(config, oss, opening)
         if opening.get('previous_attempt') and not optional(oss, attempt_root(config, opening) + '/restored.json'):
             raise ValueError('finish dev-resume before submitting a new round')
         return opening
     if opening and 'disk_owner' in opening:
-        if (builder or opening['qualify'] != bool(qualifier) or closed.get('instance_id') is not None
-                or closed.get('disk', {}).get('state') != 'snapshot_gone'
-                or closed['disk'] != dev_disk.snapshot_refusal(config, ecs, oss, opening)):
-            raise ValueError('retained task already exists; use dev-resume with the original disk')
-        check_size_choice(opening, data_disk_size_gib)
-        data_disk_size_gib = opening['data_disk_size_gib']
+        raise ValueError('retained task already exists; use dev-resume with the original disk')
     if closed and closed.get('compute') != 'released':
         raise ValueError('previous ECS release is unconfirmed')
     number = opening['attempt'] + 1 if opening else 1
@@ -192,20 +167,8 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
             opening['image_binding'] = bound
         opening['disk_owner'] = number
         opening['cargo_registry'] = config['cargo_registry']
-        opening['record_build'] = True
-        selection = None
-        if settings.get('snapshots'):
-            from . import dev_snapshot
-            from .instance import dev_build
-            if not source or not re.fullmatch('[0-9a-f]{40}', sha or '') or ecs is None:
-                raise ValueError('snapshot selection requires the committed candidate and ECS inventory')
-            image = settings['snapshot_image']
-            compatibility = dev_build.candidate(source, sha, image, opening['ssh']['home'], opening['cargo_registry'])
-            selection = dev_snapshot.select(config, ecs, compatibility, data_disk_size_gib or settings['size_gib'])
-            if (closed and selection['source'] == 'snapshot'
-                    and closed.get('disk', {}).get('snapshot_id') == selection['snapshot_id']):
-                raise ValueError('snapshot inventory still advertises the rejected snapshot')
-        disk = dev_disk.select(opening, settings, data_disk_size_gib, selection=selection)
+        disk = (dev_disk.previous_user(config, ecs, oss, opening, data_disk_id) if data_disk_id
+                else dev_disk.select(opening, settings, data_disk_size_gib))
     elif opening['template']['mode'] == 'cold':
         if ecs is None:
             raise ValueError('opening a cold development attempt requires its numeric template disk configuration')
@@ -226,24 +189,32 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
     actual = elect(oss, attempt_root(config, opening) + '/open.json', opening)
     if actual['purpose'] != purpose or actual['qualify'] != bool(qualifier):
         raise ValueError('another controller opened this task with a different purpose')
-    check_size_choice(actual, data_disk_size_gib)
+    if ('handoff_from' in actual) != ('handoff_from' in opening):
+        raise ValueError('another controller selected a different work disk operation')
+    check_disk_choice(config, oss, actual, data_disk_size_gib, data_disk_id)
+    dev_disk.accept_handoff(config, oss, actual)
     return actual
+
+
+def confirm_released(config, ecs, previous, closed):
+    if closed['instance_id'] and exact(config, ecs, previous, closed['instance_id'], ownership_only=True):
+        raise ValueError('the previous compute instance still exists')
+    if find_claim(config, ecs, previous):
+        raise ValueError('a previous compute claim is still active')
 
 
 def replacement(config, ecs, oss, previous, closed, now, *, use_template_spot=False):
     if ('disk_owner' not in previous or previous['purpose'] != 'development' or not closed
             or closed.get('compute') != 'released' or closed.get('attempt') != previous['attempt']):
         raise ValueError('replacement requires confirmed release of the original retained task')
-    if closed['instance_id'] and exact(config, ecs, previous, closed['instance_id'], ownership_only=True):
-        raise ValueError('the previous compute instance still exists')
-    if find_claim(config, ecs, previous):
-        raise ValueError('a previous compute claim is still active')
+    confirm_released(config, ecs, previous, closed)
     number = previous['attempt'] + 1
     key = attempt_root(config, dict(previous, attempt=number)) + '/open.json'
     existing = optional(oss, key)
     if not existing:
-        disk = dev_disk.disposition(config, ecs, oss, previous)
-        if disk['state'] != 'retained' or disk['disk_id'] != closed.get('disk', {}).get('disk_id'):
+        disk = dev_disk.original(config, oss, previous)
+        if (not disk or disk['disk_id'] != closed.get('disk', {}).get('disk_id')
+                or not dev_disk.available(dev_disk.inventory(ecs, previous, disk['disk_id']))):
             raise ValueError('original work disk is missing or not available')
         start = now()
         end = start + timedelta(minutes=sum(config['deadline'].values()))
@@ -260,10 +231,12 @@ def replacement(config, ecs, oss, previous, closed, now, *, use_template_spot=Fa
             proposal['launch_overrides'] = dict(previous['launch_overrides'])
             proposal['launch_overrides'].pop('spot_strategy', None)
         validate_launch(config, ecs, oss, proposal)
+        dev_disk.claim(config, oss, previous, proposal, disk['disk_id'])
         existing = elect(oss, key, proposal)
     if (existing['attempt'] != number or existing.get('previous_attempt') != previous['attempt']
             or any(existing.get(k) != previous[k] for k in ('task', 'disk_owner', 'work_disk', 'preparation_sha', 'template'))):
         raise ValueError('concurrent replacement selected a different original task')
+    dev_disk.require_current(config, oss, existing)
     return existing
 
 
@@ -322,7 +295,7 @@ def validate_template_image(config, ecs, oss, opening, launch):
         candidate = optional(oss, image_binding.image_root(config, template['image_id']) + '/candidate.json')
         if (not candidate or template['mode'] != 'prebaked' or candidate.get('image_id') != template['image_id']
                 or candidate.get('base_image_id') != opening['base_image_id'] or candidate.get('region') != region
-                or candidate.get('preparation_sha') != opening['preparation_sha']
+                or candidate.get('preparation_sha') != bound['preparation_sha']
                 or bound != optional(oss, root + '/binding.json')
                 or bound != image_binding.make_binding(launch, candidate, template, independent='disk_owner' in opening)):
             raise ValueError('warm launch differs from its immutable capture or numeric target binding')
@@ -339,7 +312,8 @@ def validate_template_image(config, ecs, oss, opening, launch):
             raise ValueError('base image is not the official Ubuntu 24.04 x86_64 release')
     if template['mode'] == 'prebaked' and not opening['qualify']:
         # Legacy templates restore their own attached data disks.
-        root = image_binding.target_root(config, template) if bound else image_binding.image_root(config, template['image_id'])
+        root = (image_binding.qualification_root(config, template, opening['preparation_sha']) if bound
+                else image_binding.image_root(config, template['image_id']))
         key = root + '/qualified.json'
         release = optional(oss, key)
         image_binding.verify_release(config, release, template, opening['base_image_id'], opening['preparation_sha'], bound)
@@ -445,6 +419,8 @@ def submit_original(config, ecs, oss, opening, params, claimant, timeline, now, 
 
 def allocate(config, ecs, oss, opening, timeline, now, sleep):
     root = attempt_root(config, opening)
+    if 'disk_owner' in opening:
+        dev_disk.require_current(config, oss, opening)
     saved = optional(oss, root + '/instance.json')
     if not saved:
         refusal = optional(oss, root + '/refusal.json')

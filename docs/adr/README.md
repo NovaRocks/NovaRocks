@@ -1018,8 +1018,9 @@ statement family。边界层只能传递或编码 owner 的事实，测试只能
 领域哲学：输入版本与 recipe 由 `versions.json` 唯一声明；普通入口直接消费已有环境，只有实际需要且缺失的输入由同一 builder 创建。消费者使用准备好的端点与只读发布。独占项目、角色退出与普通 schema 清理各有明确归属。
 
 - [ADR-0323](ADR-0323-consume-documented-sql-fixture-inputs.md) — SQL fixture 为何使用文档化的共享和独占项目，以及 READY 怎样绑定和解除登记（active）
-- [ADR-0405](ADR-0405-retain-development-work-disks-and-publish-verified-builds.md) — 计算换机如何保留原盘，以及如何按编译环境复用独立快照（active，部分替代 ADR-0299）
-- [ADR-0299](ADR-0299-separate-development-images-from-task-work-disks.md) — ECS 开发镜像为何只捕获预装工具的系统盘，任务如何独立选择工作盘容量，以及镜像与模板如何取得 SQL 资格（active，独立工作盘的启动、选盘和释放规则由 ADR-0405 更新）
+- [ADR-0413](ADR-0413-pin-development-runtime-scripts-independently-of-system-images.md) — 如何固定镜像、脚本和源码，按 ID 交接工作盘并按核实提交改名（active，部分替代 ADR-0299 和 ADR-0405）
+- [ADR-0405](ADR-0405-retain-development-work-disks-and-publish-verified-builds.md) — 计算换机如何保留原盘、确认写者退出并直接启动指定镜像（active，部分替代 ADR-0299，跨任务复用由 ADR-0413 更新）
+- [ADR-0299](ADR-0299-separate-development-images-from-task-work-disks.md) — ECS 开发镜像为何只捕获预装工具的系统盘，任务如何独立选择工作盘容量，以及镜像与模板如何取得 SQL 资格（active，独立工作盘由 ADR-0405 更新，显式验证范围由 ADR-0413 更新）
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 共享 fixture 如何生成独立角色文件及保留静态真实 listing 证明（active，部分替代 ADR-0283）
 - [ADR-0283](ADR-0283-bind-test-catalogs-before-fe-startup.md) — 测试 catalog 为何在 FE 启动前绑定，schema scope 如何决定清理，以及动态 REST 覆盖何时可退役（active；补充 ADR-0191）
 - [ADR-0155](ADR-0155-fixture-provisioning-and-offline-verification.md) — fixture 输入为何由 `versions.json` 唯一声明，由显式供给者创建缺失输入（active，调用方由 ADR-0323 部分替代）

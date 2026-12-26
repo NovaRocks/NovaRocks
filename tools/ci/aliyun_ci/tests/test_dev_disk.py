@@ -17,10 +17,8 @@
 
 """Request, observe and reconnect an independent ECS disk."""
 
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import timedelta
 import json
 from pathlib import Path
 import threading
@@ -31,9 +29,13 @@ from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_cloud as cloud, dev_disk, dev_image_binding as binding
 from aliyun_ci.config import validate_config
-from aliyun_ci.dev_task import Actions, resume_dev, close_dev, status_dev
+from aliyun_ci.dev_task import resume_dev, close_dev, status_dev
 from aliyun_ci.ports import APIError
 from .test_dev_task import ECS, NOW, Store, config
+
+
+def example():
+    return json.loads((Path(__file__).parents[1] / 'config.dev.example.json').read_text())
 
 
 class Compute(ECS):
@@ -41,9 +43,8 @@ class Compute(ECS):
         super().__init__(cfg)
         self.lock = threading.RLock()
         self.disk = None
-        self.refuse = None
-        self.publication = 'idle'
         self.lost = set()
+        self.reject_name = False
         self.launch = {'ZoneId': 'cn-beijing-f', 'VSwitchId': 'vsw-original',
                        'SecurityGroupId': 'sg-test', 'RamRoleName': cfg['instance_ram_role'],
                        'ImageId': self.launch_image, 'InstanceType': 'ecs.c9i.2xlarge',
@@ -67,14 +68,6 @@ class Compute(ECS):
                     instance['SpotStrategy'] = params['SpotStrategy']
                 instance['VpcAttributes'] = {'VSwitchId': 'vsw-original'}
                 return reply
-            if action == 'RunCommand':
-                assert b'novarocks-dev-publishing-' in base64.b64decode(params['CommandContent'])
-                return dict(InvokeId='check-publish')
-            if action == 'DescribeInvocationResults':
-                assert params['InvokeId'] == 'check-publish'
-                row = dict(InstanceId=params['InstanceId'], InvokeId=params['InvokeId'], InvocationStatus='Success',
-                           ExitCode=0, Output=base64.b64encode(self.publication.encode()).decode())
-                return dict(Invocation=dict(InvocationResults=dict(InvocationResult=[row])))
             if action == 'StopInstance':
                 self.calls.append((action, params))
                 assert params['ForceStop'] is False
@@ -85,6 +78,16 @@ class Compute(ECS):
                 if self.disk and self.disk['InstanceId'] == params['InstanceId']:
                     self.disk.update(InstanceId='', Status='Available')
                 return reply
+            if action == 'ModifyDiskAttribute':
+                self.calls.append((action, params))
+                assert set(params) == {'DiskId', 'DiskName'} and params['DiskId'] == self.disk['DiskId']
+                if self.reject_name:
+                    raise APIError('Forbidden.RAM')
+                self.disk.update(DiskName=params['DiskName'])
+                if action in self.lost:
+                    self.lost.remove(action)
+                    raise TimeoutError()
+                return {}
             if action not in ('DescribeDisks', 'CreateDisk', 'AttachDisk'):
                 return super().call(action, **params)
             self.calls.append((action, params))
@@ -101,8 +104,6 @@ class Compute(ECS):
                 return {'TotalCount': len(rows), 'Disks': {'Disk': deepcopy(rows)}}
             if action == 'CreateDisk':
                 assert not self.disk and 'Category' not in params
-                if self.refuse:
-                    raise self.refuse
                 self.disk = {k: params[k] for k in ('RegionId', 'ZoneId', 'PerformanceLevel', 'Size')}
                 self.disk.update(Category=params['DiskCategory'], SourceSnapshotId=params.get('SnapshotId'))
                 self.disk.update(DiskId='d-retained', Type='data', InstanceId='', Status='Available', DeleteWithInstance=False,
@@ -119,7 +120,7 @@ class Compute(ECS):
 class DiskTests(unittest.TestCase):
     def setUp(self):
         self.value = config().data
-        settings = json.loads((Path(__file__).parents[1] / 'config.dev.example.json').read_text())['work_disk']
+        settings = example()['work_disk']
         self.value['work_disk'] = settings
         self.cfg = validate_config(self.value)
         self.ecs = Compute(self.cfg)
@@ -149,71 +150,6 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(cloud.optional(self.oss, root + '/disk.json')['disk_id'], 'd-retained')
         self.assertEqual(cloud.optional(self.oss, root + '/running-disks.json')['disk_id'], 'd-retained')
 
-    def select_snapshot(self):
-        proposal = self.opening()
-        self.oss = Store()
-        selection = dict(source='snapshot', reason='selected', snapshot_id='s-frozen', size_gib=80,
-                         uuid=proposal['work_disk']['uuid'], key='f' * 64)
-        proposal['work_disk'] = dev_disk.select(proposal, self.value['work_disk'], 150, selection=selection)
-        return cloud.elect(self.oss, cloud.attempt_root(self.cfg, proposal) + '/open.json', proposal)
-
-    def test_snapshot_request_recovers_lost_responses_without_reselection(self):
-        opening = self.select_snapshot()
-        self.ecs.lost = {'CreateDisk', 'AttachDisk'}
-        self.allocate('original')
-        self.allocate('reconnect')
-        request, = self.ecs.calls_for('CreateDisk')
-        self.assertEqual((request['DiskCategory'], request['SnapshotId'], request['Size']),
-                         ('cloud_essd', 's-frozen', 150))
-        self.assertEqual(request['ClientToken'], opening['work_disk']['ClientToken'])
-        self.ecs.disk['SourceSnapshotId'] = 's-wrong'
-        with self.assertRaisesRegex(ValueError, 'source'):
-            dev_disk.ensure(self.cfg, self.ecs, self.oss, opening, 'second', lambda: NOW, None)
-        self.assertFalse(self.ecs.calls_for('ListTagResources'))
-        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
-
-    def test_only_definite_create_disk_snapshot_refusal_closes_the_exact_attempt(self):
-        opening = self.select_snapshot()
-        actions = Actions(self.cfg, self.oss, opening)
-        action = actions.submit_round(dict(kind='round', key='fetch', explicit_key=True, sha='1' * 40, tree='2' * 40,
-                                           test='rust', rust_filter=None, observer='first', bundle_sha256='3' * 64))
-        self.ecs.refuse = APIError('InvalidSnapshotId.NotFound')
-        with self.assertRaises(dev_disk.SnapshotGone):
-            self.allocate('first')
-        self.assertEqual(actions.result(action)['state'], 'not_started')
-        self.assertEqual(actions.result(action)['archive'], 'not_run')
-        self.assertEqual(list(actions.rows())[-1]['kind'], 'close')
-        original, closed = cloud.latest(self.cfg, self.oss, opening['task'])
-        self.assertEqual(original, opening)
-        self.assertEqual(closed['compute'], 'released')
-        self.assertEqual(closed['disk']['state'], 'snapshot_gone')
-        self.assertEqual(closed['disk']['snapshot_id'], 's-frozen')
-        self.assertFalse(self.ecs.calls_for('RunInstances') or self.ecs.calls_for('DeleteInstance'))
-        self.ecs.refuse = None
-        retry = self.opening()
-        self.assertEqual(retry['attempt'], 2)
-        self.assertNotEqual(retry['work_disk']['ClientToken'], opening['work_disk']['ClientToken'])
-        # A late observer of the first submission cannot close the new attempt.
-        with self.assertRaises(dev_disk.SnapshotGone):
-            dev_disk.ensure(self.cfg, self.ecs, self.oss, original, 'late', lambda: NOW, None)
-        self.assertEqual(cloud.latest(self.cfg, self.oss, opening['task']), (retry, None))
-        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
-
-    def test_snapshot_permission_or_unknown_outcome_never_elects_another_disk(self):
-        for error in (APIError('Forbidden'), TimeoutError(), APIError('InvalidSnapshotId.NotReady')):
-            with self.subTest(error=error):
-                self.oss, self.ecs = Store(), Compute(self.cfg)
-                opening = self.select_snapshot()
-                self.ecs.refuse = error
-                for failure in (type(error), TimeoutError):
-                    with self.assertRaises(failure):
-                        dev_disk.ensure(self.cfg, self.ecs, self.oss, opening, 'first',
-                                        lambda: NOW + timedelta(days=1), None)
-                    self.ecs.refuse = APIError('InvalidSnapshotId.NotFound')
-                self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
-                self.assertEqual(cloud.latest(self.cfg, self.oss, opening['task']), (opening, None))
-                self.assertIsNone(dev_disk.snapshot_refusal(self.cfg, self.ecs, self.oss, opening))
-
     def test_on_demand_is_explicit_scoped_and_checked_against_the_actual_instance(self):
         self.value['launch_overrides']['spot_strategy'] = 'NoSpot'
         self.cfg = validate_config(self.value)
@@ -237,6 +173,162 @@ class DiskTests(unittest.TestCase):
         return dict(disk_id='d-retained', uuid=opening['work_disk']['uuid'], label='novarocks-dev',
                       size_gib=150, user='ubuntu', uid=1000, gid=1000, home='/home/ubuntu', bindings={},
                       root='/srv/novarocks-dev', format_state='formatted')
+
+    def adopt(self, task='B', **kw):
+        return cloud.open_attempt(self.cfg, self.oss, task, False, lambda: NOW, ecs=self.ecs,
+                                  data_disk_id='d-retained', **kw)
+
+    def launch(self, opening):
+        return cloud.allocate(self.cfg, self.ecs, self.oss, opening,
+                              Mock(observer=opening['task'], marks={}), lambda: NOW, lambda _: None)
+
+    def finish(self, opening):
+        layout = self.layout(opening)
+        layout['size_gib'] = opening['work_disk']['Size']
+        volume = {k: v for k, v in layout.items() if k != 'format_state'}
+        self.oss.put(dev_disk.root(self.cfg, opening) + '/volume.json', cloud.encode(volume), write_once=True)
+        proof = dict(layout, unmounted=True, ext4={'needs_recovery': False})
+        with patch('aliyun_ci.dev_storage.prepare_guest', return_value={'layout': proof}):
+            return close_dev(self.cfg, self.ecs, self.oss, **dict(self.opts, task=opening['task']))
+
+    def test_handoff_preserves_exact_volume_across_tasks_and_protects_history(self):
+        first = self.opening(data_disk_size_gib=173)
+        self.launch(first)
+        with self.assertRaisesRegex(ValueError, 'busy'):
+            self.adopt()
+        self.finish(first)
+        tags = deepcopy(self.ecs.disk['Tags'])
+        self.cfg = validate_config(dict(self.value, preparation_sha='b' * 40))
+        second = self.adopt()
+        self.assertEqual(second['data_disk_size_gib'], 173)
+        self.assertEqual(second['preparation_sha'], 'b' * 40)
+        self.assertEqual(second['work_disk']['uuid'], first['work_disk']['uuid'])
+        self.assertNotIn('ClientToken', second['work_disk'])
+        context = (self.cfg, self.oss, 'B', False, lambda: NOW)
+        self.assertEqual(cloud.open_attempt(*context, ecs=self.ecs), second)
+        self.assertEqual(self.adopt(), second)
+        for choice in (dict(data_disk_id='d-other'), dict(data_disk_size_gib=173)):
+            with self.assertRaises(ValueError):
+                cloud.open_attempt(*context, ecs=self.ecs, **choice)
+        self.ecs.lost.add('AttachDisk')
+        machine = self.launch(second)
+        self.assertEqual(self.launch(self.adopt()), machine)
+        history = close_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        self.assertEqual(history['disk']['state'], 'superseded')
+        self.assertIn(machine['InstanceId'], self.ecs.instances)
+        self.finish(second)
+        third = self.adopt('C')
+        self.assertEqual(third['handoff_from'], dict(task='B', attempt=1))
+        self.assertEqual(third['original_volume'], second['original_volume'])
+        for old in (first, second):
+            with self.assertRaises(ValueError):
+                resume_dev(self.cfg, self.ecs, self.oss, **dict(self.opts, task=old['task']))
+            with self.assertRaisesRegex(ValueError, 'closed'):
+                self.launch(old)
+        self.launch(third)
+        self.assertEqual(tags, self.ecs.disk['Tags'])
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 3)
+        self.assertEqual([a['DiskId'] for a in self.ecs.calls_for('AttachDisk')], ['d-retained'] * 3)
+
+    def test_detached_without_a_clean_close_is_not_a_handoff(self):
+        first = self.opening()
+        identifier = self.launch(first)['InstanceId']
+        self.ecs.call('DeleteInstance', InstanceId=identifier)
+        with self.assertRaisesRegex(ValueError, 'close cleanly'):
+            self.adopt()
+        self.finish(first)
+        with self.assertRaisesRegex(ValueError, 'close cleanly'):
+            self.adopt()
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+
+    def test_successor_closed_before_attachment_can_pass_on_the_unchanged_volume(self):
+        first = self.opening()
+        self.launch(first)
+        self.finish(first)
+        second = self.adopt()
+        with patch.object(dev_disk, 'attach', side_effect=ConnectionError()), self.assertRaises(ConnectionError):
+            self.launch(second)
+        closed = close_dev(self.cfg, self.ecs, self.oss, **dict(self.opts, task='B'))
+        self.assertIsNone(closed['unmount'])
+        self.assertEqual(closed['disk']['state'], 'retained')
+        third = self.adopt('C')
+        self.assertEqual(third['handoff_from'], dict(task='B', attempt=1))
+        self.assertEqual(third['original_volume'], second['original_volume'])
+        self.assertEqual(len(self.ecs.calls_for('AttachDisk')), 1)
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+
+    def test_allocation_failure_keeps_the_elected_disk_and_recovers_the_same_request(self):
+        first = self.opening()
+        self.launch(first)
+        self.finish(first)
+        put = self.oss.put
+        def lose(key, data, **kw):
+            put(key, data, **kw)
+            if key.endswith('/successor.json'):
+                raise TimeoutError()
+        with patch.object(self.oss, 'put', side_effect=lose):
+            second = self.adopt()
+        with patch.object(cloud, 'submit_original', side_effect=ConnectionError()), self.assertRaises(ConnectionError):
+            self.launch(second)
+        with self.assertRaises(ValueError):
+            resume_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        with self.assertRaises(ValueError):
+            self.adopt('C')
+        self.assertEqual(second, self.adopt())
+        self.assertEqual(self.launch(second)['InstanceId'], self.ecs.disk['InstanceId'])
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+
+    def test_successor_is_exclusive_against_a_replacement_or_another_task(self):
+        for competitor in ('resume', 'C'):
+            with self.subTest(competitor=competitor):
+                self.oss, self.ecs = Store(), Compute(self.cfg)
+                first = self.opening()
+                self.launch(first)
+                closed = self.finish(first)
+                barrier = threading.Barrier(2)
+                claim = dev_disk.claim
+                def synchronized(*args):
+                    barrier.wait(timeout=10)
+                    return claim(*args)
+                def compete(task):
+                    try:
+                        if task == 'resume':
+                            return cloud.replacement(self.cfg, self.ecs, self.oss, first, closed, lambda: NOW)
+                        return self.adopt(task)
+                    except ValueError as error:
+                        self.assertIn('another successor', str(error))
+                with patch.object(dev_disk, 'claim', side_effect=synchronized), ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(compete, ('B', competitor)))
+                winner, = [r for r in results if r]
+                self.launch(winner)
+                if competitor == 'C' or winner['task'] == 'checkout':
+                    losing_task = 'C' if winner['task'] == 'B' else 'B'
+                    closed = close_dev(self.cfg, self.ecs, self.oss, **dict(self.opts, task=losing_task))
+                    self.assertEqual(closed['disk']['state'], 'not_acquired')
+                    self.assertNotIn('disk_id', closed['disk'])
+                    self.assertEqual(len(self.ecs.instances), 1)
+                self.assertEqual(len(self.ecs.calls_for('RunInstances')), 2)
+                self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+
+    def test_no_implicit_pool_and_no_fallback_from_an_invalid_disk(self):
+        first = self.opening()
+        self.launch(first)
+        self.finish(first)
+        for changes in (dict(ZoneId='cn-beijing-h'), dict(DeleteWithInstance=True), dict(Size=42),
+                        dict(Attachments={'Attachment': [{}]}), dict(Tags={}), dict(SourceSnapshotId='s-wrong')):
+            with self.subTest(changes=changes), patch.dict(self.ecs.disk, changes), self.assertRaises(ValueError):
+                self.adopt()
+        with self.assertRaises(ValueError):
+            self.adopt(data_disk_size_gib=150)
+        with patch.object(self.ecs, 'disk', None), self.assertRaises(ValueError):
+            self.adopt()
+        self.assertEqual(cloud.latest(self.cfg, self.oss, 'B'), (None, None))
+        fresh = cloud.open_attempt(self.cfg, self.oss, 'B', False, lambda: NOW, ecs=self.ecs)
+        self.assertIn('ClientToken', fresh['work_disk'])
+        self.assertNotEqual(first['work_disk']['uuid'], fresh['work_disk']['uuid'])
+        self.assertFalse(dev_disk.successor(self.cfg, self.oss, first))
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
 
     def test_only_replacement_can_explicitly_return_to_the_original_spot_template(self):
         self.value['launch_overrides']['spot_strategy'] = 'NoSpot'
@@ -299,7 +391,7 @@ class DiskTests(unittest.TestCase):
             self.opening(data_disk_size_gib=90)
 
     def test_config_and_template_fail_before_creating_any_resource(self):
-        for field, value in [('size_gib', True), ('zone_id', 'cn-other-f'), ('snapshots', True), ('category', 'unknown')]:
+        for field, value in [('size_gib', True), ('zone_id', 'cn-other-f'), ('category', 'unknown')]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate_config(dict(self.value, work_disk={**self.value['work_disk'], field: value}))
         for change in [dict(DataDisks={'DataDisk': [self.ecs.template_work_disk]}), dict(ZoneId='other'),
@@ -359,6 +451,7 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
         self.assertEqual(len(self.ecs.calls_for('RunInstances')), 2)
         self.assertEqual({x['DiskId'] for x in self.ecs.calls_for('AttachDisk')}, {'d-retained'})
+        self.assertFalse(self.ecs.calls_for('ModifyDiskAttribute'))
         guest.stage.assert_not_called()
         guest.start.assert_not_called()
 

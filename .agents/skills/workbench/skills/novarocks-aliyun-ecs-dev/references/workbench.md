@@ -18,6 +18,8 @@ workbench connect "${wb[@]}"
 
 ## 在手动实例交付代码
 
+另一任务留下的托管工作盘须先走[按 ID 交接工作盘](controller.md#按-id-交接工作盘)。仅挂载和手动切换工作树都不会触发托管改名。遇到用户修改或冲突，保留现场并报告，不运行 `reset`、`clean` 或自动暂存。
+
 独立盘任务在 `$HOME/.novarocks-dev/build/checkout` 复用代码和 target，证据在 `$HOME/.novarocks-dev/<task>/<attempt>/rounds/<round>`。抢占后先在本地执行 `dev-resume` 并核对原盘、UUID、HEAD 和工作树。托管实例已自动交付源码，准确 checkout 和日志目录见该轮 `request.json` 的 `checkout`、`round_dir`。以下步骤用于手动实例。先用 `findmnt -T "$HOME/.novarocks-dev"` 与 `lsblk -o NAME,SIZE,SERIAL,FSTYPE,MOUNTPOINTS` 对照工作盘。标准布局把 `$HOME/.novarocks-dev` 绑定到 `/srv/novarocks-dev` 的工作盘，同时在系统盘保留 Rust 工具及 Docker 层。新申请的空盘尚未绑定时，按[手动实例的首次工作盘初始化](manual-disk.md)操作；已有挂载核对原文件系统和 UUID 后直接使用。
 
 在 ECS 上设置和本机相同的 `task`，用开发账户创建 `mkdir -p "$HOME/.novarocks-dev/manual-$task/incoming"`。在本地干净的候选 worktree 打包并上传。这里的 `login_home` 是已核实的远端开发账户 home。
@@ -45,7 +47,6 @@ checkout="$HOME/.novarocks-dev/build/checkout"
   set -eu
   exec 8<"$HOME"
   flock -nx 8
-  test ! -e "/run/novarocks-dev-publishing-$(id -u).json"
   bundle="$HOME/.novarocks-dev/manual-$task/incoming/$sha.bundle"
   if [ ! -d "$checkout/.git" ]; then
     mkdir -p "$checkout"
@@ -114,18 +115,3 @@ workbench exec "${wb[@]}" --output json --command '
 ```
 
 手动实例的结果用 `workbench download <远端文件> <本机路径>` 加原连接参数取回，记录候选 SHA、退出码和原生日志。托管与手动清理均按[取回结果并释放](../SKILL.md#取回结果并释放)核对磁盘保留设置与授权。受托释放手动实例时，在 ECS 控制台或 API 按原实例 ID 操作，用 `DescribeInstances` 核实该 ID 已消失，再按原磁盘 ID 核对保留或释放结果。保留机外证据和任务前缀的清理回执。
-
-## 手动构建回执
-
-只有已核对的标准工作盘和固定 checkout 可以用于跨机复用。确认当前账户、盘 ID、计算实例、路径和工具版本，停止工作区内的其他写者。开发账户在 ECS 上使用独立的可信准备提交执行以下命令，`jobs` 取本次环境核定的编译并发数。回执目录须为新路径。
-
-```bash
-checkout="$HOME/.novarocks-dev/build/checkout"
-output="$HOME/.novarocks-dev/manual-$task/receipts/$request_id"
-python3 -IB "$prep_root/tools/ci/aliyun_ci/instance/dev_build.py" manual \
-  --checkout "$checkout" --output "$output" --instance-id "$instance_id" \
-  --disk-id "$disk_id" --jobs "$jobs"
-printf '%s\n' "$output/build.json"
-```
-
-把打印的绝对路径作为本地的 `remote_record`，使用[控制端发布流程](controller.md#镜像资格与编译快照)。准备版本由本机配置的 `preparation_sha` 固定。来源机和开发账户保持可连接，原盘保留到回执核对完成。发布期间不要手动切换分支、修改源码、编译、卸载或关机。
