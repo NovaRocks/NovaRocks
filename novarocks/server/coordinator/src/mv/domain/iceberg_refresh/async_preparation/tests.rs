@@ -275,6 +275,8 @@ fn comparison_proof_controls_refresh_without_changing_the_candidate_mapping() {
     )
     .unwrap();
     let candidate = RefreshBindingCandidate {
+        previous_policy_current: true,
+        policy_requires_full: false,
         query: super::read_stored_mv_query(
             &projection.definition().query.effective_sql,
             &super::stored_mv_identity(&projection),
