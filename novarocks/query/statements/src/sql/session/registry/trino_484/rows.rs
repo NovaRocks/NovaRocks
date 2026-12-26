@@ -156,7 +156,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("query_max_stage_count", Kind::Integer, true, Domain::Any, Effect::QueryLimit, "Temporary: Maximum number of stages a query can have"),
     property!("query_max_total_memory", Kind::DataSize, true, Domain::Any, Effect::Applied, "Maximum amount of distributed total memory a query can use"),
     property!("query_max_write_physical_size", Kind::DataSize, false, Domain::Any, Effect::QueryLimit, "Maximum write physical size of a query"),
-    property!("query_priority", Kind::Integer, false, Domain::Any, Effect::QueryLimit, "The priority of queries. Larger numbers are higher priority"),
+    property!("query_priority", Kind::Integer, false, Domain::Any, Effect::Applied, "The priority of queries. Larger numbers are higher priority"),
     property!("query_retry_attempts", Kind::Integer, false, Domain::Any, Effect::RetryMode, "Maximum number of query retry attempts"),
     property!("redistribute_writes", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Force parallel distributed writes"),
     property!("remote_task_adaptive_update_request_size_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Experimental: Enable adaptive adjustment for size of remote task update request"),

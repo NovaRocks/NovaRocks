@@ -260,6 +260,18 @@ impl DeleteCandidateIndex {
     pub(crate) fn from_observed_facts_checked<E>(
         domain: Arc<ReadDomain>,
         facts: impl IntoIterator<Item = Arc<DeleteFact>>,
+        active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, super::ConstructionFailure<E>> {
+        Self::from_observed_facts_for_projection(domain, facts, None, active)
+    }
+
+    /// The planning-only From observation may establish that a historical
+    /// key is needed. Such an index cannot authorize a scan. It still closes
+    /// the complete observation, including duplicates and applicability.
+    pub(crate) fn from_observed_facts_for_projection<E>(
+        domain: Arc<ReadDomain>,
+        facts: impl IntoIterator<Item = Arc<DeleteFact>>,
+        mut history: Option<(&crate::iceberg::spec::Schema, &mut Option<i32>)>,
         mut active: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<Self, super::ConstructionFailure<E>> {
         active().map_err(super::ConstructionFailure::Original)?;
@@ -274,7 +286,17 @@ impl DeleteCandidateIndex {
             let kind = match fact.kind() {
                 DeleteKind::Equality(fields) => {
                     if validated_groups.insert(fields.clone()) {
-                        fields.validate_schema(&schema)?;
+                        let (binding, missing) = EqualityFieldGroup::binding_schema(
+                            fields.fields().iter().map(|&(id, _)| id),
+                            &schema,
+                            history.as_ref().map(|(schema, _)| *schema),
+                        );
+                        fields.validate_schema(binding)?;
+                        if let Some(id) = missing
+                            && let Some((_, first)) = &mut history
+                        {
+                            first.get_or_insert(id);
+                        }
                     }
                     BucketKind::Equality(EqualityBucketKey {
                         scope: fact.equality_scope(),

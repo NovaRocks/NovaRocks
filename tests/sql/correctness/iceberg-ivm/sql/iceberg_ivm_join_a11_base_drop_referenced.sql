@@ -66,7 +66,7 @@ INSERT INTO ice_rest.ns_${uuid0}.join_left_${uuid0} VALUES
   ROW(3, 20, 300);
 
 -- query 7
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW join_mv_${uuid0};
 
 -- query 8

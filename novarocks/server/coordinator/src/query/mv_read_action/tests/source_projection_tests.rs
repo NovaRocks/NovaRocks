@@ -79,16 +79,33 @@ struct DefinitionAccessFixture {
     previews: AtomicUsize,
 }
 
+pub(crate) struct ReadObservation {
+    pub(crate) partial: bool,
+    pub(crate) window: ConnectorMvSourceWindow,
+    pub(crate) completion_error: Option<ConnectorError>,
+    pub(crate) storage_error: Option<ConnectorError>,
+    pub(crate) missing_source: bool,
+    pub(crate) changed_mapping: std::sync::atomic::AtomicBool,
+    pub(crate) runtime: novarocks_connector_types::ConnectorControlRuntimeId,
+    pub(crate) completions: AtomicUsize,
+    pub(crate) windows: AtomicUsize,
+    pub(crate) grace: bool,
+    pub(crate) changed_version: bool,
+    pub(crate) definition: Option<&'static str>,
+    published: bool,
+}
+
 pub(crate) struct SourceFixture {
+    pub(crate) read: Option<ReadObservation>,
     access: Option<DefinitionAccessFixture>,
     descriptor: CatalogConnectorBinding,
     epoch: LocalConnectorBindingEpoch,
     binding: novarocks_connector_types::ConnectorReadBinding,
     projection: MvKeyedDocumentProjection,
-    current: MvKeyedObservedCurrentDocuments,
+    pub(crate) current: MvKeyedObservedCurrentDocuments,
     target_names: BTreeMap<FieldIdentity, String>,
-    initial_observations: AtomicUsize,
-    target_observations: AtomicUsize,
+    pub(crate) initial_observations: AtomicUsize,
+    pub(crate) target_observations: AtomicUsize,
     publication_history: BTreeMap<i64, KeyedSnapshotObservation>,
     preparations: AtomicUsize,
     requests: Mutex<Vec<ConnectorReadSourcePreparationRequest>>,
@@ -150,6 +167,113 @@ impl SourceFixture {
         Self::with_definition(self_join, None)
     }
 
+    pub(crate) fn for_read(partial: bool) -> Arc<Self> {
+        let mut source = Self::new(false);
+        Arc::get_mut(&mut source).unwrap().read = Some(ReadObservation {
+            partial,
+            window: ConnectorMvSourceWindow::Equivalent,
+            completion_error: None,
+            storage_error: None,
+            missing_source: false,
+            changed_mapping: std::sync::atomic::AtomicBool::new(false),
+            runtime: novarocks_connector_types::testkit::connector_control_runtime_id(),
+            completions: AtomicUsize::new(0),
+            windows: AtomicUsize::new(0),
+            grace: false,
+            changed_version: false,
+            definition: None,
+            published: false,
+        });
+        let facts = source.bind_original_projection();
+        let fixture = Arc::get_mut(&mut source).unwrap();
+        fixture.current = observed_current_keyed(&facts, fixture.binding.catalog_handle().clone());
+        fixture.projection = facts;
+        fixture.read.as_mut().unwrap().published = true;
+        *fixture.schema_projections.get_mut() = 0;
+        source
+    }
+
+    pub(crate) async fn with_read_catalog<F: std::future::Future<Output = ()>>(
+        self: &Arc<Self>,
+        index: novarocks_mv::rewrite_index::RewriteIndex,
+        elapsed: std::time::Duration,
+        check: impl FnOnce(
+            crate::query_execution::completion_facts::CoordinatorCatalogFacts,
+            Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+        ) -> F,
+    ) {
+        use crate::catalog_application::query_bindings::QueryTableBindingStore;
+        use crate::query_execution::completion_facts::{
+            CompletionFactOwners, CoordinatorCatalogFacts, StatementFactScope,
+        };
+        use novarocks_scalar_types::{
+            StatementStartUtc, StatementTimeEnvironment, TemporalLocale, TimeZoneKey,
+        };
+
+        let (mut executors, blocking) =
+            crate::task_execution::blocking_io::tests::original_executors(
+                tokio::runtime::Handle::current(),
+            );
+        let (_control, _root, capacity, _handle) =
+            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
+        let start = std::time::Duration::from_millis(
+            self.current
+                .servable_publication()
+                .unwrap()
+                .refresh_state
+                .as_ref()
+                .unwrap()
+                .refresh_start_timestamp_ms,
+        ) + elapsed;
+        let scope = StatementFactScope::binding_only(
+            &Default::default(),
+            bindings.clone(),
+            crate::connector::test_request_context(),
+            Some("ice"),
+            capacity.scope(),
+            capacity.clone(),
+        )
+        .unwrap()
+        .with_statement_time(Some(StatementTimeEnvironment {
+            start: StatementStartUtc::try_new(
+                i64::try_from(start.as_secs()).unwrap(),
+                start.subsec_nanos(),
+            )
+            .unwrap(),
+            zone: TimeZoneKey::UTC,
+            locale: TemporalLocale::English,
+        }));
+        let (constants, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &crate::fixtures::functions::Value,
+            ]);
+        let owners = CompletionFactOwners::new(
+            crate::query_execution::completion_facts::read_apply_operations_bytes(
+                novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+            )
+            .unwrap(),
+            Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
+            None,
+            self.control_host(),
+            Arc::new(crate::connector::UnifiedStatisticsResolver::default()),
+            index,
+            self.clone(),
+            executors.dispatcher(),
+            blocking,
+            Arc::new(novarocks_query::view::QueryViewService::new()),
+            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
+            Arc::new(constants),
+        )
+        .with_mv_view_functions(functions, crate::application::test_constant_policy());
+        check(CoordinatorCatalogFacts::new(owners, scope), bindings).await;
+        executors.shutdown().await;
+    }
+
+    fn read_identity(&self) -> novarocks_catalog_types::naming::TableIdentity {
+        novarocks_catalog_types::naming::TableIdentity::new("ice", "sales", self.view_name())
+    }
+
     fn with_definition(self_join: bool, stored_sql: Option<&str>) -> Arc<Self> {
         let mut fixture = KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
@@ -166,6 +290,7 @@ impl SourceFixture {
         );
         let current = observed_current_keyed(&projection, catalog.clone());
         let mut source = Arc::new(Self {
+            read: None,
             access: None,
             descriptor: CatalogConnectorBinding {
                 connector_name: ConnectorName::parse("iceberg").unwrap(),
@@ -497,12 +622,27 @@ impl SourceFixture {
             },
             |access| access.execution_mode.clone(),
         );
+        if let Some(read) = &self.read {
+            if read.grace {
+                metadata.properties.push((
+                    novarocks_mv::freshness::MV_GRACE_PERIOD_PROPERTY.into(),
+                    "PT10S".into(),
+                ));
+            }
+            if read.changed_version {
+                public.version.version_id += 1;
+                metadata.iceberg_version = Some(public.version);
+            }
+            if let Some(definition) = read.definition {
+                metadata.definition.raw_sql = definition.into();
+            }
+        }
         Some(public)
     }
 
     /// Names other than the base table and the storage table are not tables.
     fn require_table(&self, table: &ConnectorTableIdentity) -> Result<(), ConnectorError> {
-        if self.access.is_some()
+        if (self.access.is_some() || self.read.is_some())
             && *table != self.source_identity()
             && *table != self.projection.source_revision().target
         {
@@ -657,7 +797,9 @@ impl SourceFixture {
                 })
                 .collect()
         };
-        if source && initial {
+        // The implicit Current window uses the pin's schema on its prepared To.
+        // The cost-only From request still projects its historical schema.
+        if source && snapshot == self.snapshot {
             match self.initial_schema {
                 InitialSourceSchema::MissingBoundField => {
                     fields.retain(|field| field.name() != "amount");
@@ -749,7 +891,7 @@ impl SourceFixture {
             )),
         )
     }
-    fn control_host(self: &Arc<Self>) -> Arc<novarocks_catalog::ConnectorControlHost> {
+    pub(crate) fn control_host(self: &Arc<Self>) -> Arc<novarocks_catalog::ConnectorControlHost> {
         let template = novarocks_catalog::test_support::test_control_binding_for(
             self.descriptor.catalog_name.clone(),
             self.epoch.to_bytes()[0],
@@ -757,7 +899,10 @@ impl SourceFixture {
         let control = ConnectorControlBinding::try_new_with_statistics(
             self.descriptor.clone(),
             self.epoch,
-            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            self.read.as_ref().map_or_else(
+                novarocks_connector_types::testkit::connector_control_runtime_id,
+                |read| read.runtime,
+            ),
             self.clone(),
             template.planning().clone(),
             template.execution_distribution().clone(),
@@ -879,8 +1024,16 @@ impl ConnectorMetadata for SourceFixture {
         &self.descriptor.catalog_name
     }
     fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
-        panic!("no listing in refresh preparation")
+        assert!(self.read.is_some(), "no listing in refresh preparation");
+        Ok(true)
     }
+    fn namespace_exists_async(
+        &self,
+        request: ConnectorNamespaceRequest,
+    ) -> futures::future::BoxFuture<'_, Result<bool, ConnectorError>> {
+        Box::pin(async move { self.namespace_exists(request) })
+    }
+
     fn table_exists(&self, _: ConnectorTableRequest) -> Result<bool, ConnectorError> {
         panic!("no existence fallback")
     }
@@ -901,18 +1054,33 @@ impl ConnectorMetadata for SourceFixture {
             self.initial_observations.fetch_add(1, Ordering::SeqCst);
             Ok(ConnectorTablePreparation::new(
                 self.descriptor.catalog_name.clone(),
-                true,
+                (true, true),
             ))
         })
     }
     fn prepare_table(&self, request: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {
         Box::pin(async move {
             self.require_table(&request.table)?;
-            if self.access.is_some() && request.table == self.source_identity() {
-                // CREATE reads its base table through the ordinary observation.
+            if let Some(read) = &self.read {
+                if request.table == self.source_identity() {
+                    self.initial_observations.fetch_add(1, Ordering::SeqCst);
+                    if read.missing_source {
+                        return Err(ConnectorError::new(
+                            ConnectorErrorKind::NotFound,
+                            "base table is missing",
+                        ));
+                    }
+                } else if let Some(error) = &read.storage_error {
+                    return Err(error.clone());
+                }
+            }
+            if (self.access.is_some() || self.read.is_some())
+                && request.table == self.source_identity()
+            {
+                // CREATE and view definition analysis use ordinary observations.
                 return Ok(ConnectorTablePreparation::new(
                     self.descriptor.catalog_name.clone(),
-                    true,
+                    (true, true),
                 ));
             }
             assert_eq!(
@@ -923,7 +1091,7 @@ impl ConnectorMetadata for SourceFixture {
             self.target_observations.fetch_add(1, Ordering::SeqCst);
             Ok(ConnectorTablePreparation::new(
                 self.descriptor.catalog_name.clone(),
-                false,
+                (false, true),
             ))
         })
     }
@@ -932,10 +1100,77 @@ impl ConnectorMetadata for SourceFixture {
         prepared: ConnectorTablePreparation,
         creation: &mut ConnectorReadSchemaCreation<'_>,
     ) -> CompileResult<ConnectorTableMetadata> {
-        self.metadata(
-            prepared.into_facts::<bool>(&self.descriptor.catalog_name)?,
-            creation,
-        )
+        let (source, initial) =
+            prepared.into_facts::<(bool, bool)>(&self.descriptor.catalog_name)?;
+        if initial {
+            self.metadata(source, creation)
+        } else {
+            self.metadata_for_projection(source, false, self.snapshot, creation)
+        }
+    }
+
+    fn create_observed_snapshot(
+        &self,
+        original: &ConnectorTableMetadata,
+        snapshot: i64,
+        _: &ConnectorRequestContext,
+        creation: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> CompileResult<ConnectorTableMetadata> {
+        if original.identity == self.source_identity() {
+            return self.metadata_for_projection(true, false, snapshot, creation);
+        }
+        assert_eq!(original.identity, self.current.view.table);
+        assert_eq!(snapshot, 11);
+        Ok(original.clone())
+    }
+
+    fn complete_table_observation<'a>(
+        &'a self,
+        original: &'a ConnectorTableMetadata,
+        context: ConnectorRequestContext,
+    ) -> ConnectorTablePreparationFuture<'a> {
+        Box::pin(async move {
+            context.check_active()?;
+            let read = self.read.as_ref().unwrap();
+            assert!(read.partial);
+            assert_eq!(original.table.payload().as_ref(), b"original-source-18");
+            read.completions.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = &read.completion_error {
+                return Err(error.clone());
+            }
+            Ok(ConnectorTablePreparation::new(
+                self.descriptor.catalog_name.clone(),
+                (true, false),
+            ))
+        })
+    }
+
+    fn mv_source_window_relation(
+        &self,
+        observed: &ConnectorTableMetadata,
+        from: &ConnectorExactSemanticRevision,
+        to: &ConnectorExactSemanticRevision,
+        _: &ConnectorRequestContext,
+    ) -> Result<ConnectorMvSourceWindow, ConnectorError> {
+        let read = self.read.as_ref().unwrap();
+        assert_eq!(
+            self.read_selector_from_exact_revision(&observed.table, from)?,
+            ConnectorReadSelector::SnapshotId(17)
+        );
+        assert_eq!(
+            self.read_selector_from_exact_revision(&observed.table, to)?,
+            ConnectorReadSelector::SnapshotId(18)
+        );
+        assert_eq!(
+            observed.table.payload().as_ref(),
+            if read.partial {
+                &b"prepared-source-to-18"[..]
+            } else {
+                &b"original-source-18"[..]
+            }
+        );
+        read.windows.fetch_add(1, Ordering::SeqCst);
+        Ok(read.window)
     }
     fn load_table(
         &self,
@@ -949,6 +1184,23 @@ impl ConnectorMetadata for SourceFixture {
         original: &ConnectorTableMetadata,
         _context: &ConnectorRequestContext,
     ) -> Result<(ConnectorReadReferenceFacts, bool), ConnectorError> {
+        if original.identity == self.source_identity() {
+            let partial = self.read.as_ref().is_some_and(|read| read.partial)
+                && original.table.payload().as_ref() == b"original-source-18";
+            return Ok((
+                ConnectorReadReferenceFacts::try_new(
+                    if partial { vec![18] } else { vec![17, 18] },
+                    vec![],
+                    vec![ConnectorReadNamedReference {
+                        name: "main".into(),
+                        kind: ConnectorReadReferenceKind::Branch,
+                        snapshot_id: 18,
+                    }],
+                    Some(18),
+                )?,
+                !partial,
+            ));
+        }
         assert_eq!(original.identity, self.current.view.table);
         assert_eq!(original.table.payload().as_ref(), b"original-target-11");
         let snapshot = self.current.view.current_snapshot.unwrap();
@@ -1099,6 +1351,7 @@ impl TypedConnectorReadMetadata for SourceFixture {
                 Some(18),
             )?;
             if request.selection() == ConnectorReadSourceSelection::Snapshot(17) {
+                assert!(!request.uses_current_schema());
                 assert!(request.from_revision().is_none());
                 assert_eq!(request.to_revision(), &from);
                 self.historical_requests
@@ -1120,6 +1373,7 @@ impl TypedConnectorReadMetadata for SourceFixture {
                 request.selection(),
                 ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(17, 18))
             );
+            assert!(request.uses_current_schema());
             assert_eq!(request.from_revision(), Some(&from));
             assert_eq!(request.to_revision(), &to);
             self.preparations.fetch_add(1, Ordering::SeqCst);
@@ -1288,6 +1542,36 @@ impl ConnectorReadWireEncoder for NoEncoding {
     }
 }
 impl MvStorageObservationPort for SourceFixture {
+    fn compare_source_mapping(
+        &self,
+        _: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        published: &[u8],
+        current: &[u8],
+        from: Option<i64>,
+        context: &ConnectorRequestContext,
+    ) -> Result<MvSourceMappingComparison, ConnectorError> {
+        assert_eq!(from, Some(17));
+        assert_eq!(published, b"old mapping");
+        assert_eq!(current, b"extended mapping");
+        if !self.observed_read_references(metadata, context)?.1 {
+            return Ok(MvSourceMappingComparison::NeedHistory);
+        }
+        Ok(
+            if self
+                .read
+                .as_ref()
+                .unwrap()
+                .changed_mapping
+                .load(Ordering::SeqCst)
+            {
+                MvSourceMappingComparison::Changed
+            } else {
+                MvSourceMappingComparison::Same
+            },
+        )
+    }
+
     fn observe_source_binding(
         &self,
         _: &ConnectorControlPlanningPin,
@@ -1345,7 +1629,13 @@ impl MvStorageObservationPort for SourceFixture {
             read_declarations_fact: MvSourceBindingFact::from_canonical_bytes(
                 b"fixture-declarations".to_vec(),
             ),
-            complete_name_mapping: None,
+            complete_name_mapping: self.read.as_ref().map(|read| {
+                MvSourceBindingFact::from_canonical_bytes(if read.published {
+                    b"extended mapping".to_vec()
+                } else {
+                    b"old mapping".to_vec()
+                })
+            }),
             endpoint_visibility: MvSourceEndpointVisibility::Unproven { snapshot_id: 18 },
         })
     }
@@ -1399,9 +1689,24 @@ impl MvStorageObservationPort for SourceFixture {
         metadata: &ConnectorTableMetadata,
         context: ConnectorRequestContext,
     ) -> Result<novarocks_connector_api::connector::MvSourceSchemaObservation, ConnectorError> {
+        if metadata.identity == self.current.view.table {
+            return MvSourceSchemaObservation::try_new(
+                metadata.identity.clone(),
+                self.current.view.object_id.clone(),
+                metadata.version.clone().unwrap(),
+                MvSourceFormatVersion::V3,
+                Some(11),
+                true,
+                self.target_fields()
+                    .into_iter()
+                    .map(|(_, field)| field)
+                    .collect(),
+                &context,
+            );
+        }
         let (initial, snapshot) = match metadata.table.payload().as_ref() {
             b"original-source-18" => (true, 18),
-            b"prepared-source-to-18" => (false, 18),
+            b"prepared-source-to-18" => (true, 18),
             b"prepared-source-from-17" => (false, 17),
             _ => panic!("source schema must project the original pin or a retained snapshot"),
         };
@@ -1749,6 +2054,244 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
     }
 }
 
+#[tokio::test]
+async fn named_grace_skips_definition_and_quoted_catalog_on_initial_and_cached_reads() {
+    use std::time::Duration;
+    let mut source = SourceFixture::for_read(true);
+    let read = Arc::get_mut(&mut source).unwrap().read.as_mut().unwrap();
+    read.grace = true;
+    read.definition = Some(r#"SELECT amount FROM absent.sales."orders$snapshots""#);
+    let name = source.read_identity();
+    source
+        .with_read_catalog(
+            Default::default(),
+            Duration::from_secs(10),
+            |catalog, bindings| async move {
+                for _ in 0..2 {
+                    assert!(
+                        catalog
+                            .resolve_test_storage(name.clone(), None)
+                            .await
+                            .unwrap()
+                    );
+                    assert!(
+                        !bindings.has_catalog_qualification(&CatalogName::parse("absent").unwrap())
+                    );
+                    let nested = bindings.mv_nested_view_reads();
+                    assert_eq!(nested.len(), 1);
+                    assert_eq!(nested.values().next().unwrap().sources_exact, None);
+                }
+            },
+        )
+        .await;
+    assert_eq!(source.target_observations.load(Ordering::SeqCst), 1);
+    assert_eq!(source.initial_observations.load(Ordering::SeqCst), 0);
+    assert_eq!(source.schema_projections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn historical_edge_proves_sources_after_an_unchecked_named_read() {
+    use crate::mv::domain::view_read::MvHistoricalRead;
+    use std::time::Duration;
+    let mut source = SourceFixture::for_read(true);
+    Arc::get_mut(&mut source)
+        .unwrap()
+        .read
+        .as_mut()
+        .unwrap()
+        .grace = true;
+    let name = source.read_identity();
+    let public = &source.current.public_view;
+    let edge = MvHistoricalRead {
+        identity: name.clone(),
+        view_uuid: public.version.uuid,
+        view_version_id: public.version.version_id,
+        storage_object: source.current.view.object_id.clone(),
+        scan_snapshot: 11,
+    };
+    source
+        .with_read_catalog(
+            Default::default(),
+            Duration::from_secs(1),
+            |catalog, bindings| async move {
+                assert!(
+                    catalog
+                        .resolve_test_storage(name.clone(), None)
+                        .await
+                        .unwrap()
+                );
+                assert_eq!(
+                    bindings
+                        .mv_nested_view_reads()
+                        .values()
+                        .next()
+                        .unwrap()
+                        .sources_exact,
+                    None
+                );
+                assert!(
+                    catalog
+                        .resolve_test_storage(name, Some(edge))
+                        .await
+                        .unwrap()
+                );
+                let nested = bindings.mv_nested_view_reads();
+                assert_eq!(nested.len(), 1);
+                assert_eq!(nested.values().next().unwrap().sources_exact, Some(true));
+            },
+        )
+        .await;
+    assert_eq!(source.target_observations.load(Ordering::SeqCst), 1);
+    assert_eq!(source.initial_observations.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        source
+            .read
+            .as_ref()
+            .unwrap()
+            .completions
+            .load(Ordering::SeqCst),
+        2
+    );
+}
+
+#[tokio::test]
+async fn named_grace_requires_matching_version_time_and_intact_publication() {
+    use std::time::Duration;
+    for (changed, elapsed) in [
+        (true, Duration::from_secs(1)),
+        (false, Duration::from_secs(10) + Duration::from_nanos(1)),
+    ] {
+        let mut source = SourceFixture::for_read(false);
+        let read = Arc::get_mut(&mut source).unwrap().read.as_mut().unwrap();
+        read.grace = true;
+        read.changed_version = changed;
+        let name = source.read_identity();
+        source
+            .with_read_catalog(
+                Default::default(),
+                elapsed,
+                |catalog, bindings| async move {
+                    assert!(catalog.resolve_test_storage(name, None).await.unwrap());
+                    assert_eq!(
+                        bindings
+                            .mv_nested_view_reads()
+                            .values()
+                            .next()
+                            .unwrap()
+                            .sources_exact,
+                        Some(true)
+                    );
+                },
+            )
+            .await;
+        assert_eq!(source.initial_observations.load(Ordering::SeqCst), 1);
+    }
+    let mut source = SourceFixture::for_read(false);
+    let fixture = Arc::get_mut(&mut source).unwrap();
+    fixture.read.as_mut().unwrap().grace = true;
+    fixture.current.view.current_records.clear();
+    let name = source.read_identity();
+    source
+        .with_read_catalog(
+            Default::default(),
+            Duration::from_secs(1),
+            |catalog, bindings| async move {
+                assert!(catalog.resolve_test_storage(name, None).await.is_err());
+                assert!(bindings.mv_nested_view_reads().is_empty());
+            },
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn named_mapping_and_ancestry_share_one_completion_per_occurrence() {
+    use ConnectorMvSourceWindow::{Advanced, Equivalent, Unproven};
+    use std::time::Duration;
+    for partial in [true, false] {
+        for window in [Equivalent, Advanced, Unproven] {
+            let mut source = SourceFixture::for_read(partial);
+            Arc::get_mut(&mut source)
+                .unwrap()
+                .read
+                .as_mut()
+                .unwrap()
+                .window = window;
+            let name = source.read_identity();
+            source
+                .with_read_catalog(
+                    Default::default(),
+                    Duration::from_secs(1),
+                    |catalog, _| async move {
+                        assert_eq!(
+                            catalog.resolve_test_storage(name, None).await.unwrap(),
+                            window == Equivalent
+                        );
+                    },
+                )
+                .await;
+            let read = source.read.as_ref().unwrap();
+            assert_eq!(
+                read.completions.load(Ordering::SeqCst),
+                if partial { 2 } else { 0 }
+            );
+            assert_eq!(
+                read.windows.load(Ordering::SeqCst),
+                if window == Unproven { 1 } else { 2 }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn named_history_completion_preserves_conflict_io_and_resource_errors() {
+    use novarocks_sql::compiler::SqlCompileError;
+    use std::time::Duration;
+    for (kind, message) in [
+        (
+            ConnectorErrorKind::InvalidRequest,
+            "observation version changed",
+        ),
+        (ConnectorErrorKind::Unavailable, "history I/O failed"),
+        (
+            ConnectorErrorKind::ResourceExhausted,
+            "metadata CPU unavailable",
+        ),
+    ] {
+        let mut source = SourceFixture::for_read(true);
+        let error = ConnectorError::new(kind, message);
+        Arc::get_mut(&mut source)
+            .unwrap()
+            .read
+            .as_mut()
+            .unwrap()
+            .completion_error = Some(error.clone());
+        let name = source.read_identity();
+        source
+            .with_read_catalog(
+                Default::default(),
+                Duration::from_secs(1),
+                |catalog, _| async move {
+                    let failure = catalog.resolve_test_storage(name, None).await.unwrap_err();
+                    if kind == ConnectorErrorKind::ResourceExhausted {
+                        assert!(matches!(failure, SqlCompileError::ResourceExhausted));
+                    } else {
+                        assert_eq!(
+                            failure
+                                .source_failure()
+                                .unwrap()
+                                .downcast_ref::<ConnectorError>(),
+                            Some(&error)
+                        );
+                    }
+                },
+            )
+            .await;
+        let read = source.read.as_ref().unwrap();
+        assert_eq!(read.completions.load(Ordering::SeqCst), 1);
+        assert_eq!(read.windows.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_storage_pin() {
     use crate::catalog_application::{
@@ -2065,7 +2608,11 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
                 .unwrap()
                 .schema()
                 .field_with_name("unrelated_current")
-                .is_err()
+                .is_ok()
+        );
+        assert_eq!(
+            captured.metadata().unwrap().table.payload().as_ref(),
+            b"prepared-source-to-18",
         );
         // The same fake Connector projects the retained source facts; this call
         // cannot load metadata or start SourceRead work (both callbacks panic).
@@ -2077,7 +2624,7 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
             actual_read_schema
                 .fields()
                 .iter()
-                .all(|field| field.name != "unrelated_current")
+                .any(|field| field.name == "unrelated_current")
         );
     }
     let projections_before = source.schema_projections.load(Ordering::SeqCst);

@@ -1855,9 +1855,7 @@ pub(crate) fn build_table_metadata_with_domains(
                 .into());
             }
             let schema = if matches!(projection, TableMetadataProjection::CurrentSnapshotTo(_)) {
-                crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_current_source_schema(
-                    metadata, snapshot_id,
-                )?
+                crate::change_planning::SourceSchema::Current.resolve(metadata, snapshot_id)?
             } else {
                 crate::change_planning::resolved_window_schema(metadata, snapshot_id)?
             };

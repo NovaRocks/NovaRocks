@@ -30,6 +30,7 @@ use novarocks_query::{
     },
     statement_kind::StatementKind,
 };
+use novarocks_resource_group_types::QueryType;
 
 fn admit(
     sql: &str,
@@ -55,6 +56,101 @@ fn error_code(error: &QueryServiceError) -> &str {
 }
 
 #[test]
+fn resource_group_query_types_follow_trino_484_statements() {
+    let empty = PreparedStatementSnapshot::default();
+    for (sql, expected) in [
+        ("SELECT 1", QueryType::Select),
+        ("VALUES 1", QueryType::Select),
+        (
+            "WITH SESSION query_priority = 7 SELECT 1",
+            QueryType::Select,
+        ),
+        (
+            "EXPLAIN WITH SESSION query_priority = 7 SELECT 1",
+            QueryType::Explain,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH SESSION query_priority = 7 SELECT 1",
+            QueryType::Select,
+        ),
+        ("EXPLAIN DELETE FROM t", QueryType::Explain),
+        ("EXPLAIN REFRESH MATERIALIZED VIEW mv", QueryType::Explain),
+        ("SHOW CATALOGS", QueryType::Describe),
+        ("SHOW SCHEMAS", QueryType::Describe),
+        ("SHOW TABLES", QueryType::Describe),
+        ("SHOW COLUMNS FROM t", QueryType::Describe),
+        ("SHOW FUNCTIONS", QueryType::Describe),
+        ("SHOW SESSION", QueryType::Describe),
+        ("SHOW BRANCHES FROM TABLE t", QueryType::Describe),
+        ("SHOW CREATE TABLE t", QueryType::Describe),
+        ("SHOW CREATE VIEW v", QueryType::Describe),
+        ("SHOW CREATE MATERIALIZED VIEW mv", QueryType::Describe),
+        ("SHOW STATS FOR t", QueryType::Describe),
+        ("INSERT INTO t VALUES (1)", QueryType::Insert),
+        ("CREATE TABLE t AS SELECT 1", QueryType::Insert),
+        ("REFRESH MATERIALIZED VIEW mv", QueryType::Insert),
+        ("UPDATE t SET x = 1", QueryType::Update),
+        (
+            "EXECUTE IMMEDIATE 'UPDATE t SET x = ?' USING 1",
+            QueryType::Update,
+        ),
+        ("DELETE FROM t", QueryType::Delete),
+        (
+            "MERGE INTO dst USING src ON TRUE WHEN MATCHED THEN DELETE",
+            QueryType::Merge,
+        ),
+        ("ANALYZE t", QueryType::Analyze),
+        (
+            "ALTER TABLE t EXECUTE optimize",
+            QueryType::AlterTableExecute,
+        ),
+        ("CREATE TABLE t (x BIGINT)", QueryType::DataDefinition),
+        ("TRUNCATE TABLE t", QueryType::DataDefinition),
+        ("CALL lake.system.proc()", QueryType::DataDefinition),
+        ("SET SESSION query_priority = 7", QueryType::DataDefinition),
+        ("RESET SESSION query_priority", QueryType::DataDefinition),
+    ] {
+        let admitted = admit(sql, &empty).unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        assert_eq!(admitted.query_type, Some(expected), "{sql}");
+    }
+}
+
+#[test]
+fn execution_classifies_the_bound_statement_and_preserves_both_sources() {
+    let stored = "WITH SESSION query_priority = 7 SELECT 1";
+    let snapshot = one_definition("p", stored);
+    for request in [
+        "EXECUTE p",
+        "EXECUTE p  ",
+        "EXECUTE p\n",
+        "/* comment */ EXECUTE p",
+        "EXECUTE IMMEDIATE 'WITH SESSION query_priority = 7 SELECT 1'",
+    ] {
+        let admitted = admit(request, &snapshot).unwrap();
+        assert_eq!(admitted.query_type, Some(QueryType::Select), "{request}");
+        assert_eq!(admitted.source.request_sql().as_ref(), request);
+        assert_eq!(admitted.source.sql().as_ref(), stored);
+    }
+
+    let request = "EXECUTE IMMEDIATE 'WITH SESSION query_priority = ? SELECT 1' USING 7";
+    let admitted = admit(request, &snapshot).unwrap();
+    assert_eq!(admitted.query_type, Some(QueryType::Select));
+    assert_eq!(admitted.source.request_sql().as_ref(), request);
+    let effective = admitted.source.sql();
+    assert_eq!(
+        effective.as_ref(),
+        "WITH SESSION query_priority = ? SELECT 1"
+    );
+    let parameters = admitted.parameters.unwrap();
+    let [position] = parameters.positions() else {
+        panic!("expected the priority parameter")
+    };
+    assert_eq!(&effective[position.start()..position.end()], "?");
+    let value = parameters.argument_at(*position).unwrap();
+    assert_eq!(&request[value.span().start()..value.span().end()], "7");
+}
+
+#[test]
 fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() {
     let original = one_definition("a,=+é", "SELECT 11");
     let admitted = admit(
@@ -62,6 +158,7 @@ fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() 
         &original,
     )
     .unwrap();
+    assert_eq!(admitted.query_type, Some(QueryType::DataDefinition));
     let TrinoStatementAction::Session(TrinoSessionAction::Prepare { name, sql }) = admitted.action
     else {
         panic!("expected PREPARE session action");
@@ -81,6 +178,7 @@ fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() 
     );
 
     let deallocate = admit(r#"DEALLOCATE PREPARE "a,=+é""#, &original).unwrap();
+    assert_eq!(deallocate.query_type, Some(QueryType::DataDefinition));
     let TrinoStatementAction::Session(TrinoSessionAction::DeallocatePrepare { name }) =
         deallocate.action
     else {
@@ -109,6 +207,7 @@ fn named_execution_uses_an_exact_request_snapshot_and_the_effective_owner() {
         ));
     }
     let result = admit("EXECUTE p USING CAST(NULL AS BIGINT)", &insertion).unwrap();
+    assert_eq!(result.query_type, Some(QueryType::Insert));
     assert_eq!(
         result.source.sql().as_ref(),
         "INSERT INTO test_table VALUES (?)"
@@ -149,6 +248,7 @@ fn description_keeps_unbound_parameters_and_the_original_target_action() {
         ("DESCRIBE OUTPUT p", TrinoDescriptionKind::Output),
     ] {
         let result = admit(sql, &write).unwrap();
+        assert_eq!(result.query_type, Some(QueryType::Describe), "{sql}");
         let parameters = result.parameters.unwrap();
         assert!(parameters.is_description());
         assert_eq!(parameters.positions().len(), 1);
@@ -164,6 +264,7 @@ fn description_keeps_unbound_parameters_and_the_original_target_action() {
 
     let sql = "DESCRIBE OUTPUT (WITH t(x) AS (VALUES ?) SELECT x, ? FROM t)";
     let result = admit(sql, &PreparedStatementSnapshot::default()).unwrap();
+    assert_eq!(result.query_type, Some(QueryType::Describe));
     assert_eq!(result.source.sql().as_ref(), sql);
     let parameters = result.parameters.unwrap();
     assert!(parameters.is_description());
@@ -218,6 +319,14 @@ fn application_distinguishes_bad_bindings_and_persistent_definitions() {
             "sql.admit.unsupported_statement",
         ),
         ("SET PATH lake.s", "sql.admit.unsupported_statement"),
+        (
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "sql.admit.unsupported_statement",
+        ),
+        (
+            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
+            "sql.admit.unsupported_statement",
+        ),
     ] {
         assert_eq!(error_code(&admit(sql, &empty).unwrap_err()), code, "{sql}");
     }

@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-resource-group-types.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-failure-types.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros"] }

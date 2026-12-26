@@ -45,6 +45,7 @@ use std::{
 impl CoordinatorQuerySession {
     pub(super) async fn execute_trino_describe(
         &self,
+        group: ResourceGroup,
         source: TrinoStatementSource,
         description: TrinoDescriptionAction,
         parameters: Option<Arc<SqlPreparedParameters>>,
@@ -58,7 +59,7 @@ impl CoordinatorQuerySession {
             TrinoDescriptionKind::Output => StatementKind::DescribeOutput,
         };
         let plan = CommandPlan::local(kind, StatementOutputShape::ResultSet);
-        let (statement, state, deadline) = self.admit_command(source.sql(), &plan).await?;
+        let (statement, state, deadline) = self.admit_command(source.sql(), &plan, group).await?;
         let result = match self
             .enter_command(
                 source.sql(),

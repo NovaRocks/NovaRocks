@@ -90,6 +90,7 @@ pub(super) async fn reset_to_current_view(
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
     );
+    let definition_error = |error| stored_analysis_failure(error, &identity, sql);
     let (mut analysis, bindings) = capture_visible_refresh_analysis(
         io,
         source,
@@ -101,11 +102,13 @@ pub(super) async fn reset_to_current_view(
         context,
     )
     .await
-    .map_err(|error| stored_analysis_failure(error, &identity, sql))?;
+    .map_err(definition_error)?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()
-        .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
+        .map_err(|error| {
+            definition_error(novarocks_sql::compiler::SqlCompileError::from(error).into())
+        })?;
     let nested = bindings.mv_nested_view_reads();
     let observed = observe_mv_view_binding(
         source.storage_observation(),
@@ -120,7 +123,8 @@ pub(super) async fn reset_to_current_view(
             },
             nested: &nested,
         },
-    )?;
+    )
+    .map_err(|error| definition_error(error.into()))?;
     analysis.resolved_refs = observed
         .document
         .occurrences

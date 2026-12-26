@@ -111,6 +111,9 @@ pub(crate) struct RefreshRewriteInputs<'a> {
     pub storage_observation: &'a dyn MvStorageObservationPort,
     pub connector_context: &'a ConnectorRequestContext,
     pub projection: Arc<MvKeyedDocumentProjection>,
+    /// The retained projection interprets history. Analyze the current source
+    /// fields even when their new names do not require a rebuild.
+    pub current_binding: &'a novarocks_mv::persistence::codec::BindingDocument,
     pub rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     pub pin: &'a RefreshSnapshotPin,
     pub state_baseline: &'a RefreshStateBaseline,
@@ -170,10 +173,11 @@ pub(crate) async fn freeze_refresh_rewrite_context_original(
         );
     }
     let facts = &inputs.projection;
-    let (binding, interpretation) = inputs.rebuild_layout.as_deref().map_or_else(
-        || (facts.binding(), facts.interpretation()),
-        |layout| (&layout.binding, &layout.interpretation),
-    );
+    let binding = inputs.current_binding;
+    let interpretation = inputs
+        .rebuild_layout
+        .as_deref()
+        .map_or_else(|| facts.interpretation(), |layout| &layout.interpretation);
     let captured = io.captured_sources();
     let analysis = freeze_rewrite_analysis_facts(MvRewriteAnalysisInput {
         definition_revision: facts.source_revision().definition_revision,

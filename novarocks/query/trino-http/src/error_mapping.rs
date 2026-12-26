@@ -475,6 +475,18 @@ fn project_source(
         ),
         _ => (None, None),
     };
+    if let Some(input) = input
+        && input.descriptor().descriptor.code.as_str()
+            == "query.execution.non_positive_query_priority"
+    {
+        return project_message(
+            query_id,
+            Code::GenericInternal,
+            PublicMessage::Borrowed("Query priority must be positive"),
+            None,
+            StatementExternalEffectDisposition::combine(original_effect, effect),
+        );
+    }
     let memory = match &source {
         TrinoErrorSource::Cancellation {
             reason: QueryCancellationReason::ClusterMemory(reason),
@@ -1218,6 +1230,7 @@ fn user_code(code: &str) -> Option<Code> {
         | "query.execution.unknown_epoch_time_zone" => NotSupported,
         "sql.admit.kill_denied" => PermissionDenied,
         "sql.analyze.internal"
+        | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
         | "query.execution.control"

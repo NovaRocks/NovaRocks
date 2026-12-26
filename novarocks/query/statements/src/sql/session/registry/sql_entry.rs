@@ -170,6 +170,7 @@ impl SessionPropertyRegistry {
         let mut seen = BTreeSet::new();
         let mut bindings = BTreeMap::new();
         let mut effects = SessionEffects::default();
+        let mut statement_priority = false;
         for property in properties {
             let parts = sql_parts(&property.name);
             if !seen.insert(parts.clone()) {
@@ -196,9 +197,13 @@ impl SessionPropertyRegistry {
             let validated = resolved
                 .validate_sql_value(&constant, control)
                 .map_err(|error| sql_session_property_error_at(error, source, span))?;
+            statement_priority |= matches!(resolved.scope(), SessionPropertyScope::System)
+                && resolved.name() == QUERY_PRIORITY;
             effects.append(SessionEffects::property(validated));
         }
-        original.stage_effects(&effects)
+        let mut staged = original.stage_effects(&effects)?;
+        staged.property_inputs.statement_priority = statement_priority;
+        Ok(staged)
     }
 }
 

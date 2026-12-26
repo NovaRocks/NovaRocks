@@ -176,7 +176,7 @@ pub(crate) async fn prepare_aggregate_partition_replace(
         .source_read(
             source,
             &captured.planning_pin,
-            ConnectorReadSourcePreparationRequest::snapshot(
+            ConnectorReadSourcePreparationRequest::current_at_snapshot(
                 request.name().clone(),
                 request.observed_table().clone(),
                 request.observed_source_facts().clone(),
@@ -262,7 +262,8 @@ impl PreparedPartitionReplacementReads {
                     .ok_or("MV replacement binding has no exact prepared source")?;
                 let original = read.receipt.request();
                 let installed = installed.receipt.request();
-                if installed.object_id() != original.object_id()
+                if installed.selection() != original.selection()
+                    || installed.object_id() != original.object_id()
                     || installed.to_revision() != original.to_revision()
                     || installed.exact_partition_slice() != original.exact_partition_slice()
                 {
@@ -405,7 +406,7 @@ pub(crate) async fn prepare_partition_replacement(
             let predicate =
                 ConnectorExactSourcePartitionSlice::try_new(fields.clone(), Arc::clone(&keys))?;
             let request = receipt.request();
-            let request = ConnectorReadSourcePreparationRequest::snapshot(
+            let request = ConnectorReadSourcePreparationRequest::current_at_snapshot(
                 request.name().clone(),
                 request.observed_table().clone(),
                 request.observed_source_facts().clone(),

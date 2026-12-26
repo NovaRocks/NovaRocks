@@ -94,10 +94,78 @@ object HiddenEqualityKeyFixture {
     file
   }
 
-  def seed(withDelete: Boolean): Unit = {
-    activeSpark.sql(s"CREATE TABLE ${qualified(Source)} (id BIGINT NOT NULL, region STRING) USING iceberg " +
+  def createSource(name: String): Table = {
+    activeSpark.sql(s"CREATE TABLE ${qualified(name)} (id BIGINT NOT NULL, region STRING) USING iceberg " +
       "TBLPROPERTIES ('format-version'='3','write.row-lineage'='true')")
-    val table = source()
+    Spark3Util.loadIcebergTable(activeSpark, qualified(name))
+  }
+
+  def seedEvolution(): Unit = {
+    val evolving = createSource("evolving")
+    evolving.updateProperties().set(Mapping,
+      org.apache.iceberg.mapping.NameMappingParser.toJson(
+        org.apache.iceberg.mapping.MappingUtil.create(evolving.schema()))).commit()
+    // Keep the projection and the count much smaller than a full source scan.
+    val rows = (1L to 8192L).map(i => Seq[Any](i, java.util.UUID.nameUUIDFromBytes(
+      java.nio.ByteBuffer.allocate(8).putLong(i).array()).toString))
+    evolving.newAppend().appendFile(data(evolving, rows)).commit()
+    val history = createSource("history_only")
+    history.newAppend().appendFile(data(history, Seq(Seq(1L, "east"), Seq(2L, "west")))).commit()
+    val deletion = deleteEast(history)
+    history.refresh()
+    val snapshot = history.currentSnapshot().snapshotId()
+    require(!history.properties().containsKey(Mapping))
+    require(topology(history, snapshot).exists(_.get("deletes").size() == 1))
+    require(activeSpark.sql(s"SELECT id FROM ${qualified("history_only")} VERSION AS OF $snapshot")
+      .collect().map(_.getLong(0)).toVector == Vector(2L))
+    emit(obj("record" -> "evolution_seed", "mapping" -> evolving.properties().get(Mapping),
+      "from" -> snapshot, "delete" -> describe(deletion), "rows" -> Vector(2L)))
+    println("EVOLUTION_SOURCES_READY")
+  }
+
+  def dropHistoricalKey(): Unit = {
+    val name = qualified("history_only")
+    val table = Spark3Util.loadIcebergTable(activeSpark, name)
+    val from = table.currentSnapshot().snapshotId()
+    table.newOverwrite().overwriteByRowFilter(org.apache.iceberg.expressions.Expressions.alwaysTrue())
+      .addFile(data(table, Seq(Seq(3L, "east"), Seq(4L, "west"), Seq(5L, "east")))).commit()
+    table.updateSchema().deleteColumn("region").commit()
+    table.refresh()
+    val to = table.currentSnapshot().snapshotId()
+    require(to != from && table.schema().findField("region") == null)
+    require(!table.properties().containsKey(Mapping))
+    require(topology(table, from).exists(_.get("deletes").size() == 1))
+    require(topology(table, to).forall(_.get("deletes").size() == 0))
+    activeSpark.catalog.refreshTable(name)
+    val rows = activeSpark.sql(s"SELECT id FROM $name VERSION AS OF $to ORDER BY id")
+      .collect().map(_.getLong(0)).toVector
+    require(rows == Vector(3L, 4L, 5L))
+    emit(obj("record" -> "historical_key", "from" -> from, "to" -> to,
+      "rows" -> rows, "topology" -> topology(table, to)))
+    println("HISTORICAL_KEY_ONLY")
+  }
+
+  def addUnrelated(column: String): Unit = {
+    val name = qualified("evolving")
+    val table = Spark3Util.loadIcebergTable(activeSpark, name)
+    val before = table.currentSnapshot().snapshotId()
+    def mappingEntries = mapper.readTree(table.properties().get(Mapping)).elements().asScala.toVector
+    val previous = mappingEntries
+    activeSpark.sql(s"ALTER TABLE $name ADD COLUMNS ($column BIGINT)")
+    table.refresh()
+    val after = mappingEntries
+    val added = after.filterNot(previous.contains(_))
+    require(table.currentSnapshot().snapshotId() == before)
+    require(previous.forall(after.contains(_)) && added.size == 1)
+    require(added.head.get("field-id").asInt() == table.schema().findField(column).fieldId())
+    require(added.head.get("names").elements().asScala.map(_.asText()).toVector == Vector(column))
+    emit(obj("record" -> "new_mapping_entry", "snapshot" -> before,
+      "previous" -> previous, "current" -> after))
+    println("MAPPING_EXTENDED")
+  }
+
+  def seed(withDelete: Boolean): Unit = {
+    val table = createSource(Source)
     table.updateProperties().set(Mapping, mapping(table, "zone")).commit()
     val data = idlessData(table)
     table.newAppend().appendFile(data).commit()

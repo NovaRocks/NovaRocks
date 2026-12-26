@@ -407,6 +407,7 @@ impl MvRefreshPreparationIo {
             }
             let snapshot = facts.current_snapshot_id();
             inventory.install(super::captured_sources::CapturedRefreshSource::new(
+                super::captured_sources::RefreshSourceSchema::Current,
                 table,
                 lease,
                 metadata.clone(),
@@ -490,7 +491,7 @@ impl MvRefreshPreparationIo {
                             )
                             .into()),
                         };
-                    ConnectorReadSourcePreparationRequest::change_window(
+                    ConnectorReadSourcePreparationRequest::current_change_window(
                         name,
                         captured.observed.table.clone(),
                         observed_facts,
@@ -520,12 +521,12 @@ impl MvRefreshPreparationIo {
     pub(crate) fn validate_definition_occurrences(
         &self,
         source: &IcebergMvCorePorts,
-        projection: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
+        binding: &novarocks_mv::persistence::codec::BindingDocument,
         refs: &[TableIdentity],
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         use crate::mv::domain::refresh::{observation, schema_contract};
-        let occurrences = &projection.binding().occurrences;
+        let occurrences = &binding.occurrences;
         if occurrences.len() != refs.len() {
             return Err(PreparationError::user(
                 "MV refresh source references do not retain every D occurrence",

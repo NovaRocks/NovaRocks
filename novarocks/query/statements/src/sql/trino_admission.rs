@@ -21,6 +21,7 @@ use super::{
 };
 
 mod prepared;
+mod query_type;
 pub use prepared::{
     AdmittedTrinoStatement, TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource,
     admit_trino_statement_request, admit_trino_statement_request_in_namespace,

@@ -43,7 +43,7 @@ SELECT id FROM replacement WHERE IF(false, random() < 0e0, true);
 EXPLAIN REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 7
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 8

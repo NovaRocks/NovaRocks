@@ -448,3 +448,106 @@ fn ancestor_default_projects_only_the_consumed_leaf() {
     assert_eq!(a.type_fact, c.type_fact);
     assert_ne!(a.read_declarations_fact, c.read_declarations_fact);
 }
+
+fn source_mapping(raw: &str) -> Vec<u8> {
+    let mut fact = writer(MAPPING_DOMAIN);
+    fact.text(&crate::schema_mapping::canonical_name_mapping(raw).unwrap());
+    fact.finish()
+}
+
+fn source_history() -> TableMetadata {
+    use crate::iceberg::spec::{Operation, Snapshot, Summary};
+    let table = metadata(nested_fields(false, true), HashMap::new());
+    let timestamp = table.last_updated_ms();
+    let mut builder = TableMetadataBuilder::new_from_metadata(table, None)
+        .add_schema(
+            Schema::builder()
+                .with_fields(nested_fields(false, false))
+                .build()
+                .unwrap(),
+        )
+        .unwrap()
+        .set_current_schema(-1)
+        .unwrap();
+    for (id, parent, seq) in [(101, None, 1), (102, Some(101), 2)] {
+        let snapshot = Snapshot::builder()
+            .with_snapshot_id(id)
+            .with_parent_snapshot_id(parent)
+            .with_sequence_number(seq)
+            .with_timestamp_ms(timestamp + seq)
+            .with_schema_id(1)
+            .with_manifest_list(format!("memory://history/{id}.avro"))
+            .with_summary(Summary {
+                operation: Operation::Append,
+                additional_properties: HashMap::new(),
+            })
+            .with_row_range(0, 0)
+            .build();
+        builder = builder.add_snapshot(snapshot).unwrap();
+    }
+    builder.build().unwrap().metadata
+}
+
+#[test]
+fn mapping_additions_require_the_published_schema_and_all_earlier_retained_fields() {
+    use MvSourceMappingComparison::*;
+    let all = source_history();
+    let refs = TableMetadataBuilder::new_from_metadata(all.clone(), None)
+        .remove_snapshots(&[101])
+        .build()
+        .unwrap()
+        .metadata;
+    let old = source_mapping(r#"[{"field-id":1,"names":["attrs"]}]"#);
+    let new = source_mapping(
+        r#"[{"field-id":1,"names":["attrs"],"fields":[{"field-id":6,"names":["new"]}]}]"#,
+    );
+    assert_eq!(
+        compare_mapping(&refs, false, &old, &new, Some(101)).unwrap(),
+        NeedHistory
+    );
+    assert_eq!(
+        compare_mapping(&all, true, &old, &new, Some(101)).unwrap(),
+        Same
+    );
+    assert_eq!(
+        compare_mapping(&refs, true, &old, &new, Some(101)).unwrap(),
+        Changed
+    );
+    assert_eq!(
+        compare_mapping(&refs, false, &old, &new, None).unwrap(),
+        Changed
+    );
+    for (id, name) in [(2, "x"), (5, "extra")] {
+        let added = source_mapping(&format!(
+            r#"[{{"field-id":1,"names":["attrs"],"fields":[{{"field-id":{id},"names":["{name}"]}}]}}]"#
+        ));
+        assert_eq!(
+            compare_mapping(&all, true, &old, &added, Some(101)).unwrap(),
+            Changed
+        );
+    }
+}
+
+#[test]
+fn mapping_edits_and_missing_ids_are_decisive_before_history_loading() {
+    use MvSourceMappingComparison::*;
+    let table = metadata(nested_fields(false, false), HashMap::new());
+    let old = source_mapping(r#"[{"field-id":1,"names":["attrs"]}]"#);
+    let equal = source_mapping(r#"[ { "names": ["attrs"], "field-id": 1 } ]"#);
+    assert_eq!(
+        compare_mapping(&table, false, &old, &equal, Some(101)).unwrap(),
+        Same
+    );
+    for modified in [
+        r#"[]"#,
+        r#"[{"field-id":1,"names":["attrs","alias"]}]"#,
+        r#"[{"field-id":1,"names":[]},{"field-id":6,"names":["attrs"]}]"#,
+        r#"[{"field-id":1,"names":["attrs"]},{"names":["without-id"]}]"#,
+    ] {
+        assert_eq!(
+            compare_mapping(&table, false, &old, &source_mapping(modified), Some(101)).unwrap(),
+            Changed
+        );
+    }
+    assert!(compare_mapping(&table, false, b"malformed", &old, Some(101)).is_err());
+}

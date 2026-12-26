@@ -58,7 +58,7 @@ INSERT INTO dim VALUES ROW(30, 'north');
 INSERT INTO fact VALUES ROW(4, 30, 7);
 
 -- query 6
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 
 -- query 7

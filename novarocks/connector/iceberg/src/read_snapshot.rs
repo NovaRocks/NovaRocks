@@ -719,7 +719,7 @@ pub(crate) async fn make_scoped_read_snapshot(
             }
             domain.clone()
         }
-        SnapshotReadKind::ChangeWindow { schema } => {
+        SnapshotReadKind::ChangeWindow { schema, .. } => {
             mint_read_domain(metadata, snapshot_id, schema)?
         }
         _ => {
@@ -736,6 +736,18 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     let mut rewrite_entries =
         matches!(kind, SnapshotReadKind::Rewrite).then(rewrite_entries::RewriteEntries::default);
+    let mut historical_equality_key = None;
+    let purpose = if matches!(
+        kind,
+        SnapshotReadKind::ChangeWindow {
+            current_from: true,
+            ..
+        }
+    ) {
+        ReadPurpose::CurrentWindowFrom(&mut historical_equality_key)
+    } else {
+        ReadPurpose::Ordinary
+    };
     let files = match kind {
         SnapshotReadKind::ChangeWindow { .. } | SnapshotReadKind::PreparedSource { .. } => {
             // Preserve the original full endpoint projection and delete
@@ -752,7 +764,7 @@ pub(crate) async fn make_scoped_read_snapshot(
                 },
                 None,
                 None,
-                ReadPurpose::Ordinary,
+                purpose,
             )
             .await?
         }
@@ -776,6 +788,7 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     Ok(
         crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
+            historical_equality_key,
             files,
             referenced_specs,
             rewrite_entries,
@@ -826,6 +839,7 @@ const CONFLICTING_MANIFEST_REFERENCE: &str =
 
 enum ReadPurpose<'a> {
     Ordinary,
+    CurrentWindowFrom(&'a mut Option<i32>),
     MvContentTarget,
     ManifestStatistics(&'a [&'a str]),
     ScanCandidates {
@@ -1143,6 +1157,19 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         },
     )
     .await?;
+    let scan_candidates = matches!(purpose, ReadPurpose::ScanCandidates { .. });
+    let mv_content_target = matches!(purpose, ReadPurpose::MvContentTarget);
+    let (historical_delete_schema, missing_key) = match purpose {
+        ReadPurpose::CurrentWindowFrom(missing) => (
+            Some(
+                snapshot
+                    .schema(metadata)
+                    .map_err(|error| error.to_string())?,
+            ),
+            Some(missing),
+        ),
+        _ => (None, None),
+    };
     let inputs = Arc::new(ObservationInputs {
         table: table.clone(),
         snapshot_id,
@@ -1151,7 +1178,8 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         field_names,
         partition_types,
         governed: governed_scan.cloned(),
-        mv_content_target: matches!(purpose, ReadPurpose::MvContentTarget),
+        mv_content_target,
+        historical_delete_schema,
     });
     let parallel = parallel.filter(|_| selected.len() >= MIN_PARALLEL_MANIFESTS);
     let manifests = if let Some((jobs, context)) = parallel {
@@ -1232,7 +1260,13 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
     if governed_scan.is_some() {
         observed_backing.grow(owned_backing::array_bytes::<P::File>(data_files)?)?;
     }
-    let index = DeleteIndex::build(domain, delete_manifests, observed_backing, observe_active)?;
+    let index = DeleteIndex::build(
+        domain,
+        delete_manifests,
+        observed_backing,
+        inputs.historical_delete_schema.as_deref().zip(missing_key),
+        observe_active,
+    )?;
 
     let mut files = Vec::with_capacity(data_files);
     for (data, mut data_copies) in data_manifests {
@@ -1250,7 +1284,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
             check_scoped_active(capture)
         })?;
     }
-    if matches!(purpose, ReadPurpose::ScanCandidates { .. }) {
+    if scan_candidates {
         check_read_control(control)?;
     }
     Ok(files)
@@ -1277,6 +1311,7 @@ impl DeleteIndex {
         domain: Arc<ReadDomain>,
         manifests: owned_backing::ChargedVec<DeleteManifest>,
         mut backing: owned_backing::ScanBacking,
+        history: Option<(&Schema, &mut Option<i32>)>,
         active: impl Fn() -> Result<(), ReadFailure> + Copy,
     ) -> Result<Self, ReadFailure> {
         let construction_failure = |failure: ConstructionFailure<ReadFailure>| match failure {
@@ -1298,8 +1333,13 @@ impl DeleteIndex {
         }
         let observation = DeleteObservation::from_source_entries_checked(manifests, active)
             .map_err(construction_failure)?;
-        let candidates = DeleteCandidateIndex::try_new_checked(domain, observation, active)
-            .map_err(construction_failure)?;
+        let candidates = DeleteCandidateIndex::from_observed_facts_for_projection(
+            domain,
+            observation.facts,
+            history,
+            active,
+        )
+        .map_err(construction_failure)?;
         Ok(Self {
             candidates,
             retention: backing.into_retention(),
@@ -1732,6 +1772,24 @@ pub(crate) fn observed_raw_delete_entry(
     partition: TypedPartition,
     metrics: FileMetrics,
 ) -> Result<RawDeleteEntry, String> {
+    observed_raw_delete_entry_for_projection(
+        entry,
+        format_version,
+        schema,
+        None,
+        partition,
+        metrics,
+    )
+}
+
+fn observed_raw_delete_entry_for_projection(
+    entry: &BoundEntry<'_>,
+    format_version: FormatVersion,
+    schema: &Schema,
+    historical_delete_schema: Option<&Schema>,
+    partition: TypedPartition,
+    metrics: FileMetrics,
+) -> Result<RawDeleteEntry, String> {
     let df = entry.raw.data_file();
     i64::try_from(df.file_size_in_bytes())
         .map_err(|_| format!("delete file size is unrepresentable: {}", df.file_path()))?;
@@ -1766,7 +1824,12 @@ pub(crate) fn observed_raw_delete_entry(
             let ids = df.equality_ids().ok_or_else(|| {
                 format!("equality delete {} missing equality_ids", df.file_path())
             })?;
-            let fields = EqualityFieldGroup::bind(&ids, schema).map_err(|e| e.to_string())?;
+            let (binding, _) = EqualityFieldGroup::binding_schema(
+                ids.iter().copied(),
+                schema,
+                historical_delete_schema,
+            );
+            let fields = EqualityFieldGroup::bind(&ids, binding).map_err(|e| e.to_string())?;
             (
                 DeleteContentAddress::file(df.file_path()),
                 DeleteKind::Equality(fields),

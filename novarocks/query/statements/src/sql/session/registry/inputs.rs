@@ -23,6 +23,8 @@ use novarocks_connector_types::LocalConnectorBindingKey;
 pub struct SessionPropertyInputs {
     system: BTreeMap<String, ValidatedSessionProperty>,
     catalogs: BTreeMap<String, BTreeMap<String, ValidatedSessionProperty>>,
+    // Set only on the local state returned by a successful WITH SESSION batch.
+    pub(super) statement_priority: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionPropertyMetadata {
@@ -95,6 +97,9 @@ impl SessionPropertyInputs {
         drop(value.constant_source.take());
         match &value.scope {
             SessionPropertyScope::System => {
+                if value.name() == QUERY_PRIORITY {
+                    self.statement_priority = false;
+                }
                 self.system.insert(value.name().to_owned(), value);
             }
             SessionPropertyScope::Catalog { catalog, .. } => {
@@ -153,6 +158,23 @@ impl SessionPropertyInputs {
     pub fn read_override(&self, name: &str) -> Option<&SessionPropertyValue> {
         self.system.get(name).map(ValidatedSessionProperty::value)
     }
+
+    /// An explicit assignment retains its origin even if the value is unchanged.
+    pub fn query_priority(&self) -> Result<QueryPriority, SessionPropertyError> {
+        match self.read_override(QUERY_PRIORITY) {
+            None => Ok(QueryPriority::DEFAULT),
+            Some(SessionPropertyValue::Integer(value)) => Ok(QueryPriority {
+                value: *value,
+                origin: if self.statement_priority {
+                    PriorityOrigin::Statement
+                } else {
+                    PriorityOrigin::Session
+                },
+            }),
+            Some(_) => Err(SessionPropertyError::ProjectionInvariant),
+        }
+    }
+
     pub fn read_catalog_override(
         &self,
         metadata: &CatalogPropertyMetadata,

@@ -58,6 +58,26 @@ def stored(p, c):
         check("old_orders" not in c.last["error"]["message"], "view denial exposed its source")
 
 
+def inside_grace(p, c):
+    """A stale source needs no grants when a named read still uses storage."""
+    p.policy()
+    orders(c, "grace_orders")
+    name = "grace_rows"
+    owner = c.as_user("etl")
+    owner.sql(f"CREATE MATERIALIZED VIEW {at(c, name)} GRACE PERIOD INTERVAL '1' DAY "
+              f"WHEN STALE FAIL AS {rows(c, 'grace_orders')}")
+    if c.nova:
+        p.view(name, "etl", p.schema)
+    owner.sql(refresh(c, name))
+    append(c, "grace_orders", 3)
+    read = f"SELECT id FROM {at(c, name)} ORDER BY id"
+    rules(p, grant(name, "alice"), grant("grace_orders", "alice|etl", []))
+    c.expect(read, [[1], [2]])
+    rules(p, grant(name, "alice", []), grant("grace_orders", "alice|etl", []))
+    c.reject(read, name)
+    check("grace_orders" not in c.last["error"]["message"], "view denial exposed its source")
+
+
 def outdated(p, c):
     seed(p, c, "late")
     append(c, "late_orders", 3)
@@ -260,12 +280,12 @@ def run(p):
         # The same reads, with rules configured only inside each catalog.
         p.schema = "g3_catalog"
         for c in p.clients:
-            for case in (create, stored, outdated, columns):
+            for case in (create, stored, inside_grace, outdated, columns):
                 p.verify(c, case)
         return
     p.schema = "g3"
     for c in p.clients:
-        for case in (create, stored, outdated, nested, columns):
+        for case in (create, stored, inside_grace, outdated, nested, columns):
             p.verify(c, case)
     for case in (rewrite, private_tables):
         p.verify(p.nova, case)

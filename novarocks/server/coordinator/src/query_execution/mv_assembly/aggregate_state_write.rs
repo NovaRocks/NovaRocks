@@ -31,7 +31,7 @@ use super::{
     },
     refresh_preparation::{
         async_facts::PreparationError,
-        captured_sources::{CapturedRefreshSource, CapturedRefreshSources},
+        captured_sources::{CapturedRefreshSource, CapturedRefreshSources, RefreshSourceSchema},
         io_gate::MvRefreshPreparationIo,
     },
 };
@@ -154,6 +154,7 @@ pub(crate) async fn capture_private_aggregate_state_input(
         .await?;
     let sources = Arc::new(CapturedRefreshSources::default());
     let captured = sources.install(CapturedRefreshSource::new(
+        RefreshSourceSchema::StateSnapshot,
         table,
         planning.clone(),
         metadata,

@@ -24,7 +24,7 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext,
     ConnectorTableMetadata, MvSourceBindingFact, MvSourceBindingObservation,
     MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldKind, MvSourceFieldPath,
-    MvSourceObjectKind, MvSourcePathBinding,
+    MvSourceMappingComparison, MvSourceObjectKind, MvSourcePathBinding,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey,
@@ -47,15 +47,62 @@ use super::{
     IcebergStorageInspector, corrupt, exact_schema_version, iceberg_object_id_from_uuid, invalid,
 };
 
+const MAPPING_DOMAIN: &str = "novarocks.iceberg.mv-source-complete-name-mapping";
+
+fn decode_mapping(bytes: &[u8]) -> Result<crate::iceberg::spec::NameMapping, ConnectorError> {
+    let prefix = writer(MAPPING_DOMAIN).finish();
+    let (length, json) = bytes
+        .strip_prefix(prefix.as_slice())
+        .and_then(|payload| payload.split_first_chunk::<8>())
+        .ok_or_else(|| corrupt("Invalid Iceberg source mapping fact"))?;
+    if u64::from_be_bytes(*length) != json.len() as u64 {
+        return Err(corrupt("Invalid Iceberg source mapping length"));
+    }
+    let raw = std::str::from_utf8(json)
+        .map_err(|_| corrupt("Invalid UTF-8 in Iceberg source mapping"))?;
+    parse_name_mapping(raw).map_err(corrupt)
+}
+
+fn compare_mapping(
+    table: &TableMetadata,
+    complete: bool,
+    published: &[u8],
+    current: &[u8],
+    from: Option<i64>,
+) -> Result<MvSourceMappingComparison, ConnectorError> {
+    use MvSourceMappingComparison::*;
+    if published == current {
+        return Ok(Same);
+    }
+    let previous = decode_mapping(published)?;
+    let next = decode_mapping(current)?;
+    let Some(added) = crate::schema_mapping::added_mapping_ids(&previous, &next) else {
+        return Ok(Changed);
+    };
+    let Some(from) = from else { return Ok(Changed) };
+    let Some(snapshot) = table.snapshot_by_id(from) else {
+        return Ok(if complete { Changed } else { NeedHistory });
+    };
+    let Some(schema_id) = snapshot.schema_id() else {
+        return Ok(Changed);
+    };
+    if table.schema_by_id(schema_id).is_none()
+        || table
+            .schemas_iter()
+            .filter(|schema| schema.schema_id() <= schema_id)
+            .any(|schema| added.iter().any(|id| schema.field_by_id(*id).is_some()))
+    {
+        return Ok(Changed);
+    }
+    Ok(Same)
+}
+
 impl IcebergStorageInspector {
-    pub fn observe_source_binding(
-        &self,
+    fn source_observation<'a>(
         exact_lease: &ConnectorControlPlanningPin,
-        metadata: &ConnectorTableMetadata,
-        paths: &[MvSourceFieldPath],
-        context: ConnectorRequestContext,
-    ) -> Result<MvSourceBindingObservation, ConnectorError> {
-        context.original_operation_control().check_active()?;
+        metadata: &'a ConnectorTableMetadata,
+    ) -> Result<(LocalConnectorBindingKey, &'a IcebergObservedSourceReadFacts), ConnectorError>
+    {
         let owner = LocalConnectorBindingKey {
             catalog_name: exact_lease.binding().descriptor().catalog_name.clone(),
             incarnation: exact_lease.binding().incarnation(),
@@ -79,6 +126,38 @@ impl IcebergStorageInspector {
                 "MV source binding does not identify the observed Iceberg base table",
             ));
         }
+        Ok((owner, original))
+    }
+
+    pub fn compare_source_mapping(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        published: &[u8],
+        current: &[u8],
+        from: Option<i64>,
+        context: &ConnectorRequestContext,
+    ) -> Result<MvSourceMappingComparison, ConnectorError> {
+        context.original_operation_control().check_active()?;
+        let (_, original) = Self::source_observation(pin, metadata)?;
+        compare_mapping(
+            original.access.metadata(),
+            original.snapshots == crate::catalog::SnapshotLoading::All,
+            published,
+            current,
+            from,
+        )
+    }
+
+    pub fn observe_source_binding(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        paths: &[MvSourceFieldPath],
+        context: ConnectorRequestContext,
+    ) -> Result<MvSourceBindingObservation, ConnectorError> {
+        context.original_operation_control().check_active()?;
+        let (owner, original) = Self::source_observation(exact_lease, metadata)?;
         let table = original.access.metadata();
         let schema = match original.projection {
             TableMetadataProjection::Current => table.current_schema().clone(),
@@ -270,7 +349,7 @@ fn project_source_binding(
         type_fact: finish(source_types),
         read_declarations_fact: finish(declarations),
         complete_name_mapping: canonical_mapping.map(|mapping| {
-            let mut fact = writer("novarocks.iceberg.mv-source-complete-name-mapping");
+            let mut fact = writer(MAPPING_DOMAIN);
             fact.text(&mapping);
             finish(fact)
         }),

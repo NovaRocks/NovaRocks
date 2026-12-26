@@ -18,7 +18,7 @@ CREATE MATERIALIZED VIEW target_mv AS SELECT id, v FROM source_table;
 ALTER TABLE source_table RENAME COLUMN v TO lost;
 
 -- query 2
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 3
@@ -44,7 +44,7 @@ INSERT INTO source_table VALUES (2, 20);
 ALTER TABLE source_table RENAME COLUMN v TO lost;
 
 -- query 8
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 9
