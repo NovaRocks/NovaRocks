@@ -101,6 +101,7 @@ EXPLAIN SELECT count(*) AS total FROM source_rows;
 -- query 14
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.projected,publications=1,view=true
+-- @result_contains=MV binding changed: complete name mapping for source occurrence
 EXPLAIN REFRESH MATERIALIZED VIEW projected;
 
 -- query 15
@@ -117,6 +118,7 @@ REFRESH MATERIALIZED VIEW projected;
 -- query 17
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.counted,publications=1,view=true
+-- @result_contains=MV binding changed: complete name mapping for source occurrence
 EXPLAIN REFRESH MATERIALIZED VIEW counted;
 
 -- query 18
