@@ -239,6 +239,46 @@ fn same_stream(row: &Value, stream: &Value) -> bool {
     .all(|key| !stream[*key].is_null() && row[*key] == stream[*key])
 }
 
+// The pool can be full even when unrelated work supplied the pressure.
+// Check signed balances on the independent Control reading before advancing
+// the aggregate. The holder's own events then bracket the actual refund.
+pub(super) fn check_balances(node: &Value, ids: &[QueryId; 3]) -> Result<()> {
+    let balances = node["balances"]
+        .as_array()
+        .context("missing drain balances")?;
+    for (id, units) in ids.iter().zip([2, 8, 3]) {
+        let actual = balances
+            .iter()
+            .find(|row| row[0] == id.high() && row[1] == id.low())
+            .and_then(|row| row[2].as_i64())
+            .with_context(|| format!("missing drain balance for {id:?}"))?;
+        ensure!(
+            i128::from(actual).abs_diff(i128::from(units * UNIT_BYTES)) <= u128::from(UNIT_BYTES),
+            "drain balance outside the declared range for {id:?}: {actual}"
+        );
+    }
+    check_pressure(node, "accounted")
+}
+
+fn check_pressure(row: &Value, key: &str) -> Result<()> {
+    ensure!(
+        num(row, key)?.abs_diff(13 * UNIT_BYTES) <= UNIT_BYTES,
+        "drain work exceeded the declared pressure range: {row}"
+    );
+    Ok(())
+}
+
+pub(super) fn check_refund(withdrawal: &Value, released: &Value) -> Result<()> {
+    check_pressure(withdrawal, "q")?;
+    ensure!(
+        num(released, "at_ns")? >= num(withdrawal, "at_ns")?
+            && num(released, "q")? <= 6 * UNIT_BYTES
+            && num(released, "e")? > 6 * UNIT_BYTES,
+        "missing recovery margin after holder refund: {released}"
+    );
+    Ok(())
+}
+
 pub(super) fn verify(h: &History) -> Result<()> {
     for i in 0..3 {
         h.success(i)?;
@@ -300,6 +340,13 @@ pub(super) fn verify(h: &History) -> Result<()> {
         .filter(by_holder)
         .find(|r| r["phase"] == "withdrawing")
         .context("missing independent holder withdrawal")?;
+    let released = h
+        .events
+        .iter()
+        .filter(by_holder)
+        .find(|r| r["phase"] == "released")
+        .context("missing actual holder release")?;
+    check_refund(withdrawal, released)?;
     let release = num(withdrawal, "at_ns")?;
     ensure!(
         num(reserved, "at_ns")? <= start && start < release && release <= end,
@@ -517,6 +564,11 @@ mod tests {
         let mut withdrawal = reserved.clone();
         withdrawal["at_ns"] = json!(19);
         withdrawal["phase"] = json!("withdrawing");
+        withdrawal["q"] = json!(13 * UNIT_BYTES);
+        let mut released = withdrawal.clone();
+        released["phase"] = json!("released");
+        released["q"] = json!(5 * UNIT_BYTES);
+        released["at_ns"] = json!(21);
         History {
             clients: vec![
                 json!({"terminal":{"execution_id":"1:2:1"}}),
@@ -534,6 +586,7 @@ mod tests {
             ],
             events: vec![
                 park, grant, applied, publish, ack, end, advanced, published, reserved, withdrawal,
+                released,
             ],
         }
     }
@@ -571,6 +624,39 @@ mod tests {
             "00000000-0000-0001-f000-000000000001"
         );
         assert!(task_key(&log.replace("backend=c", "backend=b"), &dispatch, "source").is_err());
+    }
+
+    #[test]
+    fn a_full_pool_does_not_prove_the_three_original_reservations_or_recovery() {
+        let ids = [2, 3, 4].map(|low| QueryId::new(1, low));
+        let u = UNIT_BYTES;
+        let mut node = json!({"balances":[[1,3,8*u],[1,4,3*u],[1,2,2*u]],"accounted":13*u});
+        check_balances(&node, &ids).unwrap();
+        for bytes in [7 * u, 9 * u] {
+            node["balances"][0][2] = json!(bytes);
+            check_balances(&node, &ids).unwrap();
+        }
+        for bytes in [7 * u - 1, 9 * u + 1] {
+            node["balances"][0][2] = json!(bytes);
+            assert!(check_balances(&node, &ids).is_err());
+        }
+        node["balances"][0][2] = json!(8 * u);
+        node["accounted"] = json!(14 * u + 1);
+        assert!(check_balances(&node, &ids).is_err());
+        node["accounted"] = json!(13 * u);
+        node["balances"][0][0] = json!(2);
+        assert!(check_balances(&node, &ids).is_err());
+
+        for (index, key, value) in [
+            (9, "q", 12 * u - 1),
+            (10, "q", 6 * u + 1),
+            (10, "e", 6 * u),
+            (10, "at_ns", 18),
+        ] {
+            let mut h = example();
+            h.events[index][key] = json!(value);
+            assert!(verify(&h).is_err(), "{index} {key}");
+        }
     }
 
     #[test]

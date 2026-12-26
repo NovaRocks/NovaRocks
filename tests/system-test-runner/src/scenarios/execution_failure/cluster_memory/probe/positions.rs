@@ -185,8 +185,25 @@ fn drain(
         },
     )?;
     held[1].release(context)?;
-    await_fact(context, "await actual holder withdrawal", |_| {
-        Ok(held[1].signals.received(Signal::Released)?.then_some(()))
+    await_fact(context, "await actual holder withdrawal", |context| {
+        if !held[1].signals.received(Signal::Released)? {
+            return Ok(None);
+        }
+        let log = context.handle().be_current_log_contents(0)?;
+        let events = lines(since(&log, initial, false)?);
+        let original = |phase: &str| {
+            events.iter().find(|row| {
+                row["marker"] == novarocks_observation_markers::TASK_MEMORY_HOLD
+                    && row["token"] == held[1].token
+                    && row["phase"] == phase
+            })
+        };
+        let Some(released) = original("released") else {
+            return Ok(None);
+        };
+        let withdrawal = original("withdrawing").context("missing holder withdrawal")?;
+        pool_drain::check_refund(withdrawal, released)?;
+        Ok(Some(()))
     })?;
     control::wait_end(context, initial, &park, true)?;
     Ok(())
@@ -326,6 +343,14 @@ impl Probe {
                 let sample = h.samples.last_mut().unwrap();
                 sample["phase"] = json!("trigger");
                 sample["clients_in_flight"] = json!(true);
+                if draining {
+                    let ids = [
+                        control::id(context, &clients[0], 0)?,
+                        control::id(context, &clients[1], 0)?,
+                        control::id(context, &clients[2], 0)?,
+                    ];
+                    pool_drain::check_balances(&sample["nodes"][0], &ids)?;
+                }
                 ensure!(
                     report_full(&sample["nodes"][0], check.pools[0])?,
                     "pressure did not fill the original pool"
