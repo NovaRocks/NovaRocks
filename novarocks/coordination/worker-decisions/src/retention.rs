@@ -82,6 +82,10 @@ impl FrozenFinalTaskInfo {
 /// It owns no live input, reservation, queue, source object or callback.
 #[derive(Debug)]
 pub struct DecidedTask {
+    pub(crate) filter: Option<(
+        novarocks_execution_types::DynamicFilterAdvertisement,
+        crate::creation::PayloadId,
+    )>,
     /// No positions are inferred for a Task that never bound a domain shape.
     pub applied_watermarks: Option<crate::domain::TaskWatermarks>,
     pub(crate) status: novarocks_execution_types::TaskStatus,

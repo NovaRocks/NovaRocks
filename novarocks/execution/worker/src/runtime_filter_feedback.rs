@@ -24,26 +24,11 @@
 //! by a task's status owner, which advertises its version immediately, and the
 //! coordinator reads the payload back with `FetchTaskDynamicFilters`.
 //!
-//! # Why one carrier task per query context
-//!
-//! The filter participant belongs to the query context, not to any one task,
-//! but a status version and a retained payload belong to a task. The first
-//! eligible producer carries feedback for every publishing channel of that
-//! context. Replacing its sink could leave the coordinator reading a task
-//! that no longer publishes.
-//!
-//! # What this loses, and why it is safe to lose
-//!
-//! A status owner retains exactly one payload. Two channels that publish
-//! between two coordinator reads therefore leave only the later one readable, and
-//! a carrier task that has already reached its terminal cannot advertise a
-//! new domain. Both are fail-open: a channel the coordinator never learns
-//! about widens to `All`, the split source waits out its own initial cap,
-//! and enumeration proceeds unpruned. Neither can change a query's rows.
-
-use std::sync::atomic::{AtomicU64, Ordering};
+//! The original Task assigns versions at enqueue. The Worker keeps each
+//! channel until the FE acknowledges the entire selected response.
 
 use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
+#[cfg(novarocks_dev_controls)]
 use novarocks_execution_types::task_execution::domain::DomainVersion;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto::filter;
@@ -60,13 +45,6 @@ use novarocks_worker::{DynamicFilterSubmission, TaskDynamicFilterWriter};
 pub struct TaskRuntimeFilterFeedbackEgress {
     carrier: TaskIdentity,
     producer: TaskDynamicFilterWriter,
-    /// The next domain version this carrier will advertise.
-    ///
-    /// Minted here rather than taken from the channel: a channel's own logical
-    /// version counts that channel's reductions, and two channels publishing
-    /// their first reduction would both call it version one. The coordinator's
-    /// cursor is per task, so the version has to be per task as well.
-    next_version: AtomicU64,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<std::sync::Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -79,7 +57,6 @@ impl TaskRuntimeFilterFeedbackEgress {
         Self {
             carrier,
             producer,
-            next_version: AtomicU64::new(DomainVersion::FIRST.get()),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -195,20 +172,6 @@ impl WorkerCoordinatorFeedbackSink for TaskRuntimeFilterFeedbackEgress {
             payload,
             producer_open: None,
         };
-        let version = match DomainVersion::new(self.next_version.fetch_add(1, Ordering::Relaxed)) {
-            Ok(version) => version,
-            Err(_) => {
-                // Unreachable: the counter starts at one and only rises. It is
-                // reported rather than asserted because losing this frame
-                // widens pruning and must not stop a running task.
-                tracing::warn!(
-                    task = %self.carrier,
-                    channel_id = channel_id.get(),
-                    "dynamic filter version space is exhausted; the domain is not advertised"
-                );
-                return;
-            }
-        };
         #[cfg(novarocks_dev_controls)]
         let notice = self.observation_controls.clone().map(|controls| {
             Box::new(FeedbackCommittedNotice {
@@ -219,9 +182,9 @@ impl WorkerCoordinatorFeedbackSink for TaskRuntimeFilterFeedbackEgress {
         });
         #[cfg(not(novarocks_dev_controls))]
         let notice = None;
-        let advance = self
-            .producer
-            .submit(version, 1, wire_task_dynamic_filter(envelope), notice);
+        let advance =
+            self.producer
+                .submit(channel_id.get(), wire_task_dynamic_filter(envelope), notice);
         if advance != DynamicFilterSubmission::Pending {
             tracing::debug!(task=%self.carrier,channel_id=channel_id.get(),?advance,"dynamic filter candidate was not admitted by its original carrier");
         }
@@ -348,13 +311,15 @@ mod tests {
         assert_eq!(advertised.domain_count(), 1);
 
         let read = status.dynamic_filters();
-        let (version, payload) = read
-            .dynamic_filter_payload()
-            .expect("the payload is retained");
+        let [(version, payload)] = read.dynamic_filters().unwrap().domains() else {
+            panic!("expected one domain")
+        };
         assert_eq!(version.get(), 1);
-        let response =
-            novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(version, payload)
-                .expect("a projectable payload");
+        let response = novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(
+            *version,
+            payload.as_ref(),
+        )
+        .expect("a projectable payload");
         let envelope = response
             .envelope
             .as_ref()
@@ -407,10 +372,26 @@ mod tests {
         let advertised = current.dynamic_filters().expect("advertised");
         assert_eq!(advertised.version().get(), 2);
         let read = status.dynamic_filters();
-        let (version, payload) = read.dynamic_filter_payload().expect("retained");
-        let response =
-            novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(version, payload)
-                .expect("projectable");
+        let selected = read.dynamic_filters().unwrap();
+        assert_eq!(selected.version().get(), 2);
+        let mut domains = selected
+            .domains()
+            .iter()
+            .map(|(version, payload)| {
+                novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(
+                    *version,
+                    payload.as_ref(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        domains.sort_by_key(|entry| entry.version);
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[0].version, 1);
+        assert_eq!(domains[0].envelope.as_ref().unwrap().channel_id, 7);
+        assert_eq!(domains[0].envelope.as_ref().unwrap().payload, [1]);
+        let response = &domains[1];
+        assert_eq!(response.version, 2);
         let envelope = response.envelope.as_ref().expect("envelope");
         assert_eq!(envelope.channel_id, 8);
         assert_eq!(
@@ -425,10 +406,46 @@ mod tests {
     }
 
     #[test]
+    fn first_read_and_replay_after_release_return_both_committed_channels() {
+        let id = identity();
+        let status = RpcNodePreparation::new(id);
+        let egress = TaskRuntimeFilterFeedbackEgress::new(id, status.dynamic_filter_writer());
+        for channel in [8, 7] {
+            egress.try_publish(
+                RuntimeFilterChannelId::new(channel),
+                3,
+                &publication(),
+                WorkerCoordinatorFeedbackOutcome::ProducerUnavailable,
+            );
+        }
+        status.wait_status(|s| s.dynamic_filters().is_some_and(|a| a.version().get() == 2));
+        status.stop(PreparationStop::Cancel(
+            novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
+        ));
+        RpcNodePreparation::release_node_execution(std::slice::from_ref(&status));
+        for _ in 0..2 {
+            let response = status.dynamic_filters();
+            let selected = response.dynamic_filters().expect("retained snapshot");
+            assert_eq!(selected.version().get(), 2);
+            let mut items = selected
+                .domains()
+                .iter()
+                .map(|(v, p)| {
+                    let domain = novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(
+                        *v,
+                        p.as_ref(),
+                    )
+                    .unwrap();
+                    (domain.version, domain.envelope.unwrap().channel_id)
+                })
+                .collect::<Vec<_>>();
+            items.sort_unstable();
+            assert_eq!(items, [(1, 8), (2, 7)]);
+        }
+    }
+
+    #[test]
     fn a_terminal_carrier_advertises_nothing_rather_than_claiming_a_version() {
-        // A terminal task's retained record is secret-free and holds no
-        // payload, so advertising onto one would promise a fetch that can
-        // never be served. The coordinator widens the channel instead.
         let identity = identity();
         let status = RpcNodePreparation::new(identity);
         let writer = status.dynamic_filter_writer();
@@ -454,6 +471,6 @@ mod tests {
         );
 
         assert!(status.status().dynamic_filters().is_none());
-        assert!(status.dynamic_filters().dynamic_filter_payload().is_none());
+        assert!(status.dynamic_filters().dynamic_filters().is_none());
     }
 }

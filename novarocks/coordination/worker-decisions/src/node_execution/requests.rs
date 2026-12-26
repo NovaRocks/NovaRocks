@@ -294,24 +294,32 @@ impl NodeExecutionCore {
                     FrozenFinalTaskInfo::answer(frozen, stop_version)
                 }
                 Command::GetDynamicFilters { task, acknowledged } => {
-                    if let Some((advertisement, payload)) =
-                        self.tasks.get(&task).and_then(|record| record.filter)
-                    {
-                        let version = advertisement.version();
-                        let outcome = if acknowledged.is_none_or(|ack| ack < version) {
-                            OperationOutcome::Accepted
-                        } else {
-                            OperationOutcome::Idempotent
-                        };
-                        NodeExecutionReplyBody::ReadPayload {
-                            version,
-                            payload,
-                            outcome,
+                    let filter = self
+                        .tasks
+                        .get(&task)
+                        .map(|record| record.filter)
+                        .or_else(|| self.decided.get(&task).map(|record| record.filter));
+                    match filter {
+                        None => verdict(TaskControlRefusal::NotOwned.outcome()),
+                        Some(None) if acknowledged.is_none() => {
+                            verdict(OperationOutcome::Idempotent)
                         }
-                    } else if self.status(task).is_some() {
-                        verdict(OperationOutcome::Idempotent)
-                    } else {
-                        verdict(TaskControlRefusal::NotOwned.outcome())
+                        Some(Some((advertisement, payload)))
+                            if acknowledged.is_none_or(|v| v <= advertisement.version()) =>
+                        {
+                            let version = advertisement.version();
+                            let outcome = if acknowledged == Some(version) {
+                                OperationOutcome::Idempotent
+                            } else {
+                                OperationOutcome::Accepted
+                            };
+                            NodeExecutionReplyBody::ReadPayload {
+                                version,
+                                payload,
+                                outcome,
+                            }
+                        }
+                        _ => verdict(OperationOutcome::InvalidStateOrRequest),
                     }
                 }
                 Command::Subscribe {

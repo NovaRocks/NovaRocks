@@ -61,6 +61,8 @@ impl Gate {
 }
 #[derive(Default)]
 pub(crate) struct Host {
+    pub(crate) capture_filters:
+        Mutex<Option<std::sync::mpsc::Sender<crate::TaskDynamicFilterProducer>>>,
     pub(crate) seals: Mutex<Vec<(NodeExecutionRef, crate::RuntimeFilterSealObservation)>>,
     pub(crate) pause_materialization: std::sync::atomic::AtomicBool,
     pub(crate) materializing: Notify,
@@ -163,6 +165,9 @@ impl TaskPreparer for Host {
         work: PreparationWork,
         _: &StopToken,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        if let Some(capture) = self.capture_filters.lock().unwrap().take() {
+            capture.send(work.dynamic_filters).unwrap();
+        }
         work.statistics.bind_split_sampler(|| {
             vec![novarocks_execution_types::SplitProgress {
                 plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),

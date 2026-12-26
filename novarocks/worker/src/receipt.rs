@@ -122,26 +122,30 @@ impl<T> OperationReceipt<T> {
     }
 }
 
-/// One task's retained dynamic-filter domain, if it has published one.
-///
-/// The payload remains opaque to the Worker lifecycle owner and any adapter.
+/// A stable selection of all unacknowledged domains at one Task version.
 #[derive(Clone, Debug)]
 pub struct TaskDynamicFilterRead {
     version: DomainVersion,
-    payload: Arc<dyn CodecOwnedContent>,
+    domains: Arc<[(DomainVersion, Arc<dyn CodecOwnedContent>)]>,
 }
 
 impl TaskDynamicFilterRead {
-    pub const fn new(version: DomainVersion, payload: Arc<dyn CodecOwnedContent>) -> Self {
-        Self { version, payload }
+    pub(crate) fn new(
+        version: DomainVersion,
+        domains: impl Iterator<Item = (DomainVersion, Arc<dyn CodecOwnedContent>)>,
+    ) -> Self {
+        Self {
+            version,
+            domains: domains.collect(),
+        }
     }
 
     pub const fn version(&self) -> DomainVersion {
         self.version
     }
 
-    pub fn payload(&self) -> &Arc<dyn CodecOwnedContent> {
-        &self.payload
+    pub fn domains(&self) -> &[(DomainVersion, Arc<dyn CodecOwnedContent>)] {
+        &self.domains
     }
 }
 

@@ -111,15 +111,8 @@ pub struct WorkerTaskReadDelivery {
     payload: Option<TaskDynamicFilterRead>,
 }
 impl WorkerTaskReadDelivery {
-    pub fn dynamic_filter_payload(
-        &self,
-    ) -> Option<(
-        novarocks_execution_types::DomainVersion,
-        &dyn novarocks_execution_types::CodecOwnedContent,
-    )> {
-        self.payload
-            .as_ref()
-            .map(|read| (read.version(), read.payload().as_ref()))
+    pub fn dynamic_filters(&self) -> Option<&TaskDynamicFilterRead> {
+        self.payload.as_ref()
     }
     pub fn operation(&self) -> TaskOperationId {
         self.delivery.operation()

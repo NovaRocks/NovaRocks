@@ -785,3 +785,62 @@ async fn retired_task_rejects_late_updates_even_while_the_previous_payload_is_be
     assert!(abort.await.is_ok());
     f.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn first_filter_read_after_host_release_keeps_both_domains_through_expiry() {
+    use novarocks_execution_types::DomainVersion;
+    let mut f = Fixture::active(false).await;
+    let (send, receive) = std::sync::mpsc::channel();
+    *f.host.capture_filters.lock().unwrap() = Some(send);
+    f.running().await;
+    let producer = receive.try_recv().unwrap();
+    let writer = producer.writer();
+    let first: Arc<dyn CodecOwnedContent> = Arc::new(Bytes);
+    let second: Arc<dyn CodecOwnedContent> = Arc::new(Bytes);
+    for (channel, payload) in [(13, &first), (7, &second)] {
+        assert_eq!(
+            writer.submit(channel, payload.clone(), None),
+            crate::DynamicFilterSubmission::Pending
+        );
+    }
+    drop(producer);
+    f.until(|w| {
+        w.core()
+            .status(task(1))
+            .and_then(|s| s.dynamic_filters().map(|d| d.version().get()))
+            == Some(2)
+    })
+    .await;
+    let abort = f.abort();
+    f.host.finish();
+    f.until(|w| w.release_published && w.cleanup.is_empty())
+        .await;
+    assert!(abort.await.is_ok());
+    assert!(f.writer.tasks.is_empty());
+    let read = f.enqueue(
+        task_operation_id(),
+        RequestKind::DynamicFilters {
+            task: task(1),
+            acknowledged: None,
+        },
+        200,
+    );
+    f.writer.turn().unwrap();
+    let Ok(Reply::DynamicFilters(_, pinned)) = read.await else {
+        panic!("expected the final feedback snapshot")
+    };
+    assert_eq!(pinned.version(), DomainVersion::new(2).unwrap());
+    f.shutdown().await;
+    assert_eq!(pinned.domains().len(), 2);
+    for (version, payload) in [(1, &first), (2, &second)] {
+        assert!(
+            pinned
+                .domains()
+                .iter()
+                .any(|(v, item)| v.get() == version && Arc::ptr_eq(payload, item))
+        );
+    }
+    drop(pinned);
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(Arc::strong_count(&second), 1);
+}

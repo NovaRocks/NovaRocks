@@ -182,11 +182,27 @@ impl NodeTask {
                 version, payload, ..
             } => {
                 let task = settlement.task.ok_or(CoreError::UnknownTask)?;
-                let read = self.tasks[&task]
-                    .execution
-                    .filters
-                    .read(*version, *payload)
-                    .ok_or(CoreError::IllegalFact)?;
+                let Some(RequestKind::DynamicFilters { acknowledged, .. }) =
+                    waiting.body.as_deref()
+                else {
+                    return Err(CoreError::IllegalFact);
+                };
+                let read = if let Some(read) =
+                    self.final_filters.as_ref().and_then(|map| map.get(&task))
+                {
+                    if read.version() != *version || payload.0 != version.get() {
+                        return Err(CoreError::IllegalFact);
+                    }
+                    read.clone()
+                } else {
+                    self.tasks
+                        .get_mut(&task)
+                        .ok_or(CoreError::UnknownTask)?
+                        .execution
+                        .filters
+                        .read(*version, *payload, *acknowledged)
+                        .ok_or(CoreError::IllegalFact)?
+                };
                 Reply::DynamicFilters(settlement.body, read)
             }
             _ if waiting.kind == OperationKind::CreationHeader => {
