@@ -117,8 +117,10 @@ async fn an_end_refused_by_the_consumer_fails_the_query() {
     let error = read_to_the_end(&mut case).await.unwrap_err();
     assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
     assert_eq!(slot.probe.fired(), [Fault::EndRefused]);
-    // The nodes are aborted: a recorded success would release them.
-    rig.finish(case, Retired::ByWriter).await;
+    // The latched consumer also refuses to publish the failure, so the
+    // supervisor finishes the cleanup. The nodes are aborted: a recorded
+    // success would release them.
+    rig.finish(case, Retired::BySupervisor).await;
     assert!(rig.peer.single_root_abort_observed());
     rig.drain(false).await;
 }
