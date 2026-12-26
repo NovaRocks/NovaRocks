@@ -92,7 +92,7 @@ struct TrackedFileIoRuntime {
 impl FileIoRuntime for TrackedFileIoRuntime {
     #[expect(
         clippy::disallowed_methods,
-        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0411."
+        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0414."
     )]
     fn block_on_bytes(&self, future: FileBytesFuture) -> FileResult<bytes::Bytes> {
         ensure_blocking_bridge_available()?;
@@ -111,7 +111,7 @@ impl FileIoRuntime for TrackedFileIoRuntime {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0411."
+        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0414."
     )]
     fn block_on_u64(&self, future: FileU64Future) -> FileResult<u64> {
         ensure_blocking_bridge_available()?;
@@ -324,7 +324,7 @@ impl ScanIoRuntime {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The scan-I/O service retains actual runtime drop and join ownership; see ADR-0411."
+        reason = "The scan-I/O service retains actual runtime drop and join ownership; see ADR-0414."
     )]
     pub async fn shutdown_at(
         self,

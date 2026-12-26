@@ -18,7 +18,7 @@
 //! Exercise private frame handling, owned sockets and the connection backlog.
 #![expect(
     clippy::disallowed_methods,
-    reason = "Each private socket probe joins its peer or worker before returning; see ADR-0411."
+    reason = "Each private socket probe joins its peer or worker before returning; see ADR-0414."
 )]
 use super::*;
 use crate::scope::{CloseCause, ProcessBinding};

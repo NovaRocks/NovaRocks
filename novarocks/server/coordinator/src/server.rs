@@ -2178,7 +2178,7 @@ mod tests {
                 StatementCommandCompletion,
             },
         };
-        use novarocks_workload_control::CancellationReason;
+        use novarocks_query_admission::CancellationReason;
 
         let mut host_receiving_9 = None;
         let mut host = CoordinatorApplicationHost::open_with_role_factories(

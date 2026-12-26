@@ -91,7 +91,7 @@ fn native_oss_signs_lists_and_ordinary_writes_and_preserves_upstream_error_kinds
     ];
     #[expect(
         clippy::disallowed_methods,
-        reason = "The conformance test owns and joins its loopback HTTP service; see ADR-0411."
+        reason = "The conformance test owns and joins its loopback HTTP service; see ADR-0414."
     )]
     let server = std::thread::spawn(move || {
         let listing = ("200 OK", "", None);

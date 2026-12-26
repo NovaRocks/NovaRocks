@@ -264,7 +264,7 @@ Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒
 Server 先验证配置、secret/connector；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
-关闭时先停止新领取和授予。FE 依次检查未结算语句和待首次交付的终页，在原截止点内排空并关闭服务。见 [ADR-0411](../../../../adr/ADR-0411-own-statement-admission-delivery-and-execution-separately.md)。Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
+关闭时先停止新领取和授予。FE 依次检查未结算语句和待首次交付的终页，在原截止点内排空并关闭服务。见 [ADR-0414](../../../../adr/ADR-0414-own-statement-admission-delivery-and-execution-separately.md)。Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
 all-in-one 沿用相同角色，不增加进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner

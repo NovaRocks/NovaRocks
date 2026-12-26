@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0411
+  - id: ADR-0414
     scope: "Drain original statements and pending delivery under one deadline. Keep one-way serving shutdown."
-    link: "ADR-0411-own-statement-admission-delivery-and-execution-separately.md"
+    link: "ADR-0414-own-statement-admission-delivery-and-execution-separately.md"
   - id: ADR-0381
     scope: "Signal-only shutdown authority for workers, and the audit and exact target identity required before any remote drain"
     link: "ADR-0381-announce-worker-shutdown-before-draining.md"

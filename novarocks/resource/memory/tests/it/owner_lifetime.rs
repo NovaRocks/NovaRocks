@@ -17,7 +17,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join their threads; see ADR-0411."
+    reason = "Integration tests own and join their threads; see ADR-0414."
 )]
 use super::common::*;
 use novarocks_memory::{

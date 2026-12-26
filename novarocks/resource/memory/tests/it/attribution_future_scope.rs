@@ -17,7 +17,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join the threads that exercise memory races; see ADR-0411."
+    reason = "Integration tests own and join the threads that exercise memory races; see ADR-0414."
 )]
 #![cfg(not(loom))]
 use super::common::*;

@@ -148,7 +148,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
     let mut peer = JoinSet::new();
     #[expect(
         clippy::disallowed_methods,
-        reason = "This test joins its single TLS peer, including after timeout. See ADR-0411."
+        reason = "This test joins its single TLS peer, including after timeout. See ADR-0414."
     )]
     peer.spawn(async move {
         let work = async {

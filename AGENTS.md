@@ -380,7 +380,7 @@ SQL client
   清理截止按当前阶段复核，终局仍有清单时单独保管。见 [ADR-0406](docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)。
   `cancellation/deadlines.rs` 的 StatementService 保管语句决定与期限，准入和结果分别由
   `novarocks/query/admission` 与 `novarocks/query/results` 负责。FE 排空依次检查已领取未结算语句和
-  HTTP 待首次交付终页，许可归零仍可能需要取页。见 ADR-0411。
+  HTTP 待首次交付终页，许可归零仍可能需要取页。见 ADR-0414。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
   `cancellation/planning.rs::within_planning_limit` 为每段规划计时，新增规划流程要从原语句的取消视图进入。
@@ -730,7 +730,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
   与 `PreparationControlLoan` 从原 Task 提供控制访问及 scan 工作的作用域。
   Execution 与 RPC 适配器消费签发结果，身份和启动入口由原工作持有者提供。
-  Worker 监督订阅和扫描准备计时，服务启动与收尾见 [ADR-0411](docs/adr/ADR-0411-own-statement-admission-delivery-and-execution-separately.md)。
+  Worker 监督订阅和扫描准备计时，服务启动与收尾见 [ADR-0414](docs/adr/ADR-0414-own-statement-admission-delivery-and-execution-separately.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/dependency.rs`
   Operator dependency management.
@@ -1342,12 +1342,12 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
   FE 每段逻辑执行的作业由 `coordination/jobs/scopes.rs` 登记和收取，见 ADR-0370。
   由服务或作业监督者负责收尾的私有提交点仅在最小位置写
   `#[expect(clippy::disallowed_methods, reason = "...")]`（类型禁令用对应 lint），
-  不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0411。
+  不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0414。
 - Clippy 只读取离 crate 最近的一份 `clippy.toml`，不合并；修改根禁令时核对
   `rpc-trust`、`worker-decisions`、`attempt`、`logical-execution`、`query/statements` 的现有近邻限制并同步根清单，
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   新增 BE 生产消费者或承担共享职责时，按实际依赖重新审查豁免和启动入口。
-  `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0411。
+  `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0414。
 - 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/zh/developer-guide/development/spi-boundary.md) 与 [Memory](docs/guides/zh/developer-guide/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
 
@@ -1594,7 +1594,7 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **语句准入、交付与作业监督** 见 ADR-0411 和 ADR-0378。
+- **语句准入、交付与作业监督** 见 ADR-0414 和 ADR-0378。
   先看 `novarocks/worker/src/coordination/{ports,execution_job,shared}.rs`、
   `novarocks/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。

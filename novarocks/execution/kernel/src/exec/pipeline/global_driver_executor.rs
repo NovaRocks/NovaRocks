@@ -843,7 +843,7 @@ impl GlobalDriverExecutor {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Process driver-pool construction and owned worker lifecycle; see ADR-0411."
+        reason = "Process driver-pool construction and owned worker lifecycle; see ADR-0414."
     )]
     pub(crate) fn with_queue_observation(
         num_threads: usize,
@@ -993,7 +993,7 @@ impl GlobalDriverExecutor {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The driver service retains and joins the original worker handles; see ADR-0411."
+        reason = "The driver service retains and joins the original worker handles; see ADR-0414."
     )]
     fn start_shutdown_reaper(&self) {
         self.begin_shutdown();

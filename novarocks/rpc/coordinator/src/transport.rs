@@ -1117,7 +1117,7 @@ mod routing_tests {
         let (counted, accepted) = tokio::sync::watch::channel(0usize);
         #[expect(
             clippy::disallowed_methods,
-            reason = "The socket-counting fixture owns and aborts its listener task. See ADR-0411."
+            reason = "The socket-counting fixture owns and aborts its listener task. See ADR-0414."
         )]
         let task = tokio::spawn(async move {
             let mut held = Vec::new();

@@ -4,10 +4,9 @@ use super::*;
 use novarocks_connector_api::connector::ConnectorMvStorageRole::{
     AggregateState, Result as ResultTable,
 };
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 use novarocks_table_maintenance::MaintenanceActionOutcome;
-use novarocks_workload_control::{
-    CancellationReason, ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
 use std::task::Waker;
 
 struct Table {
@@ -85,30 +84,18 @@ fn table(effect: Effect, cleanup: ResidualDisposition) -> Step {
 }
 
 fn with_owner(test: impl FnOnce(&mut GovernedActionContext<'_>, &mut Context<'_>)) {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .root_admission()
-        .try_begin_root(WorkRequest::new(WorkClass::Management))
-        .unwrap();
-    let scope = root.owner.scope();
-    let cancellation = scope.cancellation().unwrap();
-    let mut slot = Some(root.owner);
+    let control = StatementService::test_ready(AdmissionConfig::default());
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let cancellation = scope.cancellation();
+    let mut slot = Some(root.statement);
     let mut cx = Context::from_waker(Waker::noop());
     test(
         &mut GovernedActionContext::new(&scope, &mut slot, &cancellation, None, None),
         &mut cx,
     );
-    slot.take().unwrap().complete();
-    root.business.release();
+    slot.take().unwrap().settle();
+    control.assert_idle();
 }
 
 fn first_step(

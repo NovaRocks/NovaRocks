@@ -229,7 +229,7 @@ impl BlockCache {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Ownership transfers to the cache service before asynchronous cache write; see ADR-0411."
+        reason = "Ownership transfers to the cache service before asynchronous cache write; see ADR-0414."
     )]
     pub fn write(
         self: &Arc<Self>,
