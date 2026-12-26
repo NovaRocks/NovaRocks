@@ -59,6 +59,7 @@ pub(super) fn current_constraint(
                 })
         }
         SqlResultConstraintOrigin::ArrayCommonCoercion
+        | SqlResultConstraintOrigin::ExplicitValueConversion
         | SqlResultConstraintOrigin::OperatorDecimalFloatCoercion => {
             let [novarocks_functions::FunctionArgument::Value { value_type, .. }] = arguments
             else {

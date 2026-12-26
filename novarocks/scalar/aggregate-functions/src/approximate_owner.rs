@@ -561,6 +561,13 @@ impl ApproximateBinding {
             }
         }
         if self.family == Family::Distinct
+            && args
+                .value_type(0)
+                .is_some_and(|v| v.value_type().non_comparable_leaf().is_some())
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        if self.family == Family::Distinct
             && request.logical_argument_count == 2
             && args
                 .value_type(1)

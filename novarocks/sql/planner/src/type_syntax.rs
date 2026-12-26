@@ -101,6 +101,7 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
         SqlType::Json => "JSON",
         SqlType::Number => "NUMBER",
         SqlType::JsonPath => "JsonPath",
+        SqlType::HyperLogLog => "HyperLogLog",
         SqlType::Binary => "VARBINARY",
         SqlType::Boolean => "BOOLEAN",
         SqlType::Date => "DATE",

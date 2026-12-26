@@ -121,6 +121,7 @@ impl OutputContract {
                             matches!(complete, L::Physical | L::LargeInt | L::Uuid | L::Number)
                         }
                         D::Json => complete == L::Json,
+                        D::HyperLogLog => complete == L::HyperLogLog,
                         D::Variant => complete == L::Variant,
                         D::Object => complete == L::Object,
                         D::Percentile => complete == L::Percentile,

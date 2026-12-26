@@ -96,6 +96,10 @@ impl TrackedWindowOwner {
 
 trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
     type Saved: Send;
+    type Prefix: Send;
+    fn prefix_bytes(&self, _: &Self::Prefix) -> usize {
+        0
+    }
 
     fn contract(&self) -> &Arc<AggregateCallContract>;
     fn array(&self) -> bool {
@@ -322,6 +326,7 @@ struct TrackedWindowPartition<S: Strategy> {
     geometry: WindowVec<usize>,
     checked: WindowVec<Option<usize>>,
     emission: FrameScratch,
+    prefix: Option<S::Prefix>,
     json_keys: Option<WindowJsonKeys>,
     host: Arc<dyn AggregateStateAllocator>,
     allocator: HostAggregateAllocator,
@@ -440,6 +445,7 @@ impl<S: Strategy> PreparedTrackedWindow<S> {
                 geometry: scratch(count, &allocator)?,
                 checked,
                 emission,
+                prefix: None,
                 json_keys,
                 host,
                 allocator,
@@ -1239,6 +1245,10 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
             + self.checked.capacity() * size_of::<Option<usize>>()
             + self.emission.retained_bytes()
             + self
+                .prefix
+                .as_ref()
+                .map_or(0, |state| self.prepared.owner.prefix_bytes(state))
+            + self
                 .json_keys
                 .as_ref()
                 .map_or(0, WindowJsonKeys::retained_bytes)
@@ -1247,6 +1257,7 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
 
 impl Strategy for TrackedWindowOwner {
     type Saved = ();
+    type Prefix = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.aggregate()
     }

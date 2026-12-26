@@ -55,7 +55,7 @@ enum AggregateVariant {
     TopN,
     VariantKeys,
     /// Every logical argument must have this exact physical scalar type.
-    Uniform(&'static DataType),
+    Uniform(&'static DataType, ValueLogicalType),
 }
 
 #[derive(Clone, Copy)]
@@ -152,12 +152,28 @@ impl Aggregate {
         self.state("top-n-state-v1")
     }
     pub(super) fn uniform(mut self, input: &'static DataType) -> Self {
-        self.variant = AggregateVariant::Uniform(input);
+        self.variant = AggregateVariant::Uniform(input, ValueLogicalType::Physical);
         self
     }
     pub(super) fn variant_keys(mut self) -> Self {
         self.variant = AggregateVariant::VariantKeys;
         self.state("variant-key-state-v1")
+    }
+    pub(super) fn nominal_input(mut self, input: ValueLogicalType) -> Self {
+        self.variant = AggregateVariant::Uniform(&DataType::Binary, input);
+        self
+    }
+    pub(super) fn required_state(mut self) -> Self {
+        self.state_nullable = false;
+        self
+    }
+    fn output_domain(&self) -> ValueLogicalType {
+        match self.semantics {
+            Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog) => {
+                ValueLogicalType::HyperLogLog
+            }
+            _ => ValueLogicalType::Physical,
+        }
     }
     fn is_top_n(&self) -> bool {
         self.variant == AggregateVariant::TopN
@@ -166,6 +182,9 @@ impl Aggregate {
         match (self.variant, self.name) {
             (AggregateVariant::TopN, "min") => "min_n",
             (AggregateVariant::TopN, "max") => "max_n",
+            (_, "merge") if self.semantics == Some(AggregateSemantics::MergeHyperLogLog) => {
+                "merge_hyperloglog"
+            }
             _ => self.name,
         }
     }
@@ -175,7 +194,7 @@ impl Aggregate {
         abi: PureKernelAbi,
     ) -> Result<ProtocolOverload<Self>, FunctionCatalogError> {
         let version = match self.variant {
-            AggregateVariant::Primary | AggregateVariant::Uniform(_) => "selected-v1",
+            AggregateVariant::Primary | AggregateVariant::Uniform(..) => "selected-v1",
             AggregateVariant::TopN => "top-n-selected-v1",
             AggregateVariant::VariantKeys => "variant-key-selected-v1",
         };
@@ -351,20 +370,23 @@ impl AggregateResolver {
         arguments: crate::aggregate_types::AggregateTypeArguments<'_>,
     ) -> Option<&Profile> {
         let primary = self.logical(arity);
-        if !matches!(primary.variant, AggregateVariant::Uniform(_)) {
+        if !matches!(primary.variant, AggregateVariant::Uniform(..)) {
             return Some(primary);
         }
         self.variants.iter().find(|profile| {
-            let AggregateVariant::Uniform(expected) = profile.variant else {
+            let AggregateVariant::Uniform(expected, domain) = profile.variant else {
                 return false;
             };
             arity == profile.min_args
                 && arguments.len() == arity
                 && (0..arity).all(|index| {
-                    arguments.data_type(index) == Some(expected)
+                    arguments
+                        .data_type(index)
+                        .is_some_and(|actual| matches_carrier(expected, actual))
                         && arguments
                             .value_type(index)
-                            .is_none_or(|arg| arg.logical_type() == ValueLogicalType::Physical)
+                            .map_or(ValueLogicalType::Physical, |arg| arg.logical_type())
+                            == domain
                 })
         })
     }
@@ -383,6 +405,10 @@ impl AggregateResolver {
             })
     }
 }
+fn matches_carrier(expected: &DataType, actual: &DataType) -> bool {
+    expected == actual || matches!((expected, actual), (DataType::Utf8, DataType::Utf8View))
+}
+
 impl AggregateSignatureResolver for AggregateResolver {
     fn resolve_aggregate(
         &self,
@@ -423,8 +449,10 @@ impl AggregateSignatureResolver for AggregateResolver {
         update_argument_types: &[DataType],
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         let declaration = self.declaration_for_overload(selected_overload)?;
-        if let AggregateVariant::Uniform(expected) = declaration.variant
-            && update_argument_types.iter().any(|ty| ty != expected)
+        if let AggregateVariant::Uniform(expected, _) = declaration.variant
+            && update_argument_types
+                .iter()
+                .any(|ty| !matches_carrier(expected, ty))
         {
             return Err(FunctionResolutionError::BadSignature(
                 "aggregate input differs from the selected width".into(),
@@ -509,7 +537,7 @@ impl AggregateDecision<'_> {
         if !self.output.matches_value_observed(
             output.typed_binding().borrowed(),
             self.declaration.nullable,
-            ValueLogicalType::Physical,
+            self.declaration.output_domain(),
             work,
         )? {
             return Ok(false);
@@ -540,7 +568,7 @@ impl AggregateDecision<'_> {
         work.flush()?;
         let output = self
             .output
-            .materialize_value_pure(self.declaration.nullable, ValueLogicalType::Physical)?;
+            .materialize_value_pure(self.declaration.nullable, self.declaration.output_domain())?;
         work.step()?;
         let aggregate = if let Some(recipe) = &self.intermediate {
             let intermediate_type = recipe.materialize_value_pure(
@@ -713,6 +741,30 @@ impl AggregateResolver {
                     if value_type.logical_type() == ValueLogicalType::Physical
                        && value_type.data_type() == &DataType::Int64
             )
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        if matches!(
+            declaration.semantics,
+            Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog)
+        ) && arguments
+            .value_type(0)
+            .and_then(crate::aggregate_public_hll::HllInput::from_value)
+            .is_none()
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        // A digest may be selected as a payload, but has no key relation,
+        // even when nested inside an otherwise orderable row or array.
+        let key_index = match name {
+            "min" | "max" | "map_agg" => Some(0),
+            "min_by" | "max_by" => Some(1),
+            _ => None,
+        };
+        if key_index
+            .and_then(|i| arguments.value_type(i))
+            .and_then(|v| v.value_type().non_comparable_leaf())
+            .is_some()
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }

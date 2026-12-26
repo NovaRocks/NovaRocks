@@ -136,6 +136,32 @@ fn single_entry_map(keys: ArrayRef, values: ArrayRef) -> ArrayRef {
 }
 
 #[test]
+fn hyperloglog_preserves_binary_bytes_and_nulls_in_scalar_and_nested_results() {
+    // Trino 484 approx_set(BIGINT '7'). Presentation does not decode the sketch.
+    let sketch = b"\x02\x0c\x01\x00\x81\x29\xe1\x30".as_slice();
+    let values: ArrayRef = Arc::new(BinaryArray::from(vec![Some(sketch), None]));
+    let list = ListArray::new(
+        Arc::new(Field::new("item", DataType::Binary, true)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 2])),
+        values.clone(),
+        None,
+    );
+    let hll = field(N::HyperLogLog, P::TrinoValue, true);
+    let fields = vec![
+        hll.clone(),
+        field(N::Binary, P::TrinoValue, true),
+        field(N::List(Box::new(hll)), P::TrinoValue, true),
+    ];
+    let batch = input(vec![values.clone(), values, Arc::new(list)]);
+    let expected = [
+        row(br#"["AgwBAIEp4TA=","AgwBAIEp4TA=",["AgwBAIEp4TA=",null]]"#),
+        row(br#"[null,null,[]]"#),
+    ]
+    .concat();
+    assert_eq!(encode(encoder(batch, fields), 7).0, expected);
+}
+
+#[test]
 fn bounded_varchar_values_write_the_evaluated_text_in_nested_json() {
     let text = format!("-1{}", "0".repeat(63));
     let values: ArrayRef = Arc::new(StringViewArray::from(vec![text.as_str()]));

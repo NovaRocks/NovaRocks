@@ -24,9 +24,9 @@ use novarocks_rpc_codec::resource_preflight::check_client_render_schema;
 use novarocks_rpc_codec::{FieldPath, root_result};
 use prost::Message;
 
-fn uuid_and_list() -> ClientRenderSchema {
-    let uuid = RenderField {
-        render_type: RenderType::Uuid,
+fn scalar_and_list(render_type: RenderType) -> ClientRenderSchema {
+    let scalar = RenderField {
+        render_type,
         presentation: RenderPresentation::TrinoValue,
         nullable: true,
     };
@@ -36,15 +36,15 @@ fn uuid_and_list() -> ClientRenderSchema {
             RenderColumn {
                 source_ordinal: 0,
                 source_slot: Some(10),
-                name: "uuid".into(),
-                field: uuid.clone(),
+                name: "scalar".into(),
+                field: scalar.clone(),
             },
             RenderColumn {
                 source_ordinal: 1,
                 source_slot: Some(11),
                 name: "list".into(),
                 field: RenderField {
-                    render_type: RenderType::List(Box::new(uuid)),
+                    render_type: RenderType::List(Box::new(scalar)),
                     presentation: RenderPresentation::TrinoValue,
                     nullable: false,
                 },
@@ -57,7 +57,7 @@ fn uuid_and_list() -> ClientRenderSchema {
 
 #[test]
 fn root_result_uuid_is_a_parameterless_leaf_through_preflight_and_prost() {
-    let schema = uuid_and_list();
+    let schema = scalar_and_list(RenderType::Uuid);
     let encoded = root_result::encode_client_schema(&schema).encode_to_vec();
     check_client_render_schema(&encoded).unwrap();
     let mut decoded = wire::ClientRenderSchema::decode(encoded.as_slice()).unwrap();
@@ -77,6 +77,27 @@ fn root_result_uuid_is_a_parameterless_leaf_through_preflight_and_prost() {
 }
 
 #[test]
+fn hyperloglog_round_trips_without_opaque_metadata() {
+    let schema = scalar_and_list(RenderType::HyperLogLog);
+    let encoded = root_result::encode_client_schema(&schema).encode_to_vec();
+    check_client_render_schema(&encoded).unwrap();
+    let mut decoded = wire::ClientRenderSchema::decode(encoded.as_slice()).unwrap();
+    let path = || FieldPath::root("schema");
+    assert_eq!(
+        root_result::decode_client_schema(&decoded, 2, path()).unwrap(),
+        schema
+    );
+    let leaf = decoded
+        .field_nodes
+        .iter_mut()
+        .filter_map(|node| node.render_type.as_mut())
+        .find(|ty| ty.kind == wire::RenderTypeKind::HyperLogLog as i32)
+        .unwrap();
+    leaf.opaque_kind = wire::OpaqueKind::Object as i32;
+    assert!(root_result::decode_client_schema(&decoded, 2, path()).is_err());
+}
+
+#[test]
 fn purposes_are_closed_and_profiles_explicit() {
     use novarocks_result_types::{
         FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
@@ -84,7 +105,7 @@ fn purposes_are_closed_and_profiles_explicit() {
     use novarocks_rpc_codec::ProtocolErrorKind;
     use wire::root_output_kind::Kind;
     for output in [
-        FrozenRootOutput::ClientRows(uuid_and_list()),
+        FrozenRootOutput::ClientRows(scalar_and_list(RenderType::Uuid)),
         FrozenRootOutput::CountOnly,
         FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
         FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1),
@@ -122,7 +143,7 @@ fn semantic_root_checks_client_source_width_profile_and_purpose() {
     };
     let valid = root_result::encode_root_contract(&RootOutputContract::new(
         RootProfileId::V1,
-        FrozenRootOutput::ClientRows(uuid_and_list()),
+        FrozenRootOutput::ClientRows(scalar_and_list(RenderType::Uuid)),
     ));
     assert!(root_result::decode_root_contract(&valid, 1, FieldPath::root("root")).is_err());
     let mut invalid_profile = valid.clone();

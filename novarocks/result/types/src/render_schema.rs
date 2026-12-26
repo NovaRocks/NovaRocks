@@ -38,6 +38,7 @@ pub enum RenderType {
     String,
     BoundedCharacter(CharacterType),
     Binary,
+    HyperLogLog,
     Uuid,
     Date,
     Time {
@@ -426,6 +427,7 @@ mod tests {
             RenderType::Number,
             RenderType::String,
             RenderType::Binary,
+            RenderType::HyperLogLog,
             RenderType::Date,
             RenderType::Json,
             RenderType::Variant,

@@ -320,6 +320,7 @@ fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, Col
             })
         }
         N::Binary => plain("varbinary"),
+        N::HyperLogLog => plain("HyperLogLog"),
         N::Uuid => plain("uuid"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {
@@ -864,6 +865,27 @@ mod tests {
             json!({"rawType":"decimal","arguments":[{"kind":"LONG","value":10},{"kind":"LONG","value":2}]})
         );
     }
+    #[test]
+    fn hyperloglog_retains_its_name_and_signature_at_every_depth() {
+        use RenderType as N;
+        let types = vec![
+            N::HyperLogLog,
+            N::Binary,
+            N::List(Box::new(field(N::HyperLogLog))),
+        ];
+        let columns = columns(&schema(types, TrinoJsonFacts::default())).unwrap();
+        let leaf = json!({"rawType": "HyperLogLog", "arguments": []});
+        assert_eq!(columns[0].type_name, "HyperLogLog");
+        assert_eq!(
+            serde_json::to_value(&columns[0].type_signature).unwrap(),
+            leaf
+        );
+        assert_eq!(columns[1].type_name, "varbinary");
+        assert_eq!(columns[2].type_name, "array(HyperLogLog)");
+        let nested = serde_json::to_value(&columns[2].type_signature).unwrap();
+        assert_eq!(nested["arguments"][0]["value"], leaf);
+    }
+
     #[test]
     fn presentation_capabilities_apply_recursively_to_types_and_signatures() {
         let ty = RenderType::Struct(vec![

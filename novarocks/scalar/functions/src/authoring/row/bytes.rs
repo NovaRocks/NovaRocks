@@ -46,6 +46,7 @@ pub(super) enum Domain {
     Text,
     Binary,
     Variant,
+    HyperLogLog,
     Json,
     JsonPath,
 }
@@ -69,6 +70,9 @@ pub(super) fn layout_for_binding(
         }
         ValueKind::Nominal(ValueLogicalType::Json) => {
             domain == Domain::Json && layout == ByteLayout::LargeBinary
+        }
+        ValueKind::Nominal(ValueLogicalType::HyperLogLog) => {
+            domain == Domain::HyperLogLog && layout == ByteLayout::Binary
         }
         ValueKind::Nominal(ValueLogicalType::Variant) => {
             domain == Domain::Variant && layout == ByteLayout::LargeBinary
@@ -214,51 +218,58 @@ impl Inputs for BorrowedBytes {
     }
 }
 
-/// A serialized VARIANT is a complete envelope, distinct from plain binary.
-pub struct Variant;
-impl private::Inputs for Variant {}
-impl RowInputs for Variant {
-    type Values<'batch, 'work, 'control: 'work> = Option<&'batch [u8]>;
+// Nominal binary domains borrow a complete payload, but each has
+// its own exact input validation and selected output type.
+macro_rules! nominal_bytes {
+    ($marker:ident, $writer:ident) => {
+        pub struct $marker;
+        impl private::Inputs for $marker {}
+        impl RowInputs for $marker {
+            type Values<'batch, 'work, 'control: 'work> = Option<&'batch [u8]>;
+        }
+        impl private::Output for $marker {}
+        impl RowOutput for $marker {
+            type Value = ();
+            type Writer<'row, 'control: 'row> = $writer<'row, 'control>;
+        }
+
+        impl Inputs for $marker {
+            type Bound<'batch> = Located<'batch, BoundByteSource<'batch>>;
+
+            fn validate(
+                types: &mut dyn Iterator<Item = &FunctionValueType>,
+                work: &mut CompileCheckpoints<'_>,
+            ) -> Result<InputStorage, KernelFailure> {
+                validate_input(types, work, |ty| byte_layout(ty, Domain::$marker).is_some())
+            }
+
+            fn bind<'batch>(
+                args: &mut Arguments<'batch>,
+                work: &RowWork<'_>,
+            ) -> Result<Self::Bound<'batch>, KernelFailure> {
+                work.charge(1)?;
+                bind_bytes(args, Domain::$marker)
+            }
+
+            fn read<'batch, 'row, 'control: 'row>(
+                bound: &'row Self::Bound<'batch>,
+                ordinal: usize,
+                row: usize,
+                work: &'row RowWork<'control>,
+            ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
+                work.charge(1)?;
+                let value = bound
+                    .reader
+                    .value(bound.at(ordinal, row))
+                    .map_err(KernelFailure::from_domain)?;
+                work.charge(value.map_or(0, <[u8]>::len))?;
+                Ok(value)
+            }
+        }
+    };
 }
-impl private::Output for Variant {}
-impl RowOutput for Variant {
-    type Value = ();
-    type Writer<'row, 'control: 'row> = VariantWriter<'row, 'control>;
-}
-
-impl Inputs for Variant {
-    type Bound<'batch> = Located<'batch, BoundByteSource<'batch>>;
-
-    fn validate(
-        types: &mut dyn Iterator<Item = &FunctionValueType>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<InputStorage, KernelFailure> {
-        validate_input(types, work, |ty| byte_layout(ty, Domain::Variant).is_some())
-    }
-
-    fn bind<'batch>(
-        args: &mut Arguments<'batch>,
-        work: &RowWork<'_>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
-        work.charge(1)?;
-        bind_bytes(args, Domain::Variant)
-    }
-
-    fn read<'batch, 'row, 'control: 'row>(
-        bound: &'row Self::Bound<'batch>,
-        ordinal: usize,
-        row: usize,
-        work: &'row RowWork<'control>,
-    ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
-        work.charge(1)?;
-        let value = bound
-            .reader
-            .value(bound.at(ordinal, row))
-            .map_err(KernelFailure::from_domain)?;
-        work.charge(value.map_or(0, <[u8]>::len))?;
-        Ok(value)
-    }
-}
+nominal_bytes!(Variant, VariantWriter);
+nominal_bytes!(HyperLogLog, HyperLogLogWriter);
 
 pub struct TextValue<'batch, 'work, 'control> {
     text: &'batch str,
@@ -555,6 +566,7 @@ impl PayloadPlan {
 pub struct TextWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct ByteWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct VariantWriter<'row, 'control>(ValueWriter<'row, 'control>);
+pub struct HyperLogLogWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct JsonWriter<'row, 'control>(ValueWriter<'row, 'control>);
 
 pub struct JsonPathWriter<'row, 'control>(ValueWriter<'row, 'control>);
@@ -779,6 +791,14 @@ impl TextWriter<'_, '_> {
 }
 
 impl VariantWriter<'_, '_> {
+    pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
+        self.0.write(segment.len(), |row, grow, work| {
+            row.write_bytes(segment, grow, work)
+        })
+    }
+}
+
+impl HyperLogLogWriter<'_, '_> {
     pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
         self.0.write(segment.len(), |row, grow, work| {
             row.write_bytes(segment, grow, work)
@@ -1086,6 +1106,7 @@ macro_rules! byte_output {
 byte_output!(Text, TextWriter, Text);
 byte_output!(Bytes, ByteWriter, Binary);
 byte_output!(Variant, VariantWriter, Variant);
+byte_output!(HyperLogLog, HyperLogLogWriter, HyperLogLog);
 byte_output!(super::Json, JsonWriter, Json);
 byte_output!(super::JsonPath, JsonPathWriter, JsonPath);
 

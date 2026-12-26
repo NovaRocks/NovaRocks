@@ -739,9 +739,9 @@ fn check_orderable(
     value_type: &novarocks_scalar_types::FunctionValueType,
     span: Span,
 ) -> Result<(), AnalyzeError> {
-    if value_type.value_type().contains_json_path_leaf() {
+    if let Some(leaf) = value_type.value_type().non_comparable_leaf() {
         return Err(AnalyzeError::type_mismatch(
-            "ORDER BY cannot use a non-comparable JsonPath key",
+            format!("ORDER BY cannot use a non-comparable {leaf} key"),
             span,
         ));
     }

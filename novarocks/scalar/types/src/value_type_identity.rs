@@ -215,6 +215,7 @@ fn node<E>(value: &ValueTypeRef, write: &mut impl FnMut(&[u8]) -> Result<(), E>)
                 ValueLogicalType::Uuid => 7,
                 ValueLogicalType::Number => 8,
                 ValueLogicalType::JsonPath => 9,
+                ValueLogicalType::HyperLogLog => 10,
                 ValueLogicalType::Physical => unreachable!("checked nominal excludes Physical"),
             },
         ])?,

@@ -51,6 +51,7 @@ pub(crate) fn sql_logical_projection(
         V::Uuid => Some(S::Uuid),
         V::Object => Some(S::Object),
         V::Percentile => Some(S::Percentile),
+        V::HyperLogLog => Some(S::HyperLogLog),
         V::Physical => None,
     }
 }

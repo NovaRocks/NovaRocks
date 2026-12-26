@@ -34,7 +34,8 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     let declaration = definition.binding_declaration().unwrap();
     declaration.validate_complete_effects().unwrap();
     let overloads = declaration.overloads();
-    assert_eq!(overloads.len(), 25);
+    let binary = ty(DataType::Binary);
+    let sketch = nominal(DataType::Binary, ValueLogicalType::HyperLogLog);
     let decimal = ty(DataType::Decimal128(20, 1));
     let wide = ty(DataType::Decimal256(41, 2));
     let signed = ty(DataType::Int64);
@@ -87,7 +88,12 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             nested::map_type(T::Timestamp(P::MICROSECONDS)),
         ),
         (OperatorDecimalFloat, decimal, double),
+        (BinaryHyperLogLog, binary.clone(), sketch.clone()),
+        (TryBinaryHyperLogLog, binary.clone(), sketch.clone()),
+        (HyperLogLogBinary, sketch.clone(), binary.clone()),
+        (TryHyperLogLogBinary, sketch, binary),
     ];
+    assert_eq!(overloads.len(), samples.len());
     for (op, source, target) in samples {
         let pattern = ExactPattern::Conversion(op);
         let id = pattern.identity().unwrap();
@@ -98,7 +104,12 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
         assert_eq!(effects.environment_dependencies.as_ref(), op.dependencies());
         let is_try = matches!(
             op,
-            TryTextJsonPath | TryTemporal | TryTemporalZone | TryTemporalClock
+            TryTextJsonPath
+                | TryTemporal
+                | TryTemporalZone
+                | TryTemporalClock
+                | TryBinaryHyperLogLog
+                | TryHyperLogLogBinary
         );
         assert_eq!(
             effects.failure_behavior,
@@ -127,7 +138,13 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             &control,
         );
         let expected = match op {
-            ArrayCommon | TemporalWriteAssignment | OperatorDecimalFloat => None,
+            ArrayCommon
+            | TemporalWriteAssignment
+            | OperatorDecimalFloat
+            | BinaryHyperLogLog
+            | TryBinaryHyperLogLog
+            | HyperLogLogBinary
+            | TryHyperLogLogBinary => None,
             TryTextJsonPath => Some(TextJsonPath),
             TryTemporal => Some(Temporal),
             TryTemporalZone => Some(TemporalZone),
@@ -463,6 +480,47 @@ fn nested_conversion_replay_requires_the_original_purpose_ports_and_target_layou
     reject(ArrayCommon, &original, &micros);
     reject(TemporalWriteAssignment, &original, &original);
     reject(TemporalWriteAssignment, &view, &wide);
+}
+
+#[test]
+fn hyperloglog_casts_preserve_all_bytes_without_implicit_erasure_or_decoding() {
+    use ExpectedRow::{SqlNull, Value};
+    use arrow_array::BinaryArray;
+    use novarocks_functions::value_conversion::conversion_intermediate_type;
+
+    let binary = ty(DataType::Binary);
+    let sketch = nominal(DataType::Binary, ValueLogicalType::HyperLogLog);
+    let path = nominal(DataType::LargeBinary, ValueLogicalType::JsonPath);
+    let input: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(b"\x02\x0c\x00\x00".as_slice()),
+        Some(b"\xff".as_slice()),
+        Some(b"\x02\x0c\x01\x00\x81\x29\xe1\x30".as_slice()),
+        None,
+        Some(b"".as_slice()),
+    ]));
+    for (op, source, target) in [
+        (BinaryHyperLogLog, &binary, &sketch),
+        (TryBinaryHyperLogLog, &binary, &sketch),
+        (HyperLogLogBinary, &sketch, &binary),
+        (TryHyperLogLogBinary, &sketch, &binary),
+    ] {
+        check(
+            op,
+            source,
+            &input,
+            target,
+            &input,
+            &[Value, Value, Value, SqlNull, Value],
+        );
+        reject(op, target, source);
+        reject(op, source, &target.with_nullable(false).unwrap());
+        reject(op, &path, target);
+        reject(op, source, &path);
+    }
+    for (source, target) in [(&binary, &sketch), (&sketch, &binary)] {
+        reject(OpaqueBinary, source, target);
+        assert!(conversion_intermediate_type(source, target).is_err());
+    }
 }
 
 #[test]

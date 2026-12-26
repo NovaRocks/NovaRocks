@@ -72,6 +72,9 @@ fn append_type_name<E>(
         ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::JsonPath) => {
             output.push_str("JsonPath")
         }
+        ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::HyperLogLog) => {
+            output.push_str("HyperLogLog")
+        }
         ValueKind::Nominal(logical) => output.push_str(
             logical
                 .metadata_value()

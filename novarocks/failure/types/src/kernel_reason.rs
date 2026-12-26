@@ -54,6 +54,9 @@ pub const UNSUPPORTED_TEMPORAL: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(61).unwrap());
 pub const TEMPORAL_INTERNAL: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(62).unwrap());
+/// A public HyperLogLog payload failed decoding or has incompatible precision.
+pub const INVALID_HYPER_LOG_LOG: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(64).unwrap());
 
 pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(54).unwrap());

@@ -1064,12 +1064,7 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut list_typed = Vec::with_capacity(values.len());
         for item in values {
             let item_typed = self.analyze_expr(item, scope)?;
-            check_json_comparison_domains(
-                &expr_typed.value_type,
-                &item_typed.value_type,
-                "IN",
-                span,
-            )?;
+            check_comparison_domains(&expr_typed.value_type, &item_typed.value_type, "IN", span)?;
             list_typed.push(item_typed);
         }
         for item in &list_typed {
@@ -1177,7 +1172,7 @@ impl<'a> super::AnalyzerContext<'a> {
             (&expr_typed, &high_typed),
             (&low_typed, &high_typed),
         ] {
-            check_json_comparison_domains(&left.value_type, &right.value_type, "BETWEEN", span)?;
+            check_comparison_domains(&left.value_type, &right.value_type, "BETWEEN", span)?;
         }
         let common =
             self.require_common_trino_type(&expr_typed.value_type, &low_typed.value_type, span)?;
@@ -1423,7 +1418,7 @@ impl<'a> super::AnalyzerContext<'a> {
             BinOp::EqForNull => "<=>",
             _ => unreachable!(),
         };
-        check_json_comparison_domains(
+        check_comparison_domains(
             &left_typed.value_type,
             &right_typed.value_type,
             op_sym,
@@ -1755,7 +1750,7 @@ impl<'a> super::AnalyzerContext<'a> {
             let mut common = value.value_type.clone();
             for (label, _) in &when_then {
                 self.check_control()?;
-                check_json_comparison_domains(&common, &label.value_type, "=", span)?;
+                check_comparison_domains(&common, &label.value_type, "=", span)?;
                 common = self.require_common_trino_type(&common, &label.value_type, span)?;
             }
             ieee_float_equality = common.logical_type()
@@ -2169,12 +2164,23 @@ impl<'a> super::AnalyzerContext<'a> {
             .collect::<Vec<_>>();
 
         if is_distinct
-            && args_typed
+            && let Some(leaf) = args_typed
                 .iter()
-                .any(|arg| arg.value_type.value_type().contains_json_path_leaf())
+                .find_map(|arg| arg.value_type.value_type().non_comparable_leaf())
         {
             return Err(AnalyzeError::type_mismatch(
-                "DISTINCT requires comparable arguments, but JsonPath is not comparable",
+                format!("DISTINCT requires comparable arguments, but {leaf} is not comparable"),
+                func.span,
+            ));
+        }
+
+        // Trino has several digest families. UNKNOWN cannot choose a merge family.
+        if name == "merge" && arg_types.as_slice() == [DataType::Null] {
+            return Err(AnalyzeError::ambiguous_function_call(
+                novarocks_functions::FunctionBindingError::AmbiguousOverload {
+                    arguments: Box::new(["unknown".into()]),
+                    candidates: Box::new([]),
+                },
                 func.span,
             ));
         }
@@ -2341,7 +2347,7 @@ impl<'a> super::AnalyzerContext<'a> {
 
         if matches!(
             name.as_str(),
-            "approx_distinct" | "approx_percentile" | "approx_most_frequent"
+            "approx_distinct" | "approx_percentile" | "approx_most_frequent" | "approx_set"
         ) {
             args_typed = args_typed
                 .into_iter()
@@ -2947,9 +2953,11 @@ impl<'a> super::AnalyzerContext<'a> {
             let mut items = Vec::with_capacity(order_by.items.len());
             for ob in &order_by.items {
                 let typed = self.analyze_expr(&ob.sort_key, scope)?;
-                if typed.value_type.value_type().contains_json_path_leaf() {
+                if let Some(leaf) = typed.value_type.value_type().non_comparable_leaf() {
                     return Err(AnalyzeError::type_mismatch(
-                        "Aggregate ORDER BY requires an orderable key, but JsonPath is not orderable",
+                        format!(
+                            "Aggregate ORDER BY requires an orderable key, but {leaf} is not orderable"
+                        ),
                         ob.sort_key.span(),
                     ));
                 }
@@ -3196,9 +3204,9 @@ impl<'a> super::AnalyzerContext<'a> {
         // PARTITION BY
         for (ordinal, expr) in spec.partition_by.iter().enumerate() {
             let key = self.analyze_expr(expr, scope)?;
-            if key.value_type.value_type().contains_json_path_leaf() {
+            if let Some(leaf) = key.value_type.value_type().non_comparable_leaf() {
                 return Err(AnalyzeError::type_mismatch(
-                    "Window PARTITION BY cannot use a non-comparable JsonPath key",
+                    format!("Window PARTITION BY cannot use a non-comparable {leaf} key"),
                     expr.span(),
                 ));
             }
@@ -3226,9 +3234,9 @@ impl<'a> super::AnalyzerContext<'a> {
         for ob in spec.order_by.iter().flat_map(|order| &order.items) {
             self.check_control()?;
             let typed = self.analyze_expr(&ob.sort_key, scope)?;
-            if typed.value_type.value_type().contains_json_path_leaf() {
+            if let Some(leaf) = typed.value_type.value_type().non_comparable_leaf() {
                 return Err(AnalyzeError::type_mismatch(
-                    "Window ORDER BY cannot use a non-comparable JsonPath key",
+                    format!("Window ORDER BY cannot use a non-comparable {leaf} key"),
                     ob.sort_key.span(),
                 ));
             }
@@ -3524,13 +3532,23 @@ fn json_semantic_group_by_type_name(expr: &TypedExpr) -> Option<String> {
 }
 
 /// A carrier-compatible value is not authority to cross the JSON domain.
-fn check_json_comparison_domains(
+fn check_comparison_domains(
     left: &novarocks_scalar_types::FunctionValueType,
     right: &novarocks_scalar_types::FunctionValueType,
     operator: &str,
     span: novarocks_sql_parser::Span,
 ) -> Result<(), AnalyzeError> {
     use novarocks_scalar_types::ValueLogicalType;
+    if let Some(leaf) = left
+        .value_type()
+        .non_comparable_leaf()
+        .or_else(|| right.value_type().non_comparable_leaf())
+    {
+        return Err(AnalyzeError::type_mismatch(
+            format!("Cannot apply operator {operator} to non-comparable {leaf}"),
+            span,
+        ));
+    }
     let left_json = left.logical_type() == ValueLogicalType::Json;
     let right_json = right.logical_type() == ValueLogicalType::Json;
     if left_json != right_json
@@ -4293,6 +4311,14 @@ fn approximate_aggregate_target(
     if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
+    if name == "approx_set"
+        && !matches!(
+            input.value_type().kind(),
+            novarocks_scalar_types::ValueKind::Scalar(_)
+        )
+    {
+        return None;
+    }
     let data_type = input.data_type();
     let small_integer = matches!(
         data_type,
@@ -4311,6 +4337,17 @@ fn approximate_aggregate_target(
         )
     };
     match (name, index, arity) {
+        ("approx_set", 0, 1) if small_integer || data_type == &DataType::Null => {
+            Some(DataType::Int64)
+        }
+        ("approx_set", 0, 1)
+            if matches!(
+                data_type,
+                DataType::Float32 | DataType::Decimal128(..) | DataType::Decimal256(..)
+            ) =>
+        {
+            Some(DataType::Float64)
+        }
         ("approx_distinct", 1, 2) if numeric_or_unknown(data_type) => Some(DataType::Float64),
         ("approx_percentile", 0, 2..=4) if small_integer || data_type == &DataType::Null => {
             Some(DataType::Int64)

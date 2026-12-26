@@ -81,10 +81,26 @@ fn root_render_type_uses_nominal_uuid_and_keeps_binary_distinct() {
 }
 
 #[test]
-fn root_render_type_preserves_nested_uuid_and_variant_declarations() {
+fn root_render_type_distinguishes_hyperloglog_from_varbinary_on_the_same_carrier() {
+    let facts = TrinoJsonFacts::default();
+    let family = RenderFamilyRequest::TrinoJson(&facts);
+    let ty =
+        ValueType::try_with_logical_type(D::Binary, true, ValueLogicalType::HyperLogLog).unwrap();
+    let mut sketch = port(ty);
+    assert!(client_render_schema_from_port(Some(&sketch), family).is_err());
+    sketch.fields[0].domain = ResultValueDomain::HyperLogLog;
+    let schema = client_render_schema_from_port(Some(&sketch), family).unwrap();
+    assert_eq!(schema.columns()[0].field.render_type, R::HyperLogLog);
+    sketch.fields[0].ty = ValueType::new(D::Binary, true);
+    assert!(client_render_schema_from_port(Some(&sketch), family).is_err());
+}
+
+#[test]
+fn root_render_type_preserves_nested_nominal_declarations() {
     let facts = TrinoJsonFacts::default();
     for (storage, nominal, expected) in [
         (D::FixedSizeBinary(16), ValueLogicalType::Uuid, R::Uuid),
+        (D::Binary, ValueLogicalType::HyperLogLog, R::HyperLogLog),
         (D::LargeBinary, ValueLogicalType::Variant, R::Variant),
     ] {
         let hold = ValueTypeStorageLifetime::pure();

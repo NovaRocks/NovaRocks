@@ -3281,6 +3281,7 @@ dependencies = [
  "novarocks-aggregate-functions",
  "novarocks-collection-functions",
  "novarocks-conversion-functions",
+ "novarocks-digest-functions",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-json-functions",
@@ -3635,6 +3636,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-digest-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-error-manifest"
 version = "0.1.0"
 dependencies = [
@@ -3846,6 +3857,7 @@ dependencies = [
  "hashbrown 0.14.5",
  "hex",
  "icu_properties",
+ "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-types",
  "novarocks-failure-types",

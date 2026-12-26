@@ -1546,11 +1546,11 @@ impl<'a> AnalyzerContext<'a> {
                 &rc.value_type,
                 self.control,
             )?;
-            if value_type.value_type().contains_json_path_leaf()
+            if let Some(leaf) = value_type.value_type().non_comparable_leaf()
                 && (operator != ast::SetOperator::Union || distinct)
             {
                 return Err(AnalyzeError::type_mismatch(
-                    "Set comparison cannot use a non-comparable JsonPath key",
+                    format!("Set comparison cannot use a non-comparable {leaf} key"),
                     span,
                 ));
             }
@@ -1914,9 +1914,9 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         for (ordinal, gb) in group_by.iter().enumerate() {
-            if gb.value_type.value_type().contains_json_path_leaf() {
+            if let Some(leaf) = gb.value_type.value_type().non_comparable_leaf() {
                 return Err(AnalyzeError::type_mismatch(
-                    "GROUP BY cannot use a non-comparable JsonPath key",
+                    format!("GROUP BY cannot use a non-comparable {leaf} key"),
                     select.span,
                 ));
             }
@@ -1957,9 +1957,9 @@ impl<'a> AnalyzerContext<'a> {
         if distinct {
             for (ordinal, item) in projection.iter().enumerate() {
                 let ty = &item.expr.value_type;
-                if ty.value_type().contains_json_path_leaf() {
+                if let Some(leaf) = ty.value_type().non_comparable_leaf() {
                     return Err(AnalyzeError::type_mismatch(
-                        "SELECT DISTINCT cannot use a non-comparable JsonPath key",
+                        format!("SELECT DISTINCT cannot use a non-comparable {leaf} key"),
                         select.span,
                     ));
                 }

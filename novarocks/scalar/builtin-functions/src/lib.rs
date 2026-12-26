@@ -45,6 +45,7 @@ pub fn contribute_builtin_functions(
     NumericFunctions.contribute(builder)?;
     StringFunctions.contribute(builder)?;
     CollectionFunctions.contribute(builder)?;
+    novarocks_digest_functions::DigestFunctions.contribute(builder)?;
     TemporalFunctions.contribute(builder)?;
     ValueFunctions.contribute(builder)?;
     ConversionFunctions.contribute(builder)?;

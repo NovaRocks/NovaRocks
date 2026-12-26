@@ -27,7 +27,8 @@ use novarocks_functions::{
         FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
         ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
         row::{
-            RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
+            BorrowedBytes, Bytes, HyperLogLog, RowFailure, RowFunction, RowInputs,
+            RowKernelFactory, RowOutput, RowResult, RowWork,
         },
     },
     date_shift::preimage,
@@ -78,6 +79,18 @@ mod largeint;
 mod temporal;
 mod temporal_assignment;
 
+// Trino casts preserve the entire payload. Only sketch consumers decode it.
+unary!(FromBinary, BorrowedBytes => HyperLogLog, (), |_contract| Ok(()),
+|bytes, _state, writer, _work| {
+    writer.append(bytes)?;
+    Ok(RowResult::Value(()))
+});
+unary!(ToBinary, HyperLogLog => Bytes, (), |_contract| Ok(()),
+|bytes, _state, writer, _work| {
+    writer.append(bytes)?;
+    Ok(RowResult::Value(()))
+});
+
 fn invalid() -> KernelFailure {
     KernelFailure::InvalidProgram(KernelDiagnostic::new(
         "conversion does not match its selected ports",
@@ -102,8 +115,10 @@ impl FunctionBundleContributor for ConversionFunctions {
                     op,
                     Decimal128LargeInt | Decimal256LargeInt | LargeIntDecimal
                 );
-                let safe =
-                    op == TryTextJsonPath || op.temporal_mode().is_some_and(|(_, safe)| safe);
+                let safe = matches!(
+                    op,
+                    TryTextJsonPath | TryBinaryHyperLogLog | TryHyperLogLogBinary
+                ) || op.temporal_mode().is_some_and(|(_, safe)| safe);
                 overloads.push(ScalarOverload {
                     dependencies: Vec::new(),
                     may_raise_invocation_data: false,
@@ -173,6 +188,12 @@ impl FunctionBundleContributor for ConversionFunctions {
         add(TryTextJsonPath, NoRowError, Row(json_path::factory(true)))?;
 
         // These purposes require an explicit selection by their caller.
+        for op in [BinaryHyperLogLog, TryBinaryHyperLogLog] {
+            add(op, NoRowError, Row(RowKernelFactory::new(FromBinary)))?;
+        }
+        for op in [HyperLogLogBinary, TryHyperLogLogBinary] {
+            add(op, NoRowError, Row(RowKernelFactory::new(ToBinary)))?;
+        }
         for op in [TryTemporal, TryTemporalZone, TryTemporalClock] {
             add(op, NoRowError, Row(temporal::factory(true)))?;
         }

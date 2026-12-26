@@ -47,7 +47,12 @@ pub fn is_orderable_type<E>(
     observe()?;
     match ty.kind() {
         ValueKind::Map { .. }
-        | ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::Variant) => Ok(false),
+        | ValueKind::Nominal(
+            ValueLogicalType::Json
+            | ValueLogicalType::Variant
+            | ValueLogicalType::HyperLogLog
+            | ValueLogicalType::JsonPath,
+        ) => Ok(false),
         ValueKind::List(item) => is_orderable_type(item, observe),
         ValueKind::Struct(fields) => {
             for field in fields {

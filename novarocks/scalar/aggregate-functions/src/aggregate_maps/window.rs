@@ -24,11 +24,15 @@ pub(super) fn prepare(
     prepare_fold(kernel, contract, control)
 }
 impl FrameFold for Kernel {
+    type Frame = State;
+    type Prefix = ();
     fn frame(
         &self,
         logical: &[WindowChannel],
         rows: &[usize],
         allocator: &Allocator,
+        _: &Arc<dyn AggregateStateAllocator>,
+        _: &mut Option<Self::Prefix>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<State, KernelFailure> {
         let mut state = State::new(allocator.clone());
@@ -46,7 +50,8 @@ impl FrameFold for Kernel {
     }
     fn output<'a>(
         &self,
-        states: impl ExactSizeIterator<Item = &'a State>,
+        states: impl ExactSizeIterator<Item = &'a State> + Clone,
+        _: &Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
         self.emit(states, true, work)

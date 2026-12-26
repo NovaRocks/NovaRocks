@@ -217,7 +217,7 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidArguments
         } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason() == novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+            && matches!(self.fact().reason(), novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG)
         {
             K::Unexpected
         } else if self.fact().class() == FailureClass::Data
@@ -1252,6 +1252,10 @@ pub(crate) mod boundary_tests {
             (INVALID_ARGUMENTS, SqlExecutionErrorKind::InvalidArguments),
             (UNSUPPORTED_TEMPORAL, SqlExecutionErrorKind::Unsupported),
             (TEMPORAL_INTERNAL, SqlExecutionErrorKind::Unexpected),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG,
+                SqlExecutionErrorKind::Unexpected,
+            ),
         ] {
             let expected = SqlExecutionErrorDescriptor::for_kind(kind);
             let fact = FailureFact::new(FailureClass::Data, reason);

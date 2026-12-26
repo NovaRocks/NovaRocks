@@ -238,6 +238,45 @@ n 个值乘积的 n 次方根，适合求平均增长倍数。它按对数的均
 
 `SELECT approx_distinct(x) FROM (VALUES CAST(NULL AS BIGINT)) t(x)` 得到 `0`。
 
+### `approx_set`
+
+<!-- doc:function -->
+
+`approx_set(bigint) → HyperLogLog`、`approx_set(double) → HyperLogLog`、`approx_set(varchar(x)) → HyperLogLog`
+
+把非空值加入包含 4096 个桶的摘要。没有输入或输入全为 NULL 时返回 NULL。需要合并多天的数据时，先统一各天的输入类型，同一个数用 BIGINT 和 DOUBLE 构造的摘要可能产生不同的哈希值。
+
+`SELECT cardinality(approx_set(x)) FROM (VALUES 7,7,11,NULL) t(x)` 得到 `2`。
+
+### `empty_approx_set`
+
+<!-- doc:function -->
+
+`empty_approx_set() → HyperLogLog`
+
+构造一个没有成员的摘要。可用 `coalesce(approx_set(x), empty_approx_set())` 让没有有效输入的组得到空摘要。
+
+`SELECT cardinality(empty_approx_set())` 得到 `0`。
+
+### `merge`
+
+<!-- doc:function -->
+
+`merge(HyperLogLog) → HyperLogLog`
+
+合并每个非空摘要。全为 NULL 或没有输入时返回 NULL。第一天有访客 7，第二天有访客 7 和 11。合并后的访客数估计为 2，两天都出现的访客 7 只计一次。
+
+```sql
+WITH daily AS (
+    SELECT d, CAST(approx_set(visitor) AS varbinary) AS sketch
+    FROM (VALUES (1, 7), (2, 7), (2, 11)) t(d, visitor)
+    GROUP BY d
+)
+SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) FROM daily;
+```
+
+在 Iceberg 中用 VARBINARY 列保存示例中的 `sketch`。读回时要显式转换为 HyperLogLog。转换只传递字节，损坏的摘要可能在 `cardinality` 或 `merge` 读取时才报错。直接输出摘要时，Trino HTTP 客户端收到的是 Base64 编码的值。摘要不能用作分组、去重或排序键。
+
 ### `approx_most_frequent`
 
 <!-- doc:function -->

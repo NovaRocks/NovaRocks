@@ -81,6 +81,11 @@ fn scalar_cells_have_typed_inverses_and_explicit_nulls() {
     check("uuid", V::Text(uuid.into()), uuid);
     assert!(parse_cell(&parse_type("uuid").unwrap(), &uuid.to_uppercase()).is_err());
     check("varbinary", V::Binary(vec![0, 255, 128]), "AP+A");
+    check("HyperLogLog", V::Binary(vec![2, 12, 0, 0]), "AgwAAA==");
+    assert_ne!(
+        parse_type("HyperLogLog").unwrap(),
+        parse_type("varbinary").unwrap()
+    );
     check("varbinary", V::Binary(vec![]), r#""""#);
     check(
         "variant",

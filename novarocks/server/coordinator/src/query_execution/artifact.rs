@@ -1609,6 +1609,7 @@ mod tests {
         let field = &result.columns[0];
         let (render_type, presentation) = match domain {
             D::Object => (N::Opaque(O::Object), P::TrinoValue),
+            D::HyperLogLog => (N::HyperLogLog, P::TrinoValue),
             D::Percentile => (N::Opaque(O::Percentile), P::TrinoValue),
             D::Variant => (N::Variant, P::TrinoValue),
             D::Json => (N::Json, P::TrinoValue),
@@ -2030,6 +2031,7 @@ mod tests {
         use novarocks_physical_plan::ResultValueDomain as D;
         for (domain, carrier) in [
             (D::Object, DataType::Binary),
+            (D::HyperLogLog, DataType::Binary),
             (D::Percentile, DataType::Binary),
             (D::Variant, DataType::LargeBinary),
             (D::Json, DataType::LargeBinary),

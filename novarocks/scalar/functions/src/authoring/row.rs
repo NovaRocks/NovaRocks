@@ -179,8 +179,8 @@ pub use values::{
 };
 
 pub use bytes::{
-    ByteRegion, ByteValue, ByteWriter, JsonPathWriter, JsonWriter, TextRegion, TextValue,
-    TextWriter, Variant, VariantWriter,
+    ByteRegion, ByteValue, ByteWriter, HyperLogLog, HyperLogLogWriter, JsonPathWriter, JsonWriter,
+    TextRegion, TextValue, TextWriter, Variant, VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.

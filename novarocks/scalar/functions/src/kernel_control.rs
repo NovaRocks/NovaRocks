@@ -368,6 +368,29 @@ pub fn invalid_function_argument(message: &'static str) -> KernelFailure {
     KernelFailure::from_domain(InvalidParameter(message))
 }
 
+#[derive(Debug)]
+struct InvalidHyperLogLog(String);
+
+impl std::fmt::Display for InvalidHyperLogLog {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+impl std::error::Error for InvalidHyperLogLog {}
+impl novarocks_failure_types::FailureProjection for InvalidHyperLogLog {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        novarocks_failure_types::FailureFact::new(
+            novarocks_failure_types::FailureClass::Data,
+            novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG,
+        )
+    }
+}
+impl novarocks_failure_types::OuterFailureProjection for InvalidHyperLogLog {}
+
+pub fn invalid_hyperloglog(message: impl Into<String>) -> KernelFailure {
+    KernelFailure::from_domain(InvalidHyperLogLog(message.into()))
+}
+
 pub fn invalid(message: &str) -> KernelFailure {
     KernelFailure::InvalidProgram(KernelDiagnostic::new(message))
 }
