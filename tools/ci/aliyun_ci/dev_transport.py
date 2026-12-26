@@ -157,11 +157,14 @@ def guest_connection(factory, config, ecs, opening, instance, directory, timelin
     retained = 'disk_owner' in opening
     if retained:
         from . import dev_cloud as cloud, dev_disk
+        dev_disk.require_current(config, oss, opening)
         disk = dev_disk.original(config, oss, opening)
         if not disk:
             raise ValueError('no original work disk receipt')
         volume_key = dev_disk.root(config, opening) + '/volume.json'
         volume = cloud.optional(oss, volume_key)
+        if 'handoff_from' in opening and not volume:
+            raise ValueError('an inherited work disk requires its original filesystem receipt')
         opening = dict(opening, original_disk_id=disk['disk_id'], volume=volume)
     guest = factory(config, ecs, opening, instance, directory, timeline, now, sleep)
     try:
@@ -319,9 +322,12 @@ class SSHGuest:
 
     def configure_registry(self):
         # Run as the verified developer before the pinned preparation uses Cargo.
-        program = Path(__file__).with_name('instance') / 'dev_registry.py'
-        report = self._run(['/usr/bin/python3', '-I', '-c', program.read_text(), self.home,
-                            self.opening['cargo_registry'], self.opening['work_disk']['source']])
+        repo = Path(__file__).resolve().parents[3]
+        revision = self.opening['preparation_sha']
+        program = subprocess.check_output(['git', '-C', repo, 'show',
+                                           revision + ':tools/ci/aliyun_ci/instance/dev_registry.py'], text=True)
+        report = self._run(['/usr/bin/python3', '-I', '-c', program, self.home,
+                            self.opening['cargo_registry']])
         (self.directory / 'cargo-registry.json').write_bytes(report)
 
     def stage(self, request, archive, bundle_dir):
