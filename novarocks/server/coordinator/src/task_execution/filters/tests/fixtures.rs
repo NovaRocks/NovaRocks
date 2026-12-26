@@ -145,6 +145,16 @@ impl Fixture {
     }
 
     pub(super) fn provide(&self, version: u64, payloads: Vec<Vec<u8>>) -> FilterResult {
+        self.provide_for(self.task, REQUEST, version, payloads)
+    }
+
+    pub(super) fn provide_for(
+        &self,
+        task: TaskIdentity,
+        request: AttemptRequestToken,
+        version: u64,
+        payloads: Vec<Vec<u8>>,
+    ) -> FilterResult {
         let domains = payloads
             .into_iter()
             .enumerate()
@@ -163,17 +173,15 @@ impl Fixture {
             .collect();
         let result = novarocks_coordinator_rpc::reads::decode_dynamic_filter_response(
             "test worker",
-            self.task,
+            task,
             FetchTaskDynamicFiltersResponse {
-                identity: Some(novarocks_rpc_codec::identity::encode_task_identity(
-                    self.task,
-                )),
+                identity: Some(novarocks_rpc_codec::identity::encode_task_identity(task)),
                 version,
                 domains,
             },
         );
         self.filters
-            .read_result(READ, REQUEST, self.task, PAYLOAD, result)
+            .read_result(READ, request, task, PAYLOAD, result)
     }
 }
 

@@ -18,6 +18,7 @@
 //! Select feedback reads and settle the same version through the original FE consumer.
 
 use super::QueryTaskExecution;
+use crate::config::TaskUpdateRetryPolicy;
 use crate::{
     effect::{AttemptEffect, EffectBody, EffectClass, PumpKind},
     error::TaskExecutionError,
@@ -25,9 +26,11 @@ use crate::{
     input::DynamicFilterRead,
     start::PayloadRef,
 };
+use novarocks_coordination_types::MonotonicInstant as Time;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution_types::{DomainVersion, TaskIdentity};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Lifecycle {
@@ -41,7 +44,9 @@ enum Lifecycle {
 struct Cursor {
     advertised: Option<DomainVersion>,
     settled: Option<DomainVersion>,
-    deferred_at: Option<u64>,
+    flight: Option<Flight>,
+    retry_at: Option<Time>,
+    backoff: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,14 +70,6 @@ enum Flight {
     },
 }
 
-impl Flight {
-    fn read(self) -> Read {
-        match self {
-            Self::Reading(read) | Self::Ready { read, .. } | Self::Admitting { read, .. } => read,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Start(PayloadRef),
@@ -93,47 +90,46 @@ enum Action {
 pub(super) struct DynamicFeedback {
     source: Option<PayloadRef>,
     lifecycle: Lifecycle,
-    flight: Option<Flight>,
     cursors: BTreeMap<TaskIdentity, Cursor>,
     ready: BTreeSet<TaskIdentity>,
-    deferred: BTreeSet<(u64, TaskIdentity)>,
-    progress: u64,
+    deferred: BTreeSet<(Time, TaskIdentity)>,
+    retry: TaskUpdateRetryPolicy,
 }
 
 impl DynamicFeedback {
-    fn next_action(&self, running: bool) -> Option<Action> {
+    fn next_action(&self, running: bool, now: Time) -> Option<Action> {
         let source = self.source?;
         match (self.lifecycle, running) {
             (Lifecycle::Dormant, true) => return Some(Action::Start(source)),
             (Lifecycle::Open, false) => {
-                return (!matches!(self.flight, Some(Flight::Admitting { .. })))
-                    .then_some(Action::Stop(source));
+                return (!self
+                    .cursors
+                    .values()
+                    .any(|c| matches!(c.flight, Some(Flight::Admitting { .. }))))
+                .then_some(Action::Stop(source));
             }
             (Lifecycle::Open, true) => {}
             _ => return None,
         }
-        match self.flight {
-            Some(Flight::Ready {
+        let task = self
+            .deferred
+            .first()
+            .filter(|(due, _)| *due <= now)
+            .map(|(_, task)| *task)
+            .or_else(|| self.ready.first().copied())?;
+        let cursor = &self.cursors[&task];
+        if let Some(Flight::Ready {
+            read,
+            version,
+            feedback,
+        }) = cursor.flight
+        {
+            return Some(Action::Admit {
                 read,
                 version,
                 feedback,
-            }) => {
-                return Some(Action::Admit {
-                    read,
-                    version,
-                    feedback,
-                });
-            }
-            Some(_) => return None,
-            None => {}
+            });
         }
-        let retry = self
-            .deferred
-            .first()
-            .filter(|(epoch, _)| *epoch < self.progress)
-            .map(|(_, task)| *task);
-        let task = self.ready.first().copied().or(retry)?;
-        let cursor = &self.cursors[&task];
         Some(Action::Read {
             task,
             advertised: cursor.advertised.expect("pending original advertisement"),
@@ -143,28 +139,13 @@ impl DynamicFeedback {
 
     fn refresh(&mut self, task: TaskIdentity) {
         let cursor = &self.cursors[&task];
-        if self.flight.is_some_and(|flight| flight.read().task == task)
-            || !cursor
-                .advertised
-                .is_some_and(|version| Some(version) > cursor.settled)
-        {
+        if cursor.flight.is_some() || cursor.advertised <= cursor.settled {
             return;
         }
-        if let Some(epoch) = cursor.deferred_at {
-            self.deferred.insert((epoch, task));
+        if let Some(due) = cursor.retry_at {
+            self.deferred.insert((due, task));
         } else {
             self.ready.insert(task);
-        }
-    }
-
-    fn remove_candidate(&mut self, task: TaskIdentity) {
-        self.ready.remove(&task);
-        if let Some(epoch) = self
-            .cursors
-            .get_mut(&task)
-            .and_then(|cursor| cursor.deferred_at.take())
-        {
-            self.deferred.remove(&(epoch, task));
         }
     }
 
@@ -174,12 +155,18 @@ impl DynamicFeedback {
             .get_mut(&task)
             .expect("original feedback cursor");
         cursor.settled = Some(version);
+        cursor.backoff = None;
         self.refresh(task);
     }
 }
 
 impl QueryTaskExecution {
-    pub(crate) fn bind_dynamic_feedback(&mut self, source: Option<PayloadRef>) {
+    pub(crate) fn bind_dynamic_feedback(
+        &mut self,
+        source: Option<PayloadRef>,
+        retry: TaskUpdateRetryPolicy,
+    ) {
+        self.dynamic_feedback.retry = retry;
         self.dynamic_feedback.source = source;
     }
 
@@ -192,29 +179,28 @@ impl QueryTaskExecution {
         if feedback.source.is_none() || feedback.lifecycle == Lifecycle::Closed {
             return;
         }
-        if feedback
-            .cursors
-            .get(&task)
-            .and_then(|cursor| cursor.advertised)
-            == advertised
+        let Some(version) = advertised else {
+            return;
+        };
+        let cursor = feedback.cursors.entry(task).or_default();
+        if cursor
+            .advertised
+            .is_some_and(|previous| previous >= version)
         {
             return;
         }
-        feedback.remove_candidate(task);
-        feedback.cursors.entry(task).or_default().advertised = advertised;
+        cursor.advertised = Some(version);
         feedback.refresh(task);
     }
 
-    /// A retry needs real progress independent of the read's own result.
-    pub(crate) fn signal_dynamic_feedback_progress(&mut self) {
-        let feedback = &mut self.dynamic_feedback;
-        if feedback.source.is_some() && feedback.lifecycle != Lifecycle::Closed {
-            feedback.progress = feedback.progress.saturating_add(1);
-        }
+    pub(crate) fn dynamic_feedback_deadline(&self) -> Option<Time> {
+        self.dynamic_feedback.deferred.first().map(|(due, _)| *due)
     }
 
     pub(crate) fn has_dynamic_feedback_work(&self, running: bool) -> bool {
-        self.dynamic_feedback.next_action(running).is_some()
+        self.dynamic_feedback
+            .next_action(running, self.now)
+            .is_some()
     }
 
     pub(crate) fn advance_dynamic_feedback(
@@ -223,7 +209,7 @@ impl QueryTaskExecution {
         id: AttemptActionId,
         request: AttemptRequestToken,
     ) -> Option<AttemptEffect> {
-        let action = self.dynamic_feedback.next_action(running)?;
+        let action = self.dynamic_feedback.next_action(running, self.now)?;
         let operation = matches!(action, Action::Read { .. }).then(|| self.issue_operation_id());
         let feedback = &mut self.dynamic_feedback;
         // Every emitted dynamic action has an original Source record to drain.
@@ -241,10 +227,9 @@ impl QueryTaskExecution {
             }
             Action::Stop(pump) => {
                 feedback.lifecycle = Lifecycle::Closed;
-                if matches!(feedback.flight, Some(Flight::Ready { .. })) {
-                    // The original Source still owns the unconsumed read.
-                    feedback.flight = None;
-                }
+                feedback.cursors.clear();
+                feedback.ready.clear();
+                feedback.deferred.clear();
                 (EffectBody::StopPump { pump }, EffectClass::Cleanup)
             }
             Action::Read {
@@ -252,8 +237,15 @@ impl QueryTaskExecution {
                 advertised,
                 acknowledged,
             } => {
-                feedback.remove_candidate(task);
-                feedback.flight = Some(Flight::Reading(Read {
+                feedback.ready.remove(&task);
+                let cursor = feedback
+                    .cursors
+                    .get_mut(&task)
+                    .expect("selected feedback task");
+                if let Some(due) = cursor.retry_at.take() {
+                    feedback.deferred.remove(&(due, task));
+                }
+                cursor.flight = Some(Flight::Reading(Read {
                     request,
                     task,
                     advertised,
@@ -274,7 +266,12 @@ impl QueryTaskExecution {
                 version,
                 feedback: payload,
             } => {
-                feedback.flight = Some(Flight::Admitting { read, version });
+                feedback.ready.remove(&read.task);
+                feedback
+                    .cursors
+                    .get_mut(&read.task)
+                    .expect("selected feedback task")
+                    .flight = Some(Flight::Admitting { read, version });
                 (
                     EffectBody::AdmitDynamicFilterFeedback {
                         request: read.request,
@@ -296,29 +293,27 @@ impl QueryTaskExecution {
         result: DynamicFilterRead,
     ) -> Option<AttemptFailure> {
         let feedback = &mut self.dynamic_feedback;
-        let Some(Flight::Reading(read)) = feedback.flight else {
+        let cursor = feedback.cursors.get_mut(&task)?;
+        let Some(Flight::Reading(read)) = cursor.flight else {
             return None;
         };
-        if read.request != request || read.task != task {
+        if read.request != request {
             return None;
         }
-        feedback.flight = None;
-        if feedback.lifecycle == Lifecycle::Closed {
-            return None;
-        }
+        cursor.flight = None;
         match result {
-            DynamicFilterRead::Empty => feedback.settle(task, read.advertised),
+            DynamicFilterRead::Empty => {
+                return Some(AttemptFailure::TaskProtocol(Box::new(
+                    TaskExecutionError::Schedule(format!(
+                        "dynamic filter read for task {task} returned no domains for advertised version {}",
+                        read.advertised
+                    )),
+                )));
+            }
             DynamicFilterRead::Unavailable(_) => {
-                let cursor = feedback
-                    .cursors
-                    .get_mut(&task)
-                    .expect("original feedback cursor");
-                if cursor
-                    .advertised
-                    .is_some_and(|latest| latest <= read.advertised)
-                {
-                    cursor.deferred_at = Some(feedback.progress);
-                }
+                let delay = cursor.backoff.unwrap_or(feedback.retry.initial_backoff());
+                cursor.retry_at = Some(self.now.saturating_add(delay));
+                cursor.backoff = Some(delay.saturating_mul(2).min(feedback.retry.max_backoff()));
                 feedback.refresh(task);
             }
             DynamicFilterRead::Available {
@@ -334,7 +329,8 @@ impl QueryTaskExecution {
                         )),
                     )));
                 }
-                feedback.flight = Some(Flight::Ready {
+                feedback.ready.insert(task);
+                cursor.flight = Some(Flight::Ready {
                     read,
                     version,
                     feedback: payload,
@@ -352,13 +348,14 @@ impl QueryTaskExecution {
         result: Result<(), AttemptFailure>,
     ) -> Option<AttemptFailure> {
         let feedback = &mut self.dynamic_feedback;
-        let Some(Flight::Admitting { read, version }) = feedback.flight else {
+        let cursor = feedback.cursors.get_mut(&task)?;
+        let Some(Flight::Admitting { read, version }) = cursor.flight else {
             return None;
         };
         if read.request != request || read.task != task {
             return None;
         }
-        feedback.flight = None;
+        cursor.flight = None;
         match result {
             Ok(()) => {
                 feedback.settle(task, version);

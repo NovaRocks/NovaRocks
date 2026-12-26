@@ -33,6 +33,9 @@ impl AttemptCore for Core {
         }
         [
             self.dispatch.next_deadline(),
+            self.execution
+                .dynamic_feedback_deadline()
+                .filter(|_| !self.closed_business && !self.terminal.has_pending_decision()),
             self.subscriptions.next_deadline(),
             self.execution.diagnostics().deadline(),
             self.convergence.end.filter(|_| {
@@ -67,16 +70,6 @@ impl Core {
             || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body,Command::Stop{..}));
         self.execution
             .with_diagnostics(|c, s| c.before_input(now, cancelling, s));
-        if matches!(
-            &input,
-            AttemptInput::Executor(
-                ExecutorFact::Operation(_)
-                    | ExecutorFact::Observations(_)
-                    | ExecutorFact::SubscriptionProgress(_)
-            ) | AttemptInput::Membership(_)
-        ) {
-            self.execution.signal_dynamic_feedback_progress();
-        }
         self.wake = match (&input, self.wake) {
             (AttemptInput::Port(msg), _) if matches!(msg.body, Command::Stop { .. }) => {
                 TerminalWake::Cancellation

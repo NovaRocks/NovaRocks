@@ -66,7 +66,7 @@ fn original_two_tasks_on_one_backend_keep_independent_feedback_cursors() {
     assert_eq!(first.worker_process_id(), second.worker_process_id());
     assert_ne!(first, second);
     let source = PayloadRef(key(11));
-    execution.bind_dynamic_feedback(Some(source));
+    execution.bind_dynamic_feedback(Some(source), TaskUpdateRetryPolicy::default());
     assert!(matches!(advance(&mut execution, true, 1),
         Some(EffectBody::StartPump { pump, kind: PumpKind::DynamicFilters }) if pump == source));
     assert!(
@@ -133,10 +133,10 @@ fn original_two_tasks_on_one_backend_keep_independent_feedback_cursors() {
 }
 
 #[test]
-fn original_unretained_advertised_version_four_is_settled_once() {
+fn empty_read_with_an_outstanding_advertisement_is_a_protocol_failure() {
     let mut execution = execution_with_strict_input();
     let task = execution.graph().root_identity();
-    execution.bind_dynamic_feedback(Some(PayloadRef(key(1))));
+    execution.bind_dynamic_feedback(Some(PayloadRef(key(1))), TaskUpdateRetryPolicy::default());
     advertise(&mut execution, task, 2, 4);
     assert!(matches!(
         advance(&mut execution, true, 1),
@@ -145,28 +145,19 @@ fn original_unretained_advertised_version_four_is_settled_once() {
     assert!(matches!(advance(&mut execution, true, 2),
         Some(EffectBody::ReadDynamicFilters { task: actual, request, advertised, acknowledged: None, .. })
             if actual == task && request == token(2) && advertised == version(4)));
-    assert!(
-        execution
-            .observe_dynamic_read(token(2), task, DynamicFilterRead::Empty)
-            .is_none()
-    );
-    assert_eq!(
-        execution.dynamic_feedback.cursors[&task].settled,
-        Some(version(4))
-    );
-    for n in 3..=5 {
-        assert!(
-            advance(&mut execution, true, n).is_none(),
-            "the empty original version is not fetched again"
-        );
-    }
+    assert!(matches!(
+        execution.observe_dynamic_read(token(2), task, DynamicFilterRead::Empty),
+        Some(AttemptFailure::TaskProtocol(_))
+    ));
+    assert_eq!(execution.dynamic_feedback.cursors[&task].settled, None);
+    assert!(execution.dynamic_feedback_deadline().is_none());
 }
 
 #[test]
-fn original_unavailable_read_retries_after_progress_and_preserves_exact_refusal() {
+fn unavailable_read_retries_on_time_and_preserves_exact_refusal() {
     let mut execution = execution_with_strict_input();
     let task = execution.graph().root_identity();
-    execution.bind_dynamic_feedback(Some(PayloadRef(key(1))));
+    execution.bind_dynamic_feedback(Some(PayloadRef(key(1))), TaskUpdateRetryPolicy::default());
     advertise(&mut execution, task, 2, 1);
     assert!(matches!(
         advance(&mut execution, true, 1),
@@ -194,9 +185,10 @@ fn original_unavailable_read_retries_after_progress_and_preserves_exact_refusal(
     );
     assert!(
         advance(&mut execution, true, 3).is_none(),
-        "the read's own completion is not independent retry progress"
+        "the retry must honor its backoff"
     );
-    execution.signal_dynamic_feedback_progress();
+    let due = execution.dynamic_feedback_deadline().unwrap();
+    execution.set_now(due).unwrap();
     let Some(EffectBody::ReadDynamicFilters {
         operation: retry,
         request,
@@ -205,7 +197,7 @@ fn original_unavailable_read_retries_after_progress_and_preserves_exact_refusal(
         acknowledged,
     }) = advance(&mut execution, true, 4)
     else {
-        panic!("the original lost read retries after independent protocol progress");
+        panic!("the original lost read must retry at its deadline");
     };
     assert_ne!(retry, first);
     assert_eq!(
@@ -232,4 +224,219 @@ fn original_undeclared_feedback_source_emits_no_owner_or_read() {
         assert!(advance(&mut execution, true, n).is_none());
         assert!(!execution.has_dynamic_feedback_work(true));
     }
+}
+
+#[test]
+fn newer_advertisements_do_not_bypass_backoff_and_success_resets_it() {
+    use std::time::Duration;
+    let (mut execution, task, _) = same_backend_tasks();
+    let policy = TaskUpdateRetryPolicy::try_new(
+        Duration::from_secs(1),
+        Duration::from_millis(2),
+        Duration::from_millis(3),
+    )
+    .unwrap();
+    execution.bind_dynamic_feedback(Some(PayloadRef(key(11))), policy);
+    advertise(&mut execution, task, 2, 1);
+    advance(&mut execution, true, 1).unwrap();
+    for (i, delay) in [(2, 2), (3, 3), (4, 3)] {
+        let Some(EffectBody::ReadDynamicFilters {
+            request,
+            advertised,
+            ..
+        }) = advance(&mut execution, true, i)
+        else {
+            panic!("missing due read")
+        };
+        assert_eq!(advertised, version(i - 1));
+        assert!(
+            execution
+                .observe_dynamic_read(
+                    request,
+                    task,
+                    DynamicFilterRead::Unavailable(HostFailureRef(key(i)))
+                )
+                .is_none()
+        );
+        let due = execution.now.saturating_add(Duration::from_millis(delay));
+        advertise(&mut execution, task, i + 1, i);
+        assert_eq!(execution.dynamic_feedback_deadline(), Some(due));
+        assert!(advance(&mut execution, true, 77).is_none());
+        execution.set_now(due).unwrap();
+    }
+    let Some(EffectBody::ReadDynamicFilters { request, .. }) = advance(&mut execution, true, 5)
+    else {
+        panic!("missing read")
+    };
+    assert!(
+        execution
+            .observe_dynamic_read(
+                request,
+                task,
+                DynamicFilterRead::Available {
+                    version: version(4),
+                    feedback: PayloadRef(key(51))
+                }
+            )
+            .is_none()
+    );
+    assert!(matches!(
+        advance(&mut execution, true, 6),
+        Some(EffectBody::AdmitDynamicFilterFeedback { .. })
+    ));
+    assert!(
+        execution
+            .observe_dynamic_admission(request, task, Ok(()))
+            .is_none()
+    );
+    advertise(&mut execution, task, 6, 5);
+    assert!(
+        matches!(advance(&mut execution,true,7),Some(EffectBody::ReadDynamicFilters{acknowledged:Some(v),..}) if v==version(4))
+    );
+    assert!(
+        execution
+            .observe_dynamic_read(
+                token(7),
+                task,
+                DynamicFilterRead::Unavailable(HostFailureRef(key(7)))
+            )
+            .is_none()
+    );
+    assert_eq!(
+        execution.dynamic_feedback_deadline(),
+        Some(execution.now.saturating_add(policy.initial_backoff()))
+    );
+    assert!(matches!(
+        advance(&mut execution, false, 8),
+        Some(EffectBody::StopPump { .. })
+    ));
+    assert!(execution.dynamic_feedback_deadline().is_none());
+}
+
+#[test]
+fn both_admissions_must_finish_before_shutdown_and_only_the_successful_one_advances() {
+    let (mut execution, first, second) = same_backend_tasks();
+    execution.bind_dynamic_feedback(Some(PayloadRef(key(11))), TaskUpdateRetryPolicy::default());
+    assert!(matches!(
+        advance(&mut execution, true, 1),
+        Some(EffectBody::StartPump { .. })
+    ));
+    for (task, n) in [(first, 2), (second, 3)] {
+        advertise(&mut execution, task, 2, 1);
+        assert!(
+            matches!(advance(&mut execution,true,n),Some(EffectBody::ReadDynamicFilters{task:actual,..}) if actual==task)
+        );
+    }
+    for (task, n) in [(second, 3), (first, 2)] {
+        let payload = PayloadRef(key(n + 10));
+        assert!(
+            execution
+                .observe_dynamic_read(
+                    token(n),
+                    task,
+                    DynamicFilterRead::Available {
+                        version: version(1),
+                        feedback: payload
+                    }
+                )
+                .is_none()
+        );
+        assert!(
+            matches!(advance(&mut execution,true,n+10),Some(EffectBody::AdmitDynamicFilterFeedback{task:actual,request,feedback,..}) if actual==task&&request==token(n)&&feedback==payload)
+        );
+    }
+    assert!(advance(&mut execution, false, 20).is_none());
+    assert!(
+        execution
+            .observe_dynamic_admission(token(2), first, Ok(()))
+            .is_none()
+    );
+    assert!(advance(&mut execution, false, 21).is_none());
+    let error = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::Schedule(
+        "second domain refused".into(),
+    )));
+    assert_eq!(
+        execution.observe_dynamic_admission(token(3), second, Err(error.clone())),
+        Some(error)
+    );
+    assert_eq!(
+        execution.dynamic_feedback.cursors[&first].settled,
+        Some(version(1))
+    );
+    assert_eq!(execution.dynamic_feedback.cursors[&second].settled, None);
+    assert!(matches!(
+        advance(&mut execution, false, 22),
+        Some(EffectBody::StopPump { .. })
+    ));
+}
+
+#[test]
+fn closing_drains_admission_and_discards_queued_retry_ready_and_late_reads() {
+    let (mut execution, first, second) = same_backend_tasks();
+    let sibling = |n| {
+        TaskIdentity::new(
+            first.query_execution_id(),
+            first.stage_id(),
+            TaskId::new(n).unwrap(),
+            first.worker_process_id(),
+        )
+    };
+    let third = sibling(3);
+    let fourth = sibling(4);
+    let policy = TaskUpdateRetryPolicy::default();
+    execution.bind_dynamic_feedback(Some(PayloadRef(key(11))), policy);
+    assert!(matches!(
+        advance(&mut execution, true, 1),
+        Some(EffectBody::StartPump { .. })
+    ));
+    for (task, id) in [(first, 2), (second, 3), (third, 4), (fourth, 5)] {
+        execution.note_dynamic_advertisement(task, Some(version(1)));
+        assert!(matches!(advance(&mut execution, true, id),
+            Some(EffectBody::ReadDynamicFilters { task: actual, .. }) if actual == task));
+    }
+    let available = |id| DynamicFilterRead::Available {
+        version: version(1),
+        feedback: PayloadRef(key(id)),
+    };
+    assert!(
+        execution
+            .observe_dynamic_read(token(2), first, available(12))
+            .is_none()
+    );
+    assert!(matches!(advance(&mut execution, true, 6),
+        Some(EffectBody::AdmitDynamicFilterFeedback { task, .. }) if task == first));
+    assert!(
+        execution
+            .observe_dynamic_read(token(3), second, available(13))
+            .is_none()
+    );
+    assert!(
+        execution
+            .observe_dynamic_read(
+                token(4),
+                third,
+                DynamicFilterRead::Unavailable(HostFailureRef(key(14)))
+            )
+            .is_none()
+    );
+    execution.now = execution.dynamic_feedback_deadline().unwrap();
+    assert!(advance(&mut execution, false, 7).is_none());
+    assert!(
+        execution
+            .observe_dynamic_admission(token(2), first, Ok(()))
+            .is_none()
+    );
+    assert!(matches!(
+        advance(&mut execution, false, 8),
+        Some(EffectBody::StopPump { .. })
+    ));
+    assert!(
+        execution
+            .observe_dynamic_read(token(5), fourth, available(15))
+            .is_none()
+    );
+    execution.note_dynamic_advertisement(third, Some(version(2)));
+    assert!(execution.dynamic_feedback_deadline().is_none());
+    assert!(advance(&mut execution, false, 9).is_none());
+    assert!(execution.dynamic_feedback.cursors.is_empty());
 }

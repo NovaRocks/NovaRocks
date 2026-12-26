@@ -235,7 +235,7 @@ impl Core {
         }
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
-        execution.bind_dynamic_feedback(dynamic_source);
+        execution.bind_dynamic_feedback(dynamic_source, retry);
         let mut projected = BTreeMap::new();
         for (p, material) in headers {
             let pending = execution

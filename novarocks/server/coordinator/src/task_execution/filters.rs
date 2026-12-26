@@ -32,6 +32,7 @@ use novarocks_attempt::{
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution_types::{DomainVersion, TaskIdentity, TaskOperationId};
 use std::{
+    collections::BTreeMap,
     num::NonZeroU64,
     sync::{
         Arc, Mutex,
@@ -46,13 +47,12 @@ pub(crate) struct FilterResult {
 }
 
 struct Ready {
-    request: AttemptRequestToken,
     task: TaskIdentity,
     payload: PayloadRef,
     read: HostRead,
 }
 
-/// The attempt core selects one read at a time. Only an explicit admission
+/// Each Task may have a read in progress. Only its matching admission
 /// consumes its payload. The core owns advertisement checks and the cursor.
 pub(crate) struct DynamicFilters {
     pump: PayloadRef,
@@ -61,7 +61,7 @@ pub(crate) struct DynamicFilters {
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     closed: AtomicBool,
-    ready: Mutex<Option<Ready>>,
+    ready: Mutex<BTreeMap<AttemptRequestToken, Ready>>,
 }
 
 impl DynamicFilters {
@@ -80,7 +80,7 @@ impl DynamicFilters {
             #[cfg(novarocks_dev_controls)]
             observation,
             closed: AtomicBool::new(false),
-            ready: Mutex::new(None),
+            ready: Mutex::default(),
         })
     }
 
@@ -92,6 +92,8 @@ impl DynamicFilters {
     /// deferred sources. A previously issued read still owes its own result.
     pub(crate) fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
+            // StopPump is issued after all emitted admissions have returned.
+            self.ready.lock().expect("dynamic filter payload").clear();
             self.feedback.close();
         }
     }
@@ -129,20 +131,24 @@ impl DynamicFilters {
         let mut cause = None;
         let result = match result {
             Ok(read) => match read.version() {
-                Some(version) => {
+                Some(version) if !read.feedback().is_empty() => {
                     let mut ready = self.ready.lock().expect("dynamic filter payload");
-                    *ready = Some(Ready {
-                        request,
-                        task,
-                        payload,
-                        read,
-                    });
+                    if !self.closed.load(Ordering::Acquire) {
+                        ready.insert(
+                            request,
+                            Ready {
+                                task,
+                                payload,
+                                read,
+                            },
+                        );
+                    }
                     DynamicFilterRead::Available {
                         version,
                         feedback: payload,
                     }
                 }
-                None => DynamicFilterRead::Empty,
+                _ => DynamicFilterRead::Empty,
             },
             Err(DynamicFilterReadError::Unavailable(_)) => DynamicFilterRead::Unavailable(failure),
             Err(DynamicFilterReadError::Refused(detail)) => {
@@ -174,16 +180,19 @@ impl DynamicFilters {
         version: DomainVersion,
         payload: PayloadRef,
     ) -> FilterResult {
-        let ready = self
-            .ready
-            .lock()
-            .expect("dynamic filter payload")
-            .take_if(|held| {
-                held.request == request
-                    && held.task == task
-                    && held.payload == payload
-                    && held.read.version() == Some(version)
-            });
+        let ready = {
+            let mut held = self.ready.lock().expect("dynamic filter payload");
+            match held.entry(request) {
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if entry.get().task == task
+                        && entry.get().payload == payload
+                        && entry.get().read.version() == Some(version) =>
+                {
+                    Some(entry.remove())
+                }
+                _ => None,
+            }
+        };
         let admitted = match ready {
             Some(ready) => self.admit_read(task, ready.read),
             None => Err(TaskExecutionError::Schedule(format!(
