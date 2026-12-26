@@ -24,6 +24,7 @@ use crate::cancellation::deadlines::{CancellationReceipt, CancellationView, Stat
 use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
+use crate::statement_usage::{StatementUsageReader, StatementUsageWriter};
 use novarocks_query_admission::{CancellationReason, PlanningTimeLimit, StatementPlace};
 use novarocks_sql::compiler::SqlRuleStatisticsObserver;
 use std::collections::BTreeMap;
@@ -116,6 +117,7 @@ pub struct StatementDecision {
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
+    usage: StatementUsageWriter,
     state: Mutex<State>,
     changed: Notify,
     rules: StatementRuleSummaries,
@@ -147,6 +149,7 @@ impl StatementDecision {
             planning_limit: OnceLock::new(),
             timeout,
             place: cancellation.requester().place().clone(),
+            usage: StatementUsageWriter::new(),
             state: Mutex::default(),
             changed: Notify::new(),
             rules: StatementRuleSummaries::default(),
@@ -155,6 +158,14 @@ impl StatementDecision {
     }
 
     /// Planning reports here what each optimizer rule and step cost.
+    pub fn usage_writer(&self) -> StatementUsageWriter {
+        self.usage.clone()
+    }
+
+    pub fn usage_reader(&self) -> StatementUsageReader {
+        self.usage.reader()
+    }
+
     pub fn rule_statistics_observer(self: &Arc<Self>) -> Arc<SqlRuleStatisticsObserver> {
         let statement = Arc::clone(self);
         Arc::new(move |statistics| {

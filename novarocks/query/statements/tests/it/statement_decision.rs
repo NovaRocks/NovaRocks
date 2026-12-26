@@ -24,6 +24,7 @@ use novarocks_query::{
         GovernedStatementFinishOutcome, GovernedStatementVisibilitySealOutcome, QueryCancelOutcome,
         QueryControlPort, SessionIdentity, SessionToken,
     },
+    statement_usage::StatementUsage,
 };
 use novarocks_query_admission::CancellationReason;
 use std::sync::Arc;
@@ -223,6 +224,24 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
         .await
         .unwrap();
     let original = statement.decision().clone();
+    let reader = original.usage_reader();
+    let main = original.usage_writer();
+    let auxiliary = original.usage_writer();
+    const MIB: u64 = 1024 * 1024;
+    let usage = |cpu_time_millis, mib: u64| StatementUsage {
+        cpu_time_millis,
+        physical_input_bytes: mib * MIB,
+    };
+    assert_eq!(reader.read(), usage(0, 0));
+    main.add(12_000_000, 8 * MIB);
+    main.add(5_000_000, 4 * MIB);
+    assert_eq!(reader.read(), usage(17, 12));
+    main.add(2_000_000, 2 * MIB);
+    assert_eq!(reader.read(), usage(19, 14));
+    main.add(3_000_000, MIB);
+    assert_eq!(reader.read(), usage(22, 15));
+    auxiliary.add(6_000_000, 3 * MIB);
+    assert_eq!(reader.read(), usage(28, 18));
     let loan = statement.take_execution_owner().unwrap();
     assert_eq!(
         control.cancel_session_statement(session, QueryCancellationReason::ClientCancelRequested),
@@ -231,19 +250,78 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
     assert!(service.cut_statement(&original, None).is_none());
     let first = original.due().await;
     assert_eq!(service.cut_statement(&original, None).unwrap().first, first);
+    assert_eq!(reader.read(), usage(28, 18));
     assert!(service.cut_statement(&original, None).is_none());
     let next = service
         .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
         .await
         .unwrap();
     assert_ne!(next.token(), original.token());
+    let next_reader = next.decision().usage_reader();
+    assert_eq!(next_reader.read(), usage(0, 0));
     assert!(service.cut_statement(&original, None).is_none());
     statement.restore_execution_owner(loan);
     assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
+    let retired = Arc::downgrade(&original);
+    drop(original);
+    assert!(retired.upgrade().is_none());
+    // The original execution can still contribute after its permit was returned.
+    main.add(3_000_000, MIB);
+    auxiliary.add(2_000_000, 0);
+    assert_eq!(reader.read(), usage(33, 19));
+    assert_eq!(next_reader.read(), usage(0, 0));
+    next.decision().usage_writer().add(12_000_000, 8 * MIB);
+    assert_eq!(next_reader.read(), usage(12, 8));
+    assert_eq!(reader.read(), usage(33, 19));
     assert!(next.decision().first().is_none());
     assert_eq!(workload.admission.snapshot().admitted_queries, 1);
     next.finish();
     assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+}
+
+#[tokio::test]
+async fn concurrent_executions_preserve_every_delta_and_each_read_is_monotonic() {
+    let (control, service, workload) = governed_control();
+    let owner = service
+        .begin_queued_governed_query_statement(
+            register(&control, "root"),
+            &workload.root_admission(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let reader = owner.decision().usage_reader();
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for (nanos, bytes) in [(600_000, 3), (200_000, 4)] {
+            let writer = owner.decision().usage_writer();
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..1_000 {
+                    writer.add(nanos, bytes);
+                }
+            });
+        }
+        let mut previous = reader.read();
+        start.wait();
+        for _ in 0..1_000 {
+            let current = reader.read();
+            assert!(current.cpu_time_millis >= previous.cpu_time_millis);
+            assert!(current.physical_input_bytes >= previous.physical_input_bytes);
+            previous = current;
+        }
+    });
+    assert_eq!(owner.finish(), GovernedStatementFinishOutcome::Completed);
+    assert_eq!(
+        reader.read(),
+        StatementUsage {
+            cpu_time_millis: 800,
+            physical_input_bytes: 7_000,
+        }
+    );
 }
 
 #[tokio::test(start_paused = true)]
