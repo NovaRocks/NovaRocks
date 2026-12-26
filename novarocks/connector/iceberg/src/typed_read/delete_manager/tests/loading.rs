@@ -76,18 +76,26 @@ fn open<'a>(
     context: &'a FileReadContext,
     mode: DeleteEvaluationMode,
 ) -> Open<'a> {
+    let bindings = match &mode {
+        DeleteEvaluationMode::ExcludeDeleted => DeleteDomainBindings::Single(domain(1)),
+        DeleteEvaluationMode::VisibleDifference { .. } => DeleteDomainBindings::Window {
+            from: domain(1),
+            to: domain(2),
+        },
+    };
+    open_bound(manager, split, context, bindings, mode)
+}
+
+fn open_bound<'a>(
+    manager: &'a DeleteManager,
+    split: &'a IcebergSplit,
+    context: &'a FileReadContext,
+    bindings: DeleteDomainBindings,
+    mode: DeleteEvaluationMode,
+) -> Open<'a> {
     async move {
         let mut sizing = crate::file_reader::default_parquet_reader_sizing();
         sizing.max_read_rows = std::num::NonZeroUsize::new(1).unwrap();
-        let bindings = match &mode {
-            DeleteEvaluationMode::ExcludeDeleted => {
-                DeleteDomainBindings::Single(split.read_domain().clone())
-            }
-            DeleteEvaluationMode::VisibleDifference { from, to } => DeleteDomainBindings::Window {
-                from: from.read_domain.clone(),
-                to: to.read_domain.clone(),
-            },
-        };
         manager
             .open_split_sized(
                 split,
@@ -186,14 +194,8 @@ fn window_only_the_still_demanded_endpoint_completes() {
     let delete = file(&f, "window.parquet", &[1, 2, 3]);
     let split = split_of(DATA_FILE, Some(1), vec![]);
     let window = |from: bool| DeleteEvaluationMode::VisibleDifference {
-        from: EndpointDeleteClosure {
-            read_domain: domain(1),
-            deletes: if from { vec![delete.clone()] } else { vec![] }.into(),
-        },
-        to: EndpointDeleteClosure {
-            read_domain: domain(2),
-            deletes: vec![delete.clone()].into(),
-        },
+        from: if from { vec![delete.clone()] } else { vec![] }.into(),
+        to: [delete.clone()].into(),
     };
     f._runtime.block_on(async {
         let mut a = open(m, &split, &m.context, window(true));
@@ -394,14 +396,8 @@ fn one_endpoint_refusal_does_not_publish_failure_for_the_other_endpoint() {
     let delete = file(&f, "window.parquet", &[1, 2, 3]);
     let split = split_of(DATA_FILE, Some(1), vec![]);
     let window = |from: bool| DeleteEvaluationMode::VisibleDifference {
-        from: EndpointDeleteClosure {
-            read_domain: domain(1),
-            deletes: if from { vec![delete.clone()] } else { vec![] }.into(),
-        },
-        to: EndpointDeleteClosure {
-            read_domain: domain(2),
-            deletes: vec![delete.clone()].into(),
-        },
+        from: if from { vec![delete.clone()] } else { vec![] }.into(),
+        to: [delete.clone()].into(),
     };
     f._runtime.block_on(async {
         let mut a = open(m, &split, &m.context, window(true));
@@ -526,7 +522,6 @@ fn alternating_partitions_reuse_only_their_own_connector_buckets() {
         delete.partition_data_json = data.clone();
         let delete = IcebergDeleteFile::from_proto(&delete).unwrap();
         let mut dto = split_of(DATA_FILE, Some(1), vec![]).to_proto().unwrap();
-        dto.read_domain = Some(super::super::super::split::encode_read_domain(&pinned));
         dto.partition_spec_id = 1;
         dto.partition_data_json = data;
         dto.deletes = vec![delete.to_proto()];
@@ -538,7 +533,16 @@ fn alternating_partitions_reuse_only_their_own_connector_buckets() {
     for m in [&f.manager, &other] {
         for _ in 0..2 {
             for (split, id) in [(&p1, 1), (&p2, 2)] {
-                let filter = f._runtime.block_on(ordinary(m, split)).unwrap();
+                let filter = f
+                    ._runtime
+                    .block_on(open_bound(
+                        m,
+                        split,
+                        &m.context,
+                        DeleteDomainBindings::Single(pinned.clone()),
+                        DeleteEvaluationMode::ExcludeDeleted,
+                    ))
+                    .unwrap();
                 assert_eq!(mask(filter), [id != 1, id != 2, true]);
             }
         }

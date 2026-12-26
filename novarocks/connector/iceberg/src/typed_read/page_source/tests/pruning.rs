@@ -215,8 +215,7 @@ impl Days {
     }
 
     fn with_deletes(&self, deletes: Vec<IcebergDeleteFile>) -> IcebergSplit {
-        build_split_of(
-            &self.schema,
+        build_split(
             &self.harness.file_name,
             SplitOptions {
                 deletes,
@@ -230,8 +229,7 @@ impl Days {
         let start = self.harness.offsets[first];
         let end = self.harness.offsets.get(last + 1).copied();
         let end = end.unwrap_or(self.harness.file_size);
-        build_split_of(
-            &self.schema,
+        build_split(
             &self.harness.file_name,
             SplitOptions {
                 start: start as i64,
@@ -429,8 +427,7 @@ fn a_renamed_column_is_judged_on_its_own_leaf_in_epoch_days() {
     let domain = ranges(ConnectorValueType::Date, vec![(from, Bound::Unbounded)]);
     let (column, predicate) = on(&schema, 7, domain);
     let handle = table_handle_with_predicate(&schema, predicate);
-    let split = build_split_of(
-        &schema,
+    let split = build_split(
         &harness.file_name,
         SplitOptions::whole_file(harness.file_size, 4),
     );
@@ -463,8 +460,7 @@ fn a_file_without_field_ids_is_judged_through_the_name_mapping() {
         r#"[{"field-id":1,"names":["id","legacy_id"]},{"field-id":2,"names":["region"]}]"#,
     ))
     .expect("name mapping");
-    let split = build_split_of(
-        &schema,
+    let split = build_split(
         &harness.file_name,
         SplitOptions::whole_file(harness.file_size, 4),
     );
@@ -518,8 +514,7 @@ fn a_readded_column_is_not_judged_by_the_old_column_of_its_name() {
         let handle = table_handle_with_predicate(&schema, predicate);
         let columns = [columns_of(&schema, &[1]), vec![column]].concat();
         for start in [0, 1] {
-            let split = build_split_of(
-                &schema,
+            let split = build_split(
                 &harness.file_name,
                 SplitOptions {
                     start,

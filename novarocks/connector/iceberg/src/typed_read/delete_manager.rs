@@ -46,6 +46,7 @@ use std::result::Result;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// The read domains a relation pinned. A split never carries one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeleteDomainBindings {
     Single(Arc<ReadDomain>),
@@ -55,16 +56,11 @@ pub enum DeleteDomainBindings {
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EndpointDeleteClosure {
-    pub read_domain: Arc<ReadDomain>,
-    pub deletes: Arc<[IcebergDeleteFile]>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeleteEvaluationMode {
     ExcludeDeleted,
     VisibleDifference {
-        from: EndpointDeleteClosure,
-        to: EndpointDeleteClosure,
+        from: Arc<[IcebergDeleteFile]>,
+        to: Arc<[IcebergDeleteFile]>,
     },
 }
 
@@ -505,19 +501,6 @@ struct SidePlan {
     domain: Arc<ReadDomain>,
     members: Vec<(IcebergDeleteFile, Arc<DeleteFact>)>,
 }
-fn ordinary_domain<'a>(
-    split: &IcebergSplit,
-    bindings: &'a DeleteDomainBindings,
-) -> Result<&'a Arc<ReadDomain>, ConnectorError> {
-    match bindings {
-        DeleteDomainBindings::Single(domain) => Ok(domain),
-        DeleteDomainBindings::Window { from, to } if split.read_domain() == from => Ok(from),
-        DeleteDomainBindings::Window { to, .. } if split.read_domain() == to => Ok(to),
-        _ => Err(corrupt(
-            "Iceberg split domain is not pinned by its relation",
-        )),
-    }
-}
 /// Moved from this split's preparation to its own stream, never cached by path.
 pub(super) struct VerifiedDeletes {
     sides: Vec<SidePlan>,
@@ -547,11 +530,9 @@ async fn plan_sides(
     use super::split::IcebergSplitDeletes;
     type Members<'a> =
         Box<dyn Iterator<Item = Result<IcebergDeleteFile, ConnectorError>> + Send + 'a>;
-    let mut requests: Vec<(Arc<ReadDomain>, Arc<ReadDomain>, Members<'_>)> = Vec::new();
-    match mode {
-        DeleteEvaluationMode::ExcludeDeleted => requests.push((
-            ordinary_domain(split, bindings)?.clone(),
-            split.read_domain().clone(),
+    let requests: Vec<(&Arc<ReadDomain>, Members<'_>)> = match (mode, bindings) {
+        (DeleteEvaluationMode::ExcludeDeleted, DeleteDomainBindings::Single(domain)) => vec![(
+            domain,
             match split.deletes() {
                 IcebergSplitDeletes::Decoded(files) => Box::new(files.iter().cloned().map(Ok)),
                 IcebergSplitDeletes::Planned(view) => Box::new(
@@ -559,37 +540,26 @@ async fn plan_sides(
                         .map(|fact| IcebergDeleteFile::from_fact(fact)),
                 ),
             },
-        )),
-        DeleteEvaluationMode::VisibleDifference { from, to } => {
-            let DeleteDomainBindings::Window {
-                from: expected_from,
-                to: expected_to,
-            } = bindings
-            else {
-                return Err(corrupt(
-                    "Visibility difference requires independently pinned From/To domains",
-                ));
-            };
-            requests.push((
-                expected_from.clone(),
-                from.read_domain.clone(),
-                Box::new(from.deletes.iter().cloned().map(Ok)),
-            ));
-            requests.push((
-                expected_to.clone(),
-                to.read_domain.clone(),
-                Box::new(to.deletes.iter().cloned().map(Ok)),
-            ));
-        }
-    }
-    let mut sides = Vec::new();
-    for (expected, received, deletes) in requests {
-        if expected != received {
+        )],
+        (
+            DeleteEvaluationMode::VisibleDifference { from, to },
+            DeleteDomainBindings::Window {
+                from: from_domain,
+                to: to_domain,
+            },
+        ) => vec![
+            (from_domain, Box::new(from.iter().cloned().map(Ok))),
+            (to_domain, Box::new(to.iter().cloned().map(Ok))),
+        ],
+        _ => {
             return Err(corrupt(
-                "Iceberg received read domain differs from independently pinned relation",
+                "Iceberg delete evaluation does not match the endpoints its relation pinned",
             ));
         }
-        let mut bound = BoundDomain::new(&received)?;
+    };
+    let mut sides = Vec::new();
+    for (domain, deletes) in requests {
+        let mut bound = BoundDomain::new(domain)?;
         if bound.schema != *schema {
             return Err(corrupt(
                 "Iceberg relation schema differs from pinned read domain",
@@ -631,8 +601,7 @@ async fn plan_sides(
             }
             let part = &members[start..members.len().min(start + 128)];
             validate_normalized_closure(
-                &expected,
-                received.clone(),
+                domain,
                 &data,
                 prior
                     .clone()
@@ -648,7 +617,7 @@ async fn plan_sides(
             }
         }
         sides.push(SidePlan {
-            domain: received,
+            domain: domain.clone(),
             members,
         });
     }

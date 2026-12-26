@@ -1189,19 +1189,6 @@ impl IcebergChangeWindowPlan {
         handle: IcebergChangeWindowHandle,
         splits: Vec<IcebergChangeSplit>,
     ) -> Result<Self, ConnectorError> {
-        for split in &splits {
-            let expected = match split {
-                IcebergChangeSplit::DeletedDataFileRows(_) => handle.from_read_domain(),
-                IcebergChangeSplit::AddedRows(_) | IcebergChangeSplit::VisibilityDifference(_) => {
-                    handle.to_read_domain()
-                }
-            };
-            if split.data().read_domain() != expected {
-                return Err(invalid(
-                    "iceberg change split is bound to the wrong endpoint read domain",
-                ));
-            }
-        }
         validate_disjoint_splits(&splits)?;
         Ok(Self { handle, splits })
     }
@@ -1504,11 +1491,9 @@ mod tests {
         start: i64,
         length: i64,
         file_size: i64,
-        snapshot: i64,
         deletes: Vec<IcebergDeleteFile>,
     ) -> IcebergSplit {
         IcebergSplit::try_new(IcebergSplitParams {
-            read_domain: domain(snapshot),
             path: path.into(),
             start,
             length,
@@ -1546,12 +1531,12 @@ mod tests {
     }
     fn added(path: &str) -> IcebergChangeSplit {
         IcebergChangeSplit::AddedRows(
-            IcebergAddedRows::try_new(data_split(path, 0, 100, 100, 20, vec![]), vec![]).unwrap(),
+            IcebergAddedRows::try_new(data_split(path, 0, 100, 100, vec![]), vec![]).unwrap(),
         )
     }
     fn removed(path: &str, start: i64, length: i64) -> IcebergChangeSplit {
         IcebergChangeSplit::DeletedDataFileRows(
-            IcebergDeletedDataFileRows::try_new(data_split(path, start, length, 100, 10, vec![]))
+            IcebergDeletedDataFileRows::try_new(data_split(path, start, length, 100, vec![]))
                 .unwrap(),
         )
     }
@@ -1560,7 +1545,7 @@ mod tests {
         let after = vec![position_delete("replacement.parquet")];
         IcebergChangeSplit::VisibilityDifference(
             IcebergVisibilityDifferenceRows::try_new(
-                data_split(path, 0, 100, 100, 20, after.clone()),
+                data_split(path, 0, 100, 100, after.clone()),
                 before,
                 after,
             )
@@ -1603,14 +1588,10 @@ mod tests {
         assert!(plan(vec![removed("a", 0, 40), removed("a", 50, 50)]).is_err());
     }
     #[test]
-    fn endpoint_domain_and_complete_to_description_are_required() {
-        let wrong = IcebergChangeSplit::AddedRows(
-            IcebergAddedRows::try_new(data_split("a", 0, 100, 100, 10, vec![]), vec![]).unwrap(),
-        );
-        assert!(plan(vec![wrong]).is_err());
+    fn a_visibility_difference_requires_the_complete_to_description() {
         assert!(
             IcebergVisibilityDifferenceRows::try_new(
-                data_split("a", 0, 100, 100, 20, vec![]),
+                data_split("a", 0, 100, 100, vec![]),
                 vec![],
                 vec![position_delete("to")]
             )
@@ -1620,9 +1601,7 @@ mod tests {
     #[test]
     fn restricted_row_ids_remain_a_strict_set() {
         for ids in [vec![2, 2], vec![2, 1], vec![-1]] {
-            assert!(
-                IcebergAddedRows::try_new(data_split("a", 0, 100, 100, 20, vec![]), ids).is_err()
-            );
+            assert!(IcebergAddedRows::try_new(data_split("a", 0, 100, 100, vec![]), ids).is_err());
         }
     }
     #[test]

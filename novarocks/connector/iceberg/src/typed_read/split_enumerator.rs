@@ -576,7 +576,6 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
                     )
                     .expect("only files with remaining ranges are retained");
                 produced.push(IcebergSplit::try_new(IcebergSplitParams {
-                    read_domain: read_file.read_domain().clone(),
                     path: read_file.path.clone(),
                     start,
                     length,
@@ -879,7 +878,6 @@ impl ChangeWindowContext<'_> {
             || !emitted.iter().zip(&facts.ranges).all(|(split, range)| {
                 split.variant() == variant
                     && split.data().path() == read_file.path.as_str()
-                    && split.data().read_domain() == read_file.read_domain()
                     && (split.data().start(), split.data().length()) == *range
             })
         {
@@ -942,7 +940,6 @@ impl ChangeWindowContext<'_> {
         let affinity_key = data_file_affinity_key(&read_file.path);
         for (start, length) in &facts.ranges {
             splits.push(IcebergSplit::try_new(IcebergSplitParams {
-                read_domain: read_file.read_domain().clone(),
                 path: read_file.path.clone(),
                 start: *start,
                 length: *length,

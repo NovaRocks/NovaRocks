@@ -53,7 +53,8 @@ fn prepared_to_selects_files_from_its_original_manifest_after_append() {
         for selection in CASES {
             fixture.catalog.reads.lock().unwrap().clear();
             let before = fixture.io.owned_reads.load(Ordering::SeqCst);
-            let (request, filter) = selection.request(&adapter, fixture.session.clone(), handle);
+            let (request, filter) =
+                selection.request(&adapter, fixture.session.clone(), handle, fixture.to);
             let request = request.with_source_preparation(ConnectorReadSplitPreparation::new(
                 fixture.cpu.clone(),
                 fixture.original.clone(),
@@ -79,7 +80,6 @@ fn prepared_to_selects_files_from_its_original_manifest_after_append() {
                 source.as_mut(),
                 &filter,
                 fixture.physical.table.metadata().location(),
-                fixture.to,
             );
             fixture.close_source(source, owner, &fixture.cpu).await;
         }

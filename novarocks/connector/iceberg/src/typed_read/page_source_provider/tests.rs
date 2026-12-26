@@ -169,7 +169,6 @@ fn staged_parquet_file(
     .expect("table handle");
     let path = path.to_string_lossy().to_string();
     let split = IcebergSplit::try_new(IcebergSplitParams {
-        read_domain: Arc::clone(table.read_domain().unwrap()),
         path,
         start: 0,
         length: file_size as i64,

@@ -199,7 +199,8 @@ fn cancel_during_hot_lookup(
     schema: &Schema,
     split: &IcebergSplit,
 ) {
-    let bindings = DeleteDomainBindings::Single(split.read_domain().clone());
+    let bindings =
+        DeleteDomainBindings::Single(change_window_handle(schema).to_read_domain().clone());
     let mut demand = fixture.context.clone();
     demand.cancellation = fixture.context.cancellation.child();
     demand.turn = Some(Arc::new(|| Some(tokio::task::yield_now().boxed())));
@@ -249,11 +250,8 @@ fn exercise(fixture: &Fixture, template: &Path, count: usize) {
     let from = plan(fixture, &schema, window.from_read_domain(), &shared, &old);
     let to = plan(fixture, &schema, window.to_read_domain(), &shared, &new);
     assert!(!from.logical().same_applications(to.logical()));
-    let data = fixture.data_split_at(
-        IcebergSplitDeletes::Planned(to),
-        IcebergFileFormat::Parquet,
-        12,
-    );
+    let data =
+        fixture.data_split_in_format(IcebergSplitDeletes::Planned(to), IcebergFileFormat::Parquet);
     let ordinary = round_trip(IcebergReadSplit::Data(data.clone()));
     let IcebergReadSplit::Data(decoded) = &ordinary else {
         panic!("ordinary data split")
