@@ -32,6 +32,7 @@ use std::collections::HashMap;
 type Fields = Vec<(AnalyzedOutputField, bool)>;
 
 impl AnalyzerContext<'_> {
+    // Design: ADR-0410 (docs/adr/ADR-0410-apply-row-filters-and-column-masks-at-relation-boundaries.md)
     pub(super) fn protect_relation(
         &self,
         relation: Relation,
@@ -234,7 +235,12 @@ impl AnalyzerContext<'_> {
         let target = &field.value_type;
         let mut work = CompileCheckpoints::try_new(self.control, CompilePhase::Validate)
             .map_err(AnalyzeError::control)?;
-        let same=value.value_type.same_semantics_ignoring_nullability_observed::<novarocks_functions::FunctionBindingError>(target,||work.step().map_err(novarocks_functions::FunctionBindingError::from)).map_err(AnalyzeError::function_binding)?;
+        let same = value.value_type
+            .same_semantics_ignoring_nullability_observed::<novarocks_functions::FunctionBindingError>(
+                target,
+                || work.step().map_err(novarocks_functions::FunctionBindingError::from),
+            )
+            .map_err(AnalyzeError::function_binding)?;
         if !same
             && !novarocks_scalar_types::trino_can_coerce(
                 value.value_type.value_type(),

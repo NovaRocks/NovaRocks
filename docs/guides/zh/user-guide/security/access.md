@@ -97,7 +97,7 @@ security.refresh-period=1m
 
 ## 核对列和清单
 
-以下均为规则片段。将各段合并进所在层的同一个 JSON 对象，再按业务补齐其他用户和操作。缺段、空数组和无匹配含义不同。表规则取第一个匹配项，正则匹配全名，支持的写法见[配置文件里的正则](../configuration/patterns.md)，具体对象写在宽泛规则前。未知字段、行过滤和列掩码会导致加载失败。
+以下均为规则片段。将各段合并进所在层的同一个 JSON 对象，再按业务补齐其他用户和操作。缺段、空数组和无匹配含义不同。表规则取第一个匹配项，正则匹配全名，支持的写法见[配置文件里的正则](../configuration/patterns.md)，具体对象写在宽泛规则前。未知字段和结构错误会导致加载失败。规则中的 SQL 在访问对应对象时分析。
 
 在 lake 实例文件中，以下规则允许 alice 读 sales.orders 的部分列。路径可能含分区值，禁止分区列不会自动禁止 `_file`。`orders$files` 是独立关系，须另外限制文件路径和计数。列只在 WHERE、排序或连接中出现也要检查。星号包括被禁业务列时整句失败。
 
@@ -129,6 +129,52 @@ security.refresh-period=1m
   ]
 }
 ```
+
+## 行过滤与列掩码
+
+把下面的片段合并到 Iceberg Catalog 的 FILE 规则中。系统级 file 也支持相同字段，可以额外用 `catalog` 限定实例。
+
+```json
+{
+  "tables": [
+    {
+      "group": "analysts",
+      "schema": "sales",
+      "table": "orders",
+      "privileges": ["SELECT"],
+      "filter": "region = 'east'",
+      "columns": [
+        {"name": "phone", "mask": "'****'"}
+      ]
+    }
+  ]
+}
+```
+
+假设 Alice 属于 analysts。订单 1、2、3 的地区分别为 east、west、NULL，电话分别为 1234、5678、9999。Alice 执行 `SELECT id, phone FROM lake.sales.orders` 只得到 `(1, '****')`。用 `WHERE phone = '1234'` 查询得到零行。连接、分组、排序也使用掩码后的值。
+
+### 如何选择规则
+
+- 每层按顺序取第一条匹配的表规则。两层过滤都必须为 TRUE，FALSE 或 NULL 都排除该行。两层给同一列配置掩码会报 `INVALID_COLUMN_MASK`。
+- 每个掩码都能引用本行的原始列，其他掩码不会改变它的输入。结果会按原列类型转换。把非空列掩成 NULL 后，`count(列名)` 会跳过这些值。
+- 掩码不会授予 SELECT 权。即使查询没有输出某个可读列，其掩码也要通过分析。单个不可读列的掩码不参与分析，重复掩码仍会报错。
+- 默认用进入这次引用的身份检查策略所读的列、函数和子查询。若 Alice 无权读取 region，可以在表规则上加 `"filter_environment": {"user": "policy_reader"}`，让具有相应权限的账号检查过滤。列规则上的 `mask_environment` 同理。表达式里的 `current_user` 仍是语句用户。未限定的表名从受保护对象的 Catalog 和 Schema 查找。
+- 语法错误和同一身份的递归引用会报 `INVALID_ROW_FILTER` 或 `INVALID_COLUMN_MASK`。顶层聚合、窗口或 GROUPING 不可用。子查询可以使用自己的聚合。类型不匹配、缺列和无权访问保留各自的错误。
+
+### 不同对象和操作的边界
+
+| 操作 | 行为 |
+|---|---|
+| 读历史快照、普通视图或物化视图 | 每次实际读取的关系单独匹配。视图展开后，定义中的表和视图输出可分别受限 |
+| 读元数据 | `orders$files` 和 `orders$partitions` 要分别配置。只限制 orders 仍可由文件计数推断总行数。分区聚合还受文件表输入策略影响 |
+| 读系统表 | 按系统表自己的名字匹配。`information_schema` 沿用可发现性检查 |
+| 执行 `system.table_changes` | **返回原始变更，包括不可见的行和未掩码的列。** 执行权默认不授予。还要检查终点快照所有输出列和四个事件列的 SELECT 权 |
+| INSERT | 按补齐默认值和转换类型后的每一行检查过滤。一行不符合就整句失败。需要目标文件路径等尚不存在的值时报 `NOT_SUPPORTED` |
+| DELETE | 只删除符合行过滤和 WHERE 的行。省略 WHERE 仍受过滤限制 |
+| 目标有列掩码 | INSERT 和 DELETE 均拒绝，省略被掩码的列也无效 |
+| UPDATE、MERGE、表过程 | 目标有行过滤或列掩码时返回 `NOT_SUPPORTED` |
+| TRUNCATE TABLE | **有 DELETE 权即可清空全表，包括不可见的行。** 需要按行限制删除时请勿授予此权限 |
+| ANALYZE、SHOW STATS、EXPLAIN | ANALYZE 采集原表。受限 SHOW STATS 展示计划输出的估计，缺失值为 NULL。EXPLAIN 可显示策略表达式 |
 
 ## 普通视图的受托权限
 
@@ -175,6 +221,8 @@ security.refresh-period=1m
 | 查询，存储结果可用 | 所选列的 `SELECT` | 不检查定义 |
 | 查询，展开定义 | 所选列的 `SELECT` | 按 DEFINER 视图检查。读者与所有者不同名时，所有者需要受托权限 |
 | 转让所有者 | `OWNERSHIP`，并由 `authorization` 放行 | 不检查定义 |
+
+**刷新账号会影响所有读者看到的结果。** 如果调度账号只能看到东区，按地区汇总并全量刷新后，即使管理员直查该物化视图也只有东区。切换账号或调整策略不会自动重算已有结果。请同时检查刷新账号、物化视图读者和私有表的权限，参见[刷新与恢复](../connectors/iceberg/materialized-views.md#策略如何影响刷新结果)。
 
 ### 调度账号刷新日报
 

@@ -149,9 +149,13 @@ impl PolicyBindings {
         }
         let mut sites = self.occurrences.iter().filter(|site| {
             let request = &site.request;
+            let same_caller = matches!(context.subject, CheckSubject::Statement)
+                && matches!(&request.context.subject, CheckSubject::Explicit(owner)
+                    if self.caller.as_ref() == Some(owner));
             &request.parent == parent
                 && &request.relation == relation
-                && (&request.context == context || (request.context.delegated==context.delegated && matches!(context.subject,CheckSubject::Statement) && matches!(&request.context.subject,CheckSubject::Explicit(owner) if self.caller.as_ref()==Some(owner))))
+                && request.context.delegated == context.delegated
+                && (request.context.subject == context.subject || same_caller)
         });
         let first = sites.next();
         // The generated $partitions body uses its own parser coordinates.

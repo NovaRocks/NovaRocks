@@ -23,7 +23,9 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-移除满足谓词的行。删除前检查分支、谓词和预期行数，省略 WHERE 会影响整个目标。
+移除满足谓词的行。删除前检查分支、谓词和预期行数，没有行过滤时省略 WHERE 会影响整个目标。
+
+目标有行过滤时，即使省略 WHERE，也只删除可见行。这个规则也适用于分支。目标有列掩码时拒绝删除。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
 
 ## 语法
 
@@ -53,6 +55,8 @@ SELECT id,amount FROM lake.demo_shop.sales ORDER BY id;
 [TRUNCATE TABLE](truncate-table.md) · [历史查询](../connectors/iceberg/time-travel.md)
 
 ## 清空一个分支并核对主分支
+
+以下示例假定执行用户没有行过滤和列掩码。
 
 本例和前面的五步演练独立。使用另一个全新 Schema。在 V3 表中分别写入省略列和显式 NULL，再从该快照分出 dev。后续写入指定的是分支名，读取使用 FOR VERSION AS OF 指明同一引用。
 

@@ -38,7 +38,8 @@ def inserts(p, c):
     with unchanged(p):
         c.sql(f"INSERT INTO {t} (id) VALUES (8)", "NOT_SUPPORTED")
     source = orders(p, admin, "permitted")
-    apply(p, rule(where='region IN (SELECT region FROM permitted WHERE "$path" IS NOT NULL)'),
+    path = "_file" if c.nova else "$path"
+    apply(p, rule(where=f'region IN (SELECT region FROM permitted WHERE "{path}" IS NOT NULL)'),
           rule("permitted"))
     c.sql(f"INSERT INTO {t} (id,region) VALUES (8,'east')")
     admin.expect(f"SELECT count(*) FROM {source}", [[3]])
@@ -49,7 +50,7 @@ def inserts(p, c):
         apply(p, rule("defaults", EAST))
         c.sql(f"INSERT INTO {defaults} (id) VALUES (1)")
         admin.expect(f"SELECT * FROM {defaults}", [[1, "east"]])
-        apply(p, rule(where='"$path" IS NOT NULL'))
+        apply(p, rule(where=f'"{path}" IS NOT NULL'))
         with unchanged(p):
             c.sql(f"INSERT INTO {t} (id) VALUES (9)", "NOT_SUPPORTED")
         c.expect(f"SELECT count(*) FROM {t}", [[6]])

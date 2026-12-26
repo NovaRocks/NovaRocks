@@ -71,6 +71,7 @@ impl PolicyReader<'_> {
     ) -> Result<Vec<CatalogRelationFact>, SqlCompileError> {
         self.resolve_with_overlays(qualify, needs, &[]).await
     }
+
     pub(crate) async fn resolve_with_overlays(
         &self,
         qualify: impl Fn(
@@ -168,13 +169,22 @@ impl PolicyReader<'_> {
         columns: &Names,
         span: Span,
     ) -> Result<novarocks_access_control::ColumnMasks, SqlCompileError> {
-        tokio::select! {
+        let result = tokio::select! {
             biased;
-            () = self.stop.stopped() => Err(SqlCompileError::Cancelled),
-            result = self.access.policy.get_column_masks(subject,catalog,table,columns) => result.map_err(|e|match e{
-                ColumnMaskError::Access(error)=>SqlCompileError::access(error,span),
-                ColumnMaskError::Duplicate{column}=>AnalyzeError::invalid_policy(true,format!("Multiple column masks for '{catalog}.{}.{}.{column}'",table.schema,table.table),span).into(),
-            })
-        }
+            () = self.stop.stopped() => return Err(SqlCompileError::Cancelled),
+            masks = self.access.policy.get_column_masks(subject, catalog, table, columns) => masks,
+        };
+        result.map_err(|error| match error {
+            ColumnMaskError::Access(error) => SqlCompileError::access(error, span),
+            ColumnMaskError::Duplicate { column } => AnalyzeError::invalid_policy(
+                true,
+                format!(
+                    "Multiple column masks for '{catalog}.{}.{}.{column}'",
+                    table.schema, table.table
+                ),
+                span,
+            )
+            .into(),
+        })
     }
 }

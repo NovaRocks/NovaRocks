@@ -624,7 +624,7 @@ mod tests {
                 caller: novarocks_access_control::AccessSubject::new("alice", vec![]).unwrap(),
                 columns: vec!["id".into()],
                 hidden: vec![(
-                    "$path".into(),
+                    "_file".into(),
                     FunctionValueType::new(DataType::Utf8, false),
                 )],
                 branch: None,
@@ -655,7 +655,7 @@ mod tests {
                 .len(),
             1
         );
-        let error = check(r#""$path" IS NOT NULL"#)
+        let error = check(r#""_file" IS NOT NULL"#)
             .err()
             .expect("unavailable target value");
         assert!(

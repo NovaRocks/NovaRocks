@@ -36,7 +36,10 @@ def orders(p, c, name="orders", partitioned=False):
     admin = c.as_user("admin")
     t = f"lake.{p.schema}.{name}"
     admin.sql(f"CREATE SCHEMA IF NOT EXISTS lake.{p.schema}")
-    spec = " WITH (partitioning = ARRAY['region'])" if partitioned else ""
+    properties = ["format_version = 3"] if c.nova else []
+    if partitioned:
+        properties.append("partitioning = ARRAY['region']")
+    spec = " WITH (" + ", ".join(properties) + ")" if properties else ""
     admin.sql(f"CREATE TABLE {t} {COLUMNS}{spec}")
     admin.sql(f"INSERT INTO {t} VALUES {ROWS}")
     return t
