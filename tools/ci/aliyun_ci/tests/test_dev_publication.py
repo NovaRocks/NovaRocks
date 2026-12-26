@@ -90,6 +90,18 @@ class GuestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'different device'):
                 self.session.perform('stage')
 
+    def test_superseded_owner_can_release_only_an_existing_matching_reservation(self):
+        self.request['owner']['kind'] = 'managed'
+        recovery = guest.Session(dict(self.request, cleanup_only=True, observer='new'), self.account, self.storage)
+        with self.assertRaisesRegex(ValueError, 'not reserved'):
+            recovery.perform('recover')
+        with patch.object(guest, 'ordinary', return_value=self.record), patch.object(guest.Session, 'verify_owner'):
+            self.session.perform('begin')
+            self.assertTrue(recovery.perform('recover')['cleanup_only'])
+            with self.assertRaisesRegex(ValueError, 'only admits cleanup'):
+                recovery.perform('stage')
+            self.assertTrue(recovery.perform('finish')['released'])
+
     def test_late_cleanup_cannot_unlock_a_reconnected_observer(self):
         other = guest.Session(dict(self.request, observer='new'), self.account, self.storage)
         with patch.object(guest, 'ordinary', return_value=self.record), patch.object(guest.Session, 'verify_owner'):
@@ -131,7 +143,7 @@ class ControllerTests(unittest.TestCase):
     def test_managed_source_rejects_an_active_round_or_unconfirmed_cleanup(self):
         with patch.object(dev_cloud, 'latest', return_value=(self.opening, None)), \
                 patch.object(publication.dev_task, 'Actions') as actions:
-            actions.return_value.rows.return_value = [dict(kind='round', slot=5, test='rust')]
+            actions.return_value.rows.return_value = [dict(kind='round', slot=n, test='rust') for n in range(1, 6)]
             for result in [None, dict(state='terminal', writers_exited=False),
                            dict(state='terminal', writers_exited=True, archive='verified', cleanup='unknown')]:
                 actions.return_value.result.return_value = result

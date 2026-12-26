@@ -180,6 +180,8 @@ class Session:
         if held and held['identity'] != self.identity:
             raise ValueError('another request owns this source')
         if operation == 'begin':
+            if held and held.get('cleanup_only'):
+                raise ValueError('superseded publication only admits cleanup')
             record = ordinary(self.account, 'record', self.request)
             self.verify_owner(record)
             if held and held['record'] != record:
@@ -194,6 +196,14 @@ class Session:
             if operation == 'finish':
                 return {'released': True}
             raise ValueError('publication workspace is not reserved')
+        if operation == 'recover':
+            if self.request.get('cleanup_only') is not True or self.request['owner']['kind'] != 'managed':
+                raise ValueError('only the superseded managed source can release its reservation')
+            held.update(observer=self.request['observer'], cleanup_only=True)
+            dev_build.write(self.path, held)
+            return {'cleanup_only': True}
+        if held.get('cleanup_only') and operation not in ('unmount', 'finish'):
+            raise ValueError('superseded publication only admits cleanup')
         expired = (operation in ('unmount', 'finish') and self.request.get('expired') is True
                    and datetime.now(timezone.utc) >= datetime.fromisoformat(held['deadline']))
         if held['observer'] != self.request['observer'] and not expired:

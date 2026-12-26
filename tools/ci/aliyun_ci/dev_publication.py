@@ -59,9 +59,12 @@ def managed(config, ecs, oss, task, attempt, number):
         raise ValueError('publication requires a current retained build attempt')
     actions = dev_task.Actions(config, oss, opening)
     rows = list(actions.rows())
-    if not rows or rows[-1]['kind'] != 'round' or rows[-1]['slot'] != number:
-        raise ValueError('original source is closing, absent or superseded')
-    action = rows[-1]
+    if number > len(rows) or rows[number - 1]['kind'] != 'round' or rows[number - 1]['slot'] != number:
+        raise ValueError('original build is absent')
+    action = rows[number - 1]
+    # Another client may have reserved a new slot while this request was
+    # acquiring the guest. Only its outstanding mounts can be recovered.
+    superseded = number != len(rows)
     result = actions.result(action)
     if (action['test'] not in ('rust', 'oss-smoke') or not result or result['state'] != 'terminal'
             or not result['writers_exited'] or result['archive'] != 'verified' or result['cleanup'] != 'passed'):
@@ -88,7 +91,7 @@ def managed(config, ecs, oss, task, attempt, number):
             or record['source'] != {k: request[k] for k in ('sha','tree')}):
         raise ValueError('build receipt differs from the selected round')
     return dict(instance_id=instance_id, build_record=request['round_dir'] + '/build.json',
-                owner=owner, record_sha256=digest(record), deadline=opening['deadline'],
+                owner=owner, record_sha256=digest(record), deadline=opening['deadline'], cleanup_only=superseded,
                 preparation_sha=opening['preparation_sha'], user=opening['ssh']['user'], home=opening['ssh']['home'])
 
 
@@ -158,7 +161,7 @@ class PublicationGuest:
             connection.close()
 
     def __call__(self, operation, **args):
-        if operation not in ('begin', 'estimate', 'stage', 'replay', 'seal', 'verify', 'unmount', 'finish'):
+        if operation not in ('begin', 'estimate', 'stage', 'replay', 'seal', 'verify', 'unmount', 'finish', 'recover'):
             raise ValueError('unknown publication step')
         argument = dict(args, **self.source, operation=operation, observer=self.observer)
         if operation in ('finish', 'unmount') and parse_time(self.source['deadline']) <= cloud.utcnow():
@@ -169,7 +172,7 @@ class PublicationGuest:
         script = 'set -eu\ntest "$(stat -c %u ' + shlex.quote(root) + ')" = 0\n'
         try:
             result = json.loads(self._run(script + shlex.join(['/usr/bin/python3', '-IB', path, payload]),
-                                          cleanup=operation in ('unmount', 'finish'), operation=operation))
+                                          cleanup=operation in ('unmount', 'finish', 'recover'), operation=operation))
             owner = self.source['owner']
             if operation == 'begin' and owner['kind'] == 'managed':
                 # Recheck after reserving the guest in case a submission or close took the next slot.

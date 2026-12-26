@@ -525,13 +525,18 @@ class Publication:
             self.owner.update(Payer=self.auth['payer'], SnapshotUnitCny=str(self.auth['snapshot_cny_per_gib_month']))
             self.result['authorization'] = self.auth
         self.observe()
-        if cloud.utcnow() >= self.deadline:
+        if self.source.get('cleanup_only') or cloud.utcnow() >= self.deadline:
             if cloud.utcnow() >= self.cleanup_deadline:
                 raise TimeoutError('the publication cleanup window has expired')
             if self.disks and self.auth is None:
                 raise PublicationError('recover the original publication authorization for disk cleanup')
             # An expired attempt can only unmount and detach its original temporary
             # volumes. The guest checks the exact source even after reconnect.
+            if self.source.get('cleanup_only'):
+                if self.call('recover').get('cleanup_only') is not True:
+                    raise PublicationError('original publication reservation is unconfirmed')
+                self.held = True
+                return 'superseded'
             self.result['work_deadline_expired'] = True
             self.held = True
             return 'expired'
@@ -599,7 +604,7 @@ def publish(config, ecs, request_id, source, guest, authorization, directory):
                 session.finish()
             except Exception as exc:
                 result['errors'].append(_error('finish', exc))
-            if outcome == 'expired' and result['errors']:
+            if outcome in ('expired', 'superseded') and result['errors']:
                 outcome = 'unknown'
         facts = status(config, ecs, request_id)
         if facts['state'] == 'unknown' or (outcome == 'published' and facts['state'] != 'published'):

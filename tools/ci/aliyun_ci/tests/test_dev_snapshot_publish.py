@@ -160,6 +160,8 @@ class Guest:
         if operation == 'begin':
             return dict(record_sha256=self.source['record_sha256'], owner=self.source['owner'],
                         compatibility=compatibility(), source={'sha': 'c' * 40})
+        if operation == 'recover':
+            return {'cleanup_only': True}
         if operation == 'estimate':
             return self.sizes
         if operation == 'unmount':
@@ -399,6 +401,18 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(self.ecs.history('DetachDisk'))
         self.assertFalse(self.ecs.history('CreateSnapshot'))
         self.assertEqual(result['resources']['publication']['state'], 'In_use')
+
+    def test_successor_slot_allows_cleaning_the_original_request_without_publication(self):
+        self.guest.fail = 'unmount'
+        self.publish('failed')
+        self.guest.fail = None
+        self.ecs.events.clear()
+        self.source['cleanup_only'] = True
+        self.publish('superseded')
+        self.assertEqual(self.ecs.events[0], 'recover')
+        self.assertEqual(self.ecs.events[-1], 'finish')
+        self.assertFalse(set(self.ecs.events) & {'begin', 'stage', 'replay', 'seal', 'verify'})
+        self.assertFalse(self.ecs.history('CreateSnapshot'))
 
     def test_expired_request_can_only_release_its_own_temporary_mounts(self):
         self.guest.fail = 'unmount'
