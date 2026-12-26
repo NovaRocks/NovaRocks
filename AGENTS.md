@@ -368,7 +368,7 @@ SQL client
 - `novarocks/execution/kernel/src/runtime/task_measurements.rs` 计 Driver 处理、退出步和写者轮询的线程 CPU。
   `novarocks/worker/src/coordination/statistics.rs` 在接纳普通样本与封存时取数，实际停止另读原计量源。
   FE 的 `task_execution/protocol_facts.rs` 按冻结 Task 槽补差，`novarocks/query/statements/src/statement_usage.rs`
-  独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0407](docs/adr/ADR-0407-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
+  独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0410](docs/adr/ADR-0410-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
 
 - `novarocks/query/admission/src/admission.rs` 与 Query Application 的
   `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
