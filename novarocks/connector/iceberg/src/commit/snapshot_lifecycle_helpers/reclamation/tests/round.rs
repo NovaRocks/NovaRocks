@@ -238,12 +238,7 @@ impl Fixture {
                 std::fs::remove_file(dir.path().join("live-list.avro")).unwrap()
             }
             Current::Reregistered => {
-                response["metadata"]["snapshots"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(
-                        serde_json::to_value(before.snapshot_by_id(1).unwrap().as_ref()).unwrap(),
-                    );
+                response["metadata"]["snapshots"] = predecessor["snapshots"].clone();
             }
             _ => {}
         }
