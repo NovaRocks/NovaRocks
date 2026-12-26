@@ -149,7 +149,7 @@ impl CoordinatorQueryService {
             custody.retain(
                 DetachedQuery {
                     query_id: original.query_id().clone(),
-                    kind: QueryWorkKind::Statement,
+                    kind: original.cleanup_kind(),
                     waited: original
                         .first()
                         .map_or(std::time::Duration::ZERO, |first| first.at.elapsed()),
@@ -238,7 +238,7 @@ impl CoordinatorQueryService {
                         reclaimer.continue_cleanup(
                             DetachedQuery {
                                 query_id,
-                                kind: QueryWorkKind::Statement,
+                                kind: decision.cleanup_kind(),
                                 waited: cut.first.at.elapsed(),
                                 effects: cut.facts,
                             },

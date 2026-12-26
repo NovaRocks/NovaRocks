@@ -294,7 +294,8 @@ impl StatementDecision {
             });
         }
     }
-    pub(crate) fn cleanup_kind(&self) -> crate::reclaim::QueryWorkKind {
+    /// The original wait category is frozen with the statement at cutoff.
+    pub fn cleanup_kind(&self) -> crate::reclaim::QueryWorkKind {
         self.state
             .lock()
             .unwrap()
