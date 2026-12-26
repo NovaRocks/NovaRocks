@@ -25,6 +25,24 @@ const HEADROOM_MB: u64 = CREATES_MB + UNIT_MB;
 const SCALE: u64 = (POOL_MB + HEADROOM_MB).div_ceil(9);
 pub(super) const LAYOUT: Layout = Layout(10 * SCALE, 9 * SCALE - POOL_MB, 10 * UNIT_MB);
 
+pub(super) const fn overlap_layout() -> Layout {
+    // Smallest whole layout fitting all binary extents and the descriptor page.
+    let mut scale = (10 * POOL_MB).div_ceil(9);
+    loop {
+        let process = 9 * scale * MIB;
+        let resident = 9 * process / 10 / 4096 * 4096;
+        if resident <= process - POOL_MB * MIB
+            && resident + (1 + resident.count_ones() as u64) * 4096 + UNIT_BYTES < process
+        {
+            break;
+        }
+        scale += 1;
+    }
+    Layout(10 * scale, 9 * scale - POOL_MB, 10 * UNIT_MB)
+}
+
+pub(super) const INPUT: &str = file!();
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,21 +64,3 @@ mod tests {
         assert!(3 * min > limit && 3 * max < super::super::DEFAULT_USER);
     }
 }
-
-pub(super) const fn overlap_layout() -> Layout {
-    // Smallest whole layout fitting all binary extents and the descriptor page.
-    let mut scale = (10 * POOL_MB).div_ceil(9);
-    loop {
-        let process = 9 * scale * MIB;
-        let resident = 9 * process / 10 / 4096 * 4096;
-        if resident <= process - POOL_MB * MIB
-            && resident + (1 + resident.count_ones() as u64) * 4096 + UNIT_BYTES < process
-        {
-            break;
-        }
-        scale += 1;
-    }
-    Layout(10 * scale, 9 * scale - POOL_MB, 10 * UNIT_MB)
-}
-
-pub(super) const INPUT: &str = file!();

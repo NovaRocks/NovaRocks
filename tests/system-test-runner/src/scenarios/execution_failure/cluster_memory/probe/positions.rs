@@ -7,7 +7,7 @@ use std::fs;
 
 pub(super) const INPUT: &str = file!();
 
-fn align(context: &mut ScenarioContext, statement: SelectedStatement) -> Result<()> {
+pub(super) fn align(context: &mut ScenarioContext, statement: SelectedStatement) -> Result<u64> {
     let deadline = context.deadline();
     let session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     let pending = session.submit(&statement.sql)?;
@@ -20,7 +20,8 @@ fn align(context: &mut ScenarioContext, statement: SelectedStatement) -> Result<
         let terminal = context
             .handle()
             .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
-        assert_healthy_terminal(&terminal)
+        assert_healthy_terminal(&terminal)?;
+        Ok(terminal.local_sequence)
     })();
     combine(
         result,

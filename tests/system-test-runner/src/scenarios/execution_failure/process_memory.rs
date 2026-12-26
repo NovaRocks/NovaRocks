@@ -185,7 +185,7 @@ pub(super) fn check_rows(query: &Query, data: &StatementResult) -> Result<()> {
             "invalid wide row shape or key"
         );
         let prefix = key.to_string();
-        for (value, fill) in payloads.iter().zip([b'x', b'y']) {
+        for (value, &fill) in payloads.iter().zip(b"xy") {
             let TrinoValue::Text(payload) = value else {
                 anyhow::bail!("wide payload has wrong type")
             };

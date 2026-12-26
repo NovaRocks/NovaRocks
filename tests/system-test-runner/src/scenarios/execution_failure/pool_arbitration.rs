@@ -43,11 +43,12 @@ pub(super) fn survivor(events: &[Value], ids: &[Value; 2]) -> Result<Option<usiz
     let mut allowed = None;
     let mut complete = 0;
     for (index, id) in ids.iter().enumerate() {
+        let (high, low) = (id[0].to_string(), id[1].to_string());
         let Some(first) = events.iter().find(|event| {
             event["event"] == "growth_park"
                 && event["parks"] == "1"
-                && event["query_high"] == id[0].to_string()
-                && event["query_low"] == id[1].to_string()
+                && event["query_high"] == high
+                && event["query_low"] == low
         }) else {
             continue;
         };
@@ -111,13 +112,14 @@ fn waiting(h: &History, winner: usize, controlled: bool) -> Result<(u64, u64)> {
     let mut end = u64::MAX;
     for index in 0..2 {
         let id = h.id(index);
+        let (high, low) = (id[0].to_string(), id[1].to_string());
         let park = prefix
             .iter()
             .find(|e| {
                 e["event"] == "growth_park"
                     && e["process"] == process
-                    && e["query_high"] == id[0].to_string()
-                    && e["query_low"] == id[1].to_string()
+                    && e["query_high"] == high
+                    && e["query_low"] == low
                     && e["parks"] == "1"
             })
             .context("missing first original park")?;

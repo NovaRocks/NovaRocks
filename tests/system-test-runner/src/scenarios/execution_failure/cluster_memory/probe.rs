@@ -119,6 +119,13 @@ impl Probe {
                 }
                 spec
             })
+            // One separately bound reference statement per trial. These
+            // never participate in a probe grant or a Worker page action.
+            .chain(
+                self.loads()
+                    .into_iter()
+                    .map(|_| observed_statement("SELECT 484")),
+            )
             .collect()
     }
 
@@ -180,25 +187,22 @@ impl Probe {
                     .context("Worker missing")
             };
             crate::scenarios::warm_memory(context, "memory_a.ns.input", "row_no", rows)?;
-            let mut sequence = 4 + usize::from(context.memory_warm);
+            let anchor_base = self.loads().iter().map(Load::statements).sum::<usize>();
             let mut offset = 0;
             let mut all = Ok(());
             for (trial, load) in self.loads().into_iter().enumerate() {
                 let count = load.statements();
-                let mut align = |node, ahead: usize| -> Result<()> {
-                    let index = target(node)?;
-                    while (sequence + ahead) % order.len() != index {
-                        ensure!(
-                            session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
-                            "placement prelude failed"
-                        );
-                        sequence += 1;
-                    }
-                    Ok(())
-                };
-                // Keep initial placement outside the sampling and launch clocks.
-                {
-                    align(usize::from(load.name == "correction"), 0)?;
+                // Use the original FE sequence, not a count of startup,
+                // fixture, warmup or previous-trial statements.
+                let previous = positions::align(context, intent.take(anchor_base + trial)?)?;
+                let index = target(usize::from(load.name == "correction"))?;
+                let steps = rotation(previous, index, order.len())?;
+                context.action(format!("placement {trial}: original sequence {previous}, target {index}, intervening statements {steps}"));
+                for _ in 0..steps {
+                    ensure!(
+                        session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
+                        "placement prelude failed"
+                    );
                 }
                 let select = |i: usize| -> Result<SelectedStatement> { intent.take(offset + i) };
                 let baseline = resource_snapshot(context)?;
@@ -219,7 +223,6 @@ impl Probe {
                     return combine(all, convergence);
                 }
                 offset += count;
-                sequence += count + 1;
                 ensure!(
                     check.workers == processes(context)?,
                     "Worker process changed"
@@ -258,6 +261,15 @@ impl Probe {
             ),
         )
     }
+}
+
+fn rotation(previous: u64, target: usize, width: usize) -> Result<usize> {
+    ensure!(target < width, "missing placement target");
+    let next = previous
+        .checked_add(1)
+        .context("logical sequence exhausted")?
+        % width as u64;
+    Ok((target + width - next as usize) % width)
 }
 
 pub(super) struct Load {
@@ -735,6 +747,20 @@ impl History {
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
+    #[test]
+    fn placement_uses_the_current_sequence_even_after_unrelated_statements() {
+        for previous in [1, 4, 8, 13, 500, 1_000_000_000] {
+            for width in 1..=4 {
+                for target in 0..width {
+                    let steps = rotation(previous, target, width).unwrap();
+                    assert!(steps < width);
+                    assert_eq!((previous as usize + steps + 1) % width, target);
+                }
+            }
+        }
+        assert!(rotation(1, 0, 0).is_err());
+    }
+
     #[test]
     fn snapshots_commit_only_complete_records_in_each_stream() {
         let before = "[stdout]\nfirst\nseco\n[stderr]\nold\nrece";
