@@ -1654,7 +1654,7 @@ fn window_extraction_sorts_the_full_prefix_after_the_exchange() {
     assert_eq!(sort.execution_props.output_property, required);
     assert_eq!(
         sort.execution_props.child_output_properties,
-        [exchanged.clone()]
+        std::slice::from_ref(&exchanged)
     );
     assert_eq!(
         sort.explain_stats.cost_estimate.as_ref().unwrap().cpu_cost,
