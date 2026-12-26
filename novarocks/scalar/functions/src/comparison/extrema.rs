@@ -145,7 +145,11 @@ impl ExtremaOrder {
             return Ok(direction.compare_unordered(left.is_none(), right.is_none()));
         };
         match (declaration.kind(), l, r) {
-            (ValueKind::List(item), V::List(a), V::List(b)) => {
+            (
+                ValueKind::List(item) | ValueKind::FixedSizeList { item, .. },
+                V::List(a),
+                V::List(b),
+            ) => {
                 for (x, y) in a.iter().zip(b.iter()) {
                     let order =
                         Self::compare_retained(item, x.as_ref(), y.as_ref(), direction, work)?;
@@ -180,9 +184,9 @@ impl ExtremaOrder {
             ),
             (ValueKind::Nominal(ValueLogicalType::Number), V::Binary(a), V::Binary(b)) => {
                 let a = novarocks_scalar_types::NumberRef::decode(a)
-                    .map_err(|e| invalid(&e.to_string()))?;
+                    .map_err(|e| super::internal(&e.to_string()))?;
                 let b = novarocks_scalar_types::NumberRef::decode(b)
-                    .map_err(|e| invalid(&e.to_string()))?;
+                    .map_err(|e| super::internal(&e.to_string()))?;
                 Ok(a.compare(b))
             }
             (_, V::Binary(a), V::Binary(b)) => super::byte_order_with(a, b, false, || work.step()),
@@ -193,9 +197,14 @@ impl ExtremaOrder {
                 V::Decimal128(a),
                 V::Decimal128(b),
             ) => Ok(a.to_be_bytes().cmp(&b.to_be_bytes())),
-            (ValueKind::List(_) | ValueKind::Struct(_) | ValueKind::Map { .. }, _, _) => {
-                Err(invalid("retained order key has a foreign shape"))
-            }
+            (
+                ValueKind::List(_)
+                | ValueKind::FixedSizeList { .. }
+                | ValueKind::Struct(_)
+                | ValueKind::Map { .. },
+                _,
+                _,
+            ) => Err(invalid("retained order key has a foreign shape")),
             _ => direction.compare_tracked(l, r, work),
         }
     }

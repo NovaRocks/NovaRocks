@@ -83,6 +83,31 @@ fn ty(data_type: DataType, nullable: bool) -> FunctionValueType {
 }
 
 #[test]
+fn retained_order_requires_an_orderable_declaration_and_a_plain_aggregate_input() {
+    use novarocks_functions::aggregate_scalar::RetainedOrder;
+    let map = composite_map([[Some(1)], [Some(2)]], [10, 11]);
+    let nested = DataType::List(Arc::new(arrow_schema::Field::new(
+        "item",
+        map.data_type().clone(),
+        true,
+    )));
+    let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    for unsupported in [
+        ty(map.data_type().clone(), true),
+        ty(nested, true),
+        ty(dictionary, true),
+        FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Json,
+        )
+        .unwrap(),
+    ] {
+        assert!(!RetainedOrder::supports(&unsupported, &mut || Ok::<_, ()>(())).unwrap());
+    }
+}
+
+#[test]
 fn retained_order_matches_borrowed_order_for_nested_null_nan_and_signed_zero() {
     use novarocks_functions::{
         aggregate_host_allocator::HostAggregateAllocator,

@@ -26,7 +26,6 @@ use arrow_array::{Array, ArrayRef, LargeBinaryArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
 use hashbrown::{HashMap, hash_map::DefaultHashBuilder, raw::RawTable};
-use novarocks_functions::ExtremaOrder;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarStateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarWork;
@@ -238,10 +237,6 @@ pub(crate) fn admit_known_frame_modifiers(
                     "aggregate function ORDER BY expression must be orderable".into(),
                 ));
             }
-            if !ExtremaOrder::supports(argument.value_type(), argument.data_type(), || work.step())?
-            {
-                return Err(unavailable());
-            }
         } else if distinct
             && !(allow_scalar_json && logical_count == 1 && !ordered && is_scalar_json(argument))
             && KeyRelation::Identical
@@ -275,12 +270,6 @@ pub(crate) struct WindowChannel {
     broadcast: Option<usize>,
 }
 impl WindowChannel {
-    pub(crate) fn column(array: ArrayRef) -> Self {
-        Self {
-            array,
-            broadcast: None,
-        }
-    }
     fn new(source: EvaluatedArgument<'_>) -> Self {
         let broadcast = match source {
             EvaluatedArgument::Column(_) | EvaluatedArgument::SelectedColumn(_) => None,
@@ -807,7 +796,7 @@ fn key_failure(failure: ValueFailure<KernelFailure>) -> KernelFailure {
     }
 }
 
-pub(crate) fn prepare_order(
+fn prepare_order(
     contract: &AggregateCallContract,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Box<[(PreparedOrder, Order)]>, KernelFailure> {
@@ -829,13 +818,13 @@ pub(crate) fn prepare_order(
 }
 
 /// A literal or parameter has one physical position for every frame row.
-pub(crate) struct OrderedChannel<'a> {
+struct OrderedChannel<'a> {
     values: OrderedArray<'a>,
     order: Order,
     broadcast: Option<usize>,
 }
 
-pub(crate) fn bind_order<'a>(
+fn bind_order<'a>(
     ordering: &'a [(PreparedOrder, Order)],
     channels: &'a [WindowChannel],
     allocator: &HostAggregateAllocator,
@@ -855,7 +844,7 @@ pub(crate) fn bind_order<'a>(
     Ok(bound)
 }
 
-pub(crate) fn compare_order(
+fn compare_order(
     ordering: &[OrderedChannel<'_>],
     left: usize,
     right: usize,

@@ -368,8 +368,10 @@ pub(super) fn supports_argument<E>(
     value: &FunctionValueType,
     step: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
-    let json_payload = (ordinal == 0
-        && matches!(operation, Operation::Array)
+    if ordinal != 0 {
+        return RetainedOrder::supports(value, step);
+    }
+    let json_payload = (matches!(operation, Operation::Array)
         && (!distinct || is_scalar_json(value)))
     .then_some(value.value_type());
     supported(value.data_type(), json_payload, step)

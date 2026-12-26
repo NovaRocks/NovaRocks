@@ -192,16 +192,19 @@ fn histogram_window_rebuilds_sliding_distinct_and_releases_its_partition() {
 fn ordered_collection(
     name: &str,
     columns: &[ArrayRef],
+    key_type: &FunctionValueType,
     key: AggregateOrderKey,
     window: bool,
     inspect: impl FnOnce(&ArrayRef),
 ) {
     use crate::aggregate_fold_tests::prepare_ordered;
     use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
-    let arguments = columns
+    let arguments = columns[..columns.len() - 1]
         .iter()
-        .map(|array| FunctionArgument::Value {
-            value_type: FunctionValueType::new(array.data_type().clone(), true),
+        .map(|array| FunctionValueType::new(array.data_type().clone(), true))
+        .chain([key_type.clone()])
+        .map(|value_type| FunctionArgument::Value {
+            value_type,
             constant: None,
         })
         .collect::<Vec<_>>();
@@ -281,6 +284,7 @@ fn ordered_collection(
 #[test]
 fn ordered_collections_agree_in_groups_and_windows_on_all_four_float_orders() {
     use arrow_array::{BooleanArray, Float64Array, StringArray};
+    let key_type = FunctionValueType::new(DataType::Float64, true);
     let order: ArrayRef = Arc::new(Float64Array::from(vec![
         Some(1.0),
         None,
@@ -298,6 +302,26 @@ fn ordered_collections_agree_in_groups_and_windows_on_all_four_float_orders() {
         Arc::new(BooleanArray::from(vec![false; 4])),
         order.clone(),
     ];
+    for window in [false, true] {
+        ordered_collection(
+            "array_agg",
+            &[concat[0].slice(0, 3), order.slice(0, 3)],
+            &key_type,
+            AggregateOrderKey {
+                ascending: true,
+                nulls_first: true,
+            },
+            window,
+            |lists| {
+                let labels = lists.as_any().downcast_ref::<ListArray>().unwrap().value(0);
+                let labels = labels.as_any().downcast_ref::<StringArray>().unwrap();
+                assert_eq!(
+                    labels.iter().collect::<Vec<_>>(),
+                    [Some("n"), Some("a"), Some("p")]
+                );
+            },
+        );
+    }
     for (ascending, nulls_first, expected, labels) in [
         (true, true, [2, 3, 4, 1], "namp"),
         (true, false, [4, 1, 3, 2], "mpan"),
@@ -316,6 +340,7 @@ fn ordered_collections_agree_in_groups_and_windows_on_all_four_float_orders() {
             ordered_collection(
                 "array_agg",
                 &[ids.clone(), order.clone()],
+                &key_type,
                 key,
                 window,
                 check,
@@ -323,16 +348,79 @@ fn ordered_collections_agree_in_groups_and_windows_on_all_four_float_orders() {
             ordered_collection(
                 "multimap_agg",
                 &[map_key.clone(), ids.clone(), order.clone()],
+                &key_type,
                 key,
                 window,
                 |multi| check(map(multi).values()),
             );
-            ordered_collection("listagg", &concat, key, window, |out| {
+            ordered_collection("listagg", &concat, &key_type, key, window, |out| {
                 assert_eq!(
                     out.as_any().downcast_ref::<StringArray>().unwrap().value(0),
                     labels
                 );
             });
+        }
+    }
+}
+
+#[test]
+fn ordered_collections_retain_number_varbinary_and_fixed_array_keys_without_emitting_them() {
+    use arrow_array::{BinaryViewArray, FixedSizeListArray, LargeBinaryArray};
+    use novarocks_scalar_types::{Number, ValueLogicalType};
+    let numbers = ["2", "10", "-1", "NaN"].map(|text| text.parse::<Number>().unwrap());
+    let numeric = LargeBinaryArray::from_iter_values(numbers.iter().map(Number::as_bytes));
+    let number_type = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Number,
+    )
+    .unwrap();
+    let bytes = BinaryViewArray::from(vec![&b"ab"[..], &b"ac"[..], &b"a"[..], &b"z"[..]]);
+    let arrays = FixedSizeListArray::new(
+        Arc::new(arrow_schema::Field::new("item", DataType::Int64, false)),
+        2,
+        Arc::new(Int64Array::from(vec![0, 2, 0, 10, 0, -1, 0, 30])),
+        None,
+    );
+    let ids: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3, 4]));
+    let map_key: ArrayRef = Arc::new(Int64Array::from(vec![9; 4]));
+    let key = AggregateOrderKey {
+        ascending: true,
+        nulls_first: true,
+    };
+    // NUMBER places NaN after all finite numbers in both unordered modes.
+    for (key_type, order) in [
+        (number_type, Arc::new(numeric) as ArrayRef),
+        (
+            FunctionValueType::new(DataType::BinaryView, true),
+            Arc::new(bytes) as ArrayRef,
+        ),
+        (
+            FunctionValueType::new(arrays.data_type().clone(), true),
+            Arc::new(arrays) as ArrayRef,
+        ),
+    ] {
+        for window in [false, true] {
+            let check = |lists: &ArrayRef| {
+                let list = lists.as_any().downcast_ref::<ListArray>().unwrap();
+                assert_eq!(ints(&list.value(0)), [Some(3), Some(1), Some(2), Some(4)]);
+            };
+            ordered_collection(
+                "array_agg",
+                &[ids.clone(), order.clone()],
+                &key_type,
+                key,
+                window,
+                check,
+            );
+            ordered_collection(
+                "multimap_agg",
+                &[map_key.clone(), ids.clone(), order.clone()],
+                &key_type,
+                key,
+                window,
+                |multi| check(map(multi).values()),
+            );
         }
     }
 }

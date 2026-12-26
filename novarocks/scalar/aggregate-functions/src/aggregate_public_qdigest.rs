@@ -178,13 +178,6 @@ impl Fold for Operation {
                 ));
             }
         }
-        for input in contract.order_argument_types() {
-            if !ExtremaOrder::supports(input.value_type(), input.data_type(), || {
-                work.step().map_err(compile_failure)
-            })? {
-                return Err(invalid("unsupported QDigest aggregate order key"));
-            }
-        }
         let ordering = RetainedOrder::for_call(&contract, work)?;
         Ok(Arc::new(Kernel {
             contract,

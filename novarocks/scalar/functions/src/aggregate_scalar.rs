@@ -176,6 +176,39 @@ pub struct RetainedOrder {
 }
 
 impl RetainedOrder {
+    /// Aggregate arguments arrive in the installed plain layout. The
+    /// retained reader only needs the key's value, never an output builder
+    /// for that layout.
+    pub fn supports<E>(
+        declaration: &crate::FunctionValueType,
+        step: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        fn plain<E>(data: &DataType, step: &mut impl FnMut() -> Result<(), E>) -> Result<bool, E> {
+            step()?;
+            match data {
+                DataType::List(field)
+                | DataType::LargeList(field)
+                | DataType::FixedSizeList(field, _) => plain(field.data_type(), step),
+                DataType::Struct(fields) => {
+                    for field in fields {
+                        if !plain(field.data_type(), step)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                DataType::Dictionary(..) | DataType::ListView(_) | DataType::LargeListView(_) => {
+                    Ok(false)
+                }
+                _ => Ok(true),
+            }
+        }
+        if !novarocks_scalar_types::is_orderable_observed(declaration.value_type(), |_| step())? {
+            return Ok(false);
+        }
+        plain(declaration.data_type(), step)
+    }
+
     pub fn new(declaration: &crate::FunctionValueType, ascending: bool, nulls_first: bool) -> Self {
         Self {
             declaration: declaration.value_type().clone(),
@@ -194,8 +227,13 @@ impl RetainedOrder {
             .order_argument_types()
             .enumerate()
             .map(|(index, ty)| {
-                work.step()
-                    .map_err(crate::kernel_control::compile_failure)?;
+                if !Self::supports(ty, &mut || work.step())
+                    .map_err(crate::kernel_control::compile_failure)?
+                {
+                    return Err(crate::kernel_control::invalid(
+                        "unsupported retained aggregate order key",
+                    ));
+                }
                 let (ascending, nulls_first) = if let Some(state) = contract.state_interpretation()
                 {
                     let key = &state.order_keys[index];
@@ -216,7 +254,7 @@ impl RetainedOrder {
         allocator: &A,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<Option<TrackedAggScalarValue<A>>, KernelFailure> {
-        tracked_scalar_from_typed_array(array, row, Some(&self.declaration), allocator, work)
+        read_tracked::<A, true>(array, row, Some(&self.declaration), allocator, work)
     }
 
     pub fn compare<A: ScalarStateAllocator>(
@@ -272,6 +310,16 @@ pub fn tracked_scalar_from_array<A: ScalarStateAllocator>(
 }
 
 pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
+    array: &ArrayRef,
+    row: usize,
+    declaration: Option<&ValueTypeRef>,
+    allocator: &A,
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<Option<TrackedAggScalarValue<A>>, KernelFailure> {
+    read_tracked::<A, false>(array, row, declaration, allocator, work)
+}
+
+fn read_tracked<A: ScalarStateAllocator, const ORDER_KEY: bool>(
     array: &ArrayRef,
     row: usize,
     declaration: Option<&ValueTypeRef>,
@@ -384,6 +432,23 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     source_failure::contract(
                         ContractKind::Downcast,
                         "failed to downcast to StringArray",
+                    )
+                })?
+                .value(row);
+            TrackedAggScalarValue::Utf8(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                value.as_bytes(),
+                work,
+            )?))
+        }
+        DataType::LargeUtf8 if ORDER_KEY => {
+            let value = array
+                .as_any()
+                .downcast_ref::<LargeStringArray>()
+                .ok_or_else(|| {
+                    source_failure::contract(
+                        ContractKind::Downcast,
+                        "failed to downcast to LargeStringArray",
                     )
                 })?
                 .value(row);
@@ -554,13 +619,27 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                 })?;
             TrackedAggScalarValue::Decimal128(largeint::value_at(array, row)?)
         }
-        DataType::List(_) => {
-            let array = array.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
-                source_failure::contract(ContractKind::Downcast, "failed to downcast to ListArray")
-            })?;
-            let offsets = array.value_offsets();
-            let start = offsets[row] as usize;
-            let end = offsets[row + 1] as usize;
+        DataType::FixedSizeBinary(_) if ORDER_KEY => {
+            let bytes = array
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .ok_or_else(|| {
+                    source_failure::contract(
+                        ContractKind::Downcast,
+                        "failed to downcast to FixedSizeBinaryArray",
+                    )
+                })?
+                .value(row);
+            TrackedAggScalarValue::Binary(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                bytes,
+                work,
+            )?))
+        }
+        data @ (DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(..))
+            if ORDER_KEY || matches!(data, DataType::List(_)) =>
+        {
+            let (items, start, end) = list_items(array, row)?;
             let mut values = aggregate_vec_with_capacity(
                 allocator,
                 end.saturating_sub(start),
@@ -569,8 +648,8 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
             )?;
             for index in start..end {
                 work.step()?;
-                values.push(tracked_scalar_from_typed_array(
-                    array.values(),
+                values.push(read_tracked::<A, ORDER_KEY>(
+                    items,
                     index,
                     declaration.and_then(|value| value.child_type_at(0)),
                     allocator,
@@ -597,7 +676,7 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
             )?;
             for (ordinal, column) in array.columns().iter().enumerate() {
                 work.step()?;
-                values.push(tracked_scalar_from_typed_array(
+                values.push(read_tracked::<A, ORDER_KEY>(
                     column,
                     row,
                     declaration.and_then(|value| value.child_type_at(ordinal)),
@@ -649,6 +728,32 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
         }
     };
     Ok(Some(value))
+}
+
+fn list_items(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, usize, usize), KernelFailure> {
+    if let Some(list) = array.as_any().downcast_ref::<ListArray>() {
+        let offsets = list.value_offsets();
+        Ok((
+            list.values(),
+            offsets[row] as usize,
+            offsets[row + 1] as usize,
+        ))
+    } else if let Some(list) = array.as_any().downcast_ref::<LargeListArray>() {
+        let offsets = list.value_offsets();
+        Ok((
+            list.values(),
+            offsets[row] as usize,
+            offsets[row + 1] as usize,
+        ))
+    } else if let Some(list) = array.as_any().downcast_ref::<FixedSizeListArray>() {
+        let width = list.value_length() as usize;
+        Ok((list.values(), row * width, (row + 1) * width))
+    } else {
+        Err(source_failure::contract(
+            ContractKind::Downcast,
+            "failed to downcast list array",
+        ))
+    }
 }
 
 pub fn temporal_scalar_contract() -> KernelFailure {

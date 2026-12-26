@@ -23,7 +23,7 @@ use arrow_array::{Array, ArrayRef, Int64Array, ListArray, MapArray};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator as Allocator;
 use novarocks_functions::aggregate_scalar::{
-    ScalarWork, TrackedAggScalarValue, tracked_scalar_from_typed_array,
+    RetainedOrder, ScalarWork, TrackedAggScalarValue, tracked_scalar_from_typed_array,
 };
 use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
@@ -32,7 +32,6 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, KeyRelation, PureCompileControl, ValueTypeRef,
 };
 use novarocks_value_arrays::hash_eq::{KeyPreparationFailure, PreparedKeyOperations};
-use novarocks_value_arrays::ordered::{Order, PreparedOrder};
 use std::sync::Arc;
 
 mod emit;
@@ -97,7 +96,7 @@ struct Plan {
     op: Operation,
     keys: PreparedKeyOperations,
     distinct_value: Option<PreparedKeyOperations>,
-    ordering: Box<[(PreparedOrder, Order)]>,
+    ordering: Arc<[RetainedOrder]>,
 }
 
 fn identity(
@@ -153,7 +152,7 @@ impl Fold for Operation {
         } else {
             None
         };
-        let ordering = crate::aggregate_window_adapter::tracked::prepare_order(&contract, work)?;
+        let ordering = RetainedOrder::for_call(&contract, work)?;
         // An ordered Single call deliberately carries no merge binding.
         if contract
             .merge_state()
@@ -238,7 +237,7 @@ impl Kernel {
             &self.plan,
             index,
             value,
-            order.zip(self.contract.order_argument_types()),
+            order.zip(self.plan.ordering.iter()),
             frame,
             work,
         )
