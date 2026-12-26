@@ -923,12 +923,26 @@ impl CompiledExpressionInstance {
         work: &mut Work<'_, '_, R>,
     ) -> Result<EvaluatedProjection<'a>, ExprEvaluationFailure<R>> {
         self.dictionary_cache.release_inactive();
-        let dictionary_batch = input.shared_structure().filter(|_| {
-            !selection.is_empty()
-                && input
-                    .columns_with_ordinals()
-                    .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))
-        });
+        let mut dictionary_batch = None;
+        if let Some(batch) = input.shared_structure().filter(|_| !selection.is_empty()) {
+            if let Some(columns) = input.filter_columns {
+                for &ordinal in columns.ordinals() {
+                    work.step()?;
+                    let array = input
+                        .original_column(ordinal)
+                        .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+                    if matches!(array.data_type(), DataType::Dictionary(..)) {
+                        dictionary_batch = Some(batch);
+                        break;
+                    }
+                }
+            } else if input
+                .columns_with_ordinals()
+                .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))
+            {
+                dictionary_batch = Some(batch);
+            }
+        }
         if dictionary_batch.is_some() && !self.dictionary_cache.has_allocator() {
             work.flush()?;
             if let Some(host) = work.scalar_host.as_deref_mut()

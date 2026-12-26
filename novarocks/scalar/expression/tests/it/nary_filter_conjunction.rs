@@ -248,3 +248,67 @@ fn projected_predicates_check_missing_slots_only_on_entry() {
         ));
     }
 }
+
+#[test]
+fn compact_predicates_resolve_dictionaries_by_original_column() {
+    use arrow::array::{DictionaryArray, StringArray};
+    use arrow::datatypes::{Field, Int32Type};
+    use novarocks_expression::testkit::CountingAllocator;
+    let number = FunctionValueType::new(DataType::Int32, true);
+    let text = FunctionValueType::new(DataType::Utf8, true);
+    let roots = presence_roots(
+        crate::catalogue::if_only(),
+        &[number.clone(), number, text.clone(), text],
+        &[Present(2), Present(3)],
+    );
+    let schema = roots[0].0.scopes()[0].schema();
+    let projection = Arc::new(InputColumnProjection::from_owned(
+        vec![0, 2, 3],
+        ValueTypeStorageLifetime::pure(),
+    ));
+    let keys = Int32Array::from(vec![0, 0, 1, 1, 0, 2, 2]);
+    let dictionary = |items: Vec<Option<&str>>| {
+        Arc::new(
+            DictionaryArray::<Int32Type>::try_new(keys.clone(), Arc::new(StringArray::from(items)))
+                .unwrap(),
+        ) as ArrayRef
+    };
+    let columns = vec![
+        Arc::new(Int32Array::from(vec![0; 7])) as ArrayRef,
+        dictionary(vec![Some("x"), Some("y"), None]),
+        dictionary(vec![None, Some("q"), Some("r")]),
+    ];
+    let fields = columns
+        .iter()
+        .zip(projection.ordinals())
+        .map(|(col, &i)| Field::new(schema.field(i).name(), col.data_type().clone(), true))
+        .collect::<Vec<_>>();
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    let input = EvaluationInput::try_projected_observed(
+        &batch,
+        schema,
+        &projection,
+        None,
+        &Control,
+        |_, _| Ok(true),
+    )
+    .unwrap();
+    let tracker = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut filter = CompiledFilterConjunctionInstance::try_new_with_allocator(
+        &roots,
+        &Control,
+        Some(tracker.clone()),
+    )
+    .unwrap();
+    let result = filter
+        .evaluate(
+            input,
+            Selection::try_sparse(7, &[1, 3, 5]).unwrap(),
+            &Control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert_eq!(bits(&result), [Some(false), Some(true), Some(false)]);
+    drop(filter);
+    assert_eq!(tracker.outstanding(), 0);
+}

@@ -235,6 +235,10 @@ impl CompiledFilterConjunctionInstance {
     }
 
     #[cfg(test)]
+    pub(super) fn has_instance(&self, predicate: usize, id: ExpressionUseId) -> bool {
+        self.roots[predicate].instance.instances.contains_key(&id)
+    }
+    #[cfg(test)]
     pub(super) fn root_columns(&self, predicate: usize) -> &[usize] {
         self.roots[predicate].columns.ordinals()
     }

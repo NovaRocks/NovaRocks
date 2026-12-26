@@ -204,11 +204,43 @@ impl<'a> FrameInput<'a> {
     /// Inspect the carrier of an already validated input coordinate before
     /// the Slot evaluation creates a custody wrapper or a compact source.
     pub(super) fn original_column(self, ordinal: usize) -> Option<&'a ArrayRef> {
-        let physical = match self.projected_ordinals() {
-            Some(map) => map.binary_search(&ordinal).ok()?,
-            None => ordinal,
+        self.batch().columns().get(self.physical_column(ordinal)?)
+    }
+
+    fn physical_column(self, ordinal: usize) -> Option<usize> {
+        match self.projected_ordinals() {
+            Some(map) => map.binary_search(&ordinal).ok(),
+            None => Some(ordinal),
+        }
+    }
+
+    /// Capture the root's columns before any row filtering. RecordBatch::project
+    /// borrows the original buffers and keeps the row count even for zero columns.
+    fn domain_batch(
+        self,
+        work: &mut novarocks_functions::EvaluationCheckpoints<'_>,
+    ) -> Result<RecordBatch, novarocks_functions::KernelFailure> {
+        let Some(columns) = self.filter_columns else {
+            return Ok(self.batch().clone());
         };
-        self.batch().columns().get(physical)
+        if columns.ordinals().len() == self.batch().num_columns() {
+            return Ok(self.batch().clone());
+        }
+        let mut indices = Vec::with_capacity(columns.ordinals().len());
+        for &ordinal in columns.ordinals() {
+            work.step()?;
+            indices.push(
+                self.physical_column(ordinal)
+                    .ok_or_else(|| super::invalid("slot source ordinal is absent"))?,
+            );
+        }
+        work.flush()?;
+        let projected = self
+            .batch()
+            .project(&indices)
+            .map_err(|error| super::invalid(&format!("actual root projection failed: {error}")))?;
+        work.flush()?;
+        Ok(projected)
     }
 }
 
@@ -485,14 +517,15 @@ impl ActualInvocationDomain {
             rows.push(row);
             work.step()?;
         }
+        let source = input.domain_batch(&mut work)?;
         let batch = if actual.is_all() {
-            input.batch().clone()
+            source
         } else {
             // This is the selected-root author's actual filter, including
             // contiguous masks. It is never inferred to be an Arrow slice.
             let mask = Self::mask(input.num_rows(), 0..input.num_rows(), &rows, &mut work)?;
             work.flush()?;
-            let batch = arrow::compute::filter_record_batch(input.batch(), &mask)
+            let batch = arrow::compute::filter_record_batch(&source, &mask)
                 .map_err(|error| super::invalid(&format!("actual root filter failed: {error}")))?;
             work.flush()?;
             batch
@@ -502,7 +535,7 @@ impl ActualInvocationDomain {
             batch,
             batch_rows: actual.batch_rows(),
             rows,
-            projection: input.projection().cloned(),
+            projection: input.filter_columns.or_else(|| input.projection()).cloned(),
             element_allocator: None,
             _element_rows: None,
         })
@@ -609,6 +642,10 @@ impl ActualInvocationDomain {
             element_allocator: None,
             _element_rows: None,
         }))
+    }
+    #[cfg(test)]
+    pub(super) fn shape(&self) -> (usize, usize) {
+        (self.batch.num_rows(), self.batch.num_columns())
     }
     pub(super) fn rows(&self) -> &[usize] {
         &self.rows

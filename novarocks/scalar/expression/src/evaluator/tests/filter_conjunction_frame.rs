@@ -141,3 +141,167 @@ fn direct_presence_requires_a_slot_at_the_actual_child_use() {
     assert_eq!(filter.direct_ordinal(1), None);
     assert_eq!(filter.direct_ordinal(2), None);
 }
+
+#[test]
+fn filter_preserves_array_scope_and_stops_before_a_failed_argument_reaches_its_parent() {
+    use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
+    use crate::{
+        CompiledFilterConjunctionInstance,
+        testkit::{
+            CountingAllocator,
+            frame_fixtures::array::{
+                Guard, SourceMode, original_source_program, sparse_filter_input,
+            },
+        },
+    };
+    use novarocks_expression_types::RootOrdinal;
+    use std::sync::Arc;
+    for mode in [SourceMode::Computed, SourceMode::RequiredError] {
+        let p = original_source_program(
+            crate::test_catalogue::array_source(),
+            "ID",
+            Guard::Filter,
+            mode,
+        );
+        let batch = sparse_filter_input(&p);
+        let mut group = CompiledFilterConjunctionInstance::try_new_with_allocator(
+            &[
+                (p.unit.clone(), RootOrdinal::new(0)),
+                (p.unit.clone(), p.root),
+                (p.unit.clone(), p.root),
+            ],
+            &Control,
+            Some(Arc::new(CountingAllocator::new(usize::MAX))),
+        )
+        .unwrap();
+        let (result, calls) = observe_calls(|| {
+            group.evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                Selection::try_sparse(7, &[1, 3, 5]).unwrap(),
+                &Control,
+                &mut PassThroughCallHost,
+            )
+        });
+        let invocations = calls
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    LeafCallObservation::Rows {
+                        explicit_actual_domain: true,
+                        ..
+                    }
+                )
+            })
+            .collect::<Vec<_>>();
+        if mode == SourceMode::Computed {
+            result.unwrap();
+            assert_eq!(
+                invocations,
+                [LeafCallObservation::Rows {
+                    explicit_actual_domain: true,
+                    actual: vec![1, 3, 5],
+                    demand: vec![3, 5]
+                }]
+            );
+            continue;
+        }
+        assert!(invocations.is_empty());
+        assert!(matches!(result, Err(ExprEvaluationFailure::RequiredRow(_))));
+        // IS NULL's only child is the actual array invocation, whose argument
+        // contains a distinct modulo invocation.
+        let root = p.unit.root(p.root).unwrap();
+        let parent = p.unit.control_flow().uses()[&root.use_id].arguments[0];
+        assert!(!group.has_instance(1, parent));
+        assert_eq!(group.constructed_root_call_instances(2), 0);
+    }
+}
+
+#[test]
+fn actual_filter_domains_keep_original_columns_through_nested_masks() {
+    use super::super::input_source::{ActualInvocationDomain, FrameInput};
+    use crate::InputColumnProjection;
+    use arrow::{
+        array::{ArrayRef, Int32Array},
+        datatypes::{DataType, Field, Schema},
+        record_batch::RecordBatch,
+    };
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
+    use std::sync::Arc;
+    let schema = Arc::new(Schema::new(
+        (0..4)
+            .map(|i| Field::new(format!("c{i}"), DataType::Int32, true))
+            .collect::<Vec<_>>(),
+    ));
+    let map = |ids| {
+        Arc::new(InputColumnProjection::from_owned(
+            ids,
+            ValueTypeStorageLifetime::pure(),
+        ))
+    };
+    let physical = map(vec![0, 2, 3]);
+    let batch = RecordBatch::try_new(
+        Arc::new(schema.project(physical.ordinals()).unwrap()),
+        physical
+            .ordinals()
+            .iter()
+            .map(|&i| {
+                Arc::new(Int32Array::from_iter_values(
+                    (0..7).map(|r| 10 * i as i32 + r),
+                )) as ArrayRef
+            })
+            .collect(),
+    )
+    .unwrap();
+    let input = EvaluationInput::try_projected_observed(
+        &batch,
+        &schema,
+        &physical,
+        None,
+        &Control,
+        |_, _| Ok(true),
+    )
+    .unwrap();
+    for ordinals in [vec![2], vec![]] {
+        let needed = map(ordinals);
+        let frame = FrameInput::new(input).for_filter(&needed);
+        let root = Arc::new(
+            ActualInvocationDomain::root(
+                frame,
+                Selection::try_sparse(7, &[1, 3, 5]).unwrap(),
+                &Control,
+            )
+            .unwrap(),
+        );
+        let child = root.filtered(&[1, 5], &Control).unwrap();
+        let leaf = child.filtered(&[5], &Control).unwrap();
+        for domain in [root, child, leaf] {
+            assert_eq!(
+                domain.shape(),
+                (domain.rows().len(), needed.ordinals().len())
+            );
+            assert!(domain.column(0).is_none());
+            assert!(domain.column(3).is_none());
+            if needed.ordinals().is_empty() {
+                assert!(domain.column(2).is_none());
+            } else {
+                let column = domain
+                    .column(2)
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap();
+                assert!(
+                    column
+                        .values()
+                        .iter()
+                        .copied()
+                        .eq(domain.rows().iter().map(|&r| 20 + r as i32))
+                );
+            }
+        }
+    }
+}
