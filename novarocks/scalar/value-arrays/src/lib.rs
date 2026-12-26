@@ -49,6 +49,7 @@ pub mod error;
 pub mod reachability;
 pub mod uuid;
 
+pub use access::list_values;
 pub use carrier::ByteLayout;
 pub use error::{ValueError, ValueFailure, ValueViolation};
 

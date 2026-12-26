@@ -17,6 +17,7 @@
 
 //! Order typed values in place or stream their self-delimiting keys to a
 //! caller-owned buffer. Only keys of the same ordered domain are comparable.
+pub use crate::hash_eq::order::compare_retained;
 use arrow_array::ArrayRef;
 use novarocks_scalar_types::FunctionValueType;
 use std::cmp::Ordering;

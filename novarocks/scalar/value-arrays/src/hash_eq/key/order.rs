@@ -89,12 +89,17 @@ fn read<'a, E>(
         Value::Float64(v) => float!(v, u64),
         Value::Number(n) => Body::Number(n),
         Value::Inline(mut bytes, len) => {
-            if !matches!(
-                pos.ty.kind(),
-                ValueKind::Temporal(_) | ValueKind::Scalar(DataType::Boolean)
-            ) {
-                bytes[..len].reverse();
-                bytes[0] ^= 0x80;
+            match pos.ty.kind() {
+                // Retained fixed bytes and temporal relation keys already use
+                // big-endian order. Only LARGEINT has a signed leading bit.
+                ValueKind::Nominal(ValueLogicalType::LargeInt) => bytes[0] ^= 0x80,
+                ValueKind::Temporal(_)
+                | ValueKind::Nominal(ValueLogicalType::Uuid)
+                | ValueKind::Scalar(DataType::Boolean | DataType::FixedSizeBinary(_)) => {}
+                _ => {
+                    bytes[..len].reverse();
+                    bytes[0] ^= 0x80;
+                }
             }
             Body::Fixed(bytes, len)
         }
@@ -110,7 +115,13 @@ fn read<'a, E>(
                 Body::Bytes(bytes, Bytes::Char)
             }
             ValueKind::Nominal(ValueLogicalType::Uuid)
-            | ValueKind::Scalar(DataType::FixedSizeBinary(_)) => Body::Bytes(bytes, Bytes::Fixed),
+            | ValueKind::Scalar(DataType::FixedSizeBinary(16)) => {
+                let data: [u8; 16] = bytes
+                    .try_into()
+                    .map_err(|_| invalid(ValueViolation::Carrier))?;
+                Body::fixed(data)
+            }
+            ValueKind::Scalar(DataType::FixedSizeBinary(_)) => Body::Bytes(bytes, Bytes::Fixed),
             _ => Body::Bytes(bytes, Bytes::Variable),
         },
         Value::Sequence(seq) => Body::Sequence(seq, !matches!(pos.ty.kind(), ValueKind::Struct(_))),
@@ -128,6 +139,23 @@ pub(crate) fn compare<E>(
         a.operations.check_input(b, work)?;
     }
     compare_at(a.position(i)?, b.position(j)?, order, work)
+}
+
+/// Compare two retained positions of an admitted ordered declaration.
+/// The state owner lends only the values reachable from each position.
+pub fn compare_retained<E>(
+    declaration: &ValueTypeRef,
+    left: Option<&dyn RetainedKeyValue>,
+    right: Option<&dyn RetainedKeyValue>,
+    order: Order,
+    work: &mut Work<'_, E>,
+) -> Result<Ordering, ValueFailure<E>> {
+    compare_at(
+        Position::retained(declaration, left),
+        Position::retained(declaration, right),
+        order,
+        work,
+    )
 }
 
 fn compare_at<E>(

@@ -84,8 +84,11 @@ impl<'control, 'scope> ScalarWork<'control, 'scope> {
         Self { work }
     }
     pub fn step(&mut self) -> Result<(), KernelFailure> {
+        self.advance(1)
+    }
+    fn advance(&mut self, units: usize) -> Result<(), KernelFailure> {
         if let Some(work) = &mut self.work {
-            work.step()?;
+            work.advance(units)?;
         }
         Ok(())
     }
@@ -197,9 +200,10 @@ impl RetainedOrder {
                     }
                     Ok(true)
                 }
-                DataType::Dictionary(..) | DataType::ListView(_) | DataType::LargeListView(_) => {
-                    Ok(false)
-                }
+                DataType::Dictionary(..)
+                | DataType::RunEndEncoded(..)
+                | DataType::ListView(_)
+                | DataType::LargeListView(_) => Ok(false),
                 _ => Ok(true),
             }
         }
@@ -254,6 +258,11 @@ impl RetainedOrder {
         allocator: &A,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<Option<TrackedAggScalarValue<A>>, KernelFailure> {
+        if row >= array.len() {
+            return Err(crate::kernel_control::internal(
+                "aggregate order key row exceeds input length",
+            ));
+        }
         read_tracked::<A, true>(array, row, Some(&self.declaration), allocator, work)
     }
 
@@ -263,27 +272,18 @@ impl RetainedOrder {
         right: &Option<TrackedAggScalarValue<A>>,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<std::cmp::Ordering, KernelFailure> {
-        // Only a top-level NULL is independent of the direction. The same
-        // unordered mode reaches all nested NULLs and floating-point NaNs.
-        let mode = if self.order.nulls_first {
-            ExtremaDirection::Maximum
-        } else {
-            ExtremaDirection::Minimum
-        };
-        let cmp = crate::ExtremaOrder::compare_retained(
+        use novarocks_value_arrays::{ValueFailure, hash_eq::RetainedKeyValue};
+        novarocks_value_arrays::ordered::compare_retained(
             &self.declaration,
-            left.as_ref(),
-            right.as_ref(),
-            mode,
-            work,
-        )?;
-        Ok(
-            if self.order.descending && left.is_some() && right.is_some() {
-                cmp.reverse()
-            } else {
-                cmp
-            },
+            left.as_ref().map(|v| v as &dyn RetainedKeyValue),
+            right.as_ref().map(|v| v as &dyn RetainedKeyValue),
+            self.order,
+            &mut |units| work.advance(units),
         )
+        .map_err(|cause| match cause {
+            ValueFailure::Caller(error) => error,
+            ValueFailure::Value(error) => KernelFailure::from_domain(error),
+        })
     }
 }
 
@@ -639,14 +639,15 @@ fn read_tracked<A: ScalarStateAllocator, const ORDER_KEY: bool>(
         data @ (DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(..))
             if ORDER_KEY || matches!(data, DataType::List(_)) =>
         {
-            let (items, start, end) = list_items(array, row)?;
+            let (items, range) = novarocks_value_arrays::list_values(array, row)
+                .map_err(KernelFailure::from_domain)?;
             let mut values = aggregate_vec_with_capacity(
                 allocator,
-                end.saturating_sub(start),
+                range.len(),
                 "reserve aggregate list scalar",
                 work,
             )?;
-            for index in start..end {
+            for index in range {
                 work.step()?;
                 values.push(read_tracked::<A, ORDER_KEY>(
                     items,
@@ -728,32 +729,6 @@ fn read_tracked<A: ScalarStateAllocator, const ORDER_KEY: bool>(
         }
     };
     Ok(Some(value))
-}
-
-fn list_items(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, usize, usize), KernelFailure> {
-    if let Some(list) = array.as_any().downcast_ref::<ListArray>() {
-        let offsets = list.value_offsets();
-        Ok((
-            list.values(),
-            offsets[row] as usize,
-            offsets[row + 1] as usize,
-        ))
-    } else if let Some(list) = array.as_any().downcast_ref::<LargeListArray>() {
-        let offsets = list.value_offsets();
-        Ok((
-            list.values(),
-            offsets[row] as usize,
-            offsets[row + 1] as usize,
-        ))
-    } else if let Some(list) = array.as_any().downcast_ref::<FixedSizeListArray>() {
-        let width = list.value_length() as usize;
-        Ok((list.values(), row * width, (row + 1) * width))
-    } else {
-        Err(source_failure::contract(
-            ContractKind::Downcast,
-            "failed to downcast list array",
-        ))
-    }
 }
 
 pub fn temporal_scalar_contract() -> KernelFailure {

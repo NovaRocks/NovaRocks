@@ -804,18 +804,9 @@ fn byte_order(
     pad_char: bool,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Ordering, KernelFailure> {
-    byte_order_with(left, right, pad_char, || work.step())
-}
-
-fn byte_order_with(
-    left: &[u8],
-    right: &[u8],
-    pad_char: bool,
-    mut step: impl FnMut() -> Result<(), KernelFailure>,
-) -> Result<Ordering, KernelFailure> {
     for (left, right) in left.iter().zip(right) {
         let ordering = left.cmp(right);
-        step()?;
+        work.step()?;
         if ordering != Ordering::Equal {
             return Ok(ordering);
         }
@@ -829,7 +820,7 @@ fn byte_order_with(
         };
         for &byte in &longer[shorter.len()..] {
             let ordering = b' '.cmp(&byte);
-            step()?;
+            work.step()?;
             if ordering != Ordering::Equal {
                 return Ok(if length_order == Ordering::Less {
                     ordering
@@ -840,7 +831,7 @@ fn byte_order_with(
         }
         return Ok(Ordering::Equal);
     }
-    step()?;
+    work.step()?;
     Ok(length_order)
 }
 
