@@ -96,7 +96,7 @@ impl MemorySamples {
     }
 }
 
-// Design: ADR-0410 (docs/adr/ADR-0410-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
+// Design: ADR-0413 (docs/adr/ADR-0413-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
 /// Time one synchronous invocation, including its existing unwind boundary.
 /// Never hold a start reading across suspension. Returning the two outcomes
 /// separately lets the owner finish cleanup and retain its original failure.
