@@ -1239,6 +1239,49 @@ fn begin_tracked(
 }
 
 #[test]
+fn approx_set_rebuilds_prefix_when_the_excluded_row_changes() {
+    let source = int64s(&[Some(2), Some(2), Some(3), Some(4), Some(4)]);
+    let logical = [EvaluatedArgument::Column(&source)];
+    let frames = ranges(&[(0, 3), (0, 3), (0, 3), (0, 5), (0, 5)]);
+    let fixture = Fixture::new(
+        "approx_set",
+        nullable(&source),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let kernel = fixture
+        .try_window(
+            Some(excluding(
+                WindowFrameExclusion::CurrentRow,
+                WindowBound::Following(()),
+            )),
+            false,
+            false,
+            &CompileControl::default(),
+        )
+        .unwrap();
+    let host = Arc::new(TrackedHost::default());
+    let mut partition = begin_tracked(kernel, &logical, &[], &frames, host.clone()).unwrap();
+    let control = Control::default();
+    let output = partition.evaluate(Selection::all(5), 5, &control).unwrap();
+    let sketches = output
+        .values()
+        .as_any()
+        .downcast_ref::<arrow_array::BinaryArray>()
+        .unwrap();
+    // Excluding the only 3 must drop its register. Extending the frame
+    // restores that register even though one of the two 4s is excluded.
+    let counts = sketches
+        .iter()
+        .map(|v| public_hll::PublicHll::cardinality_bytes(v.unwrap(), |_| Ok(())).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [2, 2, 1, 3, 3]);
+    drop(output);
+    partition.finish(&control).unwrap();
+    drop(partition);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
 fn bitwise_fold_rebuilds_distinct_keys_after_exclusion_and_recovery() {
     let source = int64s(&[Some(2), Some(3), Some(2), Some(4), Some(8)]);
     let logical = [EvaluatedArgument::Column(&source)];
