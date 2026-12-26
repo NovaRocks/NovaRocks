@@ -4570,7 +4570,7 @@ async fn apply_submission_distinguishes_stale_ready_expiry_and_lost_response() {
             .await;
         assert!(matches!(
             error,
-            Err(OperationDispatchResult::NonWorkerRejected)
+            Err(OperationDispatchResult::DefinitelyUnsent)
         ));
         assert!(fixture.loopback.applied_requests().is_empty());
         assert!(!replacement.is_retired());
