@@ -121,6 +121,9 @@ impl MvInventoryRead {
 }
 
 pub(crate) struct MvSourceAssessment {
+    /// Source content (including policy inputs) is independent of the public
+    /// definition version. A grace read can observe a newer definition.
+    pub(crate) sources_exact: bool,
     pub(crate) freshness: MvReadFreshness,
     pub(crate) sources: BTreeMap<u32, MvReadSource>,
 }
@@ -128,6 +131,7 @@ pub(crate) struct MvSourceAssessment {
 impl MvSourceAssessment {
     pub(crate) fn ineligible(reason: MvIneligibleReason) -> Self {
         Self {
+            sources_exact: false,
             freshness: MvReadFreshness::Ineligible(reason),
             sources: BTreeMap::new(),
         }
@@ -420,7 +424,7 @@ impl MvStorageReadCandidate {
 
     fn read_freshness(
         current: &MvKeyedObservedCurrentDocuments,
-        sources: &BTreeMap<u32, MvReadSource>,
+        sources_exact: bool,
     ) -> MvReadFreshness {
         let Some(state) = current
             .servable_publication()
@@ -430,7 +434,7 @@ impl MvStorageReadCandidate {
         };
         let reason = if current.public_view.version.version_id != state.view_version_id {
             MvStaleReason::DefinitionVersion
-        } else if sources.values().any(|source| !source.same_content) {
+        } else if !sources_exact {
             MvStaleReason::SourcesOlder
         } else {
             return MvReadFreshness::Exact;
@@ -666,8 +670,10 @@ impl MvStorageReadCandidate {
                 },
             );
         }
+        let sources_exact = revisions.values().all(|source| source.same_content);
         Ok(MvSourceAssessment {
-            freshness: Self::read_freshness(current, &revisions),
+            sources_exact,
+            freshness: Self::read_freshness(current, sources_exact),
             sources: revisions,
         })
     }
@@ -874,9 +880,7 @@ impl MvStorageReadCandidate {
                 .as_ref()
                 .map(|state| state.view_version_id),
             policy_applied: current.publication_policy_applied(),
-            sources_exact: assessment
-                .as_ref()
-                .map(|a| matches!(a.freshness, MvReadFreshness::Exact)),
+            sources_exact: assessment.as_ref().map(|a| a.sources_exact),
             original_metadata: self.original.clone(),
         };
         let mut observations = bindings.nested_mv_view_reads.lock().map_err(|_| {

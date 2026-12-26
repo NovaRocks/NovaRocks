@@ -532,7 +532,7 @@ impl CoordinatorCatalogFacts {
         }?;
         // Named reads and inventory share this exact V/S observation. Policy
         // changes alone do not invalidate P. Only its recorded inputs matter.
-        if matches!(assessment.freshness, MvReadFreshness::Exact)
+        if assessment.sources_exact
             && let Some(publication) = current.servable_publication()
             && let Some(state) = &publication.refresh_state
             && !crate::mv::domain::policy_sources::policy_sources_current(
@@ -544,10 +544,13 @@ impl CoordinatorCatalogFacts {
             .await
             .map_err(connector_error)?
         {
-            assessment.freshness = MvReadFreshness::Stale {
-                reason: MvStaleReason::SourcesOlder,
-                refreshed_at_ms: state.refresh_start_timestamp_ms,
-            };
+            assessment.sources_exact = false;
+            if matches!(assessment.freshness, MvReadFreshness::Exact) {
+                assessment.freshness = MvReadFreshness::Stale {
+                    reason: MvStaleReason::SourcesOlder,
+                    refreshed_at_ms: state.refresh_start_timestamp_ms,
+                };
+            }
         }
         Ok(assessment)
     }
