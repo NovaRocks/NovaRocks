@@ -27,7 +27,16 @@ use novarocks_connector_types::{
 };
 use std::sync::{Arc, Mutex};
 
+// Base relations follow the defining query's current schema. The private
+// state table is read at the exact snapshot proven by the state writer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefreshSourceSchema {
+    Current,
+    StateSnapshot,
+}
+
 pub(crate) struct CapturedRefreshSource {
+    schema: RefreshSourceSchema,
     pub(crate) table: TableIdentity,
     pub(crate) planning_pin: ConnectorControlPlanningPin,
     pub(crate) observed: ConnectorTableMetadata,
@@ -39,6 +48,7 @@ pub(crate) struct CapturedRefreshSource {
 }
 impl CapturedRefreshSource {
     pub(crate) fn new(
+        schema: RefreshSourceSchema,
         table: TableIdentity,
         planning_pin: ConnectorControlPlanningPin,
         observed: ConnectorTableMetadata,
@@ -47,6 +57,7 @@ impl CapturedRefreshSource {
         revision: ConnectorExactSemanticRevision,
     ) -> Self {
         Self {
+            schema,
             table,
             planning_pin,
             observed,
@@ -91,7 +102,7 @@ impl CapturedRefreshSource {
             .validate_owner(&self.binding())?;
         if &value.binding().catalog_binding() != self.planning_pin.binding().descriptor()
             || value.binding().catalog_handle() != self.planning_pin.binding().catalog_handle()?
-            || !request.uses_current_schema()
+            || request.uses_current_schema() != (self.schema == RefreshSourceSchema::Current)
             || request.exact_partition_slice().is_some()
             || Some(request.selection().to_snapshot_id()) != self.snapshot
             || request.object_id() != &self.object
@@ -115,7 +126,7 @@ impl CapturedRefreshSource {
         let first = receipts
             .first()
             .ok_or("MV source has no completed preparation")?;
-        // Installation admits only unsliced Current requests under this pin. Prefer the actual
+        // Installation admits only unsliced requests with the captured schema. Prefer the actual
         // window result; first/full preparation has only a snapshot receipt.
         Ok(receipts
             .iter()
@@ -373,6 +384,7 @@ mod tests {
             )],
         );
         CapturedRefreshSource::new(
+            RefreshSourceSchema::Current,
             TableIdentity {
                 catalog: "ice".into(),
                 namespace: "ns".into(),

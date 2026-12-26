@@ -407,6 +407,7 @@ impl MvRefreshPreparationIo {
             }
             let snapshot = facts.current_snapshot_id();
             inventory.install(super::captured_sources::CapturedRefreshSource::new(
+                super::captured_sources::RefreshSourceSchema::Current,
                 table,
                 lease,
                 metadata.clone(),
