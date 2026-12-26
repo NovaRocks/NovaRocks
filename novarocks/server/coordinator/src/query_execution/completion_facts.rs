@@ -488,43 +488,11 @@ pub(crate) async fn check_access_record(
     access: &novarocks_access_control::StatementAccess,
     read: &novarocks_sql::compiler::AccessRecord,
 ) -> Result<(), SqlCompileError> {
-    check_access_record_as(stop, access, read, read.span, |message| message).await
-}
-
-/// A refresh reads as the owner of the materialized view, and the stored
-/// definition has no position in the caller's statement.
-pub(crate) async fn check_refresh_access_record(
-    stop: &novarocks_resource_api::stop::StopToken,
-    access: &novarocks_access_control::StatementAccess,
-    read: &novarocks_sql::compiler::AccessRecord,
-    owner: &str,
-) -> Result<(), SqlCompileError> {
-    check_access_record_as(
-        stop,
-        access,
-        read,
-        novarocks_sql_parser::SYNTHETIC,
-        |message| {
-            format!(
-                "Materialized view owner '{owner}' does not have sufficient privileges: {message}"
-            )
-        },
-    )
-    .await
-}
-
-async fn check_access_record_as(
-    stop: &novarocks_resource_api::stop::StopToken,
-    access: &novarocks_access_control::StatementAccess,
-    read: &novarocks_sql::compiler::AccessRecord,
-    span: novarocks_sql_parser::Span,
-    denial: impl FnOnce(String) -> String,
-) -> Result<(), SqlCompileError> {
     use novarocks_access_control::{AccessError, CatalogAction, TableName};
     use novarocks_sql::compiler::{AccessTarget, CheckSubject};
     let subject = match &read.context.subject {
         CheckSubject::Statement => &access.subject,
-        CheckSubject::Owner(owner) => owner,
+        CheckSubject::Explicit(subject) => subject,
     };
     let delegated = read.context.delegated;
     let (catalog, action) = match &read.target {
@@ -566,7 +534,7 @@ async fn check_access_record_as(
             )
         }
     };
-    wait_for_access(stop, span, async {
+    wait_for_access(stop, read.span, async {
         access
             .policy
             .check_catalog(subject, catalog, &action)
@@ -575,7 +543,6 @@ async fn check_access_record_as(
                 AccessError::Denied(message) if delegated => AccessError::Denied(format!(
                     "View owner does not have sufficient privileges: {message}"
                 )),
-                AccessError::Denied(message) => AccessError::Denied(denial(message)),
                 other => other,
             })
     })

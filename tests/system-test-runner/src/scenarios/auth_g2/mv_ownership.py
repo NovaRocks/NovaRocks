@@ -20,7 +20,7 @@ from copy import deepcopy
 import time
 
 from client import ALL, PROVIDE, check, table
-from mvs import (append, at, catalog, ddl, grant, head, owner_denied, partition, refresh, rest,
+from mvs import (append, at, catalog, ddl, grant, head, partition, refresh, rest,
                  rules, same, seed, set_owner, steps, storage, transfer, unchanged, version)
 
 
@@ -41,6 +41,7 @@ def replace(p, c):
 
     def allow(rights):
         rules(p, grant("swap_rows", "carol", ALL), grant("swap_orders", "carol", rights),
+              grant("swap_orders", "scheduler"),
               grant("swap_rows", "alice"), grant("swap_rows", "scheduler", ["UPDATE"]))
 
     original = definition(p, c, "swap_rows")
@@ -58,16 +59,16 @@ def replace(p, c):
     c.reject(read, "'carol'", "swap_orders")
     allow(PROVIDE)
     c.expect(read, [[1, 100], [2, 200]])
-    if not c.nova:
-        return
-    allow(["SELECT"])
+    allow([])
     c.as_user("scheduler").sql(refresh(c, "swap_rows"))
     c.expect(read, [[1, 100], [2, 200]])
+    if not c.nova:
+        return
 
     # Replacing a view of ours that has no owner writes one.
     set_owner(p, "swap_totals", None)
     text = f"SELECT region, sum(amount) AS s FROM {base} GROUP BY region"
-    rules(p, grant("swap_totals", "etl", ALL), grant("swap_orders", "etl"),
+    rules(p, grant("swap_totals", "etl", ALL), grant("swap_orders", "etl|scheduler"),
           grant("swap_totals", "scheduler", ["UPDATE"]))
     with unchanged(p):
         c.as_user("scheduler").sql(refresh(c, "swap_totals"), "NOT_SUPPORTED")
@@ -83,11 +84,11 @@ def transfers(p, c):
     names = ["give_rows", "give_totals"]
     etl, scheduler = c.as_user("etl"), c.as_user("scheduler")
 
-    def allow(dana=()):
+    def allow():
         views = "|".join(names)
         rules(p, grant(views, "etl", ALL), grant(views, "alice"),
-              grant(views, "scheduler", ["UPDATE"]), grant("give_orders", "etl"),
-              grant("give_orders", "dana", dana), grant("give_view", "etl", ALL),
+              grant(views, "scheduler", ["UPDATE"]), grant("give_orders", "etl|scheduler"),
+              grant("give_view", "etl", ALL),
               authorization=[dict(original_user="etl", new_user="dana|etl")])
 
     etl.sql(f"CREATE VIEW {at(c, 'give_view')} AS SELECT id FROM {at(c, 'give_orders')}")
@@ -129,9 +130,7 @@ def transfers(p, c):
     c.expect(f"SELECT c FROM {at(c, 'give_totals')} WHERE region <> 'bulk' ORDER BY region", [[1], [1]])
     append(c, "give_orders", 3)
     for name in names:
-        with unchanged(p):
-            scheduler.reject(refresh(c, name), owner_denied("dana"), "give_orders")
-    allow(["SELECT"])
+        c.reject(f"SELECT * FROM {at(c, name)} LIMIT 1", "'dana'", "give_orders")
     for name in names:
         # The first owner gets the same plan for the same inputs.
         explain = "EXPLAIN " + refresh(c, name)
@@ -149,9 +148,50 @@ def transfers(p, c):
         same(c, name, "give_orders")
 
 
+def upstream(p, c):
+    """The target has an owner. Only the source lacks one."""
+    etl, scheduler, admin = (c.as_user(user) for user in ("etl", "scheduler", "admin"))
+    etl.sql(ddl(c, "free_raw", f"SELECT id FROM {at(c, 'free_orders')}", inline=True))
+    pairs = [("free_stored", "free_rows"), ("free_expanded", "free_raw")]
+    for target, source in pairs:
+        etl.sql(ddl(c, target, f"SELECT id FROM {at(c, source)}"))
+        p.view(target, "etl", p.schema)
+    for _, source in pairs:
+        set_owner(p, source, None)
+
+    def allow(*sources):
+        rules(p, grant("free_stored|free_expanded", "scheduler", ["UPDATE"]),
+              *(grant(source, "scheduler") for source in sources))
+
+    allow("free_rows", "free_raw")
+    scheduler.sql(refresh(c, "free_stored"))
+    with unchanged(p):
+        scheduler.reject(refresh(c, "free_expanded"), "free_orders")
+    allow("free_rows", "free_raw", "free_orders")
+    scheduler.sql(refresh(c, "free_expanded"))
+    allow("free_orders")
+    for target, source in pairs:
+        admin.expect(f"SELECT id FROM {at(c, storage(p, target))} ORDER BY id", [[1], [2]])
+        with unchanged(p):
+            scheduler.reject(refresh(c, target), source)
+    p.policy()
+
+
+def stock_ownerless(p, c):
+    """Stock rejects even resolving this source before downstream refresh."""
+    p.policy()
+    admin = c.as_user("admin")
+    name = f"mv_system.{p.schema}.stock_free"
+    admin.sql(f"CREATE MATERIALIZED VIEW {name} AS SELECT id FROM {at(c, 'swap_orders')}")
+    admin.sql(f"REFRESH MATERIALIZED VIEW {name}", "NOT_SUPPORTED")
+    admin.sql(f"SELECT id FROM {name}", "NOT_SUPPORTED")
+    admin.sql(f"SELECT id FROM {at(c, 'stock_free')}", "INVALID_VIEW")
+
+
 def ownerless(p, c):
     """Without an owner a view is still readable, but it cannot be refreshed."""
-    seed(p, c, "free")
+    seed(p, c, "free", inline=True)
+    upstream(p, c)
     names = ["free_rows", "free_totals"]
     scheduler, carol, etl = (c.as_user(user) for user in ("scheduler", "carol", "etl"))
     for name in names:
@@ -159,7 +199,7 @@ def ownerless(p, c):
 
     def allow(alice=()):
         views = "|".join(names)
-        rules(p, grant("free_orders", "alice", alice), grant("free_orders", "etl"),
+        rules(p, grant("free_orders", "alice", alice), grant("free_orders", "etl|scheduler|carol"),
               grant(views, "alice"), grant(views, "scheduler", ["UPDATE"]),
               grant(views, "carol|etl", ["SELECT", "OWNERSHIP"]),
               authorization=[dict(original_user="carol", new_user="etl")])
@@ -187,8 +227,9 @@ def ownerless(p, c):
         same(c, name, "free_orders")
     set_owner(p, "free_rows", " ")
     allow()
-    with unchanged(p):
-        scheduler.reject(refresh(c, "free_rows"), "free_rows", "blank owner")
+    scheduler.sql(refresh(c, "free_rows"))
+    append(c, "free_orders", 4)
+    c.reject(counts["free_rows"], "blank owner")
     carol.sql(transfer(c, "free_rows", "etl"))
     scheduler.sql(refresh(c, "free_rows"))
 
@@ -278,5 +319,7 @@ def run(p):
     for c in p.clients:
         for case in (replace, transfers, inventory):
             p.verify(c, case)
+        if not c.nova:
+            p.verify(c, stock_ownerless)
     for case in (ownerless, foreign):
         p.verify(p.nova, case)
