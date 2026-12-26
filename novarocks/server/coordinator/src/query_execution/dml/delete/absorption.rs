@@ -90,7 +90,7 @@ pub(crate) async fn select_delete_path(
     Ok((original, decision))
 }
 
-// Design: ADR-0410 (docs/adr/ADR-0410-apply-row-filters-and-column-masks-at-relation-boundaries.md)
+// Design: ADR-0411 (docs/adr/ADR-0411-apply-row-filters-and-column-masks-at-relation-boundaries.md)
 async fn prove_delete_path(
     state: &DmlExecutionKernel,
     target: &ResolvedTableTarget,

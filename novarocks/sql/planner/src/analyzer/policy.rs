@@ -32,7 +32,7 @@ use std::collections::HashMap;
 type Fields = Vec<(AnalyzedOutputField, bool)>;
 
 impl AnalyzerContext<'_> {
-    // Design: ADR-0410 (docs/adr/ADR-0410-apply-row-filters-and-column-masks-at-relation-boundaries.md)
+    // Design: ADR-0411 (docs/adr/ADR-0411-apply-row-filters-and-column-masks-at-relation-boundaries.md)
     pub(super) fn protect_relation(
         &self,
         relation: Relation,
