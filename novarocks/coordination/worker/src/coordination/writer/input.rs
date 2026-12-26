@@ -214,7 +214,7 @@ impl NodeTask {
             NodeJob::Materialize => Input::MaterializationExited,
             NodeJob::Execute(task) => {
                 let row = &self.tasks[&task];
-                let counters = Some(row.execution.control.measurements.snapshot());
+                let counters = Some(row.execution.statistics.counters());
                 let input = if failed {
                     Input::JobPanicked(JobPanic::Execute {
                         task,

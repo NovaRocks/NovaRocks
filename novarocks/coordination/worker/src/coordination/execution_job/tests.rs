@@ -168,9 +168,7 @@ impl TaskControl for TestControl {
         self.submit(failure(phase, SourceId(3)))
     }
     #[cfg(novarocks_dev_controls)]
-    fn execution_for_test(
-        self: Arc<Self>,
-    ) -> Option<Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>> {
+    fn fault_probe(self: Arc<Self>) -> Option<Arc<dyn crate::TaskFaultProbe>> {
         None
     }
 }
@@ -190,6 +188,10 @@ impl NodeTaskJobs for FixtureJobs {
     fn job(&self, request: TaskJobRequest) -> TaskJob {
         let host = self.host.clone();
         let (tx, rx) = oneshot::channel();
+        let (statistics, _) = request
+            .statistics
+            .bind(Arc::new(crate::coordination::statistics::IdleMeasurements));
+        let sampler = statistics.clone();
         let task = request.descriptor.identity();
         let control = Arc::new(TestControl {
             host: host.clone(),
@@ -219,7 +221,7 @@ impl NodeTaskJobs for FixtureJobs {
                 return;
             }
 
-            request.statistics.bind_split_sampler(|| {
+            sampler.bind_split_sampler(|| {
                 vec![novarocks_execution_types::SplitProgress {
                     plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
                     received_through: None,
@@ -277,6 +279,7 @@ impl NodeTaskJobs for FixtureJobs {
             host.drops.fetch_add(1, Ordering::SeqCst);
         });
         TaskJob {
+            statistics,
             control,
             run,
             prepare,
@@ -338,13 +341,12 @@ impl TaskUpdates for Host {
 #[tokio::test]
 async fn closed_job_scope_returns_ingress_without_queueing_or_leaving_live_work() {
     use crate::coordination::writer::tests::task;
-    use novarocks_execution::runtime::termination::Termination;
     use novarocks_execution_types::{ExchangeTopology, FrozenBytes};
     struct Backing;
     impl WorkerIngressBacking for Backing {}
     let host = Arc::new(Host::default());
     let ports = Arc::new(TaskExecutionPorts::new(
-        Termination::worker(std::time::Duration::from_secs(1)),
+        crate::local_activity::TestTermination(std::time::Duration::from_secs(1)),
         host.clone(),
         host.clone(),
     ));

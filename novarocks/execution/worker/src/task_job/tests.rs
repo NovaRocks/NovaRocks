@@ -60,6 +60,7 @@ impl Gate {
 }
 #[derive(Default)]
 pub(crate) struct Host {
+    preparing: Mutex<std::sync::Weak<TaskExecutionControl>>,
     pub(crate) entered: Notify,
     pub(crate) prepare: Gate,
     pub(crate) started: Notify,
@@ -72,6 +73,7 @@ pub(crate) struct Host {
     /// Makes the first exit poll wait and keeps its waker for the test.
     pub(crate) exit: Mutex<ExitGate>,
     /// Fails the preparation and leaves this work to the job.
+    refuse_batch: std::sync::atomic::AtomicBool,
     pub(crate) fail_preparation: std::sync::atomic::AtomicBool,
 }
 #[derive(Default)]
@@ -136,6 +138,7 @@ impl TaskPreparer for Host {
         work: PreparationWork,
         _: &StopToken,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        *self.preparing.lock().unwrap() = Arc::downgrade(&work.control);
         work.statistics.bind_split_sampler(|| {
             vec![novarocks_execution_types::SplitProgress {
                 plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
@@ -207,6 +210,10 @@ impl PreparedTask for Fake {
         self.0.clone()
     }
     fn start(&self) -> StartOutcome {
+        if self.0.refuse_batch.load(Ordering::Acquire) {
+            self.0.record(Stage::Starting);
+            return StartOutcome::Unstarted;
+        }
         self.0.started.notify_one();
         self.0.launch.block();
         self.0.record(Stage::Starting);
@@ -250,7 +257,9 @@ impl Run {
             ..Default::default()
         });
         let ports = Arc::new(TaskExecutionPorts::new(
-            Termination::worker(Duration::from_secs(1)),
+            crate::task_execution_observation::WorkerTerminationObserver(Termination::worker(
+                Duration::from_secs(1),
+            )),
             host.clone(),
             host.clone(),
         ));
@@ -524,6 +533,75 @@ fn unstarted_runners_leave_without_holding_a_blocking_thread() {
 }
 
 #[test]
+fn a_stop_after_permission_prevents_submission_and_waits_for_every_runner() {
+    on_one_blocking_thread(async {
+        let mut run = Run::new(None, false);
+        *run.host.exit.lock().unwrap() = ExitGate::Closed;
+        run.host.prepare.release();
+        run.installed().await;
+
+        // Hold the only blocking thread until the job consumes permission.
+        let (release, held) = oneshot::channel();
+        let (entered, wait) = oneshot::channel();
+        let occupied = tokio::task::spawn_blocking(move || {
+            entered.send(()).unwrap();
+            held.blocking_recv().unwrap();
+        });
+        wait.await.unwrap();
+        run.probe.start.take().unwrap().send(()).unwrap();
+        while matches!(run.probe.stage(), Stage::Preparing | Stage::AwaitStart) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(run.probe.stage(), Stage::Starting);
+        run.stop();
+        release.send(()).unwrap();
+        occupied.await.unwrap();
+
+        run.host.started.notified().await;
+        run.probe.assert_pending();
+        run.probe.assert_no_reports();
+        assert_eq!(
+            *run.host.history.lock().unwrap(),
+            [Stage::Preparing, Stage::Skipping, Stage::Notifying]
+        );
+        run.host.open_exit_gate();
+        let host = finish_job(run, 0).await;
+        assert_eq!(
+            *host.retired.lock().unwrap(),
+            Some(TaskIngressRetirement::FailureStop)
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_refused_batch_waits_for_unsubmitted_runners_before_reporting_stop() {
+    let mut run = Run::new(None, false);
+    run.host.refuse_batch.store(true, Ordering::Release);
+    *run.host.exit.lock().unwrap() = ExitGate::Closed;
+    run.host.prepare.release();
+    run.installed().await;
+    run.probe.start.take().unwrap().send(()).unwrap();
+    run.host.started.notified().await;
+    run.probe.assert_no_reports();
+    run.probe.assert_pending();
+    run.host.open_exit_gate();
+    let host = finish_job(run, 0).await;
+    assert_eq!(
+        *host.history.lock().unwrap(),
+        [
+            Stage::Preparing,
+            Stage::Starting,
+            Stage::Retiring,
+            Stage::Removing
+        ]
+    );
+    assert_eq!(
+        *host.retired.lock().unwrap(),
+        Some(TaskIngressRetirement::FailureStop)
+    );
+}
+
+#[test]
 fn a_failed_preparation_is_submitted_before_its_rollback_waits() {
     on_one_blocking_thread(async {
         let mut run = Run::new(None, false);
@@ -601,7 +679,9 @@ async fn delivery_custody_ends_on_refused_enqueue_empty_roster_or_interrupted_as
 async fn delivery_publication_keeps_the_original_cause_and_only_safe_public_detail() {
     use novarocks_execution_types::AcceptedConclusion;
     use std::num::NonZeroU64;
-    let mut run = Run::new(None, true);
+    let mut run = Run::new(None, false);
+    run.host.entered.notified().await;
+    let kernel = run.host.preparing.lock().unwrap().upgrade().unwrap();
     let body = delivery(&run.probe);
     let proposal = run.probe.next_delivery();
     let source = proposal.source.unwrap();
@@ -613,7 +693,6 @@ async fn delivery_publication_keeps_the_original_cause_and_only_safe_public_deta
     let port = run.probe.control();
     port.claim_delivery(source);
     drop(run.probe.node().finish_delivery(source));
-    let kernel = port.clone().execution_for_test().unwrap();
     port.publish(
         AcceptedConclusion::new(kernel.identity(), NonZeroU64::MIN, proposal.conclusion),
         Some(source),
@@ -624,6 +703,8 @@ async fn delivery_publication_keeps_the_original_cause_and_only_safe_public_deta
     assert!(Arc::ptr_eq(&error.0, &body.upgrade().unwrap()));
     drop(kernel);
     run.stop();
+    run.host.fail_preparation.store(true, Ordering::SeqCst);
+    run.host.prepare.release();
     run.join(0).await;
     assert!(body.upgrade().is_some());
     drop(receipt);

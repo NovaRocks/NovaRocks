@@ -589,8 +589,10 @@ fn start_node(
             execution,
         ),
         execution_ports: TaskExecutionPorts::new(
-            novarocks_execution::runtime::termination::Termination::worker(
-                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            novarocks_worker_execution::task_execution_observation::WorkerTerminationObserver(
+                novarocks_execution::runtime::termination::Termination::worker(
+                    novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT,
+                ),
             ),
             Arc::new(Noop),
             Arc::new(Noop),

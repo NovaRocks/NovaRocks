@@ -434,8 +434,24 @@ impl PreparedTask for Prepared {
                 .unwrap()
                 .take()
                 .expect("one final snapshot");
+            // The stopped group owns the complete physical inventory, even
+            // when no diagnostic profile was requested.
+            let measurements = self
+                .control
+                .execution_measurements()
+                .expect("original Worker Task measurements");
+            if let Some(profile) = fact.profile() {
+                let rows =
+                    novarocks_execution::runtime::operator_stats::project_operator_stats(profile)
+                        .into_statistics();
+                measurements.attach_profile_diagnostics(rows);
+            }
+            let (statistics, truncated) = measurements.operator_snapshot();
             let (final_statistics, final_memory, final_split_progress) =
-                finalizer.seal_with_profile_diagnostics(fact.profile());
+                finalizer.seal_execution(novarocks_worker::TaskTerminalStatistics {
+                    statistics,
+                    truncated,
+                });
             runtime.execution_counter_sink.stop_sampling();
             let intent = self.production(&runtime, &fact);
             ExecutionOutcome {

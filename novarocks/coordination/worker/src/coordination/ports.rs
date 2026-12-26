@@ -27,7 +27,6 @@ use crate::{
     WorkerIngressResponsibility,
 };
 use novarocks_coordination_runtime::JobExecutor;
-use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::{
     AcceptedConclusion, TaskCreationInput, TaskDescriptor, TaskDomainApplication, TaskDomainUpdate,
     TaskFailurePhase, TaskIdentity, TaskOperationId, failure::SharedFailureCause,
@@ -44,7 +43,10 @@ use tokio::sync::oneshot;
 
 pub use super::{
     dynamic_filters::{TaskDynamicFilterProducer, TaskDynamicFilterWriter},
-    statistics::{TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer},
+    statistics::{
+        TaskMeasurements, TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer,
+        TaskStatisticsRegistration,
+    },
 };
 pub use novarocks_worker_decisions::node_execution::ExecutionOutcome;
 
@@ -64,6 +66,15 @@ pub trait TaskUpdates: Send + Sync {
 /// Dropped by the existing cleanup job, outside the writer and its locks.
 pub type TaskDisposal = Box<dyn Send>;
 
+/// Development actions on the original Task. Only execution can compare
+/// the injected cause with its accepted receipt.
+#[cfg(novarocks_dev_controls)]
+pub trait TaskFaultProbe: Send + Sync {
+    fn is_stopped(&self) -> bool;
+    fn inject(self: Arc<Self>) -> Pin<Box<dyn Future<Output = bool> + Send>>;
+    fn evidence_failed(&self, detail: novarocks_execution_types::failure::BoundedDetail);
+}
+
 pub trait TaskControl: Send + Sync {
     fn has_conclusion(&self) -> bool;
     fn publish(
@@ -82,12 +93,11 @@ pub trait TaskControl: Send + Sync {
         phase: TaskFailurePhase,
     ) -> (bool, bool);
     #[cfg(novarocks_dev_controls)]
-    fn execution_for_test(
-        self: Arc<Self>,
-    ) -> Option<Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>>;
+    fn fault_probe(self: Arc<Self>) -> Option<Arc<dyn TaskFaultProbe>>;
 }
 
 pub struct TaskJob {
+    pub statistics: TaskStatisticsProducer,
     pub control: Arc<dyn TaskControl>,
     pub run: Pin<Box<dyn Future<Output = ()> + Send>>,
     pub prepare: QueuedPreparation,
@@ -135,10 +145,8 @@ pub struct TaskJobRequest {
     pub permission: oneshot::Receiver<()>,
     pub stopped: oneshot::Receiver<()>,
     pub retirement: oneshot::Receiver<TaskIngressRetirement>,
-    pub statistics: TaskStatisticsProducer,
-    pub final_statistics: TaskStatisticsFinalizer,
+    pub statistics: TaskStatisticsRegistration,
     pub dynamic_filters: TaskDynamicFilterProducer,
-    pub measurements: Arc<TaskExecutionMeasurements>,
     #[cfg(novarocks_dev_controls)]
     pub read: crate::TaskStatusRead,
 }
@@ -219,8 +227,11 @@ pub fn preparation_for_test(
     TaskDynamicFilterProducer,
 ) {
     let sender = Arc::new(super::message::Sender::default());
-    let (statistics, final_statistics) =
-        TaskStatisticsProducer::new(task, sender.clone(), Arc::default());
+    let (statistics, final_statistics) = TaskStatisticsProducer::new(
+        task,
+        sender.clone(),
+        Arc::new(super::statistics::IdleMeasurements),
+    );
     let (dynamic_filters, _) = TaskDynamicFilterProducer::new(task, sender);
     (
         crate::TaskStatusRead(Arc::new(super::publication::TaskReadBinding::new(task))),

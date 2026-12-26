@@ -145,6 +145,12 @@ impl JobProbe {
     pub fn usage(&self) -> crate::PreparationUsage {
         self.pool.queue.usage()
     }
+    pub fn stage(&self) -> Stage {
+        *self.execution.control.stage.lock().unwrap()
+    }
+    pub fn assert_no_reports(&self) {
+        assert_eq!(self.inbox.sender.snapshot().messages, 0);
+    }
     pub fn assert_pending(&mut self) {
         assert!(self.jobs.try_next().is_none());
     }

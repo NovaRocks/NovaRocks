@@ -5006,7 +5006,6 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-coordination-runtime",
- "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-memory",
  "novarocks-memory-failure",

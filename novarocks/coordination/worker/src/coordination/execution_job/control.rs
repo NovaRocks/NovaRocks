@@ -18,7 +18,6 @@
 //! Worker stop, queue withdrawal and independently observed job exit.
 use super::{Queue, Stage};
 use crate::{TaskControl, TaskDisposal, WorkerLocalWork};
-use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::{AcceptedConclusion, TaskConclusion, TaskIdentity};
 use novarocks_resource_api::stop::StopSource;
 use novarocks_worker_decisions::proposal_summary::SourceId;
@@ -31,7 +30,6 @@ use std::{
 pub(crate) struct Control {
     pub signals: Arc<TaskSignals>,
     pub port: Arc<dyn TaskControl>,
-    pub measurements: Arc<TaskExecutionMeasurements>,
 }
 impl std::ops::Deref for Control {
     type Target = TaskSignals;

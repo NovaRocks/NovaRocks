@@ -41,10 +41,24 @@ use std::{
 
 type Receipt = Arc<AcceptedTaskConclusion<ExecutionFailure>>;
 
+#[derive(Default)]
+pub(super) struct Measurements(TaskExecutionMeasurements);
+impl novarocks_worker::TaskMeasurements for Measurements {
+    fn observes_memory(&self) -> bool {
+        self.0.observes_memory()
+    }
+    fn sample_memory(&self) -> Option<novarocks_execution_types::TaskResourceFacts> {
+        self.0.sample_memory()
+    }
+    fn snapshot(&self) -> novarocks_execution_types::TaskExecutionCounters {
+        self.0.snapshot()
+    }
+}
+
 pub(crate) struct Control {
     pub task: TaskIdentity,
     pub(super) signals: Arc<TaskSignals>,
-    measurements: Arc<TaskExecutionMeasurements>,
+    measurements: Arc<Measurements>,
     sender: TaskProposals,
     node: Arc<Sources>,
     accepted: Mutex<Option<Receipt>>,
@@ -58,7 +72,7 @@ impl Control {
         signals: Arc<TaskSignals>,
         sender: TaskProposals,
         node: Arc<Sources>,
-        measurements: Arc<TaskExecutionMeasurements>,
+        measurements: Arc<Measurements>,
     ) -> Arc<Self> {
         Arc::new(Self {
             task,
@@ -157,7 +171,7 @@ impl TaskConclusionPort<ExecutionFailure> for Control {
 }
 impl TaskExecutionPort for Control {
     fn execution_measurements(&self) -> Option<&TaskExecutionMeasurements> {
-        Some(&self.measurements)
+        Some(&self.measurements.0)
     }
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
         let fact = cause.failure_fact();
@@ -238,7 +252,46 @@ impl TaskControl for Control {
         })
     }
     #[cfg(novarocks_dev_controls)]
-    fn execution_for_test(self: Arc<Self>) -> Option<Arc<dyn TaskExecutionPort>> {
+    fn fault_probe(self: Arc<Self>) -> Option<Arc<dyn novarocks_worker::TaskFaultProbe>> {
         Some(self)
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+impl novarocks_worker::TaskFaultProbe for Control {
+    fn is_stopped(&self) -> bool {
+        self.signals.is_stopped()
+    }
+
+    fn inject(self: Arc<Self>) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> {
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let notice = ready.clone();
+        let subscription = self
+            .observable
+            .subscribe(Arc::new(move || notice.notify_one()));
+        let original = crate::execution_fault::injected_task_execution_failure();
+        self.propose(TaskConclusionProposal::Failed {
+            cause: original.clone(),
+            phase: TaskFailurePhase::Execution,
+        });
+        Box::pin(async move {
+            let _subscription = subscription;
+            loop {
+                let changed = ready.notified();
+                if let Some(accepted) = self.accepted() {
+                    return accepted
+                        .originating_failure()
+                        .is_some_and(|cause| std::ptr::eq(cause.cause(), original.cause()));
+                }
+                changed.await;
+            }
+        })
+    }
+
+    fn evidence_failed(&self, detail: novarocks_execution_types::failure::BoundedDetail) {
+        self.report_cleanup(
+            &crate::execution_fault::evidence_failure(detail),
+            TaskFailurePhase::Execution,
+        );
     }
 }

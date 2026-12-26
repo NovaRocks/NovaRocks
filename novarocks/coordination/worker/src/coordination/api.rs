@@ -609,10 +609,10 @@ impl WorkerTaskControl {
                 .clone(),
         )
     }
-    pub fn live_task_execution_control_for_test(
+    pub fn live_task_fault_probe(
         &self,
         task: TaskIdentity,
-    ) -> Option<Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>> {
+    ) -> Option<Arc<dyn crate::TaskFaultProbe>> {
         let route = self.front.routes.task(task)?;
         let control = route
             .published
@@ -622,14 +622,7 @@ impl WorkerTaskControl {
             .get(&task)?
             .1
             .upgrade()?;
-        Some(Arc::new(
-            novarocks_execution::runtime::task_control::TaskExecutionControl::from_owner(
-                task,
-                control.port.clone().execution_for_test()?,
-                novarocks_execution_types::TaskFailurePhase::Execution,
-            )
-            .ok()?,
-        ))
+        control.port.clone().fault_probe()
     }
     pub fn pause_preparation(&self, paused: bool) {
         self.front.queue.pause(paused);

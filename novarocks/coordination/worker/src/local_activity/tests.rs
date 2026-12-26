@@ -31,7 +31,10 @@ fn fixture() -> (
     TaskIdentity,
 ) {
     let clock = Arc::new(ManualClock::new());
-    let role = WorkerLocalActivity::with_clock(Termination::worker(TIMEOUT), clock.clone());
+    let role = WorkerLocalActivity::with_clock(
+        crate::local_activity::TestTermination(TIMEOUT),
+        clock.clone(),
+    );
     let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),

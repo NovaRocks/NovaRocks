@@ -58,7 +58,7 @@ pub struct TaskExecutionPorts {
 
 impl TaskExecutionPorts {
     pub fn new(
-        termination: novarocks_execution::runtime::termination::Termination,
+        termination: impl crate::WorkerTermination,
         observer: Arc<dyn TaskProtocolObserver>,
         metrics: Arc<dyn TaskExecutionMetrics>,
     ) -> Self {
@@ -70,9 +70,6 @@ impl TaskExecutionPorts {
         }
     }
 
-    pub fn termination(&self) -> &novarocks_execution::runtime::termination::Termination {
-        self.activity.termination()
-    }
     pub fn local_activity(&self) -> crate::WorkerLocalActivity {
         self.activity.clone()
     }

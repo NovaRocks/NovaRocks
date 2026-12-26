@@ -31,7 +31,7 @@ fn fixture() -> (Inbox, TaskStatisticsProducer, TaskStatisticsFinalizer) {
         novarocks_cluster_types::testkit::worker_process_id(),
     );
     let (producer, finalizer) =
-        TaskStatisticsProducer::new(task, inbox.sender.clone(), Arc::default());
+        TaskStatisticsProducer::new(task, inbox.sender.clone(), Arc::new(IdleMeasurements));
     (inbox, producer, finalizer)
 }
 
@@ -171,7 +171,7 @@ fn split_dequeue_without_rows_wakes_the_writer_and_seal_reads_the_final_queue() 
     assert_eq!(second.operators, Some(sample(0, false)));
     assert_eq!(second.split_progress[0], *progress.lock().unwrap());
     progress.lock().unwrap().closed = true;
-    let (_, _, final_progress) = finalizer.seal_with_profile_diagnostics(None);
+    let (_, _, final_progress) = finalizer.seal_execution(sample(0, false));
     assert_eq!(final_progress[0], *progress.lock().unwrap());
     drop(producer);
     sampler.sample();

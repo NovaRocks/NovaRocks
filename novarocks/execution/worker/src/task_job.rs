@@ -179,14 +179,14 @@ impl NodeTaskJobs for NodeJobs {
             stopped,
             retirement,
             statistics,
-            final_statistics,
             dynamic_filters,
-            measurements,
             scan_sources,
             #[cfg(novarocks_dev_controls)]
             read,
         } = request;
         let task = descriptor.identity();
+        let measurements = Arc::new(control::Measurements::default());
+        let (statistics, final_statistics) = statistics.bind(measurements.clone());
         let control = Control::new(
             task,
             signals,
@@ -221,7 +221,7 @@ impl NodeTaskJobs for NodeJobs {
             reports,
             executor,
             blocking: JobScope::new(move |jobs| handoff(jobs)),
-            statistics,
+            statistics: statistics.clone(),
             exit_wake,
             waker,
         };
@@ -233,6 +233,7 @@ impl NodeTaskJobs for NodeJobs {
             preparer.prepare(work, &preparing.signals.stop())
         });
         TaskJob {
+            statistics,
             control,
             run: Box::pin(job.run(result, permission, stopped, retirement)),
             prepare: Box::new(move |dispatch| {

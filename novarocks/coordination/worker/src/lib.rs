@@ -86,7 +86,9 @@ mod receipt;
 mod task_creation_cost;
 mod task_creation_gate;
 mod task_diagnostics;
-pub use local_activity::{WorkerLocalActivity, WorkerLocalWork};
+pub use local_activity::{
+    DetachReason, WorkKind, WorkerLocalActivity, WorkerLocalWork, WorkerTermination,
+};
 mod task_execution_ports;
 
 mod task_preparation_limits;

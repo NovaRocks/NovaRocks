@@ -25,7 +25,6 @@ pub enum StatisticsSubmission {
     Sealed,
 }
 
-use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity,
     TaskResourceFacts,
@@ -62,10 +61,47 @@ impl State {
     }
 }
 
+/// Observations from the original execution. They cannot stop or complete it.
+pub trait TaskMeasurements: Send + Sync {
+    fn observes_memory(&self) -> bool;
+    fn sample_memory(&self) -> Option<TaskResourceFacts>;
+    fn snapshot(&self) -> TaskExecutionCounters;
+}
+
+#[cfg(novarocks_dev_controls)]
+pub(super) struct IdleMeasurements;
+#[cfg(novarocks_dev_controls)]
+impl TaskMeasurements for IdleMeasurements {
+    fn observes_memory(&self) -> bool {
+        false
+    }
+    fn sample_memory(&self) -> Option<TaskResourceFacts> {
+        None
+    }
+    fn snapshot(&self) -> TaskExecutionCounters {
+        TaskExecutionCounters::no_work()
+    }
+}
+
+/// Bind the execution's counters once, before queue admission.
+pub struct TaskStatisticsRegistration {
+    pub(super) task: TaskIdentity,
+    pub(super) sender: Arc<Sender>,
+}
+
+impl TaskStatisticsRegistration {
+    pub fn bind(
+        self,
+        measurements: Arc<dyn TaskMeasurements>,
+    ) -> (TaskStatisticsProducer, TaskStatisticsFinalizer) {
+        TaskStatisticsProducer::new(self.task, self.sender, measurements)
+    }
+}
+
 struct Producer {
     task: TaskIdentity,
     sender: Arc<Sender>,
-    measurements: Arc<TaskExecutionMeasurements>,
+    measurements: Arc<dyn TaskMeasurements>,
     state: Mutex<State>,
 }
 
@@ -90,7 +126,7 @@ impl TaskStatisticsProducer {
     pub(crate) fn new(
         task: TaskIdentity,
         sender: Arc<Sender>,
-        measurements: Arc<TaskExecutionMeasurements>,
+        measurements: Arc<dyn TaskMeasurements>,
     ) -> (Self, TaskStatisticsFinalizer) {
         let producer = Self(Arc::new(Producer {
             task,
@@ -124,6 +160,10 @@ impl TaskStatisticsProducer {
             state.split_sampler.clone()
         };
         sampler.map(|sample| sample()).unwrap_or_default()
+    }
+
+    pub(super) fn counters(&self) -> TaskExecutionCounters {
+        self.0.measurements.snapshot()
     }
 
     pub fn memory_sampler(&self) -> Option<TaskMemorySampler> {
@@ -292,30 +332,15 @@ impl TaskStatisticsFinalizer {
         self.producer.seal(final_snapshot).0
     }
 
-    pub fn seal_with_profile_diagnostics(
+    pub fn seal_execution(
         self,
-        profile: Option<&novarocks_execution::runtime::profile::RuntimeProfileTree>,
+        snapshot: TerminalStatistics,
     ) -> (
         Option<TerminalStatistics>,
         Option<TaskResourceFacts>,
         SplitProgressSnapshot,
     ) {
-        if let Some(profile) = profile {
-            let rows =
-                novarocks_execution::runtime::operator_stats::project_operator_stats(profile)
-                    .into_statistics();
-            self.producer
-                .0
-                .measurements
-                .attach_profile_diagnostics(rows);
-        }
-        // The profile adds diagnostics to the physical operator inventory.
-        // Sample it after the group stops, including unprofiled executions.
-        let (statistics, truncated) = self.producer.0.measurements.operator_snapshot();
-        self.producer.seal(Some(TerminalStatistics {
-            statistics,
-            truncated,
-        }))
+        self.producer.seal(Some(snapshot))
     }
 }
 

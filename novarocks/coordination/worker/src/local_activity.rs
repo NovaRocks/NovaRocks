@@ -18,15 +18,63 @@
 //! Local drain and deadline observations. No observation retires protocol work.
 
 use crate::MonotonicInstant;
-use novarocks_execution::runtime::termination::{
-    DetachReason, DetachedWork, Termination, WorkKind,
-};
 use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
+use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
 };
 use tokio::sync::Notify;
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Debug)]
+pub enum WorkKind {
+    Task,
+    NodeExecution,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetachReason {
+    Deadline,
+    UnprovenExit,
+    Shutdown,
+}
+
+type DetachedWork = Box<dyn FnOnce() + Send>;
+
+/// The Worker decides when to detach. The role records the observation and
+/// returns a callback to run only after the original physical exit.
+pub trait WorkerTermination: Send + Sync + 'static {
+    fn timeout(&self) -> Duration;
+    fn has_detached_work(&self) -> bool;
+    fn detach(
+        &self,
+        query: novarocks_execution_types::QueryId,
+        kind: WorkKind,
+        reason: DetachReason,
+        waited: Duration,
+    ) -> DetachedWork;
+}
+
+#[cfg(test)]
+pub(crate) struct TestTermination(pub Duration);
+#[cfg(test)]
+impl WorkerTermination for TestTermination {
+    fn timeout(&self) -> Duration {
+        self.0
+    }
+    fn has_detached_work(&self) -> bool {
+        unreachable!()
+    }
+    fn detach(
+        &self,
+        _: novarocks_execution_types::QueryId,
+        _: WorkKind,
+        _: DetachReason,
+        _: Duration,
+    ) -> DetachedWork {
+        Box::new(|| {})
+    }
+}
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Debug)]
 enum Owner {
@@ -66,7 +114,7 @@ struct Schedule {
     due: BTreeSet<(MonotonicInstant, Owner)>,
 }
 struct Role {
-    termination: Termination,
+    termination: Box<dyn WorkerTermination>,
     now: OnceLock<Arc<dyn Fn() -> MonotonicInstant + Send + Sync>>,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
     service: OnceLock<novarocks_memory::LaneShards>,
@@ -90,9 +138,9 @@ pub struct WorkerLocalWork {
 }
 
 impl WorkerLocalActivity {
-    pub(crate) fn new(termination: Termination) -> Self {
+    pub(crate) fn new(termination: impl WorkerTermination) -> Self {
         Self(Arc::new(Role {
-            termination,
+            termination: Box::new(termination),
             now: OnceLock::new(),
             wake: OnceLock::new(),
             service: OnceLock::new(),
@@ -103,7 +151,7 @@ impl WorkerLocalActivity {
 
     /// For a standalone pool whose owner supplies its own monotonic timeline.
     pub fn with_clock(
-        termination: Termination,
+        termination: impl WorkerTermination,
         clock: Arc<dyn crate::WorkerMonotonicClock>,
     ) -> Self {
         let role = Self::new(termination);
@@ -111,8 +159,8 @@ impl WorkerLocalActivity {
         role
     }
 
-    pub fn termination(&self) -> &Termination {
-        &self.0.termination
+    pub fn termination(&self) -> &dyn WorkerTermination {
+        self.0.termination.as_ref()
     }
 
     /// The scheduler indexes are role metadata. Their tree nodes can outlive
@@ -231,7 +279,6 @@ impl WorkerLocalActivity {
                 owner.kind(),
                 reason,
                 now.saturating_duration_since(first),
-                None,
             ));
             drop(row);
             self.0.changed.notify_waiters();
@@ -261,7 +308,6 @@ impl WorkerLocalActivity {
                     owner.kind(),
                     DetachReason::Shutdown,
                     now.saturating_duration_since(first),
-                    None,
                 ));
             }
         }
@@ -441,7 +487,7 @@ impl WorkerLocalWork {
         drop(row);
         drop(schedule);
         if let Some(detached) = detached {
-            detached.exited("physical_exit");
+            detached();
         }
         self.role.notify();
     }

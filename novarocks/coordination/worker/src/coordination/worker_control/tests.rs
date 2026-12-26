@@ -27,7 +27,6 @@ use crate::{
     WorkerControlReplyBody, WorkerRequestError,
 };
 use novarocks_coordination_runtime::CoordinationExecutor;
-use novarocks_execution::runtime::termination::Termination;
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, NodeExecutionRef, OperationOutcome,
     QueryExecutionId, QueryId, testkit::task_operation_id,
@@ -48,7 +47,7 @@ fn start() -> (WorkerNodeRuntime, Arc<Host>) {
         clock: Arc::new(ManualClock::new()),
         assemble: Arc::new(move |_| fixture.services()),
         execution_ports: TaskExecutionPorts::new(
-            Termination::worker(Duration::from_secs(5)),
+            crate::local_activity::TestTermination(Duration::from_secs(5)),
             host.clone(),
             host.clone(),
         ),

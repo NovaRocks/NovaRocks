@@ -27,7 +27,6 @@ use crate::{
     },
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
-use novarocks_execution::runtime::termination::Termination;
 use novarocks_execution_types::failure::{FailureEvidence, FailureFact, FailureProjection};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, CancelReason, CancelTask, CodecOwnedContent,
@@ -156,7 +155,7 @@ impl Fixture {
         });
         let clock = Arc::new(ManualClock::new());
         let ports = Arc::new(TaskExecutionPorts::new(
-            Termination::worker(Duration::from_secs(5)),
+            crate::local_activity::TestTermination(Duration::from_secs(5)),
             host.clone(),
             host.clone(),
         ));
@@ -389,7 +388,7 @@ async fn drain_flag_fences_new_admission_while_accepted_creation_replays() {
 
 #[tokio::test(start_paused = true)]
 async fn a_held_preparation_detaches_only_its_task_before_node_release() {
-    use novarocks_execution::runtime::termination::WorkKind;
+    use crate::WorkKind;
     let mut f = Fixture::active(false).await;
     let activity = f.writer.services.execution.ports.local_activity();
     let create = f.create(1, 200);

@@ -124,17 +124,13 @@ impl ExecutionService {
             }
         }
         let mut registration = Registration(Some(&signals));
-        let measurements = Arc::<
-            novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements,
-        >::default();
-        let (statistics, final_statistics) =
-            TaskStatisticsProducer::new(task, sender.clone(), measurements.clone());
         let (dynamic_filters, filters) = TaskDynamicFilterProducer::new(task, sender.clone());
         let (start, permission) = oneshot::channel();
         let (stopped, ack) = oneshot::channel();
         let (retirement, mode) = oneshot::channel();
         let TaskJob {
             control: port,
+            statistics,
             run,
             prepare,
         } = node.job(TaskJobRequest {
@@ -157,10 +153,11 @@ impl ExecutionService {
             permission,
             stopped: ack,
             retirement: mode,
-            statistics: statistics.clone(),
-            final_statistics,
+            statistics: crate::TaskStatisticsRegistration {
+                task,
+                sender: sender.clone(),
+            },
             dynamic_filters,
-            measurements: measurements.clone(),
         });
         if let Err((_, job)) = jobs.spawn(&self.executor, NodeJob::Execute(task), run) {
             // The scope never took custody. Return the sealed materials to
@@ -171,11 +168,7 @@ impl ExecutionService {
         }
         registration.0 = None;
         drop(registration);
-        let control = Arc::new(Control {
-            signals,
-            port,
-            measurements,
-        });
+        let control = Arc::new(Control { signals, port });
         self.queue.enqueue(task, bytes, prepare);
         Ok(Execution {
             control,

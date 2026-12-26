@@ -162,9 +162,6 @@ impl ConnectorExecutionRoleBindingFactorySet {
     pub fn bind(
         &self,
         properties: &CatalogProperties,
-        #[cfg(novarocks_dev_controls)] observation: Option<
-            Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
-        >,
     ) -> Result<ConnectorExecutionRoleBinding, ConnectorMaterializationError> {
         let normalized =
             NormalizedCatalogProperties::try_new(properties.clone()).map_err(|detail| {
@@ -181,16 +178,7 @@ impl ConnectorExecutionRoleBindingFactorySet {
                 "connector execution role connector is not installed",
             ));
         };
-        let binding = factory.bind(&normalized)?;
-        #[cfg(novarocks_dev_controls)]
-        if let Some(observer) = observation {
-            observer.observe(&format!(
-                "{} catalog={:?}",
-                novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED,
-                properties.handle()
-            ));
-        }
-        Ok(binding)
+        factory.bind(&normalized)
     }
 }
 

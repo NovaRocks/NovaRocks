@@ -390,18 +390,15 @@ fn compose_worker_application_services(
         if mode == CatalogManagementMode::Static {
             let mut installed = Vec::with_capacity(definitions.len());
             for properties in definitions {
-                let runtime = execution_role_binding_factories
-                    .bind(
-                        &properties,
-                        #[cfg(novarocks_dev_controls)]
-                        None,
-                    )
-                    .map_err(|error| {
-                        WorkerApplicationError::new(
-                            WorkerApplicationErrorKind::Configuration,
-                            error,
-                        )
-                    })?;
+                let runtime =
+                    execution_role_binding_factories
+                        .bind(&properties)
+                        .map_err(|error| {
+                            WorkerApplicationError::new(
+                                WorkerApplicationErrorKind::Configuration,
+                                error,
+                            )
+                        })?;
                 installed.push((properties.handle().clone(), Arc::new(runtime)));
             }
             let installed = novarocks_worker::StaticCatalogDefinitions::try_new(installed)

@@ -1010,13 +1010,18 @@ impl WorkerNodeExecutionHost {
                     properties,
                     || !stopped() && !installed.is_released(),
                     move |properties| {
-                        factories
-                            .bind(
-                                properties,
-                                #[cfg(novarocks_dev_controls)]
-                                observation.clone(),
-                            )
-                            .map_err(CatalogManagerError::from_materialization)
+                        let binding = factories
+                            .bind(properties)
+                            .map_err(CatalogManagerError::from_materialization)?;
+                        #[cfg(novarocks_dev_controls)]
+                        if let Some(observer) = &observation {
+                            observer.observe(&format!(
+                                "{} catalog={:?}",
+                                novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED,
+                                properties.handle()
+                            ));
+                        }
+                        Ok(binding)
                     },
                 )
                 .map_err(|error| catalog_rejection(installed, error))?;
