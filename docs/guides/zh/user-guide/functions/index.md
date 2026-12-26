@@ -415,6 +415,7 @@
 | [`md5`](binary.md#md5) | scalar | `varbinary` | `varbinary` |
 | [`merge`](statistics.md#merge) | aggregate | `HyperLogLog` | `HyperLogLog` |
 | [`merge`](statistics.md#merge) | aggregate | `qdigest(V)` | `qdigest(V)` |
+| [`merge`](statistics.md#merge) | aggregate | `tdigest` | `tdigest` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `interval day to second` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p)` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p) with time zone` | `bigint` |
@@ -617,6 +618,8 @@
 | [`t_cdf`](math.md#t_cdf) | scalar | `double, double` | `double` |
 | [`t_pdf`](math.md#t_pdf) | scalar | `double, double` | `double` |
 | [`tan`](math.md#tan) | scalar | `double` | `double` |
+| [`tdigest_agg`](statistics.md#tdigest_agg) | aggregate | `double` | `tdigest` |
+| [`tdigest_agg`](statistics.md#tdigest_agg) | aggregate | `double, double` | `tdigest` |
 | [`timezone`](datetime.md#timezone) | scalar | `time(p) with time zone` | `varchar` |
 | [`timezone`](datetime.md#timezone) | scalar | `timestamp(p) with time zone` | `varchar` |
 | [`timezone_hour`](datetime.md#timezone_hour) | scalar | `time(p) with time zone` | `bigint` |
@@ -680,9 +683,11 @@
 | [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(bigint), double` | `bigint` |
 | [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(double), double` | `double` |
 | [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(real), double` | `real` |
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `tdigest, double` | `double` |
 | [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(bigint), array(double)` | `array(bigint)` |
 | [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(double), array(double)` | `array(double)` |
 | [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(real), array(double)` | `array(real)` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `tdigest, array(double)` | `array(double)` |
 | [`var_pop`](statistics.md#var_pop) | aggregate | `double` | `double` |
 | [`var_samp`](statistics.md#var_samp) | aggregate | `double` | `double` |
 | [`variance`](statistics.md#variance) | aggregate | `double` | `double` |

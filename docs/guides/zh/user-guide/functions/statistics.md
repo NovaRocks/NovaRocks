@@ -279,6 +279,30 @@ SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) FROM daily;
 
 用 `merge(qdigest(V)) → qdigest(V)` 合并相同参数类型的分位摘要。所有输入应使用相同的精度和衰减率。没有非空输入时返回 NULL。可以按天保存分位摘要，再按周合并并求中位数。这样每条原始记录仍按自己的权重参与计算。
 
+用 `merge(tdigest) → tdigest` 合并分组构建的 TDigest。合并会跳过 NULL，所有输入都为 NULL 时返回 NULL。分组方式和合并顺序可能影响近似值。
+
+### `tdigest_agg`
+
+<!-- doc:function -->
+
+`tdigest_agg(x[, weight]) → tdigest`
+
+汇总 DOUBLE 样本，供后续分位查询和合并使用。样本必须有限。默认权重为 1，显式权重须有限且至少为 1，可以有小数。任一参数为 NULL 时跳过该行。没有有效输入时返回 NULL。
+
+```sql
+WITH sample AS (
+    SELECT tdigest_agg(x, 1.5e0) AS d
+    FROM (VALUES 3e0, 7e0) t(x)
+)
+SELECT value_at_quantile(d, 0.6875e0),
+       values_at_quantiles(d, ARRAY[0.5e0, 0.6875e0])
+FROM sample;
+```
+
+单查返回 `7.0`，批量查询返回 `[5.0,6.5]`。批量查询从中位点开始，沿同一组质心继续插值，第二个分位的结果可以与单独查询不同。
+
+保存到 Iceberg 时显式转为 VARBINARY，读回后用 `CAST(sketch AS tdigest)` 恢复。转换时检查摘要格式，截断输入会报错。需要把格式错误转为 NULL 时使用 `TRY_CAST(sketch AS tdigest)`。直接查询摘要时，HTTP 客户端收到带类型的 Base64 字节。
+
 ### `qdigest_agg`
 
 <!-- doc:function -->
@@ -306,7 +330,11 @@ FROM summary;
 
 `value_at_quantile(qdigest(V), double) → V`
 
-按给定分位查找近似值。分位须在闭区间 [0, 1] 内。NaN 和越界值都会报错。`TRY` 不会屏蔽分位越界或摘要解码失败。
+按给定分位查找近似值。QDigest 的分位须在闭区间 [0, 1] 内。NaN 和越界值都会报错。`TRY` 不会屏蔽分位越界或摘要解码失败。
+
+`value_at_quantile(tdigest, double) → double`
+
+返回近似分位值。建议使用 [0, 1] 内的有限分位。越界报错，外层 `TRY` 不能捕获。NaN 会进入插值计算，结果取决于摘要中的质心。
 
 ### `values_at_quantiles`
 
@@ -315,6 +343,10 @@ FROM summary;
 `values_at_quantiles(qdigest(V), array(double)) → array(V)`
 
 按数组顺序查找多个分位。允许降序和重复，保持原位置。数组中单个 NULL 按分位 0 查询。整个数组为 NULL 时返回 NULL。空数组仍会检查摘要能否解码。
+
+`values_at_quantiles(tdigest, array(double)) → array(double)`
+
+按非递减顺序一次查询多个分位，允许重复。负零排在正零前，NaN 排在所有数字后。数组内的 NULL 按分位 0 查询。先检查整行顺序，再检查范围。降序错误可用 `TRY` 转为 NULL。顺序合法但分位越界时，`TRY` 仍会报错。
 
 ### `quantile_at_value`
 
