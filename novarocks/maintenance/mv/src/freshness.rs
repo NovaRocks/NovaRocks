@@ -238,6 +238,7 @@ impl MvSourceMappings {
     }
 }
 
+// Design: ADR-0406 (docs/adr/ADR-0406-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md)
 /// Check declarations before requesting any mapping or lineage evidence.
 pub fn mv_declaration_difference(
     published: &BindingDocument,
