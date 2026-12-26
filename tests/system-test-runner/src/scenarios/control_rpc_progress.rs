@@ -296,7 +296,9 @@ impl Progress {
     fn refuse(&self, context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
         self.with_sibling(context, session, |context, target, failure| {
             ensure!(
-                matches!(&failure,StatementFailure::Trino(error) if error.message.contains("Work admission is not ready")),
+                matches!(&failure, StatementFailure::Trino(error)
+                    if error.message.contains("[query.execution.control]")
+                        && error.message.contains("Executor is not ready")),
                 "expected original local RPC refusal, got {failure:?}"
             );
             let hits = read_fe(context, markers::CONTROL_RPC_CREATE_REFUSAL, target)?;

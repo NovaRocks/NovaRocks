@@ -74,6 +74,9 @@ impl CoordinatorWorkloadDeadlineSupervisor {
             deadlines,
             stopped,
             runtime.jobs().clone(),
+            // Use the role's parallelism, with a second slot so one slow
+            // callback cannot strand all other waiters on a single worker.
+            runtime.worker_threads().max(2),
             notifications,
         )));
         owner
@@ -188,6 +191,7 @@ async fn run_original_progress(
     deadlines: StatementService,
     stopped: StopToken,
     executor: JobExecutor,
+    parallelism: usize,
     mut notifications: UnboundedReceiver<Waker>,
 ) {
     let mut jobs: JobScope<(), ()> = JobScope::new(|_| {
@@ -199,16 +203,21 @@ async fn run_original_progress(
     });
     let clock = deadlines.run_deadlines(stopped);
     tokio::pin!(clock);
+    let mut draining = false;
     loop {
+        // Keep a burst of cancellations in the receiver. Submitting the
+        // entire burst to Tokio's blocking pool can grow a thread per wake.
         tokio::select! {
-            _ = &mut clock => break,
-            Some(waker) = notifications.recv() => dispatch(&mut jobs,&executor,waker),
-            Some(((),result)) = jobs.next(), if !jobs.is_empty() => observe(result),
+            _ = &mut clock, if !draining => {
+                draining = true;
+                notifications.close();
+            }
+            wake = notifications.recv(), if jobs.len() < parallelism => {
+                let Some(wake) = wake else { break };
+                dispatch(&mut jobs, &executor, wake);
+            }
+            Some(((), result)) = jobs.next(), if !jobs.is_empty() => observe(result),
         }
-    }
-    notifications.close();
-    while let Some(waker) = notifications.recv().await {
-        dispatch(&mut jobs, &executor, waker);
     }
     while let Some(((), result)) = jobs.next().await {
         observe(result);
@@ -222,12 +231,81 @@ fn observe(result: Result<(), JoinError>) {
 }
 
 fn dispatch(jobs: &mut JobScope<(), ()>, executor: &JobExecutor, wake: Waker) {
-    // Every registration supplies one already admitted notification. The
-    // runtime's blocking pool queues it when no worker is immediately free.
     // This scope stays open until the receiver has been drained. A callback
     // must never run on the deadline driver, even during shutdown.
     assert!(
         jobs.spawn_blocking(executor, (), move || deliver(wake))
             .is_ok()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::recipe::HoldGate;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    struct Callback<F>(F);
+    impl<F: Fn() + Send + Sync> Wake for Callback<F> {
+        fn wake(self: Arc<Self>) {
+            (self.0)();
+        }
+    }
+
+    fn callback(f: impl Fn() + Send + Sync + 'static) -> Waker {
+        Arc::new(Callback(f)).into()
+    }
+
+    #[tokio::test]
+    async fn one_blocked_notification_leaves_progress_and_shutdown_drains_the_tail() {
+        let runtime = CoordinationExecutor::for_test(tokio::runtime::Handle::current());
+        let (dispatch, receiver) = CoordinatorWorkloadDeadlineSupervisor::channel();
+        let send = Arc::new(dispatch);
+        let sender = send.clone();
+        let service = StatementService::new(
+            crate::workload::original_owner_test_workload(),
+            move |wake| sender(wake),
+        )
+        .unwrap();
+        let mut supervisor =
+            CoordinatorWorkloadDeadlineSupervisor::start(&runtime, service, receiver);
+        let gate = Arc::new(HoldGate::default());
+        let release = gate.release_guard();
+        let entered = Arc::new(Notify::new());
+        let ready = entered.clone();
+        send(callback(move || {
+            ready.notify_one();
+            gate.wait();
+        }));
+        let wait = Duration::from_secs(5);
+        tokio::time::timeout(wait, entered.notified())
+            .await
+            .unwrap();
+
+        let progress = Arc::new(Notify::new());
+        let next = progress.clone();
+        send(callback(|| panic!("notification failed")));
+        send(callback(move || next.notify_one()));
+        tokio::time::timeout(wait, progress.notified())
+            .await
+            .unwrap();
+
+        let delivered = Arc::new(AtomicUsize::new(0));
+        for _ in 0..16 {
+            let count = delivered.clone();
+            send(callback(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }));
+        }
+        drop(release);
+        tokio::time::timeout(wait, supervisor.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivered.load(Ordering::Relaxed), 16);
+    }
 }
