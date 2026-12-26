@@ -33,7 +33,9 @@ use anyhow::{Context, Result, bail, ensure};
 use arrow_array::{
     Array, Float32Array, Float64Array, LargeStringArray, StringArray, StringViewArray,
 };
-use novarocks_cluster_harness::{LaunchProfile, test_sessions::ClusterTestSessionPlan};
+use novarocks_cluster_harness::{
+    LaunchProfile, TestClusterOwner, test_sessions::ClusterTestSessionPlan,
+};
 use novarocks_observation_markers::ObservationAction;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::{Value, json};
@@ -262,8 +264,11 @@ fn verify_ranks(session: &mut SqlSession) -> Result<()> {
                 }
             }
             expected.sort();
-            let actual=session.execute(format!("SELECT tag, dense_rank() OVER (ORDER BY {key} {order}), count(*) OVER (PARTITION BY {key})
-                FROM {SAMPLES} WHERE rep=0 ORDER BY tag"))?;
+            let actual = session.execute(format!(
+                "SELECT tag, dense_rank() OVER (ORDER BY {key} {order}),
+                        count(*) OVER (PARTITION BY {key})
+                 FROM {SAMPLES} WHERE rep=0 ORDER BY tag"
+            ))?;
             ensure!(actual.rows.len() == expected.len());
             for (row, (tag, rank, count)) in actual.rows.iter().zip(expected) {
                 ensure!(
@@ -276,11 +281,17 @@ fn verify_ranks(session: &mut SqlSession) -> Result<()> {
                 );
             }
         }
-        let suffix=session.execute(format!("SELECT count(*) OVER (ORDER BY {key} ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
-            FROM {SAMPLES} WHERE rep=0 AND tag IN ('p','a','n') ORDER BY {key}"))?;
+        let suffix = session.execute(format!(
+            "SELECT count(*) OVER (ORDER BY {key} ASC NULLS LAST
+                    ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+             FROM {SAMPLES} WHERE rep=0 AND tag IN ('p','a','n') ORDER BY {key}"
+        ))?;
         ensure!(sql::integer_column(&suffix)? == [3, 2, 1]);
-        let tail=session.execute(format!("SELECT is_nan(last_value({key}) OVER (ORDER BY {key} ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING))
-            FROM {SAMPLES} WHERE rep=0 AND tag IN ('p','a')"))?;
+        let tail = session.execute(format!(
+            "SELECT is_nan(last_value({key}) OVER (ORDER BY {key}
+                    ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING))
+             FROM {SAMPLES} WHERE rep=0 AND tag IN ('p','a')"
+        ))?;
         ensure!(
             tail.rows
                 == [
@@ -311,7 +322,10 @@ fn verify_ranks(session: &mut SqlSession) -> Result<()> {
 }
 
 fn ledger(session: &mut SqlSession) -> Result<()> {
-    session.execute(format!("CREATE TABLE {LEDGER} (id BIGINT, tenant BIGINT, account_id BIGINT, merchant_id BIGINT, v BIGINT)"))?;
+    session.execute(format!(
+        "CREATE TABLE {LEDGER} (id BIGINT, tenant BIGINT, account_id BIGINT,
+         merchant_id BIGINT, v BIGINT)"
+    ))?;
     // Each position in the 2x2 input comes from a distinct insert.
     for (i, v) in [1, 2, 4, 8].into_iter().enumerate() {
         let insert = format!(
@@ -343,17 +357,29 @@ fn queries() -> Vec<Case> {
         for (left, right) in [("mz", "pz"), ("a", "b")] {
             let mut tags = [left, right];
             tags.sort();
-            cases.push(Case{
-                sql:format!("SELECT tag, count(*) OVER w, rank() OVER w FROM {SAMPLES}
-                    WHERE tag IN ('{left}','{right}') WINDOW w AS (PARTITION BY {key}) ORDER BY tag"),
-                expected:tags.into_iter().flat_map(|tag|vec![json!([tag,2*REPEATS,1]);REPEATS as usize]).collect(),
-                exchanges:1,distributed:false,
+            cases.push(Case {
+                sql: format!(
+                    "SELECT tag, count(*) OVER w, rank() OVER w FROM {SAMPLES}
+                     WHERE tag IN ('{left}','{right}') WINDOW w AS (PARTITION BY {key})
+                     ORDER BY tag"
+                ),
+                expected: tags
+                    .into_iter()
+                    .flat_map(|tag| vec![json!([tag, 2 * REPEATS, 1]); REPEATS as usize])
+                    .collect(),
+                exchanges: 1,
+                distributed: false,
             });
         }
     }
-    cases.push(Case{
-        sql:format!("SELECT tag, count(*) OVER w, rank() OVER w FROM {CHAR_INPUT} WINDOW w AS (PARTITION BY k) ORDER BY tag"),
-        expected:vec![json!(["a",2*REPEATS,1]);(2*REPEATS) as usize],exchanges:1,distributed:false,
+    cases.push(Case {
+        sql: format!(
+            "SELECT tag, count(*) OVER w, rank() OVER w FROM {CHAR_INPUT}
+             WINDOW w AS (PARTITION BY k) ORDER BY tag"
+        ),
+        expected: vec![json!(["a", 2 * REPEATS, 1]); (2 * REPEATS) as usize],
+        exchanges: 1,
+        distributed: false,
     });
     for (third, compatible) in [(false, false), (true, false), (false, true)] {
         let prefix = if compatible { "tenant, " } else { "" };
@@ -579,7 +605,10 @@ impl OrderedWindow {
             }
             if pending.is_empty() {
                 ensure!(bytes > 0, "no exchange data recorded");
-                context.action(format!("Window {index} returned {} rows after {} hash exchanges, {} receivers read {bytes} bytes",rows.len(),case.exchanges,receivers.len()));
+                context.action(format!(
+                    "Window {index} returned {} rows after {} hash exchanges. {} receivers read {bytes} bytes",
+                    rows.len(), case.exchanges, receivers.len()
+                ));
                 return Ok(());
             }
             let remaining = context.deadline().saturating_duration_since(Instant::now());
