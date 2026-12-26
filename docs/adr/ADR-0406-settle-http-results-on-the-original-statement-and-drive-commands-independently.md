@@ -1,5 +1,5 @@
 ---
-id: ADR-0405
+id: ADR-0406
 title: "Settle HTTP results on the original statement and drive commands independently"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active

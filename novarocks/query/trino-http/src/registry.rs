@@ -264,7 +264,7 @@ impl TrinoQueryRegistry {
         true
     }
 
-    // Design: ADR-0405 (docs/adr/ADR-0405-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)
+    // Design: ADR-0406 (docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)
     pub(crate) async fn get(
         self: &Arc<Self>,
         entry: &Arc<QueryEntry>,

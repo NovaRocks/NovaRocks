@@ -133,7 +133,7 @@ impl CoordinatorQueryService {
         pending
     }
 
-    // Design: ADR-0405 (docs/adr/ADR-0405-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)
+    // Design: ADR-0406 (docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)
     async fn supervise_command<T: Send + 'static>(
         &self,
         original_decision: &Arc<StatementDecision>,
