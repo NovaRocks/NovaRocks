@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -144,6 +145,64 @@ def retained_identity(args, dev, home, device, probe, metadata, recorded):
     return record
 
 
+def ext4_state(path):
+    header = output('env', 'LC_ALL=C', 'dumpe2fs', '-h', path)
+    fields = {key.strip(): value.strip() for key, value in
+              (line.split(':', 1) for line in header.splitlines() if ':' in line)}
+    features = fields['Filesystem features'].split()
+    if (fields['Filesystem state'] != 'clean' or 'has_journal' not in features
+            or 'journal_dev' in features or int(fields.get('FS Error count', '0'))):
+        raise ValueError('ext4 requires inspection beyond journal recovery')
+    return {'state': fields['Filesystem state'], 'needs_recovery': 'needs_recovery' in features}
+
+
+def check_writable(target):
+    options = output('findmnt', '-n', '--mountpoint', target, '-o', 'FSTYPE,OPTIONS').split()
+    if len(options) != 2 or options[0] != 'ext4' or 'rw' not in options[1].split(','):
+        raise ValueError('retained filesystem must be mounted read-write')
+
+
+def mount_retained(path, mount_identity):
+    mounted = mountpoint(MOUNT)
+    if mounted and mounted != mount_identity:
+        raise ValueError('unexpected retained volume already mounted')
+    before = ext4_state(path)
+    replay = not mounted and before['needs_recovery']
+    if not mounted:
+        start = time.time()
+        subprocess.run(['mount', '-t', 'ext4', path, MOUNT], check=True)
+    if mountpoint(MOUNT) != mount_identity:
+        raise ValueError('retained volume mount source changed')
+    check_writable(MOUNT)
+    after = ext4_state(path)
+    evidence = {'before': before, 'after': after, 'already_mounted': bool(mounted), 'replayed': replay}
+    if replay:
+        lines = output('journalctl', '--no-pager', '-k', '-o', 'cat', '--since', f'@{start:.6f}')
+        messages = [s for s in lines.splitlines() if 'EXT4-fs (' + Path(path).name + ')' in s]
+        if not any('recovery complete' in line for line in messages):
+            raise ValueError('kernel journal replay was not confirmed')
+        evidence['kernel'] = messages
+    return evidence
+
+
+def unmount_retained(path, number, record, stores):
+    # Check all sources before the first unmount. No lazy or forced unmount.
+    bindings = [*reversed(list(stores.items())), ('', MOUNT)]
+    for name, target in bindings:
+        current = mountpoint(target)
+        if current and current != [record['uuid'], '/' + name, number]:
+            raise ValueError('refusing to unmount another volume')
+    for _, target in bindings:
+        if mountpoint(target):
+            subprocess.run(['umount', '--', target], check=True)
+        if mountpoint(target):
+            raise ValueError('retained volume is still mounted')
+    after = ext4_state(path)
+    if after['needs_recovery']:
+        raise ValueError('work disk was not cleanly unmounted')
+    return {'disk_id': record['disk_id'], 'uuid': record['uuid'], 'unmounted': True, 'ext4': after}
+
+
 def prepare(args):
     layout = args.get('layout')
     retained = 'initial_uuid' in args
@@ -159,6 +218,8 @@ def prepare(args):
         raise ValueError('system-tools requires the exact fresh disposable task disk or the original retained disk')
     if MOUNT.resolve() != MOUNT or RECORD.resolve() != RECORD:
         raise ValueError('storage control path is a symlink')
+    if args.get('unmount') and (not retained or not args.get('volume')):
+        raise ValueError('cannot unmount an unidentified retained volume')
     try:
         dev = pwd.getpwnam(args['user'])
     except KeyError:
@@ -212,6 +273,8 @@ def prepare(args):
     if layout == SYSTEM_TOOLS and (recorded.get('disk_id') != disk['DiskId']
             or recorded.get('size_gib') != disk['Size'] or recorded.get('format_state') not in ('pending', 'formatted')):
         raise ValueError('disk binding belongs to a different task volume')
+    if args.get('unmount'):
+        return unmount_retained(path, number, recorded, stores_for(home, layout))
     if probe.returncode == 2:
         may_format = recorded.get('format_state') == 'pending' if layout == SYSTEM_TOOLS else args['mode'] == 'cold'
         signatures = json.loads(output('wipefs', '--json', '--output', 'TYPE', path))['signatures']
@@ -226,7 +289,9 @@ def prepare(args):
         recorded['format_state'] = 'formatted'
         save_record(recorded)
     MOUNT.mkdir(parents=True, exist_ok=True)
-    if not mountpoint(MOUNT):
+    if retained:
+        recovery = mount_retained(path, [recorded['uuid'], '/', number])
+    elif not mountpoint(MOUNT):
         if any(MOUNT.iterdir()):
             raise ValueError('data mount would cover existing files')
         subprocess.run(['mount', '-t', 'ext4', path, MOUNT], check=True)
@@ -239,9 +304,13 @@ def prepare(args):
         if source.resolve() != source or target.resolve() != target:
             raise ValueError('storage target is a symlink')
         if not source.exists():
+            if retained and args['volume'] is not None:
+                raise ValueError('retained work disk lacks an original directory')
             source.mkdir()
             if target.is_relative_to(home):
                 os.chown(source, dev.pw_uid, dev.pw_gid)
+        elif retained and (not source.is_dir() or (source.stat().st_uid, source.stat().st_gid) != (dev.pw_uid, dev.pw_gid)):
+            raise ValueError('retained work directory has an unexpected owner')
         if not target.parent.exists():
             if target.parent not in (home / '.cache', home / '.cargo'):
                 raise ValueError('unexpected storage parent')
@@ -254,9 +323,11 @@ def prepare(args):
             subprocess.run(['mount', '--bind', source, target], check=True)
         if mountpoint(target) != [recorded['uuid'], '/' + name, number]:
             raise ValueError(f'unexpected data binding for {target}')
+        if retained:
+            check_writable(target)
         entries.append((target, f'{source} {target} none bind,x-systemd.requires-mounts-for={MOUNT} 0 0'))
     if retained:
-        return {**recorded, 'device': path}
+        return {**recorded, 'device': path, 'recovery': recovery}
     fstab = FSTAB
     previous = fstab.read_text()
     lines = previous.splitlines()

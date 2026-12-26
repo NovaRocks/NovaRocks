@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 from pathlib import Path
 import shlex
@@ -40,7 +41,7 @@ def original_disks(config, ecs, instance_id, *, work_disk=False):
     return sorted(({k: d.get(k) for k in fields} for d in rows), key=lambda disk: disk['Device'])
 
 
-def prepare_guest(config, ecs, opening, instance_id, execute_command):
+def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount=False):
     disks = original_disks(config, ecs, instance_id, work_disk='work_disk' in opening)
     standard = opening.get('storage_layout') == binding.SYSTEM_TOOLS
     if standard and opening.get('purpose') == 'image-builder':
@@ -78,12 +79,20 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command):
         args['layout'] = binding.SYSTEM_TOOLS
     if 'disk_owner' in opening:
         args.update(volume=opening['volume'], initial_uuid=opening['work_disk']['uuid'])
+    if unmount:
+        if 'disk_owner' not in opening or not opening['volume']:
+            raise ValueError('unmount requires the original retained volume receipt')
+        args['unmount'] = True
     repo = Path(__file__).resolve().parents[3]
     script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
                                       + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
     payload = base64.b64encode(json.dumps(args).encode()).decode()
+    if 'disk_owner' in opening:
+        compressed = base64.b64encode(gzip.compress(script.encode())).decode()
+        script = f"import base64, gzip\nexec(gzip.decompress(base64.b64decode('{compressed}')))"
     result = execute_command('set -eu\n/usr/bin/python3 -I - ' + shlex.quote(payload)
-                             + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n', 'task-storage')
+                             + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n',
+                             'unmount-storage' if unmount else 'task-storage')
     return {'disks': disks, 'layout': json.loads(result)}
 
 

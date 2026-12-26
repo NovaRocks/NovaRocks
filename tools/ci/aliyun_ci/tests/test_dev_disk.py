@@ -22,12 +22,14 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import threading
+import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_cloud as cloud, dev_disk, dev_image_binding as binding
 from aliyun_ci.config import validate_config
+from aliyun_ci.dev_task import resume_dev, close_dev, status_dev
 from .test_dev_task import ECS, NOW, Store, config
 
 
@@ -58,6 +60,11 @@ class Compute(ECS):
                 instance.update({k: self.launch[k] for k in ('InstanceType', 'InstanceChargeType', 'SpotStrategy', 'ZoneId')})
                 instance['VpcAttributes'] = {'VSwitchId': 'vsw-original'}
                 return reply
+            if action == 'StopInstance':
+                self.calls.append((action, params))
+                assert params['ForceStop'] is False
+                self.instances[params['InstanceId']]['Status'] = 'Stopped'
+                return {}
             if action == 'DeleteInstance':
                 reply = super().call(action, **params)
                 if self.disk and self.disk['InstanceId'] == params['InstanceId']:
@@ -99,6 +106,9 @@ class DiskTests(unittest.TestCase):
         self.cfg = validate_config(self.value)
         self.ecs = Compute(self.cfg)
         self.oss = Store()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.opts = dict(task='checkout', evidence_root=Path(directory.name), now=lambda: NOW, sleep=lambda _: None)
 
     def opening(self, **kw):
         return cloud.open_attempt(self.cfg, self.oss, 'checkout', False, lambda: NOW, ecs=self.ecs, **kw)
@@ -173,3 +183,45 @@ class DiskTests(unittest.TestCase):
         self.assertNotEqual(binding.digest(first), binding.digest(second))
         self.assertEqual(first['data_disks'], [])
         self.assertEqual(first['template_version'], second['template_version'])
+
+    def test_reconnect_release_and_replace_preserve_one_original_disk_and_dirty_files(self):
+        first = self.allocate('original')
+        opening = self.opening()
+        layout = dict(disk_id='d-retained', uuid=opening['work_disk']['uuid'], label='novarocks-dev',
+                      size_gib=150, user='ubuntu', uid=1000, gid=1000, home='/home/ubuntu', bindings={},
+                      root='/srv/novarocks-dev', format_state='formatted')
+        guest = Mock(storage={'layout': layout})
+        guest._run.return_value = b'0' * 40 + b'\n M src/main.rs\n?? notes\n'
+        def recover():
+            return resume_dev(self.cfg, self.ecs, self.oss, guest_factory=Mock(return_value=guest), **self.opts)
+        self.assertEqual(recover()['instance_id'], first['InstanceId'])
+        proof = dict(unmounted=True, disk_id=layout['disk_id'], uuid=layout['uuid'], ext4={'needs_recovery': False})
+        with patch('aliyun_ci.dev_storage.prepare_guest', return_value={'layout': proof}) as unmount:
+            closed = close_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        self.assertTrue(unmount.call_args.kwargs['unmount'])
+        self.assertFalse(self.ecs.calls_for('DeleteInstance')[0]['Force'])
+        self.assertEqual(closed['disk']['state'], 'retained')
+        with self.assertRaisesRegex(ValueError, 'dev-resume'):
+            self.opening()
+        current = recover()
+        self.assertEqual(current['previous_instance_id'], first['InstanceId'])
+        self.assertNotEqual(first['InstanceId'], current['instance_id'])
+        self.assertEqual(current['git_status'], [' M src/main.rs', '?? notes'])
+        self.assertEqual(current['test'], 'not_run')
+        self.assertEqual(status_dev(self.cfg, self.ecs, self.oss, **self.opts)['disk']['state'], 'attached')
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 2)
+        self.assertEqual({x['DiskId'] for x in self.ecs.calls_for('AttachDisk')}, {'d-retained'})
+        guest.stage.assert_not_called()
+        guest.start.assert_not_called()
+
+    def test_original_compute_loss_does_not_permit_guessing_an_attached_or_missing_disk(self):
+        instance = self.allocate('original')
+        del self.ecs.instances[instance['InstanceId']]
+        with self.assertRaisesRegex(ValueError, 'still attached'):
+            resume_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        self.ecs.disk = None
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            resume_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)

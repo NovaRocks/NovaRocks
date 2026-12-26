@@ -109,6 +109,8 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
         if opening['purpose'] != purpose or bool(qualifier) != opening['qualify']:
             raise ValueError('open attempt has a different development or image purpose')
         check_size_choice(opening, data_disk_size_gib)
+        if opening.get('previous_attempt') and not optional(oss, attempt_root(config, opening) + '/restored.json'):
+            raise ValueError('finish dev-resume before submitting a new round')
         return opening
     if opening and 'disk_owner' in opening:
         raise ValueError('retained task already exists; use dev-resume with the original disk')
@@ -174,6 +176,39 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
         raise ValueError('another controller opened this task with a different purpose')
     check_size_choice(actual, data_disk_size_gib)
     return actual
+
+
+def replacement(config, ecs, oss, previous, closed, now):
+    if ('disk_owner' not in previous or previous['purpose'] != 'development' or not closed
+            or closed.get('compute') != 'released' or closed.get('attempt') != previous['attempt']):
+        raise ValueError('replacement requires confirmed release of the original retained task')
+    if closed['instance_id'] and exact(config, ecs, previous, closed['instance_id'], ownership_only=True):
+        raise ValueError('the previous compute instance still exists')
+    if find_claim(config, ecs, previous):
+        raise ValueError('a previous compute claim is still active')
+    number = previous['attempt'] + 1
+    key = attempt_root(config, dict(previous, attempt=number)) + '/open.json'
+    existing = optional(oss, key)
+    if not existing:
+        disk = dev_disk.disposition(config, ecs, oss, previous)
+        if disk['state'] != 'retained' or disk['disk_id'] != closed.get('disk', {}).get('disk_id'):
+            raise ValueError('original work disk is missing or not available')
+        start = now()
+        end = start + timedelta(minutes=sum(config['deadline'].values()))
+        end = end.replace(second=0, microsecond=0) + timedelta(minutes=int(bool(end.second or end.microsecond)))
+        deadline = end - timedelta(minutes=config['deadline']['teardown_reserve_minutes']
+                                   + config['deadline']['upload_reserve_minutes'])
+        token = hashlib.sha256(encode([previous['token'], number, disk['disk_id']])).hexdigest()
+        tags = dict(previous['tags'], run_id='local-' + token[:24], run_attempt=str(number), deadline=timestamp(end))
+        proposal = dict(previous, attempt=number, token=token, tags=tags, previous_attempt=previous['attempt'],
+                        previous_instance_id=closed['instance_id'], opened=timestamp(start),
+                        deadline=timestamp(deadline), auto_release=timestamp(end))
+        validate_launch(config, ecs, oss, proposal)
+        existing = elect(oss, key, proposal)
+    if (existing['attempt'] != number or existing.get('previous_attempt') != previous['attempt']
+            or any(existing.get(k) != previous[k] for k in ('task', 'disk_owner', 'work_disk', 'preparation_sha', 'template'))):
+        raise ValueError('concurrent replacement selected a different original task')
+    return existing
 
 
 def validate_launch(config, ecs, oss, opening):
@@ -348,6 +383,11 @@ def allocate(config, ecs, oss, opening, timeline, now, sleep):
                 raise ValueError('insufficient time to create a work disk before auto release')
             dev_disk.ensure(config, ecs, oss, opening, timeline.observer, now, sleep)
         identifier = find_claim(config, ecs, opening)
+        if not identifier:
+            if 'disk_owner' in opening and dev_disk.disposition(config, ecs, oss, opening)['state'] != 'retained':
+                identifier = find_claim(config, ecs, opening)
+                if not identifier:
+                    raise ValueError('original disk is not available for new compute')
         if not identifier:
             if parse_time(opening['auto_release']) < now() + timedelta(minutes=30):
                 raise ValueError('insufficient time for a new allocation before the immutable auto release')

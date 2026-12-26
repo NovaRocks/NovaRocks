@@ -118,14 +118,12 @@ def ensure(config, ecs, oss, opening, observer, now, sleep):
     owner = cloud.elect(oss, key, {'observer': observer, 'token': request['ClientToken']})
     if owner['token'] != request['ClientToken']:
         raise ValueError('competing work disk request')
-    issued_id = None
     if owner['observer'] == observer and not inventory(ecs, opening):
         params = {k: request[k] for k in ('ZoneId', 'Size', 'Category', 'PerformanceLevel', 'ClientToken', 'SnapshotId')
                   if k in request}
         try:
             result = ecs.call('CreateDisk', RegionId=opening['region'], Tag=tag_query(request['tags']), **params)
-            issued_id = result['DiskId']
-            oss.put(prefix + '/disk-created.json', cloud.encode({'disk_id': issued_id}), write_once=True)
+            oss.put(prefix + '/disk-created.json', cloud.encode({'disk_id': result['DiskId']}), write_once=True)
         except (ConnectionError, TimeoutError):
             pass
         except APIError as exc:
@@ -193,3 +191,75 @@ def verify_attached(opening, disks, disk_id):
             or any(data[0][k] != desired[k] for k in ('Size', 'Category', 'PerformanceLevel'))):
         raise ValueError('attached volume is not the requested retained work disk')
     return data[0]
+
+
+def disposition(config, ecs, oss, opening):
+    saved = original(config, oss, opening)
+    if not saved:
+        return {'state': 'unconfirmed', 'request': opening['work_disk']['ClientToken']}
+    disk = inventory(ecs, opening, saved['disk_id'])
+    facts = {'disk_id': saved['disk_id'], 'zone_id': opening['work_disk']['ZoneId']}
+    if not disk:
+        return {**facts, 'state': 'missing'}
+    state = ('retained' if available(disk) else 'attached'
+             if disk.get('InstanceId') and disk['Status'] == 'In_use' else 'unconfirmed')
+    return {**facts, 'state': state, 'delete_with_instance': disk['DeleteWithInstance'],
+            'status': disk['Status'], 'instance_id': disk.get('InstanceId') or None}
+
+
+def release_compute(config, ecs, oss, opening, identifier, instance, timeline, now, sleep):
+    from datetime import timedelta
+    from . import cloud_command, dev_storage
+    from .lifecycle import delete_exact
+    from .plan import timestamp
+
+    deadline = now() + timedelta(minutes=config['deadline']['teardown_reserve_minutes'])
+    attempt = cloud.attempt_root(config, opening)
+    saved = original(config, oss, opening)
+    if not saved:
+        if cloud.optional(oss, root(config, opening) + '/disk-issued.json'):
+            raise ValueError('resolve original disk issuance before closing')
+        raise ValueError('cannot close without a disk receipt; resolve the original request')
+    disk = disposition(config, ecs, oss, opening)
+    if instance:
+        if disk['state'] == 'attached' and disk['instance_id'] == identifier:
+            volume = cloud.optional(oss, root(config, opening) + '/volume.json')
+            if instance['Status'] == 'Running' and volume and not cloud.optional(oss, attempt + '/unmounted.json'):
+                def execute(script, name):
+                    command = cloud_command.dispatch(config, ecs, identifier, script, timestamp(deadline),
+                        persist=lambda data: (timeline.directory / (name + '.json')).write_bytes(cloud.encode(data)),
+                        now=now, sleep=sleep)
+                    result = cloud_command.wait(config, ecs, command, now=now, sleep=sleep)
+                    if result['status'] != 'Success' or result['exit_code'] != 0 or result.get('dropped'):
+                        raise ValueError('clean work disk unmount has not been confirmed')
+                    return result['output']
+                context = dict(opening, original_disk_id=disk['disk_id'], volume=volume)
+                observation = dev_storage.prepare_guest(config, ecs, context, identifier, execute, unmount=True)['layout']
+                if (observation.get('unmounted') is not True or observation['disk_id'] != disk['disk_id']
+                        or observation['uuid'] != volume['uuid'] or observation['ext4']['needs_recovery']):
+                    raise ValueError('work disk unmount proof differs from original identity')
+                cloud.elect(oss, attempt + '/unmounted.json', observation)
+        elif disk['state'] != 'retained' or cloud.optional(oss, attempt + '/running-disks.json'):
+            raise ValueError('work disk is missing, detached unexpectedly or owned by a different instance')
+        cloud.elect(oss, attempt + '/pre-release-disk.json', disk)
+        if instance['Status'] == 'Running':
+            ecs.call('StopInstance', RegionId=opening['region'], InstanceId=identifier, ForceStop=False)
+        while now() < deadline:
+            current = cloud.exact(config, ecs, opening, identifier, ownership_only=True)
+            if not current:
+                break
+            if current['Status'] == 'Stopped':
+                before = disposition(config, ecs, oss, opening)
+                if before != disk:
+                    raise ValueError('work disk changed before instance release')
+                delete_exact(config, ecs, identifier, opening['tags'], now=now, sleep=sleep, force=False)
+                break
+            sleep(3)
+        else:
+            raise TimeoutError('original compute has not stopped')
+    while now() < deadline:
+        disk = disposition(config, ecs, oss, opening)
+        if disk['state'] in ('retained', 'missing') or disk.get('instance_id') not in (None, identifier):
+            break
+        sleep(3)
+    return disk

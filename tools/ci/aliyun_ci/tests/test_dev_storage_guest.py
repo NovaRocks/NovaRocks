@@ -55,6 +55,9 @@ class WorkerStorageTests(unittest.TestCase):
         self.formats = []
         self.interrupt_after_format = False
         self.owners = []
+        self.features = 'has_journal ext_attr'
+        self.fs_state = 'clean'
+        self.findmnt = 'ext4 rw,relatime'
         for name, value in {
             'MOUNT': self.root / 'data', 'RECORD': self.root / 'control/storage.json',
             'FSTAB': self.fstab, 'SYSTEM': self.root, 'output': self.output,
@@ -72,6 +75,12 @@ class WorkerStorageTests(unittest.TestCase):
         return mocked
 
     def output(self, *argv):
+        if argv[0] == 'env' and argv[2] == 'dumpe2fs':
+            return f'Filesystem state: {self.fs_state}\nFilesystem features: {self.features}'
+        if argv[0] == 'findmnt':
+            return self.findmnt
+        if argv[0] == 'journalctl':
+            return 'EXT4-fs (vdb): recovery complete'
         if argv[0] == 'lsblk':
             return json.dumps({'blockdevices': [self.row]})
         if argv[0] == 'wipefs':
@@ -93,6 +102,8 @@ class WorkerStorageTests(unittest.TestCase):
             self.mounts[argv[-1]] = [self.signature['UUID'], '/', self.row['maj:min']]
         elif argv[:2] == ['mount', '--bind']:
             self.mounts[argv[-1]] = [self.signature['UUID'], '/' + argv[-2].name, self.row['maj:min']]
+        elif argv[:2] == ['umount', '--']:
+            del self.mounts[argv[-1]]
         elif argv != ['systemctl', 'daemon-reload']:
             self.fail(f'unexpected command: {argv}')
         return subprocess.CompletedProcess(argv, 0, '', '')
@@ -134,6 +145,29 @@ class WorkerStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'probe'):
             self.retained()
         self.assertFalse(self.mounts or self.formats)
+
+    def test_only_journal_replay_is_admitted_and_normal_unmount_removes_all_bindings(self):
+        self.signature = dict(UUID='2e759dff-7164-4076-ac2b-b5faaf7bfc06', TYPE='ext4', LABEL=self.storage.LABEL)
+        self.features += ' needs_recovery'
+        self.fs_state = 'clean with errors'
+        with self.assertRaisesRegex(ValueError, 'beyond journal'):
+            self.retained()
+        self.assertFalse(self.mounts or self.formats)
+        self.fs_state = 'clean'
+        record = self.retained()
+        self.assertTrue(record['recovery']['replayed'])
+        self.assertTrue(record['recovery']['kernel'])
+        self.assertFalse(self.formats)
+        self.features = 'has_journal'
+        volume = {k: v for k, v in record.items() if k not in ('layout', 'device', 'format_state', 'recovery')}
+        self.assertTrue(self.retained(volume, unmount=True)['unmounted'])
+        self.assertFalse(self.mounts)
+
+    def test_unexpected_read_only_mount_is_not_bound_to_worker(self):
+        self.findmnt = 'ext4 ro,relatime'
+        with self.assertRaisesRegex(ValueError, 'read-write'):
+            self.retained()
+        self.assertEqual([self.storage.MOUNT], list(self.mounts))
 
     def test_prebaked_worker_reuses_tools_and_initializes_only_its_own_blank_disk(self):
         binary = self.home / '.cargo/bin/rustup'

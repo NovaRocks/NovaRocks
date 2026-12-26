@@ -520,10 +520,14 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
     if (closed.get('compute') != 'released' or closed.get('instance_id') != previous['instance_id']
             or closed.get('archive') != 'verified'):
         raise ValueError('fresh qualification instance release or archived round is unconfirmed')
+    if 'work_disk' in config.data and closed.get('disk', {}).get('state') != 'retained':
+        raise ValueError('qualification work disk retention is unconfirmed')
     release = {'schema':2,'region':config['region'],'image_id':image_id,'base_image_id':candidate.get('base_image_id'),
                'preparation_sha':candidate['preparation_sha'],'template_id':selected['id'],
                'template_version':selected['version'],'binding_sha256':binding.digest(target),
                'qualification':{**previous,'compute':'released'}}
     # This is the first record accepted by normal warm dev-run.
+    if 'work_disk' in config.data:
+        release['qualification']['disk'] = closed['disk']
     oss.put(root + '/qualified.json', cloud.encode(release), write_once=True)
     return release

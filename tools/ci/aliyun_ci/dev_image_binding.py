@@ -168,6 +168,11 @@ def verify_release(config, release, template, base_image, preparation_sha, bound
     if not release or any(release.get(k) != v for k, v in expected.items()):
         raise ValueError('image and fixed template have no matching qualified release record')
     qualification = release.get('qualification', {})
+    if bound and bound.get('storage_layout') == SYSTEM_TOOLS and not bound['data_disks']:
+        disk = qualification.get('disk', {})
+        if (disk.get('state') != 'retained' or disk.get('delete_with_instance') is not False
+                or not re.fullmatch('d-[A-Za-z0-9-]+', disk.get('disk_id', ''))):
+            raise ValueError('system-only qualification requires independent disk release evidence')
     if bound and qualification.get('binding_sha256') != expected['binding_sha256']:
         raise ValueError('qualification is for another numeric target or image capture')
     archive = qualification.get('archive', {})

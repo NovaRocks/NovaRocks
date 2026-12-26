@@ -30,6 +30,7 @@ import time
 import uuid
 
 from . import dev_cloud as cloud
+from . import dev_disk
 from . import source_bundle
 from .config import positive
 from .dev_timing import Timeline, check_identity, receive
@@ -47,14 +48,16 @@ def add_commands(sub):
     run.add_argument('--rust-filter', help='Exact nextest filter expression for a targeted Rust batch')
     run.add_argument('--request-id', help='Idempotency key for an intentional rerun of the same candidate')
     run.add_argument('--data-disk-size-gib', type=int, metavar='N',
-                     help='Size of the task-owned blank work disk in GiB (default: numeric template size)')
+                     help='Size of a new work disk in GiB (defaults to the deployment selection)')
+    resume = sub.add_parser('dev-resume', help='Recover the original work disk without importing or running a candidate')
+    resume.add_argument('--task', required=True)
     status = sub.add_parser('dev-status', help='Recover the original instance and candidate round')
     status.add_argument('--task', required=True)
     status.add_argument('--follow', action='store_true')
     close = sub.add_parser('dev-close', help='Recover evidence and release the original instance')
     close.add_argument('--task', required=True)
     close.add_argument('--cancel', action='store_true', help='Cancel an active writer and wait for its actual exit')
-    for parser in (run, status, close):
+    for parser in (run, status, close, resume):
         parser.add_argument('--evidence-root', type=Path, help='Worktree-local parent directory for this observation')
 
 
@@ -68,11 +71,14 @@ def execute(config, args):
                         requested_utc=args.requested_utc, **args_root)
         return value, int(not value.get('passed'))
     services = adapters(config)
+    if args.command == 'dev-resume':
+        return resume_dev(config, services['ecs'], services['oss'], task=args.task, **args_root), 0
     if args.command == 'dev-status':
         value = status_dev(config, services['ecs'], services['oss'], task=args.task, follow=args.follow, **args_root)
         return value, 0
     value = close_dev(config, services['ecs'], services['oss'], task=args.task, cancel=args.cancel, **args_root)
-    return value, int(value.get('compute') != 'released' or value.get('archive') not in ('verified', 'not_run'))
+    return value, int(value.get('compute') != 'released' or value.get('archive') not in ('verified', 'not_run')
+                      or ('disk' in value and value['disk']['state'] != 'retained'))
 
 
 def evidence_parent(task, source, evidence_root):
@@ -343,6 +349,10 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
         services = adapters(config)
         ecs, oss = services['ecs'], services['oss']
     opening = cloud.open_attempt(config, oss, task, qualify, now, ecs=ecs, data_disk_size_gib=data_disk_size_gib)
+    if 'disk_owner' in opening:
+        saved = cloud.optional(oss, cloud.attempt_root(config, opening) + '/instance.json')
+        if saved and not cloud.exact(config, ecs, opening, saved['instance_id']):
+            raise ValueError('original instance not visible; verify dev-status and use dev-resume')
     actions = Actions(config, oss, opening)
     source_key = f"{actions.root}/sources/{manifest['bundle_sha256']}"
     key = request_id or hashlib.sha256(cloud.encode([sha, test, rust_filter])).hexdigest()
@@ -515,6 +525,8 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
                 rounds.append({**result, 'archive_at_close': release['archive'],
                                'timing': saved_timing(oss, actions.base(action['slot']), timeline)})
         value = {**closed, 'rounds': rounds}
+        if 'disk_owner' in opening:
+            value['disk'] = dev_disk.disposition(config, ecs, oss, opening)
         put_local(timeline.directory, 'status.json', value)
         return value
     rounds = [r for r in rows if r['kind'] == 'round']
@@ -551,6 +563,10 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
             identifier, current = existing_instance(config, ecs, oss, opening)
             value['instance_id'] = identifier
             value['compute'] = 'active' if current else 'released' if cloud.optional(oss, actions.root + '/seen.json') else 'unknown'
+    if 'disk_owner' in opening:
+        value.update(disk=dev_disk.disposition(config, ecs, oss, opening),
+                     previous_instance_id=opening.get('previous_instance_id'),
+                     restored=cloud.optional(oss, actions.root + '/restored.json'))
     put_local(timeline.directory, 'status.json', value)
     return value
 
@@ -590,6 +606,8 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
     if not opening:
         return {'task': task, 'state': 'not_found', 'compute': 'not_run'}
     if closed:
+        if 'disk_owner' in opening:
+            return dict(closed, disk=dev_disk.disposition(config, ecs, oss, opening))
         return closed
     if opening['purpose'] == 'image-builder':
         raise ValueError('the active image builder can only be released by dev-image')
@@ -649,7 +667,9 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
                 return {'task': task, 'attempt': opening['attempt'], 'instance_id': identifier, 'compute': 'retained',
                         'state': 'archive_unconfirmed', 'archive': facts['archive'], 'round': facts}
         values.append(facts)
-    if identifier:
+    if 'disk_owner' in opening:
+        disk = dev_disk.release_compute(config, ecs, oss, opening, identifier, instance, timeline, now, sleep)
+    elif identifier:
         delete_exact(config, ecs, identifier, opening['tags'], now=now, sleep=sleep)
     timeline.mark('release_confirmed')
     archive = 'missing' if any(r['archive'] not in ('verified', 'not_run') for r in values) else (
@@ -658,6 +678,74 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
                 'state': 'closed', 'compute': 'released', 'allocation': allocation_observed, 'archive': archive, 'rounds': values,
                 'data': {'bucket': opening['data']['bucket'], 'prefix': f"{opening['data']['prefix']}/{task}/{opening['attempt']}/"},
                 'released_at': cloud.timestamp(now())}
+    if 'disk_owner' in opening:
+        evidence.update(disk=disk, previous_instance_id=opening.get('previous_instance_id'),
+                        unmount=cloud.optional(oss, actions.root + '/unmounted.json'))
     value = cloud.elect(oss, actions.root + '/closed.json', evidence)
     put_local(timeline.directory, 'close.json', value)
     return value
+
+
+def resume_dev(config, ecs, oss, *, task, evidence_root=None, guest_factory=SSHGuest,
+               now=cloud.utcnow, sleep=time.sleep):
+    """Recover the original machine or replace released compute. Never submit a round."""
+    opening, closed = cloud.latest(config, oss, task)
+    if not opening or opening.get('purpose') != 'development' or 'disk_owner' not in opening:
+        raise ValueError('dev-resume requires an existing retained development disk')
+    if not dev_disk.original(config, oss, opening):
+        raise ValueError('original disk creation unconfirmed; recover the initial request')
+    timeline = Timeline(evidence_parent(task, Path.cwd(), evidence_root))
+    identifier, instance = existing_instance(config, ecs, oss, opening)
+    attempt = cloud.attempt_root(config, opening)
+    if instance:
+        if closed or instance['Status'] != 'Running':
+            raise ValueError('original compute still exists; no replacement is allowed')
+        if any(r['kind'] == 'close' for r in Actions(config, oss, opening).rows()):
+            raise ValueError('original release is in progress')
+    elif identifier and not closed:
+        if not cloud.optional(oss, attempt + '/seen.json') and now() < parse_time(opening['auto_release']):
+            raise ValueError('original compute visibility is unresolved')
+        if dev_disk.disposition(config, ecs, oss, opening)['state'] != 'retained':
+            raise ValueError('work disk is missing or still attached; no replacement is allowed')
+        closed = close_dev(config, ecs, oss, task=task, evidence_root=evidence_root,
+                           guest_factory=guest_factory, now=now, sleep=sleep)
+    if closed:
+        opening = cloud.replacement(config, ecs, oss, opening, closed, now)
+        attempt = cloud.attempt_root(config, opening)
+    if not instance or not cloud.optional(oss, attempt + '/running-disks.json'):
+        instance = cloud.allocate(config, ecs, oss, opening, timeline, now, sleep)
+    identifier = instance['InstanceId']
+    previous_id = opening.get('previous_instance_id')
+    if previous_id == identifier:
+        raise ValueError('replacement returned the previous instance')
+    home = opening['ssh']['home']
+    path = home + '/.novarocks-dev/build/checkout'
+    with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep, oss=oss) as guest:
+        volume = guest.storage['layout']
+        # No user command, credential material or worktree file content is returned.
+        script = r'''set -eu
+if ! test -e "$1" && ! test -L "$1"; then exit 0; fi
+test "$(realpath -- "$1")" = "$1"
+test "$(git --no-optional-locks -C "$1" rev-parse --show-toplevel)" = "$1"
+git --no-optional-locks -C "$1" rev-parse --verify HEAD
+git --no-optional-locks -C "$1" status --porcelain=v1 --untracked-files=all
+'''
+        lines = guest._run(['sh', '-c', script, 'inspect-checkout', path]).decode().splitlines()
+        if lines and not re.fullmatch(r'[0-9a-f]{40}', lines[0]):
+            raise ValueError('could not identify the retained checkout')
+        disk = dev_disk.disposition(config, ecs, oss, opening)
+        if disk['state'] != 'attached' or disk['instance_id'] != identifier:
+            raise ValueError('the original disk is not on the recovered instance')
+        receipt = dict(task=task, attempt=opening['attempt'], instance_id=identifier, disk_id=disk['disk_id'],
+                       uuid=volume['uuid'], previous_instance_id=previous_id, checkout=path)
+        if cloud.elect(oss, attempt + '/restored.json', receipt) != receipt:
+            raise ValueError('another compute identity owns the restoration receipt')
+    interrupted = []
+    if previous := opening.get('previous_attempt'):
+        prior = cloud.optional(oss, cloud.attempt_root(config, dict(opening, attempt=previous)) + '/closed.json')
+        interrupted = [r['round'] for r in prior['rounds'] if r['archive'] == 'missing']
+    result = dict(receipt, state='restored', compute='active', disk=disk, head=lines[0] if lines else None,
+                  git_status=lines[1:], previous_incomplete_rounds=interrupted, test='not_run',
+                  evidence=f"{home}/.novarocks-dev/{task}", auto_release=opening['auto_release'])
+    put_local(timeline.directory, 'resume.json', result)
+    return result
