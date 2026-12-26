@@ -42,3 +42,5 @@ pub mod function_set;
 
 #[cfg(novarocks_dev_controls)]
 pub mod join_test_control;
+#[cfg(novarocks_dev_controls)]
+pub mod memory_test_control;

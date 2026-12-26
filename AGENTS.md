@@ -1075,6 +1075,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。
   Execution 的 `runtime/query_memory.rs` 通过 `OperatorMemoryContext` 按需创建实例子上下文，
   测量行只保留 `MemoryTrackingObservation`。
+  开发态压力测试由 `novarocks/observation/dev-controls/src/memory.rs` 声明动作，
+  FE 的 `cluster_memory/manager/probes.rs` 控制新读，Worker 的 `memory_test_control.rs`
+  在原输入位置等待。池等待、通道进展与物理回收分别验证，见
+  [ADR-0409](docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。
 
 - `TaskIdentity` / `NodeExecutionRef`:
   `novarocks/execution/types/src/identity.rs`

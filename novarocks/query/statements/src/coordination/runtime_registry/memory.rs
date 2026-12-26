@@ -194,6 +194,42 @@ impl LogicalExecutionRuntimeRegistryHandle {
             .collect()
     }
 
+    /// Only a still-installed candidate of the original generation can
+    /// participate in an exclusive probe window. Its statement is known
+    /// before the first attempt starts. Never return another Root's token.
+    #[cfg(novarocks_dev_controls)]
+    pub fn memory_candidates_belong_to(
+        &self,
+        candidates: &[MemoryCandidate],
+        participants: &[crate::session_control::StatementToken],
+    ) -> bool {
+        let mut targets = vec![];
+        {
+            let state = self.lock();
+            for candidate in candidates {
+                let Some(RegistryEntry::RuntimeInstalled(entry)) =
+                    state.entries.get(&candidate.query)
+                else {
+                    continue; // The original has already retired.
+                };
+                if entry.registration.generation != candidate.generation {
+                    return false;
+                }
+                if let Some(target) = &entry.memory {
+                    targets.push(target.clone());
+                }
+            }
+        }
+        targets.into_iter().all(|target| {
+            let slot = target.control.lock().unwrap();
+            slot.as_ref().is_none_or(|control| {
+                control
+                    .statement_token()
+                    .is_some_and(|token| participants.contains(&token))
+            })
+        })
+    }
+
     pub fn request_memory_failure(
         &self,
         candidate: MemoryCandidate,

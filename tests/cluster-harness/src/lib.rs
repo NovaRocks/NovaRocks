@@ -3413,7 +3413,7 @@ pub struct CrossProcessCluster {
     fragment_failure_trigger_paths: Vec<PathBuf>,
     fragment_failure_tokens: Vec<Option<String>>,
     query_lifecycle_fault_files: QueryLifecycleFaultFiles,
-    query_lifecycle_fault_tokens: BTreeMap<(usize, &'static str), String>,
+    query_lifecycle_fault_tokens: BTreeMap<(usize, &'static str), BTreeSet<String>>,
     launch_profile: LaunchProfile,
     runtime_dir: PathBuf,
     runtime: CrossProcessRuntime,
@@ -5252,6 +5252,17 @@ fn read_backend_stream(source: ManagedProcessLogSource, max_bytes: usize) -> Res
     })
 }
 
+impl CrossProcessCluster {
+    fn forget_fault(&mut self, index: usize, kind: &'static str, token: &str) {
+        if let Some(tokens) = self.query_lifecycle_fault_tokens.get_mut(&(index, kind)) {
+            tokens.remove(token);
+            if tokens.is_empty() {
+                self.query_lifecycle_fault_tokens.remove(&(index, kind));
+            }
+        }
+    }
+}
+
 impl TestClusterOwner for CrossProcessCluster {
     fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
         self.work_history.get_or_insert_with(Default::default);
@@ -5414,7 +5425,10 @@ impl TestClusterOwner for CrossProcessCluster {
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
-                .is_none_or(|original| original == run_token),
+                .is_none_or(|tokens| tokens.contains(run_token)
+                    || kind
+                        == novarocks_dev_controls::QueryLifecycleFaultKind::TaskMemoryHold
+                            .as_str()),
             "prior selected Action must be ended before selecting another token"
         );
         self.test_sessions
@@ -5422,7 +5436,9 @@ impl TestClusterOwner for CrossProcessCluster {
             .expect("checked role session")
             .validate_rpc_fault_target(index, kind, run_token)?;
         self.query_lifecycle_fault_tokens
-            .insert((index, kind), run_token.to_owned());
+            .entry((index, kind))
+            .or_default()
+            .insert(run_token.to_owned());
         Ok(())
     }
     fn end_selected_query_lifecycle_fault(
@@ -5435,14 +5451,14 @@ impl TestClusterOwner for CrossProcessCluster {
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
-                .is_some_and(|token| token == run_token),
+                .is_some_and(|tokens| tokens.contains(run_token)),
             "selected Action end differs from its original armed token"
         );
         self.test_sessions
             .as_ref()
             .context("Action end has no original role session")?
             .end_selected_rpc_fault(index, kind, run_token)?;
-        self.query_lifecycle_fault_tokens.remove(&(index, kind));
+        self.forget_fault(index, kind, run_token);
         Ok(())
     }
     fn activate_selected_deferred_query_lifecycle_fault(
@@ -5479,7 +5495,7 @@ impl TestClusterOwner for CrossProcessCluster {
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
-                .is_some_and(|armed| armed == run_token),
+                .is_some_and(|tokens| tokens.contains(run_token)),
             "native fault observation differs from armed submission"
         );
         self.test_sessions
@@ -5497,7 +5513,7 @@ impl TestClusterOwner for CrossProcessCluster {
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
-                .is_some_and(|original| original == token),
+                .is_some_and(|tokens| tokens.contains(token)),
             "scan hold observation differs from armed target"
         );
         self.test_sessions
@@ -5944,17 +5960,24 @@ impl TestClusterOwner for CrossProcessCluster {
     }
 
     fn clear_query_lifecycle_faults(&mut self) -> Result<()> {
-        if let Some(plan) = &self.test_sessions {
+        if self.test_sessions.is_some() {
             let selected = self
                 .query_lifecycle_fault_tokens
                 .iter()
-                .map(|(&(index, kind), token)| (index, kind, token.clone()))
+                .flat_map(|(&(index, kind), tokens)| {
+                    tokens.iter().map(move |token| (index, kind, token.clone()))
+                })
                 .collect::<Vec<_>>();
             let mut failures = Vec::new();
             for (index, kind, token) in selected {
-                match plan.end_selected_rpc_fault(index, kind, &token) {
+                match self
+                    .test_sessions
+                    .as_ref()
+                    .expect("live role session")
+                    .end_selected_rpc_fault(index, kind, &token)
+                {
                     Ok(()) => {
-                        self.query_lifecycle_fault_tokens.remove(&(index, kind));
+                        self.forget_fault(index, kind, &token);
                     }
                     Err(error) => failures.push(format!("end BE[{index}] {kind}: {error:#}")),
                 }
@@ -5978,10 +6001,14 @@ impl TestClusterOwner for CrossProcessCluster {
         kind: &'static str,
     ) -> Result<Option<String>> {
         self.ensure_be_index(index)?;
-        Ok(self
-            .query_lifecycle_fault_tokens
-            .get(&(index, kind))
-            .cloned())
+        let Some(tokens) = self.query_lifecycle_fault_tokens.get(&(index, kind)) else {
+            return Ok(None);
+        };
+        ensure!(
+            tokens.len() == 1,
+            "multiple live Actions require an explicit statement token"
+        );
+        Ok(tokens.first().cloned())
     }
 
     fn kill_be(&mut self, index: usize) -> Result<()> {

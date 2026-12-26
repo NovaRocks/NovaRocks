@@ -131,6 +131,14 @@ impl KernelEvaluationControl for ObservedControl<'_> {
         }
         result
     }
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+        self.original.before_regexp_search_flush(offset)
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+        self.original.regexp_search_flush_refused(offset, pending);
+    }
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         let result = self.original.regexp_search_progress(offset);
         if result.is_err() {

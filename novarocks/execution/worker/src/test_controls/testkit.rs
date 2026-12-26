@@ -85,6 +85,53 @@ pub fn controlled_stream_observation() -> Controlled {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn controlled_memory(hold: novarocks_dev_controls::memory::TaskHold) -> Controlled {
+    controlled_grants("task-memory-hold", false, false, 10_000, false, |grants| {
+        grants[0].parameters["memory_hold"] = serde_json::json!(hold);
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn controlled_root_backing(first: bool) -> Controlled {
+    use novarocks_dev_controls::memory::{
+        MemoryPoint, PAGE_DOMAIN, PagePlan, PageWindow, TaskHold,
+    };
+    controlled_grants("task-memory-hold", false, false, 10_000, false, |grants| {
+        let hold = TaskHold {
+            point: MemoryPoint::AcceptedRoot,
+            reserve_bytes: 0,
+        };
+        let grant = &mut grants[0].parameters;
+        grant["memory_hold"] = serde_json::json!(hold);
+        let root = PathBuf::from(grant["root"].as_str().unwrap());
+        let mut participants = vec!["first".into(), "second".into(), "third".into()];
+        participants[if first { 0 } else { 2 }] =
+            grant["statement_run_token"].as_str().unwrap().into();
+        let window = PageWindow {
+            plan: if first {
+                PagePlan::SlowExit
+            } else {
+                PagePlan::Escalation
+            },
+            directory: root.clone(),
+            root,
+            participants,
+            backend_index: 0,
+            process_bytes: 4096,
+            page_bytes: 4096,
+            chunks: vec![4096],
+            budget_bytes: 8192,
+            other_bytes: 0,
+        };
+        grants.push(DomainGrant {
+            domain: PAGE_DOMAIN.into(),
+            grant_id: "slow".into(),
+            parameters: serde_json::json!(window),
+        });
+    })
+}
+
 fn controlled_grants(
     action: &str,
     follow_up: bool,

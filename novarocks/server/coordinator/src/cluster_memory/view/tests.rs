@@ -171,3 +171,73 @@ fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_tran
     }
     assert_eq!(read().accounted_bytes, 0);
 }
+
+#[test]
+fn cluster_memory_trigger_cannot_borrow_failed_or_replaced_preparation_readings() {
+    use crate::topology::WorkerNodeState;
+    use novarocks_execution_types::RuntimeEndpoint;
+
+    let [a, b, c] = std::array::from_fn(|_| worker_process_id());
+    let mut members: BTreeMap<_, _> = [a, b, c]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                id,
+                MemoryMember {
+                    process_id: id,
+                    membership: (i as u64 + 1, 1),
+                    endpoint: RuntimeEndpoint::from_socket_addr(
+                        ([127, 0, 0, 1], 9110 + i as u16).into(),
+                    ),
+                    state: WorkerNodeState::Active,
+                },
+            )
+        })
+        .collect();
+    let mut view = ClusterMemoryView::default();
+    view.reconcile(&members);
+    let now = Instant::now();
+    let x = QueryId::new(1, 1);
+    let y = QueryId::new(1, 2);
+    for process_id in [b, c] {
+        view.nodes.get_mut(&process_id).unwrap().record(
+            now,
+            Ok(MemoryInfo {
+                process_id,
+                capacity_bytes: 12,
+                accounted_bytes: 6,
+                residual_bytes: 0,
+                balances: BTreeMap::from([(y, 6)]),
+            }),
+        );
+    }
+    let fresh = BTreeSet::from([a]);
+    view.nodes.get_mut(&a).unwrap().record(
+        now,
+        Ok(MemoryInfo {
+            process_id: a,
+            capacity_bytes: 12,
+            accounted_bytes: 13,
+            residual_bytes: 0,
+            balances: BTreeMap::from([(x, 8), (y, 5)]),
+        }),
+    );
+    let trigger = view.scores(&fresh);
+    assert_eq!(
+        (trigger.queries[&x].blocked, trigger.queries[&y].total),
+        (8, 17)
+    );
+    view.nodes
+        .get_mut(&b)
+        .unwrap()
+        .record(now, Err(MemoryInfoError::Timeout));
+    assert!(view.nodes[&b].last_success.is_some());
+    assert_eq!(view.scores(&fresh).queries[&y].total, 11);
+    members.get_mut(&c).unwrap().membership.1 += 1;
+    assert!(view.reconcile(&members));
+    assert!(view.nodes[&c].last_success.is_none());
+    let reduced = view.scores(&fresh);
+    assert_eq!((reduced.usable, reduced.queries[&y].total), (1, 5));
+    assert!(reduced.queries[&x].fresh_pressure);
+}

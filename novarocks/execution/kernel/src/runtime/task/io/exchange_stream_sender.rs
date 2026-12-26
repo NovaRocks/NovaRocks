@@ -1408,7 +1408,7 @@ impl ExchangeStreamSender {
                 return false;
             }
         };
-        let sealed_backlog = {
+        let (sealed_backlog, head) = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if state.status != ExchangeStreamSenderStatus::Open {
                 return false;
@@ -1418,8 +1418,16 @@ impl ExchangeStreamSender {
                 .active_control_calls
                 .checked_add(1)
                 .expect("exchange control activity count exhausted");
-            state.held_sealed_backlog()
+            (
+                state.held_sealed_backlog(),
+                state.payloads.front().map(|payload| payload.range),
+            )
         };
+        if phase == ExchangeSendTestPhase::BeforeDemand
+            && let Some(head) = head
+        {
+            hold.before_demand(head);
+        }
         self.report_test_sealed_backlog(sealed_backlog);
         let sender = Arc::downgrade(self);
         hold.run(

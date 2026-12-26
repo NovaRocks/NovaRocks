@@ -16,6 +16,13 @@ pub struct ExchangeNormalCloseAccepted {
 /// Development-only hold of an original stream before the first offer.
 #[cfg(novarocks_dev_controls)]
 pub trait ExchangeSendTestHold: Send {
+    /// Captured under the original sender lock before any demand can be offered.
+    fn before_demand(
+        &self,
+        _head: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange,
+    ) {
+    }
+
     fn run(
         self: Box<Self>,
         stop: novarocks_resource_api::stop::StopToken,

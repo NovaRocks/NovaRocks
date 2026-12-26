@@ -888,6 +888,16 @@ impl AggregationOperator {
                 if cursor.block.is_none()
                     && let Some(layout) = column.next_block_layout()
                 {
+                    #[cfg(novarocks_dev_controls)]
+                    if layout.size() != 0
+                        && let Some(wait) = ctx.hold_memory_position(
+                            crate::runtime::memory_test_control::Position::BeforeBlock(
+                                layout.size(),
+                            ),
+                        )?
+                    {
+                        return Ok(Some(wait));
+                    }
                     cursor.block = host.prepare_state_block(layout)?;
                 }
                 if let Some(block) = &cursor.block {

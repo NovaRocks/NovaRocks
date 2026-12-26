@@ -520,7 +520,11 @@ pub(in crate::coordination) fn interrupt_job(
     };
     if writer.slot.probe.take(fault) {
         let work = job.work;
+        let gate = (fault == Fault::Split).then(|| writer.slot.probe.split_panic.clone());
         job.work = Work::Future(Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             drop(work);
             panic!("attempt job failed at {fault:?}")
         }));

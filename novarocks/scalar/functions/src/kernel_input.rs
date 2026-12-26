@@ -104,7 +104,16 @@ impl<'a> EvaluationCheckpoints<'a> {
     }
 
     pub fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
-        self.flush()?;
+        #[cfg(novarocks_dev_controls)]
+        let held = self.refusal.is_none() && self.control.before_regexp_search_flush(offset);
+        if let Err(cause) = self.flush() {
+            #[cfg(novarocks_dev_controls)]
+            if held && matches!(cause, KernelFailure::Cancelled) {
+                self.control
+                    .regexp_search_flush_refused(offset, self.pending);
+            }
+            return Err(cause);
+        }
         if let Err(cause) = self.control.regexp_search_progress(offset) {
             self.refusal = Some(cause.clone());
             return Err(cause);

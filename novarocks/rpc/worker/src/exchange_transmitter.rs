@@ -308,6 +308,23 @@ struct RpcSendTestHold {
 
 #[cfg(novarocks_dev_controls)]
 impl novarocks_execution::runtime::task::io::exchange::ExchangeSendTestHold for RpcSendTestHold {
+    fn before_demand(
+        &self,
+        head: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange,
+    ) {
+        observe_grant_probe(
+            self.observer.as_deref(),
+            self.stream,
+            "before_demand_head",
+            format_args!(
+                " head_sequence={} head_offset={} head_bytes={}",
+                head.sequence.get(),
+                head.start_offset,
+                head.wire_bytes
+            ),
+        );
+    }
+
     fn run(
         self: Box<Self>,
         stop: StopToken,
