@@ -46,6 +46,8 @@ enum Current {
     Replaced,
     Unavailable,
     MissingList,
+    MissingManifest,
+    LateTag,
     Reregistered,
 }
 
@@ -135,10 +137,11 @@ impl Fixture {
             None,
             1,
         );
+        let mut missing = manifests[0].clone();
         list.add_manifests(manifests.into_iter()).unwrap();
         list.close().await.unwrap();
         let live_list = format!("{root}live-list.avro");
-        ManifestListWriter::v2(
+        let mut live = ManifestListWriter::v2(
             original_io
                 .new_output(&live_list)
                 .unwrap()
@@ -148,10 +151,12 @@ impl Fixture {
             2,
             Some(1),
             2,
-        )
-        .close()
-        .await
-        .unwrap();
+        );
+        if matches!(current, Current::MissingManifest) {
+            missing.manifest_path = format!("{root}missing.avro");
+            live.add_manifests(std::iter::once(missing)).unwrap();
+        }
+        live.close().await.unwrap();
         let snap = |id, parent, path: String| {
             Snapshot::builder()
                 .with_snapshot_id(id)
@@ -190,10 +195,15 @@ impl Fixture {
             vec![1]
         );
         let before_path = format!("{root}before.json");
+        let mut predecessor = serde_json::to_value(&before).unwrap();
+        if matches!(current, Current::LateTag) {
+            predecessor["refs"]["late_tag"] = serde_json::json!({"snapshot-id":1,"type":"tag"});
+            predecessor["statistics"] = serde_json::json!([{"snapshot-id": 1, "statistics-path":format!("{root}tag.puffin")}]);
+        }
         original_io
             .new_output(&before_path)
             .unwrap()
-            .write(serde_json::to_vec(&before).unwrap().into())
+            .write(serde_json::to_vec(&predecessor).unwrap().into())
             .await
             .unwrap();
         let actual = before
@@ -355,6 +365,47 @@ async fn invalid_current_metadata_or_missing_live_list_prevents_all_deletes() {
         assert_eq!(f.gate.counts(), (0, 0));
         assert_eq!(f.retired_files(), 6);
     }
+}
+
+#[tokio::test]
+async fn missing_live_manifest_withholds_content_but_reclaims_exclusive_metadata() {
+    let f = Fixture::new(Current::MissingManifest).await;
+    let report = f.run().await;
+    assert!(report.failure.is_some(), "{report:?}");
+    assert_eq!(report.unprocessed, 4);
+    assert_eq!(report.deleted.total(), 2);
+    assert_eq!(f.retired_files(), 4);
+    for i in 0..4 {
+        assert!(f.dir.path().join(format!("data-{i}.parquet")).exists());
+    }
+    assert_eq!(f.gate.counts(), (1, 2));
+}
+
+#[tokio::test]
+async fn a_lost_tag_protects_its_files_while_unrelated_statistics_are_deleted() {
+    let mut f = Fixture::new(Current::LateTag).await;
+    for name in ["tag.puffin", "other.puffin"] {
+        let path = f.dir.path().join(name);
+        std::fs::write(&path, b"unused").unwrap();
+        let uri = url::Url::from_file_path(&path).unwrap().to_string();
+        f.retention
+            .removed_statistics
+            .insert(uri, FormatHint::Puffin);
+    }
+    let report = f.run().await;
+    assert!(
+        report
+            .diagnostic_failure()
+            .unwrap()
+            .to_string()
+            .contains("late_tag"),
+        "{report:?}"
+    );
+    assert_eq!(f.retired_files(), 6);
+    assert!(f.dir.path().join("tag.puffin").exists());
+    assert!(!f.dir.path().join("other.puffin").exists());
+    assert_eq!(report.deleted.statistics, 1);
+    assert_eq!(f.gate.counts(), (1, 1));
 }
 
 #[tokio::test]

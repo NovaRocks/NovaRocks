@@ -374,7 +374,6 @@ async fn original_stop_or_shortened_deadline_after_confirmation_prevents_second_
 }
 #[tokio::test]
 async fn owned_delete_ack_is_recorded_before_stop_wrapper_returns_and_no_work_detaches() {
-    use crate::catalog::listing_admission::ListingAdmission;
     let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(5),
@@ -393,14 +392,39 @@ async fn owned_delete_ack_is_recorded_before_stop_wrapper_returns_and_no_work_de
             },
             ..Default::default()
         };
-        let result = ListingAdmission::default()
-            .run_wait_for_exit(&context, async {
-                started_tx.send(()).unwrap();
-                release_rx.await.unwrap();
-                report.deleted.add(Category::Content, 1);
-                Ok(())
-            })
+        let gate = Gate::default();
+        let context = context.with_statement_publication(Some(Arc::new(gate.clone())));
+        let operation = context.open_publication().unwrap();
+        let binding = binding(None).for_request(context.clone());
+        let deletion = ObjectDeletion {
+            context: &context,
+            binding: &binding,
+            admission: &ListingAdmission::default(),
+        };
+        let result = deletion
+            .send(
+                &operation,
+                "file:///tmp/retired",
+                || context.check_active(),
+                async {
+                    started_tx.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    Ok(())
+                },
+                |receipt| {
+                    receipt?;
+                    report.deleted.add(Category::Content, 1);
+                    operation.observe(
+                        Some(LakePublicationDisposition::KnownCommitted),
+                        true,
+                        false,
+                    );
+                    Ok(())
+                },
+            )
             .await;
+        assert_eq!(gate.counts(), (1, 1));
+        assert!(gate.facts().1);
         exited_tx.send(()).unwrap();
         (result, report)
     });
