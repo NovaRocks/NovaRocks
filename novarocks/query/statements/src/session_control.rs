@@ -1408,12 +1408,12 @@ pub type SessionQueryAdmission =
 /// The original queue return. Callers can only install it on the matching
 /// statement before that Action derives its planning/runtime capabilities.
 pub struct QueuedQueryGrant {
-    place: Arc<StatementPlace>,
+    place: Arc<StatementPlace<novarocks_execution_types::QueryId>>,
     window: Option<ResultWindowGrant>,
 }
 
 fn queue_original_query(
-    place: &Arc<StatementPlace>,
+    place: &Arc<StatementPlace<novarocks_execution_types::QueryId>>,
     scope: &WorkScope,
     class: Option<ResultWindowClass>,
 ) -> Result<SessionQueryAdmission, WorkError> {
@@ -1491,7 +1491,7 @@ impl<'a> GovernedActionContext<'a> {
         };
         Some(StatementMemoryControl {
             limits,
-            root,
+            root: Arc::new(root),
             cancellation: self.cancellation.clone(),
         })
     }
@@ -2157,14 +2157,7 @@ impl QueryControlPort for TestQueryControlPort {
     fn cancel_all(&self, _reason: QueryCancellationReason) {}
 }
 
-/// An original Root and frozen distributed limits. The statement link is weak:
-/// an installed computation must never keep the session service alive.
-#[derive(Clone)]
-pub struct StatementMemoryControl {
-    pub(crate) limits: Option<crate::sql::session::ClusterMemoryLimits>,
-    root: MemoryRoot,
-    pub(crate) cancellation: CancellationView,
-}
+pub use novarocks_coordination::memory::{StatementMemoryControl, StatementRequestGuard};
 
 #[derive(Clone)]
 enum MemoryRoot {
@@ -2172,19 +2165,14 @@ enum MemoryRoot {
     Independent(novarocks_workload_control::WorkCancellationRequester),
 }
 
-/// Held only until the original Root records its decision.
-pub struct StatementRequestGuard<'a> {
-    pub(crate) _original: std::sync::MutexGuard<'a, Option<StatementMemoryControl>>,
-}
-
-impl StatementMemoryControl {
-    pub(crate) fn request(
+impl novarocks_coordination::memory::MemoryRootPort for MemoryRoot {
+    fn request(
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,
         guard: StatementRequestGuard<'_>,
     ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
         let reason = CancellationReason::ClusterMemory(reason);
-        match &self.root {
+        match self {
             MemoryRoot::Statement(control, token) => match control.upgrade() {
                 Some(control) => {
                     control.cancel_governed_statement_guarded(*token, reason, Some(guard))

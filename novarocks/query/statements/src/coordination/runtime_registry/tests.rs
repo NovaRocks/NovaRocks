@@ -1355,16 +1355,38 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             .await
             .unwrap();
         statement.freeze_memory_limits(limits);
-        let mut reservation = handle.reserve(execution(), vec![]).unwrap();
+        let place = statement.decision().place.clone();
+        let mut source = OriginalLogicalExit::new();
+        let feedback = crate::coordination::feedback::StatementFeedback::bind(
+            Some(statement.decision()),
+            &Default::default(),
+        );
+        Arc::get_mut(&mut source).unwrap().decision = feedback.clone();
+        let mut reservation = handle
+            .reserve_with_original_exit(execution(), vec![], Some(source.clone()))
+            .unwrap();
+        assert!(place.executions().is_empty());
         let end = reservation
             .bind_memory(statement.action_context(None).memory_control())
             .unwrap();
         let start = start(reservation.actor_instance());
         let port = Arc::new(Port::default());
+        let original_place = place.clone();
+        let committed_registry = handle.clone();
+        *port.commit_observer.lock().unwrap() = Some(Box::new(move |_| {
+            assert_eq!(original_place.executions(), [execution().query_id()].into());
+            assert_eq!(
+                committed_registry
+                    .memory_candidates(Default::default())
+                    .len(),
+                1
+            );
+        }));
         port.state.lock().unwrap().readiness = Some(LogicalJoinReadiness::Ready);
         let installed = reservation
             .install_runtime(&start, Arc::new(Installed(port.clone())))
             .unwrap();
+        source.finish_start(&handle, None, None);
         let candidate = handle.memory_candidates(Default::default())[0];
         assert_eq!(candidate.limits, limits);
         let failure = Failure::TotalLimit(13);
@@ -1406,10 +1428,15 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             .join_and_retire(borrowed(&installed._registration))
             .await
             .unwrap();
+        assert_eq!(place.executions(), [execution().query_id()].into());
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(decision)
         );
+        feedback
+            .unwrap()
+            .associate_execution(execution().query_id());
+        assert!(place.executions().is_empty());
         drop(lease);
     }
     assert_eq!(

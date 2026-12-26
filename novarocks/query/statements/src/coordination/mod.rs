@@ -18,8 +18,10 @@
 mod backend_active_custody;
 mod clock;
 mod execution_task;
+mod feedback;
 mod original_exit;
 mod placement;
+mod placement_dispatch;
 mod runtime_registry;
 mod streamed_cut;
 mod supervisor;

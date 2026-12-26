@@ -18,9 +18,9 @@
 //! The original role's fixed receipt, not an execution or settlement authority.
 use crate::api::logical_runtime::LogicalExit;
 use crate::api::{QueryExecutionError, QueryExecutionErrorKind};
-use crate::cancellation::StatementDecision;
-use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind};
-use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+use novarocks_coordination::feedback::{
+    CleanupKind, DetachedExecution, ExecutionRecovery, ExecutionStatement,
+};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_workload_control::PollCompletion;
 use std::{
@@ -103,7 +103,7 @@ impl OriginalBackendBodyCloseRefusal {
 }
 pub(super) struct OriginalLogicalExit {
     state: Mutex<State>,
-    pub(super) decision: Option<Arc<StatementDecision>>,
+    pub(super) decision: Option<Arc<dyn ExecutionStatement>>,
     pub(super) backend: Arc<tokio::sync::Mutex<OriginalBackendPreparation>>,
     pub(super) background: Option<Arc<crate::session_control::StatementActionSource>>,
     changed: futures::task::AtomicWaker,
@@ -168,11 +168,12 @@ impl OriginalLogicalExit {
     }
     pub(super) fn with_backend(
         request: crate::api::QueryExecutionRequest,
+        decision: Option<Arc<dyn ExecutionStatement>>,
         port: Arc<dyn crate::api::LogicalExecutionBackendPort>,
     ) -> Arc<Self> {
         let mut source = Self::new();
         let original = Arc::get_mut(&mut source).unwrap();
-        original.decision = request.decision.clone();
+        original.decision = decision;
         original.state.get_mut().unwrap().body_exited = false;
         // Only this source owns the new RPC body before publication.
         let body = Arc::get_mut(&mut original.backend).unwrap().get_mut();
@@ -428,13 +429,7 @@ impl OriginalLogicalExit {
         let first = self.retain_owner_failure_silent(error.clone());
         if first {
             if let Some(decision) = &self.decision {
-                let cause = match error.execution_failure() {
-                    Some(input) => QueryServiceError::from_execution_failure(input.clone()),
-                    None => {
-                        QueryServiceError::new(QueryServiceErrorKind::Internal, error.message())
-                    }
-                };
-                decision.fail(cause);
+                decision.report_failure(error);
             }
             self.notify_owner_failure();
             self.notify();
@@ -513,11 +508,15 @@ impl OriginalLogicalExit {
             state.consumer_failed
         };
         let query = self.detached_query(if consumer {
-            QueryWorkKind::InternalCompute
+            CleanupKind::InternalCompute
         } else {
-            QueryWorkKind::LogicalCleanup
+            CleanupKind::LogicalCleanup
         });
-        recovery.retain(query, Box::new(self.clone()));
+        if let Some(port) = self.recovery(recovery) {
+            port.retain(query, Box::new(self.clone()));
+        } else {
+            recovery.retain(query, Box::new(self.clone()));
+        }
     }
 
     pub(super) fn detach_cleanup(&self) -> bool {
@@ -537,22 +536,27 @@ impl OriginalLogicalExit {
         state.originals.push(original);
     }
 
-    pub(super) fn detached_query(&self, kind: QueryWorkKind) -> DetachedQuery {
-        let decision = self.decision.as_ref();
-        let query_id = decision.map(|d| d.query_id().clone()).unwrap_or_else(|| {
-            self.lock().association.map_or_else(
-                || Arc::from("background"),
-                |a| Arc::from(format!("{:?}", a.initial.query_id())),
-            )
-        });
-        DetachedQuery {
-            query_id,
-            kind,
-            waited: decision
-                .and_then(|d| d.first())
-                .map_or(std::time::Duration::ZERO, |f| f.at.elapsed()),
-            effects: decision.map_or_else(Default::default, |d| d.facts()),
+    pub(super) fn recovery<'a>(
+        &'a self,
+        role: &'a LogicalReclaimer,
+    ) -> Option<&'a dyn ExecutionRecovery> {
+        match &self.decision {
+            Some(statement) => statement.recovery(),
+            None => role.port.get().map(Arc::as_ref),
         }
+    }
+    pub(super) fn detached_query(&self, kind: CleanupKind) -> DetachedExecution {
+        let query_id = self
+            .decision
+            .as_ref()
+            .map(|d| d.query_id().clone())
+            .unwrap_or_else(|| {
+                self.lock().association.map_or_else(
+                    || Arc::from("background"),
+                    |a| Arc::from(format!("{:?}", a.initial.query_id())),
+                )
+            });
+        DetachedExecution { query_id, kind }
     }
 
     pub(super) fn consumer_failed(&self, slot: Box<dyn Send>, error: QueryExecutionError) {
@@ -733,13 +737,13 @@ impl OriginalBackendPreparation {
 /// without a role runtime use an inspectable receiver for original objects.
 #[derive(Default)]
 pub(super) struct LogicalReclaimer {
-    pub(super) port: std::sync::OnceLock<Arc<dyn QueryReclaimer>>,
+    pub(super) port: std::sync::OnceLock<Arc<dyn ExecutionRecovery>>,
     #[cfg(test)]
     fixtures: Mutex<Vec<Box<dyn Send>>>,
 }
 
 impl LogicalReclaimer {
-    pub(super) fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
+    pub(super) fn retain(&self, query: DetachedExecution, original: Box<dyn Send>) {
         if let Some(port) = self.port.get() {
             port.retain(query, original);
         } else {

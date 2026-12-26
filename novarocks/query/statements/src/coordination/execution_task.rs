@@ -40,18 +40,18 @@ use super::supervisor::{LogicalExecutionSupervisorConfig, cancellation_error, wo
 use super::{LogicalExecutionRuntimeRegistryError, LogicalExecutionRuntimeRegistryHandle};
 use crate::api::logical_runtime::{InstalledRun, LogicalExit};
 use crate::api::{
-    AttemptPreparationError, ExecutionOutputObligation, LogicalBackendOpenError,
-    LogicalBackendOpenRequest, QueryExecutionError, QueryExecutionErrorKind,
+    AttemptPreparationError, LogicalBackendOpenError, LogicalBackendOpenRequest,
+    QueryExecutionError, QueryExecutionErrorKind,
 };
-use crate::cpu::{DispatchExecutor, ExecutorRunError};
 use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
 use novarocks_coordination::delivery::ResultCapacity;
+use novarocks_coordination::dispatch::{Dispatch, PlacementFailure};
 
 /// What an accepted execution needs before its writer exists.
 pub(super) struct ExecutionStart {
-    pub(super) dispatch: DispatchExecutor,
+    pub(super) dispatch: Box<dyn Dispatch<Error = PlacementFailure>>,
     pub(super) source: Arc<OriginalLogicalExit>,
-    pub(super) reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
+    pub(super) reply: novarocks_coordination::delivery::StartSink,
     pub(super) execution: QueryExecutionId,
     pub(super) coordinator_process_id: CoordinatorProcessId,
     pub(super) config: LogicalExecutionSupervisorConfig,
@@ -221,30 +221,27 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     let materials = PlacementMaterials::new(std::mem::take(body));
     // A cancelled wait leaves the job behind. It releases the materials on its
     // own thread, and nothing here waits for it.
-    let placed = match novarocks_coordination::dispatch::run_dispatch_job(
-        &dispatch.governed(crate::cancellation::QueryCancellationView::governed(
-            cancellation.clone(),
-            None,
-        )),
-        move || place(materials, coordinator_process_id),
-    )
-    .await
-    {
-        Ok(Ok(placed)) => placed,
-        Ok(Err(error)) => return fail_uninstalled_start(pending_owner, reply, error),
-        Err(ExecutorRunError::Cancelled(_)) => {
-            let reason = cancellation.cancelled().await;
-            let _ = requester.request(reason.clone());
-            return fail_uninstalled_start(
-                pending_owner,
-                reply,
-                pre_install_cancellation_error(reason),
-            );
-        }
-        Err(error) => {
-            return fail_uninstalled_start(pending_owner, reply, placement_job_error(error));
-        }
-    };
+    let placed =
+        match novarocks_coordination::dispatch::run_dispatch_job(dispatch.as_ref(), move || {
+            place(materials, coordinator_process_id)
+        })
+        .await
+        {
+            Ok(Ok(placed)) => placed,
+            Ok(Err(error)) => return fail_uninstalled_start(pending_owner, reply, error),
+            Err(PlacementFailure::Cancelled) => {
+                let reason = cancellation.cancelled().await;
+                let _ = requester.request(reason.clone());
+                return fail_uninstalled_start(
+                    pending_owner,
+                    reply,
+                    pre_install_cancellation_error(reason),
+                );
+            }
+            Err(PlacementFailure::Failed(error)) => {
+                return fail_uninstalled_start(pending_owner, reply, error);
+            }
+        };
     let schedule = placed.schedule;
     *body = placed.materials.into_body();
     if let Some(reason) = cancellation.reason() {
@@ -401,9 +398,6 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             );
         }
     };
-    let reply = novarocks_coordination::delivery::StartSink::new(move |started| {
-        let _ = reply.send(started.map(crate::api::ExecutionOutputObligation::from_start));
-    });
     let consumer = Arc::new(match consumer {
         Some(original) => original.with_start_reply(requester, reply),
         None => ConsumerExecutor::new_completion(activation, requester, reply),
@@ -500,11 +494,11 @@ impl Drop for PendingWorkOwner {
 
 fn fail_uninstalled_start(
     owner: PendingWorkOwner,
-    reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
+    reply: novarocks_coordination::delivery::StartSink,
     error: QueryExecutionError,
 ) -> Started {
     owner.complete_uninstalled_failure();
-    let _ = reply.send(Err(error));
+    reply.send(Err(error));
     Started {
         failure: None,
         run: None,
@@ -526,20 +520,6 @@ pub(super) fn backend_open_error(error: LogicalBackendOpenError) -> QueryExecuti
         LogicalBackendOpenError::Contract(error) => contract_error(error),
         LogicalBackendOpenError::Runtime(failure) => failure.error().clone(),
     }
-}
-
-fn placement_job_error(error: ExecutorRunError) -> QueryExecutionError {
-    let fact = match &error {
-        ExecutorRunError::Job(_) => QueryFailureReason::ExecutorWorkerPanicked.failure_fact(),
-        ExecutorRunError::Cancelled(_) => QueryFailureReason::Cancelled.failure_fact(),
-        ExecutorRunError::Submission(refusal) => refusal.failure_fact(),
-    };
-    tracing::error!(%error, "logical execution placement job failed");
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        fact,
-        SafeDetail::truncating("logical execution placement job failed"),
-        ExecutionFailureSite::Coordinator,
-    ))
 }
 
 pub(super) fn backend_prepare_error(error: AttemptPreparationError) -> QueryExecutionError {

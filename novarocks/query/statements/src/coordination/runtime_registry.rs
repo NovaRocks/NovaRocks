@@ -1467,7 +1467,7 @@ impl LogicalExecutionRuntimeReservation {
             Arc::downgrade(&self.registry.inner),
         );
         let query = self.initial_execution.query_id();
-        let (closing, reserved_nodes) = {
+        let (closing, reserved_nodes, statement) = {
             let mut state = self.registry.lock();
             let reserved = match state.entries.remove(&query) {
                 Some(RegistryEntry::Reserved(entry)) if entry.generation == self.generation => {
@@ -1483,6 +1483,10 @@ impl LogicalExecutionRuntimeReservation {
                 });
             }
             let closing = !state.accepting;
+            let statement = reserved
+                .original_exit
+                .as_ref()
+                .and_then(|source| source.decision.clone());
             state.entries.insert(
                 query,
                 RegistryEntry::RuntimeInstalled(RuntimeInstalledEntry {
@@ -1498,12 +1502,16 @@ impl LogicalExecutionRuntimeReservation {
                     )]),
                 }),
             );
-            (closing, reserved.node_executions)
+            (closing, reserved.node_executions, statement)
         };
         // The reservation owns the frozen set until installation. Release
         // its storage outside the registry lock.
         drop(reserved_nodes);
         self.active = false;
+        // The registry is committed and unlocked. The writer is still waiting.
+        if let Some(statement) = statement {
+            statement.associate_execution(query);
+        }
         self.registry.inner.progress.notify_waiters();
         if closing {
             installed.request_close(novarocks_logical_execution::input::RegistryClose::Shutdown);

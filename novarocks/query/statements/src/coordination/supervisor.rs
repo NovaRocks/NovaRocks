@@ -26,6 +26,7 @@
 //! Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md).
 
 use super::LogicalExecutionExitObserver;
+use super::feedback::{ReclaimerSlot, RoleRecovery, StatementFeedback};
 use super::original_exit::OriginalLogicalExit;
 use std::fmt;
 use std::future::Future;
@@ -153,6 +154,7 @@ impl std::error::Error for LogicalExecutionSupervisorShutdownError {}
 /// convergence.
 // Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)
 pub struct LogicalExecutionSupervisor {
+    reclaimer: ReclaimerSlot,
     shutdown: watch::Sender<bool>,
     join: Option<JoinHandle<OriginalRootOutcome>>,
     run_outcome: Option<SupervisorRunOutcome>,
@@ -407,7 +409,13 @@ impl LogicalExecutionSupervisor {
         self.statements.install(service)?;
         if let Some(port) = reclaimer {
             assert!(
-                self.registry.recovery().port.set(port).is_ok(),
+                self.reclaimer.set(port.clone()).is_ok()
+                    && self
+                        .registry
+                        .recovery()
+                        .port
+                        .set(Arc::new(RoleRecovery(port)))
+                        .is_ok(),
                 "one role reclaimer"
             );
         }
@@ -497,7 +505,9 @@ impl LogicalExecutionSupervisor {
         let registry = LogicalExecutionRuntimeRegistry::new();
         let registry_handle = registry.handle();
         let query_ids = Arc::new(ProcessQueryIdAllocator::new(namespace));
+        let reclaimer = ReclaimerSlot::default();
         let driver = QueryExecutionDriverHandle {
+            reclaimer: reclaimer.clone(),
             ingress,
             dispatch,
             shutdown: shutdown_rx.clone(),
@@ -530,6 +540,7 @@ impl LogicalExecutionSupervisor {
                 original_root_failure: std::mem::ManuallyDrop::new(None),
                 original_root_panic: std::mem::ManuallyDrop::new(Some(original_root)),
                 registry,
+                reclaimer,
                 statements,
                 role_retirement,
                 shutdown_complete: false,
@@ -663,6 +674,7 @@ impl LogicalExecutionSupervisor {
 }
 
 struct QueryExecutionDriverHandle {
+    reclaimer: ReclaimerSlot,
     dispatch: DispatchExecutor,
     ingress: RoleIngress<BackgroundRoleInput, Arc<OriginalLogicalExit>>,
     shutdown: watch::Receiver<bool>,
@@ -712,7 +724,9 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         };
         let internal_cut = request.description().finish_boundary()
             == crate::preparation::ExecutionFinishBoundary::ComputationReady;
-        let source = OriginalLogicalExit::with_backend(request, Arc::clone(&self.backend));
+        let decision = StatementFeedback::bind(request.decision.as_ref(), &self.reclaimer);
+        let source =
+            OriginalLogicalExit::with_backend(request, decision, Arc::clone(&self.backend));
         Ok(OriginalLogicalStartInput {
             source,
             installer,
@@ -778,9 +792,14 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         let (reply, response) = oneshot::channel();
         let source = Arc::clone(&original.source);
         let start = super::execution_task::ExecutionStart {
-            dispatch: self.dispatch.clone(),
+            dispatch: Box::new(super::placement_dispatch::PlacementDispatch {
+                executor: self.dispatch.clone(),
+                cancellation: cancellation.clone(),
+            }),
             source: original.source,
-            reply,
+            reply: novarocks_coordination::delivery::StartSink::new(move |started| {
+                let _ = reply.send(started.map(crate::api::ExecutionOutputObligation::from_start));
+            }),
             execution,
             coordinator_process_id: self.coordinator_process_id,
             config: self.config,
@@ -850,8 +869,10 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         // remain intact. There is no callback or asynchronous work here.
         let source = StatementActionSource::empty_background();
         let mut original = OriginalLogicalExit::with_background(Arc::clone(&source));
-        Arc::get_mut(&mut original).unwrap().decision =
-            context.as_ref().unwrap().cancellation().decision().cloned();
+        Arc::get_mut(&mut original).unwrap().decision = StatementFeedback::bind(
+            context.as_ref().unwrap().cancellation().decision(),
+            &self.reclaimer,
+        );
         let custody = BackgroundActionCustody::take_in(owner, context, permit, timeout)
             .map_err(work_error)?;
         source.install_background(custody, requester, action);

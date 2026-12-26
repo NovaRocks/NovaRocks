@@ -19,25 +19,22 @@ mod backend;
 mod binding_receipt;
 mod command;
 mod execution;
-mod internal_result;
 mod local_owned;
 mod local_result;
 mod local_result_buffer;
 pub(crate) mod result;
 
-mod statement;
-
 pub use backend::*;
 pub use binding_receipt::*;
 pub use command::*;
 pub use execution::*;
-pub use internal_result::*;
 pub use local_owned::*;
 pub use local_result::*;
 pub use local_result_buffer::{LocalResultBuffer, PreparedLocalArrow};
+pub use novarocks_coordination::delivery::{
+    InternalComputationConsumer, InternalConsumerFuture, StatementBackendHealthFailure,
+};
 pub use result::*;
-
-pub use statement::*;
 
 pub use crate::execution_error::{
     ExecutionFailureInput, ExecutionFailurePresentation, ExecutionFailureSite,

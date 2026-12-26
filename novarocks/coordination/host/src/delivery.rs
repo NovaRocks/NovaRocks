@@ -17,7 +17,11 @@
 
 //! Deliveries are issued only by the original relay and consumer.
 mod capacity;
+mod computation;
+mod health;
 pub use capacity::{ConsumerActivity, ResultCapacity, StreamedProducer};
+pub use computation::{InternalComputationConsumer, InternalConsumerFuture};
+pub use health::StatementBackendHealthFailure;
 mod result;
 mod root_delivery;
 mod root_relay;

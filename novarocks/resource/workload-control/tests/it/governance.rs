@@ -406,7 +406,7 @@ async fn original_statement_releases_before_the_claim_or_the_window_is_returned(
             let control = statement_control(1, 2);
             let first = pending_query(&control);
             let second = pending_query(&control);
-            let place = std::sync::Arc::new(StatementPlace::default());
+            let place = std::sync::Arc::new(StatementPlace::<()>::default());
             let mut claim = place.queue(&first.owner.scope(), class).unwrap();
             let mut waiting = second.owner.scope().admit_query().unwrap();
             let history = first.owner.scope().statement_admission().unwrap();
@@ -439,12 +439,31 @@ async fn original_statement_releases_before_the_claim_or_the_window_is_returned(
 }
 
 #[tokio::test(start_paused = true)]
+async fn committed_executions_belong_only_to_the_live_grant() {
+    let control = statement_control(1, 1);
+    let query = pending_query(&control);
+    let place = std::sync::Arc::new(StatementPlace::default());
+    let claim = place.queue(&query.owner.scope(), None).unwrap();
+    place.associate(10);
+    claim.await.unwrap();
+    assert!(place.executions().is_empty());
+    place.associate(11);
+    place.associate(12);
+    place.associate(11);
+    assert_eq!(place.executions(), [11, 12].into());
+    assert!(place.settle());
+    place.associate(13);
+    assert!(place.executions().is_empty());
+    query.owner.complete();
+}
+
+#[tokio::test(start_paused = true)]
 async fn settlement_prevents_late_submission_and_withdraws_a_waiter_without_polling() {
     let control = statement_control(1, 1);
     let first = pending_query(&control);
     let grant = first.owner.scope().admit_query().unwrap().await.unwrap();
     let second = pending_query(&control);
-    let place = std::sync::Arc::new(StatementPlace::default());
+    let place = std::sync::Arc::new(StatementPlace::<()>::default());
     let pending = place.queue(&second.owner.scope(), None).unwrap();
     assert_eq!(control.snapshot().queued_queries, 1);
     assert!(!place.settle());

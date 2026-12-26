@@ -151,7 +151,8 @@ async fn owner_error_reaches_the_original_statement_and_observer_once() {
         )
         .unwrap();
     let mut source = OriginalLogicalExit::new();
-    Arc::get_mut(&mut source).unwrap().decision = Some(statement.decision().clone());
+    Arc::get_mut(&mut source).unwrap().decision =
+        super::StatementFeedback::bind(Some(statement.decision()), &supervisor.reclaimer);
     let original_id = client.reserve_identity().unwrap().execution();
     let (_, _, release) =
         crate::coordination::runtime_registry::install_backend_component_runtime_for_original(

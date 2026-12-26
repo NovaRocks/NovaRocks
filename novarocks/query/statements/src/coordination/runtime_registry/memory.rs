@@ -21,7 +21,9 @@ use super::{
     Arc, Instant, LogicalExecutionRuntimeRegistryHandle, LogicalExecutionRuntimeReservation, Mutex,
     QueryId, RegistryEntry,
 };
-use crate::{session_control::StatementMemoryControl, sql::session::ClusterMemoryLimits};
+use novarocks_coordination::memory::{
+    ClusterMemoryLimits, StatementMemoryControl, StatementRequestGuard,
+};
 use novarocks_coordination_types::{ClusterMemoryFailure, QueryExecutionError};
 use novarocks_workload_control::{WorkCancellationRequestOutcome, WorkError};
 use std::sync::OnceLock;
@@ -223,10 +225,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         if !still_current() {
             return MemoryRequest::Withdrawn;
         }
-        match control.request(
-            failure,
-            crate::session_control::StatementRequestGuard { _original: slot },
-        ) {
+        match control.root.request(failure, StatementRequestGuard(slot)) {
             Ok(Some(WorkCancellationRequestOutcome::Requested)) => {
                 MemoryRequest::Requested(target.end)
             }

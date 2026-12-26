@@ -303,23 +303,7 @@ impl ExplainDetail {
     }
 }
 
-/// Effective FE limits for one logical query. Either limit may be lower
-/// after session overrides, even though deployment limits are ordered.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ClusterMemoryLimits {
-    pub user_bytes: u64,
-    pub total_bytes: u64,
-}
-
-impl Default for ClusterMemoryLimits {
-    fn default() -> Self {
-        let user_bytes = 20 << 30;
-        Self {
-            user_bytes,
-            total_bytes: user_bytes * 2,
-        }
-    }
-}
+pub use novarocks_coordination::memory::ClusterMemoryLimits;
 
 /// Connection-local settings that SQL admission has validated.
 ///

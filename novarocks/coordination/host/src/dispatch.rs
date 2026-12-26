@@ -47,3 +47,10 @@ pub async fn run_dispatch_job<T: Send + 'static, E>(
         .try_recv()
         .expect("a successful dispatch returned without running the job"))
 }
+
+/// The host observes cancellation on its original work scope. The dispatcher
+/// projects submission and thread failures at the point where they occur.
+pub enum PlacementFailure {
+    Cancelled,
+    Failed(novarocks_coordination_types::QueryExecutionError),
+}

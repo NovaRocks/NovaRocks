@@ -39,8 +39,4 @@ impl StatementBackendHealthFailure {
     pub fn cause(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
         self.cause.as_ref()
     }
-    #[cfg(test)]
-    pub(crate) fn into_parts(self) -> (&'static str, Arc<dyn std::error::Error + Send + Sync>) {
-        (self.detail, self.cause)
-    }
 }

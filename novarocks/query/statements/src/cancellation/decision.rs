@@ -118,7 +118,7 @@ pub struct StatementDecision {
     /// Fixed with the effective session of this statement.
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
-    pub(crate) place: Arc<StatementPlace>,
+    pub(crate) place: Arc<StatementPlace<novarocks_execution_types::QueryId>>,
     state: Mutex<State>,
     changed: Notify,
     rules: StatementRuleSummaries,

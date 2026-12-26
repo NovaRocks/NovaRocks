@@ -82,12 +82,13 @@ impl LogicalOwnerFailureObserver {
     /// Register only the physical exit wait. The original role continues
     /// polling cleanup independently of the data runtime and this observer.
     pub fn register_cleanup_wait(&self, joined: impl Future<Output = bool> + Send + 'static) {
-        use crate::reclaim::QueryWorkKind;
+        use novarocks_coordination::feedback::CleanupKind;
         if let Some(source) = self.original.upgrade()
-            && let Some(port) = self.registry.recovery().port.get()
+            && let Some(port) = source.recovery(self.registry.recovery())
             && source.detach_cleanup()
         {
-            let query = source.detached_query(QueryWorkKind::LogicalCleanup);
+            let query = source.detached_query(CleanupKind::LogicalCleanup);
+            let source = Arc::clone(&source);
             port.continue_cleanup(
                 query,
                 Box::pin(async move {
@@ -118,9 +119,9 @@ impl LogicalOwnerFailureObserver {
     pub async fn supervise_cleanup(
         &self,
         until: Instant,
-        mut work: crate::reclaim::RemainingQueryWork,
+        mut work: novarocks_coordination::feedback::RemainingExecutionWork,
     ) {
-        use crate::reclaim::QueryWorkKind;
+        use novarocks_coordination::feedback::CleanupKind;
         let Some(source) = self.original.upgrade() else {
             if let Err(original) = work.await {
                 let _held = std::mem::ManuallyDrop::new(original);
@@ -136,10 +137,11 @@ impl LogicalOwnerFailureObserver {
         let outcome = match completed {
             Some(outcome) => outcome,
             None => {
-                if let Some(port) = self.registry.recovery().port.get()
+                if let Some(port) = source.recovery(self.registry.recovery())
                     && source.detach_cleanup()
                 {
-                    let query = source.detached_query(QueryWorkKind::LogicalCleanup);
+                    let query = source.detached_query(CleanupKind::LogicalCleanup);
+                    let source = Arc::clone(&source);
                     // The carrier validates the original WorkPhase::Started
                     // credential on every publication and on finish. Preserve
                     // its actual body until the same transferred future ends.
@@ -446,7 +448,9 @@ mod recovery_tests {
     use super::*;
     use crate::coordination::LogicalExecutionRuntimeRegistry;
     use crate::coordination::runtime_registry::install_backend_component_runtime_for_original;
-    use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind, RemainingQueryWork};
+    use novarocks_coordination::feedback::{
+        CleanupKind, DetachedExecution, ExecutionRecovery, RemainingExecutionWork,
+    };
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
@@ -454,19 +458,16 @@ mod recovery_tests {
 
     #[derive(Default)]
     struct Receiver {
-        continued: Mutex<Option<RemainingQueryWork>>,
+        continued: Mutex<Option<RemainingExecutionWork>>,
         retained: Mutex<Vec<Box<dyn Send>>>,
     }
-    impl QueryReclaimer for Receiver {
-        fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
-            assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
+    impl ExecutionRecovery for Receiver {
+        fn continue_cleanup(&self, query: DetachedExecution, work: RemainingExecutionWork) {
+            assert!(matches!(query.kind, CleanupKind::LogicalCleanup));
             assert!(self.continued.lock().unwrap().replace(work).is_none());
         }
-        fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
-            panic!("unexpected terminal inventory")
-        }
-        fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
-            assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
+        fn retain(&self, query: DetachedExecution, original: Box<dyn Send>) {
+            assert!(matches!(query.kind, CleanupKind::LogicalCleanup));
             self.retained.lock().unwrap().push(original);
         }
     }
@@ -500,7 +501,7 @@ mod recovery_tests {
             let capture = Arc::new(());
             let held = Arc::downgrade(&capture);
             let (release, gate) = tokio::sync::oneshot::channel();
-            let job: RemainingQueryWork = Box::pin(async move {
+            let job: RemainingExecutionWork = Box::pin(async move {
                 count.fetch_add(1, Ordering::SeqCst);
                 if stalled {
                     gate.await.unwrap();

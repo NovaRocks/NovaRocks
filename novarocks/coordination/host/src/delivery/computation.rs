@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_coordination::delivery::InternalConsumerActivation;
+use super::InternalConsumerActivation;
 use novarocks_coordination_types::QueryExecutionError;
 use std::{future::Future, pin::Pin};
 pub type InternalConsumerFuture =
@@ -35,11 +35,11 @@ pub trait InternalComputationConsumer: Send + Sync + std::fmt::Debug + 'static {
     fn poll_local_closed(
         &self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>;
+    ) -> std::task::Poll<Result<(), super::StatementBackendHealthFailure>>;
 
     /// Borrow the original abnormal local custody after its actual consumer
     /// join. Ordinary domain errors have no process-health projection.
-    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
+    fn local_health_failure(&self) -> Option<super::StatementBackendHealthFailure> {
         None
     }
     fn consume(&self, activation: InternalConsumerActivation) -> InternalConsumerFuture;

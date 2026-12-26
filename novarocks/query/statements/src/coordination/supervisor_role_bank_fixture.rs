@@ -296,6 +296,7 @@ where
     let registry = LogicalExecutionRuntimeRegistry::new();
     let (shutdown, receiver) = watch::channel(false);
     let driver = QueryExecutionDriverHandle {
+        reclaimer: Default::default(),
         ingress,
         dispatch: control.dispatcher.executor(),
         shutdown: receiver,

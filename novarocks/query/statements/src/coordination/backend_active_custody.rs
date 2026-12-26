@@ -647,11 +647,9 @@ impl BackendActivationReturnObligation {
         } else {
             // Even a lost Source cannot turn an unclosed slot into a receipt.
             storage.recovery.retain(
-                crate::reclaim::DetachedQuery {
+                novarocks_coordination::feedback::DetachedExecution {
                     query_id: Arc::from(format!("{:?}", self.activation.execution().query_id())),
-                    kind: crate::reclaim::QueryWorkKind::LogicalCleanup,
-                    waited: std::time::Duration::ZERO,
-                    effects: Default::default(),
+                    kind: novarocks_coordination::feedback::CleanupKind::LogicalCleanup,
                 },
                 Box::new(slot.clone()),
             );
@@ -885,7 +883,7 @@ mod tests {
             .get(&first_held)
             .cloned()
             .unwrap();
-        let retained_cause = {
+        {
             let state = retained.state.lock().unwrap();
             let ReturnState::Unproven {
                 _failure: original, ..
@@ -893,12 +891,11 @@ mod tests {
             else {
                 panic!("the exact passive slot keeps its original failure");
             };
-            original.clone().into_parts().1
-        };
-        assert!(
-            Arc::ptr_eq(&retained_cause, &cause),
-            "read-only health lookup retains the original typed source Arc"
-        );
+            assert!(
+                std::ptr::addr_eq(original.cause(), cause.as_ref()),
+                "read-only health lookup retains the original typed source Arc"
+            );
+        }
         // Remove only this private test's passive metadata entries. This is not
         // Backend resource closure, a Source exit, or checked-return completion.
         assert!(registry.slots.lock().unwrap().remove(&first_held).is_some());
