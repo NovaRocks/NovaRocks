@@ -481,12 +481,12 @@ def qualification_proof(archive, candidate, run, target=None):
             # the round identity, so bind the immutable archive to its run here.
             check_identity(run, request)
             check_identity(end, request)
-            if 'verified-steps.jsonl' not in source.getnames():
-                raise ValueError('qualification archive lacks the original verified OSS query result')
-            with source.extractfile('verified-steps.jsonl') as steps:
-                verified = [json.loads(line) for line in steps]
-            if (len(verified) != 1 or verified[0].get('kind') != 'verified_step'
-                    or not first_query(verified[0])):
+            verified = []
+            if 'verified-steps.jsonl' in source.getnames():
+                with source.extractfile('verified-steps.jsonl') as steps:
+                    verified = [json.loads(line) for line in steps]
+            if (len(verified) != 1 or not isinstance(verified[0], dict)
+                    or verified[0].get('kind') != 'verified_step' or not first_query(verified[0])):
                 raise ValueError('qualification archive lacks the original verified OSS query result')
         if (request['qualify'] is not True or request['image_id'] != candidate['image_id']
                 or request['sha'] != run['sha'] or request['preparation_sha'] != candidate['preparation_sha']
