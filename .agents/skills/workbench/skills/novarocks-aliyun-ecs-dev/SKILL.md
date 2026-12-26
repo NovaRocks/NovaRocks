@@ -26,7 +26,7 @@ plan 不指定运行环境。只有两种情况使用本 skill：获批 plan 在
 
 ## 从本机提交第一轮
 
-首次使用先看[控制端、模板与镜像配置](references/controller.md)。在本地候选 worktree 的 Bash 中，把 `controller_repo` 设为可信控制端 checkout、`operator_python` 设为其 venv 的 Python、`dev_config` 设为本部署的非秘密 JSON，三者都用绝对路径。新任务按控制端说明读取当前默认模板版本并生成本次配置。`task` 取本子任务独有的短名，后续各轮沿用。
+首次使用先看[控制端、模板与镜像配置](references/controller.md)。在本地候选 worktree 的 Bash 中，把 `controller_repo` 设为可信控制端 checkout、`operator_python` 设为其 venv 的 Python、`dev_config` 设为本部署的非秘密 JSON，三者都用绝对路径。新任务按控制端说明核实已授权的模板 ID 和固定数字版本，独立部署使用 OSS。`task` 取本子任务独有的短名，后续各轮沿用。
 
 ```bash
 repo=$(git rev-parse --show-toplevel)
@@ -64,6 +64,10 @@ cloud validate-config
 - 连接中断，先用 `cloud dev-status --task "$task" --evidence-root "$evidence" --follow` 找回原轮次。若原请求尚在交付且需恢复提交，沿用任务名、SHA、测试、filter 和原请求 ID。默认连续提交相同输入会取回同一轮；确需再跑一次时，加新的 `--request-id rerun-02`。
 - 原机仍在时重连。原机确认释放后，对独立盘执行 `cloud dev-resume --task "$task" --evidence-root "$evidence"`。控制端按原 ID、同区和原 UUID 挂回，返回 HEAD、未提交状态和证据目录。核对未提交及未跟踪文件，先保存改动，再另交候选。恢复不执行测试。原轮缺项单列。历史申请按原记录核查盘的实际去向。
 - 回归入口使用 [受管运行](references/controller.md#受管运行)。提交前确认本轮云和身份授权。不要用另一个 Workbench 会话启动同一组写者。
+
+## 发布与复用构建
+
+复用默认关闭。只有获准启用的预制部署按兼容键选择已发布快照，保留各键基线。换机始终用原工作盘。发布前先核实原轮次的编译和退出回执，用 `dev-snapshot-publish` 估算整理盘、发布盘、试创盘和快照费用。实际发布另需本次授权文件。用 `dev-snapshot-status` 按原请求查证。命令、权限和恢复流程见[镜像资格与编译快照](references/controller.md#镜像资格与编译快照)，手动机先生成[手动构建回执](references/workbench.md#手动构建回执)。
 
 ## 取回结果并释放
 

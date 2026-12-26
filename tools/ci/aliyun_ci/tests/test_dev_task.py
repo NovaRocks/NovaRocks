@@ -263,6 +263,92 @@ class DevTests(unittest.TestCase):
     def status(self, **kwargs):
         return status_dev(self.cfg, self.ecs, self.store, **{**self.options, **kwargs})
 
+    def retained_fixture(self):
+        from .test_dev_disk import Compute
+        self.cfg.data['work_disk'] = json.loads((Path(__file__).parents[1] /
+            'config.dev.example.json').read_text())['work_disk']
+        self.ecs = Compute(self.cfg)
+
+        def mounted(cfg, ecs, opening, *args):
+            guest = self.guest.factory(cfg, ecs, opening, *args)
+            guest.storage = dict(layout=dict(disk_id='d-retained', uuid=opening['work_disk']['uuid'],
+                label='novarocks-dev', size_gib=150, user='ubuntu', uid=1000, gid=1000, home='/home/ubuntu',
+                root='/srv/novarocks-dev', bindings={}, format_state='formatted'))
+            return guest
+
+        self.options.update(guest_factory=mounted)
+
+    def test_refusal_reopens_with_the_same_input_and_only_starts_one_machine(self):
+        from aliyun_ci import dev_disk
+        self.retained_fixture()
+        # Exercise the actual election, close, identity and disk paths. Inject only
+        # the result of the warm template's selection at the disk boundary.
+        original_select = dev_disk.select
+        seen = []
+
+        def choose(opening, settings, size, *, selection):
+            if not seen:
+                selection = dict(source='snapshot', snapshot_id='s-old', key='a' * 64, uuid='old')
+            seen.append(opening['token'])
+            return original_select(opening, settings, size, selection=selection)
+
+        call = self.ecs.call
+
+        def refuse(action, **kwargs):
+            if action == 'CreateDisk' and kwargs.get('SnapshotId') == 's-old':
+                self.ecs.refuse = APIError('InvalidSnapshotId.NotFound')
+            else:
+                self.ecs.refuse = None
+            return call(action, **kwargs)
+
+        with patch.object(dev_disk, 'select', side_effect=choose), patch.object(self.ecs, 'call', side_effect=refuse):
+            result = self.run_round(request_id='same', data_disk_size_gib=150)
+            self.assertTrue(result['passed'])
+            self.assertEqual(result['attempt'], 2)
+            self.assertEqual(self.run_round(request_id='same')['instance_id'], result['instance_id'])
+        self.assertEqual(len(set(seen)), 2)
+        first, second = self.ecs.calls_for('CreateDisk')
+        self.assertNotEqual(first['ClientToken'], second['ClientToken'])
+        self.assertNotIn('SnapshotId', second)
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        self.assertEqual(len(self.guest.starts), 1)
+        root = cloud.task_root(self.cfg, 'feature-a') + '/attempts/1'
+        self.assertEqual(cloud.optional(self.store, root + '/closed.json')['disk']['state'], 'snapshot_gone')
+        self.assertEqual(cloud.optional(self.store, root + '/actions/1/result.json')['state'], 'not_started')
+
+    def test_history_failure_is_independent_and_reconnect_is_read_only(self):
+        from aliyun_ci import dev_disk
+        self.retained_fixture()
+        original = dev_disk.select
+
+        def selected(opening, settings, size, *, selection):
+            return original(opening, settings, size, selection=dict(source='empty', key='c' * 64))
+
+        with patch.object(dev_disk, 'select', side_effect=selected), \
+                patch('aliyun_ci.dev_snapshot.enabled', return_value=True), \
+                patch('aliyun_ci.dev_snapshot.cleanup', side_effect=TimeoutError()) as cleanup:
+            first = self.run_round(request_id='one')
+            self.assertTrue(first['passed'])
+            self.assertEqual(first['snapshot_cleanup']['errors'][0]['error'], 'TimeoutError')
+            self.run_round(request_id='one')
+            self.status(follow=True)
+            self.assertEqual(cleanup.call_count, 1)
+            self.assertTrue(self.run_round(request_id='two')['passed'])
+            self.assertEqual(cleanup.call_count, 2)
+
+    def test_publication_prevents_source_switch_and_close_before_slot_election(self):
+        self.retained_fixture()
+        self.run_round(request_id='one')
+        with patch('aliyun_ci.image.run_command', return_value='busy'):
+            with self.assertRaisesRegex(ValueError, 'publication'):
+                self.run_round(request_id='two')
+            with self.assertRaisesRegex(ValueError, 'publication'):
+                self.close()
+        self.assertEqual(self.status()['state'], 'open')
+        self.assertEqual(len(self.status()['rounds']), 1)
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+
     def test_lost_response_repeats_only_the_original_fixed_template_and_token(self):
         self.ecs.lose_create = True
         result = self.run_round()

@@ -48,6 +48,12 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。改变独立盘容量需新任务。原机断线先 `dev-status --task "$task" --follow`，确认已释放后 `dev-resume --task "$task"` 按原盘接回现场。普通关闭在受管回归仍活动时返回占用，只有退出、清理和归档已核实才正常卸载。分别回查实例释放和原盘保留，保留盘继续计费。受管输入和凭据边界见[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#受管运行)。旧版双盘镜像继续按原数据快照恢复。
 
+### 复用已发布的编译快照
+
+预制镜像仅提供系统工具及默认 CI 的 OSS 服务输入。北京 F 区独立计算模板 `lt-2ze35zyxh9agmeeoynic` 固定第 1 版。开启 `work_disk.snapshots` 后，新任务按工具链、目标、路径和构建配置选键内最新基线。没有匹配项或容量明确不足时用空盘。已有任务固定原盘 ID。每次新构建保护各键的最新基线，只清理可确认闲置的旧快照。重连不重复清理。编译器换代会隔离旧增量目录。
+
+`dev-snapshot-publish` 接受受管轮次或手动构建回执。先估算并单独授权，再用整理盘离线重放、发布盘封存和试创盘验证。所有临时盘独立保留并计费。用 `dev-snapshot-status --request-id "$request_id"` 回查，删盘另需逐 ID 授权。详见[命令、权限和收费边界](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#镜像资格与编译快照)和 [ADR-0405](../../../docs/adr/ADR-0405-retain-development-work-disks-and-publish-verified-builds.md)。
+
 ### 开发机 OSS 端点和权限
 
 FE 和各 BE 的 REST catalog 使用原生内网端点 `https://oss-<region>-internal.aliyuncs.com`、显式地域、`s3.path-style-access=false` 和 `s3.storage-protocol=oss`。REST 服务、Spark/S3A 和兼容客户端使用同地域的 `AWS_S3_ENDPOINT=https://s3.oss-<region>-internal.aliyuncs.com`。G19 读取已发布的角色配置与 REST、Spark 的有效配置，核对两套端点，并把两类主机名加入代理例外。

@@ -74,3 +74,41 @@ cloud dev-status --task "$task" --follow --evidence-root "$evidence"
 ```
 
 控制端核对原请求及摘要。固定候选入口 `tools/ci/ecs-regression.sh` 自管准备和收尾。在本轮目录保存 `native.json` 的运行 ID、相对目录 `regression/<run_id>`、退出码，以及独立 `cleanup.json` 的同一 ID、写者退出和清理结果。只传回这两份公开回执、请求与终态，日志和原始测试材料留在盘上。入口退出和原生退出分列。连接中断后观察同一服务。活动、未知或清理缺证时不能用普通关闭取代回收。明确取消后还需核实写者和清理。
+
+## 镜像资格与编译快照
+
+独立部署固定北京 F 区 `novarocks-dev-compute` 的 `lt-2ze35zyxh9agmeeoynic` 第 1 版。原 `novarocks-dev` 模板不变。新建部署先核实账号、数字版本、交换机和授权。制镜、资格验证和业务任务各有自己的实例及费用。以下命令在本地可信控制端执行，`cloud` 取自[开发机技能](../SKILL.md#从本机提交第一轮)。
+
+```bash
+# Pin the authorized cold deployment before baking and qualifying.
+cloud dev-image build --build-id "$build_id" --evidence-root "$evidence"
+cloud dev-image qualify --image-id "$image_id" --source "$repo" --sha "$sha" --evidence-root "$evidence"
+```
+
+制镜任务由原实例上的 systemd 单元执行。云助手重启或工作站断线时，沿用原 `build_id` 和准备提交观察该单元。观察失败时先查原机、单元及自动释放时间。不要重复制镜或按观察错误直接释放。成功封存或单元明确失败才走正常停机和非强制释放。取得 `qualified.json` 后，核对镜像、准备提交、模板数字版本和绑定摘要。日常配置切换需要单独授权。
+
+**选盘与恢复。** 只有合格预制部署显式配置 `work_disk.snapshots=true` 才为新任务查找基线。关闭时新任务从空盘开始，已有请求继续使用原盘。分组依据是构建工具与原生依赖、主机和目标、固定绝对路径、构建命令、配置和增量设置。Git 提交、分支、依赖版本和实例 ID 不参与分组。同代保留完整可核实的增量会话，换代时移出活动目录。Cargo 自行判定源码和依赖升级后的重编范围。
+
+同一键内按创建时间、快照 ID 升序取最后一份已发布快照。没有匹配项或申请容量明确不足时记录原因并选空盘。查询不完整或恢复校验失败时停止。创盘明确返回 `InvalidSnapshotId.NotFound` 且原申请确定没有盘和实例，原轮次记 `not_started` 并关闭，随后用原输入重新选盘。其他结果未知时只查原请求。重连和换机均按原盘 ID 继续。已启用的每次新构建触发一次历史清理。每个键保留最新基线，仅对已核实没有派生盘且未使用的旧快照尝试普通删除。查看 `snapshot_cleanup` 核对跳过项和错误。
+
+**手动发起发布。** 来源须为最新已结束的受管构建或[手动构建回执](workbench.md#手动构建回执)。受管轮次必须已确认写者退出、清理和归档。编译结果与测试结论分别核对。先在本机选定一个来源并估算。省略授权文件时会读取原机和价格，不创建磁盘或快照。
+
+```bash
+source_args=(--task "$task" --attempt "$attempt" --round "$round")
+# For a manual build, use this instead.
+# source_args=(--instance-id "$instance_id" --build-record "$remote_record")
+publication_args=(--request-id "$request_id" --evidence-root "$evidence")
+cloud dev-snapshot-publish "${source_args[@]}" "${publication_args[@]}"
+cloud dev-snapshot-status "${publication_args[@]}"
+```
+
+将估算结果中的 `record_sha256`、原 `request_id`、费用承担方 `payer`、三盘并存的容量上限 `max_total_gib` 和小时费用上限 `max_disk_cny_per_hour` 与用户核实。授权文件还须提供配额中心核实的地域 ESSD 总额 `regional_essd_quota_gib` 和依据 `quota_source`，快照单价 `snapshot_cny_per_gib_month`、依据 `snapshot_price_source` 及月费用上限 `max_snapshot_cny_per_month`。以上十项组成单个 JSON 对象。容量用正整数，价格和金额用人民币正数，其他字段用非秘密字符串。只在获准后传入该文件。
+
+```bash
+cloud dev-snapshot-publish "${source_args[@]}" "${publication_args[@]}" --authorization "$authorization"
+cloud dev-snapshot-status "${publication_args[@]}"
+```
+
+原工作盘保留。整理盘用于离线重放，发布盘只接收清单文件，试创盘只读核对快照。核实试创盘脱离后才写入并回查 `Status=published`。中断时用原请求查 `resources.json`、`publication.jsonl` 和 ECS 实际状态，重提原命令核实未完成步骤。三块临时盘都独立计费，脱离后仍需逐 ID 确认删盘，试创盘还会阻止源快照清理。不得把发布、回收计算或删快照授权扩大为删盘授权。
+
+**权限。** 沿用任务所需的 ECS 实例、固定模板、镜像、云助手和 OSS 权限。工作盘与发布需要 `DescribeDisks`、`CreateDisk`、`AttachDisk`、`DetachDisk`。估算和查账使用 `DescribeAvailableResource`、`DescribePrice`、`DescribeSnapshotLinks`。发现及发布使用 `ListTagResources`、`DescribeSnapshots`、`CreateSnapshot`、`TagResources`，历史清理用 `DeleteSnapshot`。按账户、部署与资源作用域核准。任务记录和测试继续用原 OSS 前缀，快照发现直接查询 ECS。权限缺失时记录缺口，RAM 调整另行授权。

@@ -40,12 +40,15 @@ workbench connect "${wb[@]}"
 在 ECS 的 Bash 中设置 `sha` 为上一步打印的完整 SHA。需要 `git` 的全新 Ubuntu 可从系统包管理器安装。首次导入和后续更新均使用同一目录，保留 `target/`。
 
 ```bash
-checkout="$HOME/.novarocks-dev/manual-$task/checkout"
+checkout="$HOME/.novarocks-dev/build/checkout"
 (
   set -eu
+  exec 8<"$HOME"
+  flock -nx 8
+  test ! -e "/run/novarocks-dev-publishing-$(id -u).json"
   bundle="$HOME/.novarocks-dev/manual-$task/incoming/$sha.bundle"
   if [ ! -d "$checkout/.git" ]; then
-    mkdir "$checkout"
+    mkdir -p "$checkout"
     git -C "$checkout" init -q
   fi
   test -z "$(git -C "$checkout" status --porcelain)"
@@ -111,3 +114,18 @@ workbench exec "${wb[@]}" --output json --command '
 ```
 
 手动实例的结果用 `workbench download <远端文件> <本机路径>` 加原连接参数取回，记录候选 SHA、退出码和原生日志。托管与手动清理均按[取回结果并释放](../SKILL.md#取回结果并释放)核对磁盘保留设置与授权。受托释放手动实例时，在 ECS 控制台或 API 按原实例 ID 操作，用 `DescribeInstances` 核实该 ID 已消失，再按原磁盘 ID 核对保留或释放结果。保留机外证据和任务前缀的清理回执。
+
+## 手动构建回执
+
+只有已核对的标准工作盘和固定 checkout 可以用于跨机复用。确认当前账户、盘 ID、计算实例、路径和工具版本，停止工作区内的其他写者。开发账户在 ECS 上使用独立的可信准备提交执行以下命令，`jobs` 取本次环境核定的编译并发数。回执目录须为新路径。
+
+```bash
+checkout="$HOME/.novarocks-dev/build/checkout"
+output="$HOME/.novarocks-dev/manual-$task/receipts/$request_id"
+python3 -IB "$prep_root/tools/ci/aliyun_ci/instance/dev_build.py" manual \
+  --checkout "$checkout" --output "$output" --instance-id "$instance_id" \
+  --disk-id "$disk_id" --jobs "$jobs"
+printf '%s\n' "$output/build.json"
+```
+
+把打印的绝对路径作为本地的 `remote_record`，使用[控制端发布流程](controller.md#镜像资格与编译快照)。准备版本由本机配置的 `preparation_sha` 固定。来源机和开发账户保持可连接，原盘保留到回执核对完成。发布期间不要手动切换分支、修改源码、编译、卸载或关机。
