@@ -180,3 +180,56 @@ fn volatile_order_keys_share_only_the_original_named_occurrence() {
         assert_eq!(calls, expected, "{sql}");
     }
 }
+
+#[test]
+fn map_payload_is_legal_but_no_ordering_port_accepts_a_map_key() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind,
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
+    let fields = [
+        Field::new("k", DataType::Int64, false),
+        Field::new(
+            "m",
+            DataType::Map(
+                std::sync::Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Field::new("key", DataType::Int64, false),
+                            Field::new("value", DataType::Int64, true),
+                        ]
+                        .into(),
+                    ),
+                    false,
+                )),
+                false,
+            ),
+            true,
+        ),
+    ];
+    let compile = |sql: &str| {
+        try_sql_source_with_declared_fields_in(installed![Window, Aggregate], sql, &fields)
+    };
+    compile("SELECT m FROM fixture.source ORDER BY k").unwrap();
+    for sql in [
+        "SELECT k FROM fixture.source ORDER BY m",
+        "SELECT rank() OVER (ORDER BY m) FROM fixture.source",
+        "SELECT count(*) OVER (PARTITION BY m) FROM fixture.source",
+        "SELECT array_agg(k ORDER BY m) FROM fixture.source",
+        "SELECT array_agg(k ORDER BY m) OVER () FROM fixture.source",
+        "SELECT sum(k ORDER BY m) FROM fixture.source",
+    ] {
+        let failure = compile(sql).unwrap_err();
+        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
+            panic!("{sql}: expected an analysis failure, got {failure:?}");
+        };
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::TypeMismatch,
+            "{sql}: {error}"
+        );
+        assert!(error.message().contains("orderable"), "{sql}: {error}");
+    }
+}
