@@ -183,13 +183,231 @@ EXPLAIN ANALYZE SELECT entries FROM ice_rest.${case_db_2}.mapping_count;
 SELECT entries FROM ice_rest.${case_db_2}.mapping_count;
 
 -- query 33
+-- @result_contains=EVOLUTION_SOURCES_READY
+shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" seed-evolution '${case_db}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}"
+
+-- query 34
+-- @skip_result_check=true
+USE ice_rest.${case_db};
+CREATE MATERIALIZED VIEW historical_count WHEN STALE FAIL AS SELECT count(*) AS entries FROM history_only;
+CREATE MATERIALIZED VIEW evolving_rows WHEN STALE FAIL AS SELECT id FROM evolving;
+CREATE MATERIALIZED VIEW evolving_count WHEN STALE FAIL AS SELECT count(*) AS entries FROM evolving;
+
+-- query 35
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.historical_count,publications=1,view=true,full-refreshes=1
+REFRESH MATERIALIZED VIEW historical_count;
+
+-- query 36
+-- @skip_result_check=true
+-- @result_rows_where=entries=1
+-- @result_rows_count=1
+SELECT entries FROM historical_count;
+
+-- query 37
+-- @result_contains=HISTORICAL_KEY_ONLY
+shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" drop-key '${case_db}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}"
+
+-- query 38
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+-- @mv_rest_document_graph=${case_db}.historical_count,publications=1,view=true,full-refreshes=1
+EXPLAIN REFRESH MATERIALIZED VIEW historical_count;
+
+-- query 39
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.historical_count,publications=2,view=true,full-refreshes=2
+REFRESH MATERIALIZED VIEW historical_count;
+
+-- query 40
+-- @skip_result_check=true
+-- @result_rows_where=entries=3
+-- @result_rows_count=1
+SELECT entries FROM historical_count;
+
+-- query 41
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.historical_count,publications=2,view=true,full-refreshes=2
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW historical_count;
+
+-- query 42
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=1,view=true,full-refreshes=1
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 43
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_count,publications=1,view=true,full-refreshes=1
+REFRESH MATERIALIZED VIEW evolving_count;
+
+-- query 44
+-- @result_contains=MAPPING_EXTENDED
+shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" extend '${case_db}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}" extra_a
+
+-- query 45
+-- @skip_result_check=true
+-- @result_rows_where=matched=2
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
+  AND name IN ('evolving_rows', 'evolving_count') AND freshness = 'FRESH';
+
+-- query 46
+-- @skip_result_check=true
+-- @result_contains=rewritten with mv: evolving_rows
+EXPLAIN SELECT id FROM evolving;
+
+-- query 47
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=1,view=true,full-refreshes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 48
+-- @skip_result_check=true
+-- @result_contains=rewritten with mv: evolving_count
+EXPLAIN SELECT count(*) AS entries FROM evolving;
+
+-- query 49
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_count,publications=1,view=true,full-refreshes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW evolving_count;
+
+-- query 50
+-- @skip_result_check=true
+INSERT INTO evolving (id, region) VALUES (8193, 'south');
+
+-- query 51
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=2,view=true,full-refreshes=1,binding-changes=1
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 52
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=2,view=true,full-refreshes=1,binding-changes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 53
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_count,publications=2,view=true,full-refreshes=1,binding-changes=1
+REFRESH MATERIALIZED VIEW evolving_count;
+
+-- query 54
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_count,publications=2,view=true,full-refreshes=1,binding-changes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW evolving_count;
+
+-- query 55
+-- @skip_result_check=true
+-- @result_rows_where=matched=2
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
+  AND name IN ('evolving_rows', 'evolving_count') AND freshness = 'FRESH';
+
+-- query 56
+-- @skip_result_check=true
+-- @result_rows_where=entries=8193
+-- @result_rows_count=1
+SELECT entries FROM evolving_count;
+
+-- query 57
+-- @skip_result_check=true
+-- @result_rows_where=entries=8193
+-- @result_rows_count=1
+SELECT count(*) AS entries FROM evolving_rows;
+
+-- query 58
+-- @result_contains=MAPPING_EXTENDED
+shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" extend '${case_db}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}" extra_b
+
+-- query 59
+-- @skip_result_check=true
+INSERT INTO evolving (id, region) VALUES (8194, 'north');
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
+
+-- query 60
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=3,view=true,full-refreshes=2,binding-changes=2
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 61
+-- @skip_result_check=true
+RESET SESSION "ice_rest".incremental_refresh_enabled;
+
+-- query 62
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=3,view=true,full-refreshes=2,binding-changes=2
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 63
+-- @result_contains=MAPPING_EXTENDED
+shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" extend '${case_db}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}" extra_c
+
+-- query 64
+-- @skip_result_check=true
+ALTER MATERIALIZED VIEW evolving_rows SET PROPERTIES partitioning = ARRAY['bucket(id, 4)'];
+
+-- query 65
+-- @result_contains=CURRENT_PARTITION_CONFIRMED
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' evolving_rows)"
+python3 - "$target" <<'PYTHON'
+import json, sys
+from urllib.request import urlopen
+with urlopen(sys.argv[1], timeout=15) as response:
+    meta = json.load(response)["metadata"]
+schema, = [s for s in meta["schemas"] if s["schema-id"] == meta["current-schema-id"]]
+column, = [f for f in schema["fields"] if f["name"] == "id"]
+spec, = [s for s in meta["partition-specs"] if s["spec-id"] == meta["default-spec-id"]]
+field, = spec["fields"]
+assert field["source-id"] == column["id"] and field["transform"] == "bucket[4]", field
+print("CURRENT_PARTITION_CONFIRMED")
+PYTHON
+
+-- query 66
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.evolving_rows,publications=4,view=true,full-refreshes=3,binding-changes=3
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW evolving_rows;
+
+-- query 67
+-- @skip_result_check=true
+-- @result_rows_where=entries=8194
+-- @result_rows_count=1
+SELECT count(*) AS entries FROM evolving_rows;
+
+-- query 68
+-- @skip_result_check=true
+-- @result_rows_where=matched=1
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
+  AND name = 'evolving_rows' AND freshness = 'FRESH';
+
+-- query 69
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.historical_count;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.evolving_count;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.evolving_rows;
+DROP TABLE IF EXISTS ice_rest.${case_db}.history_only;
+DROP TABLE IF EXISTS ice_rest.${case_db}.evolving;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.mapping_rows;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.mapping_count;
 DROP TABLE IF EXISTS ice_rest.${case_db}.mapping_source;
 
--- query 34
+-- query 70
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db_2}.mapping_count;
