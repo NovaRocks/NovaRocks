@@ -116,6 +116,7 @@ url.workspace = true
 [package.metadata.novarocks.test]
 ignored = [
     { filter = "test(=query_execution::internal_consumer::attempt_handoff::tests::loom_claim_and_retirement_move_the_original_payload_exactly_once)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=server::tests::reconciliation::loom_drain_observes_transfer_to_first_terminal_delivery)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
 ]
 runtime-inputs = []
 env-inputs = []

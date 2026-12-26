@@ -134,7 +134,7 @@ impl QueryExecutionRequest {
         {
             return Err(QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
-                "logical execution result capacity belongs to a foreign work scope",
+                "logical execution result capacity belongs to a different statement",
             ));
         }
         Ok(())

@@ -96,6 +96,13 @@ impl InternalDomainFailure {
     }
 }
 
+#[cfg_attr(
+    test,
+    expect(
+        clippy::large_enum_variant,
+        reason = "The collecting slot boxes the complete decoder after capacity admission. Test instrumentation does not warrant a second allocation."
+    )
+)]
 pub(crate) enum InternalDomainState {
     Statistics(StatisticsRootResultDecoder),
     WriteComputation {

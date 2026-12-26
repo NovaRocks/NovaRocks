@@ -2537,7 +2537,7 @@ mod tests {
 
     fn governed_cancellation() -> (StatementService, AdmittedQuery, CancellationView) {
         let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
-            .expect("valid workload control");
+            .expect("valid query admission");
         control.admission.open();
         let root = control.test_query();
         let cancellation = root.statement.clone().cancellation();

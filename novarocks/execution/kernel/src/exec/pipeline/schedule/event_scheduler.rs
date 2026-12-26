@@ -462,7 +462,7 @@ impl EventDispatcher {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Process event-dispatcher construction and owned worker lifecycle; see ADR-0218."
+        reason = "Process event-dispatcher construction and owned worker lifecycle; see ADR-0406."
     )]
     pub(crate) fn with_queue_observation(
         queue_observation: Option<novarocks_memory::lane::LaneShards>,

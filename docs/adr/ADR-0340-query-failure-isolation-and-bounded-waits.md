@@ -5,8 +5,9 @@ domain: [distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0387, ADR-0393]
+partially-superseded-by: [ADR-0406, ADR-0387, ADR-0393]
 partially-superseded-by-scope:
+  ADR-0406: "Replace work credentials with concrete job supervision. Retain first cause, bounded waits and physical retirement."
   ADR-0387: "Unresolved exits of operator work. Root producer cleanup, query isolation and bounded statement waits remain."
   ADR-0393: "Rule 5, the Root producer row of rule 4 and the Root worker thread panic in rule 1. Root results are encoded on the driver."
 partially-supersedes:

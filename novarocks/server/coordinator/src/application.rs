@@ -210,7 +210,7 @@ impl std::error::Error for CoordinatorApplicationError {
 ///
 /// Keeping all process owners here makes startup and shutdown ownership
 /// concrete: services may clone only the narrow capabilities below, never the
-/// supervisor, Registry, workload control, or decode join handles.
+/// supervisor, Registry, statement service, or decode join handles.
 // Design: ADR-0147 (docs/adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
 struct CoordinatorExecutionRuntimeOwner {
     #[cfg(novarocks_dev_controls)]

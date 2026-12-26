@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0406
+    scope: "Drain original statements and pending delivery under one deadline. Keep one-way serving shutdown."
+    link: "ADR-0406-frontend-serving-lifecycle-and-admission-drain.md"
   - id: ADR-0381
     scope: "Signal-only shutdown authority for workers, and the audit and exact target identity required before any remote drain"
     link: "ADR-0381-announce-worker-shutdown-before-draining.md"

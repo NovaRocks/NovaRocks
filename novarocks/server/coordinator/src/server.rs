@@ -1329,6 +1329,12 @@ enum DrainOutcome {
     Failed(String),
 }
 
+// Once claims are closed, a statement may move from the application to HTTP
+// but never back. Read the application first to avoid missing that handoff.
+fn delivery_drained(claimed: impl FnOnce() -> usize, pending: impl FnOnce() -> usize) -> bool {
+    claimed() == 0 && pending() == 0
+}
+
 async fn wait_for_delivery(
     queries: &novarocks_query::query_control::QueryApplicationControl,
     http: &novarocks_trino_http::TrinoProtocolObservation,
@@ -1338,9 +1344,10 @@ async fn wait_for_delivery(
     loop {
         business.borrow_and_update();
         terminal.borrow_and_update();
-        // HTTP registers pending delivery before the statement is removed.
-        // The opposite read order could miss both sides of that handoff.
-        if queries.claimed_client_queries() == 0 && http.pending_terminal_deliveries() == 0 {
+        if delivery_drained(
+            || queries.claimed_client_queries(),
+            || http.pending_terminal_deliveries(),
+        ) {
             return;
         }
         tokio::select! {

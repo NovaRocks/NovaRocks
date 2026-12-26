@@ -229,3 +229,31 @@ fn replacing_a_waiter_drops_its_callback_outside_both_locks() {
     drop((waiting, first));
     assert_eq!(control.snapshot().admitted_queries, 0);
 }
+
+#[test]
+#[ignore = "Loom model runs in full verification"]
+fn loom_expiry_and_cancellation_preserve_one_original_decision() {
+    loom::model(|| {
+        let statement = scheduler(1).statement();
+        let before = Instant::now();
+        let deadline = before + Duration::from_secs(60);
+        statement.bind_deadline(Some(deadline));
+        let observed = statement.clone();
+        let expiry = loom::thread::spawn(move || observed.check_at(deadline));
+        let (won, original) = statement.record_cancel(CancellationReason::Requested, Some(before));
+        let expected = if won {
+            DecisionOutcome::Failed(
+                AdmissionError::Cancelled(CancellationReason::Requested),
+                before,
+            )
+        } else {
+            DecisionOutcome::Failed(
+                AdmissionError::Cancelled(CancellationReason::DeadlineExceeded),
+                deadline,
+            )
+        };
+        assert_eq!(expiry.join().unwrap(), expected);
+        assert_eq!(original, expected);
+        assert_eq!(statement.seal_success(), expected);
+    });
+}

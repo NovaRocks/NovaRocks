@@ -27,7 +27,7 @@ under the License.
 
 | 观察点 | 输入怎样成为输出 | 从哪里跟进 |
 |---|---|---|
-| POST 已返回，未出现执行活动 | HTTP 登记语句、创建分页地址。首次取页后解析并确定语句期限，获得原语句许可后才查表 | [HTTP driver](../../../../../novarocks/query/trino-http/src/driver.rs)、[资源组](../../../../../novarocks/resource/workload-control/src/admission.rs)、[Session 控制](../../../../../novarocks/query/statements/src/session_control.rs) |
+| POST 已返回，未出现执行活动 | HTTP 登记语句、创建分页地址。首次取页后解析并确定语句期限，获得原语句许可后才查表 | [HTTP driver](../../../../../novarocks/query/trino-http/src/driver.rs)、[语句准入](../../../../../novarocks/query/admission/src/admission.rs)、[Session 控制](../../../../../novarocks/query/statements/src/session_control.rs) |
 | 语法或名字错误 | 文本变为有位置信息的语法树，经准入、名称和类型分析得到绑定。分别定位 `l.k` 和 `r.k`，表别名改变合法限定名 | [文法](../../../../../novarocks/sql/parser/src/)、[语句入口](../../../../../novarocks/query/statements/src/sql/trino_admission.rs)、[分析器](../../../../../novarocks/sql/planner/src/analyzer/) |
 | SQL 相同但连接树变化 | 表定义、列统计、约束和会话参与逻辑改写与物理选择。先查看 join 类型、连接键和真正的两侧关系 | [重写](../../../../../novarocks/sql/planner/src/optimizer/rewrite/rules/)、[候选规则](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/)、[代价](../../../../../novarocks/sql/planner/src/optimizer/cost.rs) |
 | 片段或边不对 | 完成物理计划并划分片段，显式记录分发、交换列和过滤通道。`ORDER BY` 还需要最终汇集与排序 | [分布式计划](../../../../../novarocks/sql/planner/src/planner/distributed/)、[过滤图](../../../../../novarocks/sql/planner/src/planner/runtime_filter/) |

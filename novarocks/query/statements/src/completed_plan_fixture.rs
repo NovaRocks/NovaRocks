@@ -219,7 +219,7 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
 
 fn query_scope() -> (AdmittedQuery, StatementContext) {
     let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
-        .expect("workload control");
+        .expect("query admission");
     control.admission.open();
     let root = control.test_query();
     let scope = root.statement.clone();

@@ -1599,7 +1599,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     drop(cleanup);
     assert_eq!(primary_drops.load(Ordering::SeqCst), 0);
     assert_eq!(cleanup_drops.load(Ordering::SeqCst), 0);
-    // Consume the same actual Tokio Join. This is not a credentialed FA
+    // Consume the same actual Tokio Join. This is not a supervised FA
     // task test, and Join cannot certify an F destructor which did not return.
     receive_tail_join(
         &joined.slot,

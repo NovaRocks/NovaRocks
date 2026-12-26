@@ -1791,7 +1791,7 @@ async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_
             .execute(ConsumerEffect::PublishFailure(cause))
             .await
     }));
-    // Standalone API catch only: production supplies the credentialed job
+    // Standalone API catch only: production supplies the supervised job
     // boundary. This does not claim CommonHost can recover a synchronous panic.
     actual.original_panic = Some(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

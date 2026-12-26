@@ -240,7 +240,7 @@ async fn a_pending_or_refused_final_ack_does_not_hold_resource_release() {
         assert!(!f.backend.tails_exited(activation));
         let obligation = std::future::poll_fn(|cx| f.backend.poll_tail_work(cx)).await;
         let (future, joined) = obligation.into_future();
-        // This is the actual component Tokio Join, not a credentialed FA Join.
+        // This is the actual component Tokio Join, not a supervised FA Join.
         #[expect(
             clippy::disallowed_methods,
             reason = "This component test retains and joins the original backend future or thread to observe its real body and capture exit."

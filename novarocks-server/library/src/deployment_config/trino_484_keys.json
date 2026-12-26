@@ -44694,7 +44694,7 @@
       "id": "resource-groups",
       "impact": "resource-protection",
       "loader_key": "resource-groups.configuration-manager",
-      "owner": "novarocks-workload-control",
+      "owner": "novarocks-query-admission",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [

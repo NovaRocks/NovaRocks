@@ -463,7 +463,7 @@ mod tests {
         let lifecycle = Arc::new(CoordinatorServingLifecycle::new());
         lifecycle.mark_ready().expect("mark ready");
         let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
-            .expect("valid workload control");
+            .expect("valid query admission");
         control.admission.open();
         let reader =
             CoordinatorServingWorkloadSnapshotReader::new(Arc::clone(&lifecycle), control.clone());

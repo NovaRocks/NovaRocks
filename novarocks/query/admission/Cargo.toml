@@ -19,6 +19,7 @@ tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "test-ut
 [package.metadata.novarocks.test]
 ignored = [
     { filter = "test(=admission::tests::loom_grant_cancellation_and_late_wake_return_one_running_place)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=admission::tests::loom_expiry_and_cancellation_preserve_one_original_decision)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
 ]
 runtime-inputs = []
 env-inputs = []

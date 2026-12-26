@@ -17,7 +17,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
+    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0406."
 )]
 
 //! Real production capacity. Kept out of Miri because this deliberately holds

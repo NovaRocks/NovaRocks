@@ -303,3 +303,35 @@ async fn drain_waits_for_first_claim_before_session_and_still_observes_listener_
         host.shutdown().await.unwrap();
     }
 }
+
+#[test]
+#[ignore = "Loom model runs in full verification"]
+fn loom_drain_observes_transfer_to_first_terminal_delivery() {
+    use loom::sync::atomic::{AtomicUsize, Ordering};
+    use loom::sync::{Arc, Mutex};
+
+    loom::model(|| {
+        // Model the application registry mutex and the HTTP delivery counter.
+        let business = Arc::new(Mutex::new(1usize));
+        let terminal = Arc::new(AtomicUsize::new(0));
+        let handoff = {
+            let business = business.clone();
+            let terminal = terminal.clone();
+            loom::thread::spawn(move || {
+                terminal.fetch_add(1, Ordering::AcqRel);
+                *business.lock().unwrap() = 0;
+            })
+        };
+        let drained = || {
+            super::super::delivery_drained(
+                || *business.lock().unwrap(),
+                || terminal.load(Ordering::Acquire),
+            )
+        };
+        assert!(!drained());
+        handoff.join().unwrap();
+        assert!(!drained());
+        terminal.fetch_sub(1, Ordering::AcqRel);
+        assert!(drained());
+    });
+}

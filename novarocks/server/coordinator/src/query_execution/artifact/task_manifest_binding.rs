@@ -1866,7 +1866,7 @@ mod tests {
             DEFAULT_COMPLETION_LIMITS,
         );
         let workload = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
-            .expect("workload control");
+            .expect("query admission");
         workload.admission.open();
         let root = workload.test_query();
         let scope = root.statement.clone();

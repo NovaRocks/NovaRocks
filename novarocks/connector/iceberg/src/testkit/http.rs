@@ -316,7 +316,7 @@ impl TestServer {
         });
         #[expect(
             clippy::disallowed_methods,
-            reason = "TestServer owns and joins the loopback listener service; see ADR-0218."
+            reason = "TestServer owns and joins the loopback listener service; see ADR-0406."
         )]
         let acceptor = {
             let state = Arc::clone(&state);
@@ -419,7 +419,7 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
                 };
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "TestServer retains the connection shutdown and join handles; see ADR-0218."
+                    reason = "TestServer retains the connection shutdown and join handles; see ADR-0406."
                 )]
                 let thread = {
                     let state = Arc::clone(&state);

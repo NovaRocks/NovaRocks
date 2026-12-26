@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0406
+    scope: "Replace general work credentials and tracking obligations. Retain Task, handle and checked obligation terminology."
+    link: "ADR-0406-execution-vocabulary-participation-task-and-handles.md"
   - ADR-0318
   - id: ADR-0352
     scope: "NodeExecution replaces Participation for shared protocol state on one Worker process. Task, QueryContext and handle rules remain active."
