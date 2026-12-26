@@ -1511,6 +1511,9 @@ async fn deadline_returns_only_the_usage_already_observed_on_the_original_statem
     let writer = decision.usage_writer();
     let reader = decision.usage_reader();
     writer.add(28_000_000, 18 << 20);
+    // This fixture has no service deadline loop. Let due() observe the
+    // original expired deadline on its first poll.
+    tokio::time::advance(Duration::from_secs(5)).await;
     decision.due().await;
     fixture.service.cut_statement(decision, None).unwrap();
     assert_eq!(*decision.settlement_results.lock().unwrap(), [true]);
