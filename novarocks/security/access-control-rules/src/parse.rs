@@ -178,15 +178,11 @@ impl Fields {
         }))
     }
 
-    fn table(&mut self, system: bool, policies: bool) -> Parsed<(Selector, TableGrants)> {
+    fn table(&mut self, system: bool) -> Parsed<(Selector, TableGrants)> {
         let mut selector = self.selector(system, true)?;
         selector.name = self.resource("table")?;
         let privileges = self.rights("privileges", TABLE)?;
-        let filter = if policies {
-            self.expression("filter", "filter_environment")?
-        } else {
-            None
-        };
+        let filter = self.expression("filter", "filter_environment")?;
         let mut masks = ColumnMasks::new();
         let mut restricted = Names::new();
         let mut seen = Names::new();
@@ -195,7 +191,7 @@ impl Fields {
             if !seen.insert(name.clone()) {
                 return Err("Duplicate column constraint");
             }
-            if policies && let Some(mask) = column.expression("mask", "mask_environment")? {
+            if let Some(mask) = column.expression("mask", "mask_environment")? {
                 masks.insert(name.clone(), mask);
             }
             if !column.boolean("allow", true)? {
@@ -394,7 +390,7 @@ pub(super) fn parse(value: &Value, system: bool) -> Parsed<Rules> {
             })?
             .unwrap_or_else(|| vec![(Selector::default(), true)]),
         tables: root
-            .list("tables", |row| row.table(system, false))?
+            .list("tables", |row| row.table(system))?
             .unwrap_or_else(|| {
                 vec![(
                     Selector::default(),
@@ -461,7 +457,7 @@ mod tests {
 
     fn grants(value: Value) -> Parsed<TableGrants> {
         let mut fields = Fields::new(value)?;
-        let (_, grants) = fields.table(true, true)?;
+        let (_, grants) = fields.table(true)?;
         fields.finish()?;
         Ok(grants)
     }

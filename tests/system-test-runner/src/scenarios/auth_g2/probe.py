@@ -79,6 +79,8 @@ class Probe:
 
     def groups(self, removed=None):
         users = {"loaders": "etl", "analysts": "alice", "auditors": "bob", "jobs": "scheduler"}
+        if self.stage.startswith("g4-"):
+            users["policy_readers"] = "policy_reader"
         lines = [f"{group}:{user}\n" for group, user in users.items() if user != removed]
         path = self.files / "groups"
         tmp = path.with_suffix(".new")
@@ -197,7 +199,7 @@ try {
         if self.stage == "prepare":
             self.prepare()
             return
-        module = importlib.import_module(self.fixture["case"].replace("-", "_"))
+        module = importlib.import_module(self.fixture["case"].replace("policy-", "g4_").replace("-", "_"))
         if self.stage == "serve":
             module.serve(self)
             return
@@ -209,6 +211,7 @@ try {
             only_nova = self.stage in ("seed", "mv-seed", "other-file", "other-read-only",
                                        "mv-system", "sources", "view-restart",
                                        "view-mv-holds", "view-mv-held")
+            only_nova |= self.stage in ("g4-state", "g4-rewrite", "g4-nested", "g4-branch") or self.stage.startswith("g4-resume-")
             self.clients = [self.nova] if only_nova else [self.nova, stock.start(self)]
             module.run(self)
             check(not self.failures, f"failed comparisons: {self.failures}")

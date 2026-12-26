@@ -46,7 +46,9 @@ class Client:
         target = urlsplit(url)
         path = target.path + (("?" + target.query) if target.query else "")
         fields = {} if anonymous else {"X-Trino-User": self.user}
-        if not anonymous and self.probe.stage.startswith("view-mv"):
+        if not anonymous and (self.probe.stage.startswith(("view-mv", "g4-resume-"))
+                              or self.probe.stage in ("g4-refresh", "g4-append", "g4-sources",
+                                                      "g4-rewrite", "g4-state", "g4-nested")):
             # NovaRocks stores the session catalog in a materialized view and requires one.
             fields["X-Trino-Catalog"] = "lake" if self.nova else "mv"
             fields["X-Trino-Schema"] = self.probe.schema
