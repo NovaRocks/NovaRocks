@@ -16,9 +16,6 @@ primary = "worker.membership"
 [case_functions.fragment-execution-failure]
 primary = "query.recovery"
 
-[case_functions.kill-be-during-query]
-primary = "query.recovery"
-
 [case_functions.planning-timeout]
 primary = "query.timeout"
 

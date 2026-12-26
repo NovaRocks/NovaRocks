@@ -3762,6 +3762,13 @@ impl Scenario for CatalogFeRestartCache {
             "catalog-fe-restart-warehouse",
         )?;
         let mut launch = connector_control_plan::launch_config();
+        // The exited coordinator's Tasks stay until each worker gives up on it.
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "task.client.timeout",
+            "10s",
+        );
         install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)
     }

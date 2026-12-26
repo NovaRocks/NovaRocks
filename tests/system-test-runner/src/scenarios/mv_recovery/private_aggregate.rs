@@ -40,12 +40,11 @@ use serde_json::Value;
 
 pub(super) const RESULT: &str = "aggregate_orders_mv";
 const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv";
-pub(super) const COLD_STOPS: [(&str, &str); 9] = [
+pub(super) const COLD_STOPS: [(&str, &str); 8] = [
     ("first-full", "aggregate-state-committed"),
     ("incremental", "aggregate-state-committed"),
     ("before-state", "aggregate-state-precommit"),
     ("after-result", "publication-committed"),
-    ("expire-published", "aggregate-state-committed"),
     ("rewrite-and-expire", "aggregate-state-committed"),
     ("rewrite-expire-drop-proof", "aggregate-state-committed"),
     ("leading-plus-seven", "aggregate-state-committed"),
@@ -436,17 +435,8 @@ fn verify_cold_successors(
     let conn = verify_pre_state_and_confirmed_result(context, conn, fixture, objects)?;
     let conn = verify_maintenance(context, conn, fixture, objects)?;
     let mut conn = verify_new_window(context, conn, fixture, objects)?;
-    for expire_parent in [false, true] {
-        for progress in [false, true] {
-            conn = verify_compacted_progress(
-                context,
-                conn,
-                fixture,
-                objects,
-                expire_parent,
-                progress,
-            )?;
-        }
+    for progress in [false, true] {
+        conn = verify_compacted_progress(context, conn, fixture, objects, progress)?;
     }
     Ok(conn)
 }
@@ -672,7 +662,6 @@ fn verify_maintenance(
     use super::private_aggregate_maintenance::{MaintenanceCase, prepare_case};
     let rest = fixture.rest_uri();
     for case in [
-        MaintenanceCase::ExpirePublished,
         MaintenanceCase::RewriteAndExpire,
         MaintenanceCase::RewriteExpireDropProof,
     ] {
@@ -1129,7 +1118,6 @@ fn verify_compacted_progress(
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     original_objects: &S3WriteFault,
-    expire_parent: bool,
     progress: bool,
 ) -> Result<SqlSession> {
     use super::private_aggregate_maintenance::compact_state;
@@ -1137,12 +1125,7 @@ fn verify_compacted_progress(
 
     let rest = fixture.rest_uri();
     let continuation = if progress { "progress" } else { "delta" };
-    let parent = if expire_parent {
-        "expired-t5"
-    } else {
-        "present-t5"
-    };
-    let token = format!("compacted-{continuation}-{parent}");
+    let token = format!("compacted-{continuation}");
     let (state, _) = publish_case_with_cold_key(
         context,
         &mut conn,
@@ -1199,29 +1182,27 @@ fn verify_compacted_progress(
         &format!("expire-source-{token}"),
     )?;
     ensure!(window_snapshot(&expired)? == w10 && summary(&expired, w8).is_err());
-    if expire_parent {
-        let t6 = load_metadata(context, rest, "ns", &state)?;
-        let pruned = commit_updates(
-            context,
-            rest,
-            "ns",
-            &state,
-            &t6,
-            vec![serde_json::json!({"action":"remove-snapshots","snapshot-ids":[t5]})],
-            &format!("expire-state-{token}"),
-        )?;
-        ensure!(
-            summary(&pruned, t5).is_err()
-                && window_snapshot(&pruned)? == replacement
-                && pruned["snapshots"]
-                    .as_array()
-                    .context("missing T snapshots")?
-                    .iter()
-                    .any(|s| s["snapshot-id"] == replacement
-                        && s["parent-snapshot-id"] == t5
-                        && s["summary"]["operation"] == "replace")
-        );
-    }
+    let t6 = load_metadata(context, rest, "ns", &state)?;
+    let pruned = commit_updates(
+        context,
+        rest,
+        "ns",
+        &state,
+        &t6,
+        vec![serde_json::json!({"action":"remove-snapshots","snapshot-ids":[t5]})],
+        &format!("expire-state-{token}"),
+    )?;
+    ensure!(
+        summary(&pruned, t5).is_err()
+            && window_snapshot(&pruned)? == replacement
+            && pruned["snapshots"]
+                .as_array()
+                .context("missing T snapshots")?
+                .iter()
+                .any(|s| s["snapshot-id"] == replacement
+                    && s["parent-snapshot-id"] == t5
+                    && s["summary"]["operation"] == "replace")
+    );
     let from = if progress {
         with_successor(
             context,

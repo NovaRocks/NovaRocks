@@ -112,11 +112,15 @@ const SEED_ROWS: i64 = SEED_ROWS_PER_FILE * SEED_FILES;
 /// `SEED_ROWS * (SEED_ROWS + 1) / 2`, the sum of `1..=SEED_ROWS`.
 const SEED_SUM: i64 = SEED_ROWS * (SEED_ROWS + 1) / 2;
 const WIDE_STATISTICS_CHANNELS: usize = 1_024;
-const WIDE_SEED_FILES: i64 = 12;
-// Each file supplies 40 distinct values to a writer's collect-on-write
-// aggregates. The final statistics oracle uses all seeded rows.
-const WIDE_ROWS_PER_FILE: i64 = 40;
-const WIDE_ROWS: i64 = WIDE_ROWS_PER_FILE * WIDE_SEED_FILES;
+// Three writing backends need few rows. Splitting one wide state across sparse
+// batches and merging those batches are covered by the TableWriter and
+// TableFinish unit tests at the same channel count.
+const WIDE_ROWS: i64 = 96;
+// One partitioned INSERT seeds at least two source files per backend. The
+// target partitions are half as wide, so the measured write leaves a larger
+// prepared set at its root than the seeding statement did.
+const WIDE_SOURCE_PARTITION_ROWS: i64 = 16;
+const WIDE_TARGET_PARTITION_ROWS: i64 = 8;
 
 /// One sleeping row per file for the abort case's source, and how long each
 /// row sleeps.
@@ -2318,29 +2322,26 @@ impl Scenario for DistributedStatisticsDataflow {
             .collect::<Vec<_>>()
             .join(", ");
 
-        context.action("seed a 1024-field source with twelve independently splittable files");
+        context.action("seed a 1024-field source with independently splittable files");
         control
             .execute(format!(
-                "CREATE TABLE {wide_source} ({wide_schema}) WITH (statistics_collect_on_write = false)"
+                "CREATE TABLE {wide_source} ({wide_schema}) WITH (statistics_collect_on_write = false, \
+                 partitioning = ARRAY['truncate(v0, {WIDE_SOURCE_PARTITION_ROWS})'])"
             ))
             .context("create wide statistics source")?;
-        for file in 0..WIDE_SEED_FILES {
-            let low = file * WIDE_ROWS_PER_FILE + 1;
-            let high = (file + 1) * WIDE_ROWS_PER_FILE;
-            control
-                .execute(format!(
-                    "INSERT INTO {wide_source} SELECT {wide_values} FROM \
-                     TABLE(sequence({low}, {high}))"
-                ))
-                .with_context(|| format!("seed wide statistics rows {low}..{high}"))?;
-        }
+        control
+            .execute(format!(
+                "INSERT INTO {wide_source} SELECT {wide_values} FROM \
+                 TABLE(sequence(1, {WIDE_ROWS}))"
+            ))
+            .context("seed wide statistics rows")?;
         // Multiple source splits can feed the same output file. Partition the
-        // distinct v0 values by the seed width so this write must produce more
-        // fragments than the narrow write, even when writers coalesce splits.
+        // distinct v0 values so this write must produce more fragments than
+        // every earlier write, even when writers coalesce splits.
         control
             .execute(format!(
                 "CREATE TABLE {wide_target} ({wide_schema}) WITH (statistics_collect_on_write = true, \
-                 partitioning = ARRAY['truncate(v0, {WIDE_ROWS_PER_FILE})'])"
+                 partitioning = ARRAY['truncate(v0, {WIDE_TARGET_PARTITION_ROWS})'])"
             ))
             .context("create wide collect-on-write target")?;
 
@@ -2351,9 +2352,7 @@ impl Scenario for DistributedStatisticsDataflow {
         let wide_partial_before = all_writer_partial_counters(context)?;
         let wide_terminals_before = publication_terminals(context, WRITE_FAMILY)?;
 
-        context.action(
-            "collect 1024 writer aggregates through sparse multi-batch output on all backends",
-        );
+        context.action("collect 1024 writer aggregates on all backends");
         control
             .execute(format!(
                 "INSERT INTO {wide_target} SELECT {wide_column_names} FROM {wide_source}"

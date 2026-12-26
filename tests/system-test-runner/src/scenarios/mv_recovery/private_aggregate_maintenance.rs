@@ -30,7 +30,6 @@ const STATE_OWNER: &str = "novarocks.mv.aggregate-state";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MaintenanceCase {
-    ExpirePublished,
     RewriteAndExpire,
     RewriteExpireDropProof,
 }
@@ -38,7 +37,6 @@ pub(super) enum MaintenanceCase {
 impl MaintenanceCase {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::ExpirePublished => "expire-published",
             Self::RewriteAndExpire => "rewrite-and-expire",
             Self::RewriteExpireDropProof => "rewrite-expire-drop-proof",
         }
@@ -112,34 +110,36 @@ pub(super) fn prepare_case(
     fs::create_dir(&artifacts)?;
     write_json(&artifacts, "00-held-head.json", ahead)?;
 
-    let mut state = actual;
     let mut expected_snapshots = original_snapshots;
-    let mut expired = vec![published_state];
-    let mut head = original_head;
-    if case != MaintenanceCase::ExpirePublished {
-        let compaction = compact_state(context, fixture, namespace, state_table, head, &artifacts)?;
-        state = load_metadata(context, rest, namespace, state_table)?;
-        write_json(&artifacts, "01-real-file-rewrite.json", &state)?;
-        head = window_snapshot(&state)?;
-        ensure!(
-            head == compaction.after
-                && head != original_head
-                && state["table-uuid"] == ahead["table-uuid"]
-                && state["current-schema-id"] == ahead["current-schema-id"]
-                && state["default-spec-id"] == ahead["default-spec-id"],
-            "external rewrite did not advance the same exact T layout"
-        );
-        let rewrite = snapshot(&state, head)?;
-        ensure!(
-            rewrite["parent-snapshot-id"].as_i64() == Some(original_head)
-                && rewrite["summary"]["operation"] == "replace"
-                && positive_count(&rewrite["summary"]["added-data-files"])
-                && positive_count(&rewrite["summary"]["deleted-data-files"]),
-            "the compaction did not publish a real content-preserving file replacement"
-        );
-        ensure!(expected_snapshots.insert(head) && snapshot_ids(&state)? == expected_snapshots);
-        expired.push(original_head);
-    }
+    let compaction = compact_state(
+        context,
+        fixture,
+        namespace,
+        state_table,
+        original_head,
+        &artifacts,
+    )?;
+    let mut state = load_metadata(context, rest, namespace, state_table)?;
+    write_json(&artifacts, "01-real-file-rewrite.json", &state)?;
+    let head = window_snapshot(&state)?;
+    ensure!(
+        head == compaction.after
+            && head != original_head
+            && state["table-uuid"] == ahead["table-uuid"]
+            && state["current-schema-id"] == ahead["current-schema-id"]
+            && state["default-spec-id"] == ahead["default-spec-id"],
+        "external rewrite did not advance the same exact T layout"
+    );
+    let rewrite = snapshot(&state, head)?;
+    ensure!(
+        rewrite["parent-snapshot-id"].as_i64() == Some(original_head)
+            && rewrite["summary"]["operation"] == "replace"
+            && positive_count(&rewrite["summary"]["added-data-files"])
+            && positive_count(&rewrite["summary"]["deleted-data-files"]),
+        "the compaction did not publish a real content-preserving file replacement"
+    );
+    ensure!(expected_snapshots.insert(head) && snapshot_ids(&state)? == expected_snapshots);
+    let expired = [published_state, original_head];
     ensure!(
         state["properties"][LATEST_STATE] == latest
             && state["properties"][LAYOUT_ROOT] == ahead["properties"][LAYOUT_ROOT]

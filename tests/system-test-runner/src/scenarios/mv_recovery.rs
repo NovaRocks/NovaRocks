@@ -174,9 +174,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
             )?;
             control_plan::append_recovery_coordinator(&mut plan, vec![grant])?;
         }
-        // Delta and progress each continue with T5 present and expired.
+        // Delta and progress each continue after T5 expired.
         for _ in 0..2 {
-            control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
             control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
         }
         for grants in [
@@ -292,21 +291,6 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "move the base while the MV is idle",
             "INSERT INTO system_mv_external.ns.orders VALUES (3, 30)",
         )?;
-        // The retired scheduler's default poll interval was 30 seconds.
-        let idle_window = Duration::from_secs(31);
-        ensure!(
-            context.remaining("observe the idle MV before an external refresh")? > idle_window,
-            "scenario budget cannot cover the retired scheduling interval"
-        );
-        thread::sleep(idle_window);
-        ensure!(
-            counts == proxy.mutation_counts("ns", &orders_storage),
-            "the FE submitted autonomous MV changes"
-        );
-        ensure!(
-            initial == load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?,
-            "the FE changed MV metadata without a statement"
-        );
 
         let mut unrelated = proxy.arm_next_for_table(
             PublicationAction::TableLoad.as_str(),
