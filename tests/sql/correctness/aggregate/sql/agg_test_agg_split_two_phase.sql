@@ -72,7 +72,7 @@ SELECT i,
        element_at(r, 3e0) AS three
 FROM (SELECT i, numeric_histogram(2,x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS h,
              numeric_histogram(2,x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) AS r
-FROM (VALUES (1,0e0),(2,2e0),(3,4e0),(4,3e0),(5,9e0)) t(i,x)) ORDER BY i;
+      FROM (VALUES (1,0e0),(2,2e0),(3,4e0),(4,3e0),(5,9e0)) t(i,x)) AS hist ORDER BY i;
 
 -- query 12
 SELECT i,
@@ -98,7 +98,7 @@ FROM (VALUES (1,7e0,2e0),(2,7e0,2e0),(3,7e0,3e0)) t(i,x,w) ORDER BY i;
 -- query 16
 SELECT cardinality(h) AS buckets
 FROM (SELECT numeric_histogram(2,x,w) AS h
-FROM (VALUES (REAL '0',-0.99999999e0),(REAL '1',2e0),(REAL '2',4e0)) t(x,w));
+      FROM (VALUES (REAL '0',-0.99999999e0),(REAL '1',2e0),(REAL '2',4e0)) t(x,w)) AS hist;
 
 -- query 17
 SELECT cardinality(numeric_histogram(2,7e0 ORDER BY sum(x)) OVER ()) AS buckets
@@ -181,7 +181,7 @@ FROM ${case_db}.trc_hist_parts WHERE i <= 5 AND p = 1 ORDER BY i;
 SELECT cardinality(h) AS buckets,
        array_min(map_keys(h)) >= 1e0 AND array_max(map_keys(h)) <= 11e0 AS in_range,
        reduce(map_values(h), 0e0, (s,x) -> s + x, s -> s) AS total_weight
-FROM (SELECT numeric_histogram(2,x,w) AS h FROM ${case_db}.trc_hist_parts);
+FROM (SELECT numeric_histogram(2,x,w) AS h FROM ${case_db}.trc_hist_parts) AS hist;
 
 -- query 32
 SELECT i, element_at(numeric_histogram(10,x,w) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 7e0) AS weight,
