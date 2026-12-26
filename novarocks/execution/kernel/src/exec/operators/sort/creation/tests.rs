@@ -24,7 +24,7 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_local_program_testkit::system_relation::{compile_list, list_package};
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+
 use std::{error::Error, sync::Arc};
 
 fn cause_chain(error: &(dyn Error + 'static)) -> String {
@@ -313,18 +313,26 @@ fn sort_carrier_merge_keeps_map_union_and_dictionary_parameters() {
 
 #[test]
 fn shared_sort_window_encoding_preserves_float_bits_and_null_peers() {
-    use crate::exec::operators::{aggregate_fixture, family_fixture};
+    use crate::exec::operators::{
+        aggregate_fixture,
+        family_fixture::{compile, constant_sources as cv, package, run, values},
+    };
     use crate::runtime::runtime_state::RuntimeErrorState;
-    let chunks = family_fixture::run(&list_program(false, false, false, false));
-    let output = chunks[0].chunk_schema_ref();
+    use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId};
+    use novarocks_scalar_types::FunctionValueType;
+    use novarocks_value_arrays::ordered::Order;
+    let error = Arc::new(RuntimeErrorState::default());
     let factory = aggregate_fixture::runtime_construction_factory(
-        LayoutProbe::new("shared normalized key encoder"),
-        Arc::new(RuntimeErrorState::default()),
+        LayoutProbe::new("shared ordered key encoder"),
+        error.clone(),
     );
-    let creation = SortCreation::new(factory.as_ref(), &output);
+    let ty = FunctionValueType::new(DataType::Float64, true);
+    let sources = cv::Sources::new();
+    let mut builder = cv::FragmentBuilder::new(FragmentId::new(31), &sources);
+    let node = NodeId::new(0);
     let nan = f64::from_bits(0x7ff8_0000_0000_0001);
     let other_nan = f64::from_bits(0x7ff8_0000_0000_0002);
-    let keys: Vec<arrow::array::ArrayRef> = vec![Arc::new(arrow::array::Float64Array::from(vec![
+    let rows = [
         Some(-0.0),
         Some(0.0),
         Some(nan),
@@ -332,19 +340,39 @@ fn shared_sort_window_encoding_preserves_float_bits_and_null_peers() {
         Some(other_nan),
         None,
         None,
-    ]))];
-    let mut converter = None;
-    let encoded = creation
+    ]
+    .map(|v| vec![v.map_or_else(cv::null, |v| cv::f64_bits(v.to_bits()))]);
+    values(&mut builder, node, std::slice::from_ref(&ty), &rows);
+    let chunks = run(&compile(
+        package(builder, node, ConstantPools::empty(), 1),
+        1,
+    ));
+    let source = &chunks[0];
+    let output = source.chunk_schema_ref();
+    let creation = SortCreation::new(factory.as_ref(), &output);
+    let owner = creation.begin(source).unwrap();
+    let key = OrderKey::new(
+        0,
+        &ty,
+        Order {
+            descending: false,
+            nulls_first: true,
+        },
+        &error,
+    )
+    .unwrap();
+    let array = creation
         .encode_keys(
-            &mut converter,
-            &keys,
-            ValueTypeStorageLifetime::pure(),
-            encoding_failure,
+            &[key],
+            source,
+            owner.as_ref(),
+            &RuntimeKernelControl::new(error),
         )
         .unwrap();
-    assert_ne!(encoded.row(0), encoded.row(1));
-    assert_eq!(encoded.row(2), encoded.row(3));
-    assert_ne!(encoded.row(2), encoded.row(4));
-    assert_eq!(encoded.row(5), encoded.row(6));
-    assert_ne!(encoded.row(4), encoded.row(5));
+    let encoded = array.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+    assert_eq!(encoded.value(0), encoded.value(1));
+    assert_eq!(encoded.value(2), encoded.value(3));
+    assert_eq!(encoded.value(2), encoded.value(4));
+    assert_eq!(encoded.value(5), encoded.value(6));
+    assert_ne!(encoded.value(4), encoded.value(5));
 }

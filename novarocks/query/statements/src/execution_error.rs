@@ -226,7 +226,15 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidArguments
         } else if self.fact().class() == FailureClass::Data
-            && matches!(self.fact().reason(), novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG | novarocks_failure_types::kernel_reason::INVALID_QDIGEST | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE)
+            && matches!(
+                self.fact().reason(),
+                novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+                    | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE)
         {
             K::Unexpected
         } else if self.fact().class() == FailureClass::Data
@@ -1286,6 +1294,18 @@ pub(crate) mod boundary_tests {
             ),
             (
                 novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE,
                 SqlExecutionErrorKind::Unexpected,
             ),
         ] {

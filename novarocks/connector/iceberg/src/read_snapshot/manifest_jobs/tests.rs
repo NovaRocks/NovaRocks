@@ -45,14 +45,14 @@ use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
 
 /// Counts object reads and holds the ones a test asked to hold.
 #[derive(Debug)]
-struct ReadProbe {
+pub(crate) struct ReadProbe {
     original: FileIO,
     held: Mutex<HashMap<String, Arc<Semaphore>>>,
     failing: Mutex<Vec<String>>,
     started: Mutex<Vec<String>>,
     active: AtomicUsize,
-    peak: AtomicUsize,
-    finished: AtomicUsize,
+    pub(crate) peak: AtomicUsize,
+    pub(crate) finished: AtomicUsize,
     changed: Notify,
 }
 
@@ -94,29 +94,29 @@ impl ReadProbe {
         Ok(bytes)
     }
 
-    fn hold(&self, manifests: std::ops::Range<usize>) {
+    pub(crate) fn hold(&self, manifests: std::ops::Range<usize>) {
         *self.held.lock().unwrap() = manifests
             .map(|index| (manifest_path(index), Arc::new(Semaphore::new(0))))
             .collect();
     }
 
-    fn release(&self, manifest: usize) {
+    pub(crate) fn release(&self, manifest: usize) {
         self.held.lock().unwrap()[&manifest_path(manifest)].add_permits(1);
     }
 
-    fn fail(&self, manifest: usize) {
+    pub(crate) fn fail(&self, manifest: usize) {
         self.failing.lock().unwrap().push(manifest_path(manifest));
     }
 
-    fn started(&self) -> usize {
+    pub(crate) fn started(&self) -> usize {
         self.started.lock().unwrap().len()
     }
 
-    fn active(&self) -> usize {
+    pub(crate) fn active(&self) -> usize {
         self.active.load(Ordering::SeqCst)
     }
 
-    async fn until(&self, reached: impl Fn(&Self) -> bool) {
+    pub(crate) async fn until(&self, reached: impl Fn(&Self) -> bool) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -201,7 +201,7 @@ impl StorageFactory for ProbeFactory {
     }
 }
 
-fn probed(original: &Table) -> (Table, Arc<ReadProbe>) {
+pub(crate) fn probed(original: &Table) -> (Table, Arc<ReadProbe>) {
     let probe = Arc::new(ReadProbe {
         original: original.file_io().clone(),
         held: Mutex::default(),
@@ -228,28 +228,28 @@ fn probed(original: &Table) -> (Table, Arc<ReadProbe>) {
     (table, probe)
 }
 
-fn data(path: &str) -> DataFile {
+pub(crate) fn data(path: &str) -> DataFile {
     file(path, DataContentType::Data, Struct::empty())
         .build()
         .unwrap()
 }
 
 /// One data file per manifest.
-async fn data_manifests(count: usize) -> (Table, Arc<ReadProbe>) {
+pub(crate) async fn data_manifests(count: usize) -> (Table, Arc<ReadProbe>) {
     let manifests = (0..count)
         .map(|index| vec![(data(&format!("data-{index}")), 5)])
         .collect();
     probed(&table(manifests, None, false).await)
 }
 
-fn jobs(concurrency: usize) -> ManifestJobs {
+pub(crate) fn jobs(concurrency: usize) -> ManifestJobs {
     ManifestJobs::new(
         IcebergCatalogRuntime::new(tokio::runtime::Handle::current()),
         concurrency,
     )
 }
 
-fn request(stop: &StopSource) -> ConnectorRequestContext {
+pub(crate) fn request(stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
@@ -267,7 +267,7 @@ async fn observe(
 }
 
 /// Let every ready task run. Tests that call this use one runtime thread.
-async fn settle() {
+pub(crate) async fn settle() {
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
@@ -305,7 +305,7 @@ fn assert_same_files(actual: &[IcebergReadFile], expected: &[IcebergReadFile]) {
 
 /// Four data manifests around two delete manifests, and an old equality delete
 /// that applies to only one of the files.
-async fn table_with_deletes() -> (Table, Arc<ReadProbe>) {
+pub(crate) async fn table_with_deletes() -> (Table, Arc<ReadProbe>) {
     let mut counted = file("counted", DataContentType::Data, Struct::empty());
     counted.value_counts(HashMap::from([(1, 10)]));
     counted.null_value_counts(HashMap::from([(1, 3)]));
@@ -552,9 +552,9 @@ async fn observe_charged(
     let schema = domain.endpoint().schema().unwrap();
     let everything = TupleDomain::all();
     let mut projections = PartitionProjections::new(
-        &schema,
+        Arc::new(schema),
         table.metadata().format_version(),
-        &everything,
+        Arc::new(everything),
         ScanBacking::new(Some(&Arc::new(context.clone()))),
     );
     scan_candidates(table, domain, Some(context), jobs, None, &mut projections)

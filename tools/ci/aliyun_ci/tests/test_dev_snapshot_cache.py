@@ -29,8 +29,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from aliyun_ci.instance import dev_build, dev_snapshot_cache as cache
+from aliyun_ci.instance import dev_build, dev_registry, dev_snapshot_cache as cache
 from aliyun_ci.instance.dev_snapshot_files import Selection
+from aliyun_ci.instance.dev_snapshot_inputs import _registry_package
 
 
 def write(path, text):
@@ -55,6 +56,18 @@ class SnapshotFiles(unittest.TestCase):
             self.files.add(name)
         self.output = self.root / 'output'
         self.output.mkdir()
+
+    def test_mirror_cache_requires_the_locked_archive_and_checksum(self):
+        index = 'mirrors.aliyun.com-example'
+        registry = self.root / 'cargo-registry'
+        write(registry / 'index' / index / 'config.json', '{}')
+        write(registry / 'index' / index / '.cache/it/oa/itoa', 'index entry')
+        package = dict(name='itoa', version='1.0.15', checksum='0' * 64)
+        with self.assertRaises(FileNotFoundError):
+            _registry_package(self.files, package, index)
+        write(registry / 'cache' / index / 'itoa-1.0.15.crate', 'damaged')
+        with self.assertRaisesRegex(ValueError, 'locked registry checksum mismatch'):
+            _registry_package(self.files, package, index)
 
     def test_sparse_hardlinks_symlinks_and_nanosecond_times(self):
         src = self.root / 'tasks/sparse'
@@ -189,7 +202,9 @@ fn main() {
         write(directory / (prefix.name + '.cargo.exit'), '0')
         dev_build.write(directory / (prefix.name + '.cargo.command.json'), dict(argv=self.command, cwd=str(self.repo)))
         owner = dict(kind=kind, uid=os.geteuid(), gid=os.getegid(), disk_id='d-old', instance_id='i-source')
-        binding = dev_build.compatibility(self.paths, self.tools, dev_build.settings(lambda x: (self.repo / x).read_text()))
+        registry = dev_registry.identify(dev_registry.account_config(self.home / '.cargo'))
+        binding = dev_build.compatibility(self.paths, self.tools,
+            dev_build.settings(lambda x: (self.repo / x).read_text()), registry)
         return dev_build.finish(directory, directory / 'record.json', owner,
                                 dev_build.source_identity(self.repo, self.env), binding, self.generation, self.env, before)
 
@@ -205,6 +220,18 @@ fn main() {
             for name, path in cache._source_roots(self.paths).items():
                 path.rename(disk / name)
                 (self.base / name).rename(path)
+
+    def test_offline_replay_recreates_the_mirror_in_an_empty_home(self):
+        cargo = self.home / '.cargo'
+        dev_registry.install(cargo, 'aliyun')
+        record = self.build()
+        self.assertEqual(record['compatibility']['fields']['registry'], 'aliyun')
+        cache.stage(record, self.scratch)
+        (cargo / 'config.toml').unlink()
+        with self.isolated(self.scratch):
+            replayed = cache._replay(record, self.scratch)
+            self.assertGreater(replayed['fresh'], 0)
+            self.assertEqual((cargo / 'config.toml').read_text(), dev_registry.MIRROR)
 
     def test_hot_manual_build_selective_repair_and_new_commit(self):
         self.build()

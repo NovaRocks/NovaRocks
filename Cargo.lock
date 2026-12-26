@@ -4316,6 +4316,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "loom",
  "novarocks-access-control",
  "novarocks-access-control-testkit",
  "novarocks-aggregate-functions",

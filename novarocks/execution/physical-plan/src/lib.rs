@@ -88,7 +88,7 @@ pub fn grouped_state_topn_key_supported(
     comparator: OrderedComparisonAlgorithm,
     ty: &FunctionValueType,
 ) -> bool {
-    comparator.supports_value_type(ty)
+    comparator.supports_grouped_state_key(ty)
         && PartitionHashAlgorithm::ExchangeV1.supports_partition_value_type(ty)
 }
 

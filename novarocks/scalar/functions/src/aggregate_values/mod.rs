@@ -24,5 +24,6 @@ pub mod approx_distinct_kernel;
 mod hll_math;
 pub mod public_hll;
 pub mod public_qdigest;
+pub mod public_tdigest;
 mod typed_hash;
 pub use typed_hash::ChecksumHash;

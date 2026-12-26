@@ -124,28 +124,12 @@ struct AtQuantile<D>(D);
 struct AtQuantiles<D>(D);
 struct AtValue<D>(D);
 
-macro_rules! reader {
-    () => {
-        type State = ();
-        const REQUIRES_SCRATCH_HOST: bool = true;
-
-        fn prepare(
-            &self,
-            _: &ScalarCallContract,
-            _: FunctionBindingRequest<'_>,
-            _: &dyn PureCompileControl,
-        ) -> Result<(), KernelFailure> {
-            Ok(())
-        }
-    };
-}
-
 macro_rules! queries {
     ($digest:ident, $value:ident, $native:ty, $decode:path, $encode:path) => {
         impl RowFunction for AtQuantile<$digest> {
             type Inputs = ($digest, Double);
             type Output = $value;
-            reader!();
+            digest_reader!();
 
             fn evaluate<'batch, 'row, 'control: 'row>(
                 &self,
@@ -166,7 +150,7 @@ macro_rules! queries {
         impl RowFunction for AtQuantiles<$digest> {
             type Inputs = ($digest, Array<Double>);
             type Output = Array<$value>;
-            reader!();
+            digest_reader!();
 
             fn evaluate<'batch, 'row, 'control: 'row>(
                 &self,
@@ -192,7 +176,7 @@ macro_rules! queries {
         impl RowFunction for AtValue<$digest> {
             type Inputs = ($digest, $value);
             type Output = Double;
-            reader!();
+            digest_reader!();
 
             fn permits_selected_row_reuse(&self, _: &()) -> bool {
                 false

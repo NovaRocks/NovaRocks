@@ -151,7 +151,7 @@ fn expression_unit_round_trips_temporal_precision_and_observable_value_zone() {
     );
 }
 #[test]
-fn qdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
+fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
     use arrow::{
         array::{Array, BinaryArray},
         datatypes::DataType,
@@ -172,6 +172,7 @@ fn qdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
     let bigint = make_type(ValueKind::Nominal(ValueLogicalType::QDigestBigint));
     let real = make_type(ValueKind::Nominal(ValueLogicalType::QDigestReal));
     let double = make_type(ValueKind::Nominal(ValueLogicalType::QDigestDouble));
+    let tdigest = make_type(ValueKind::Nominal(ValueLogicalType::TDigest));
     let mut packets = std::collections::HashSet::new();
     for (ty, other) in [
         (&hll, &binary),
@@ -179,6 +180,7 @@ fn qdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
         (&bigint, &hll),
         (&real, &bigint),
         (&double, &real),
+        (&tdigest, &double),
     ] {
         let array = BinaryArray::from(vec![&[2u8, 12, 0, 0][..]]);
         let constant = p::ConstantPool::try_new(

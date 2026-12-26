@@ -162,7 +162,7 @@ class WorkerStorageTests(unittest.TestCase):
         tools = dict(rust_version='1.95.0', host='x86_64', target='x86_64', rustc='rustc', cargo='cargo',
                      native={'linker': 'ld'})
         binding = dev_build.compatibility(paths, tools, dict(channel='1.95.0', profile={'incremental': True},
-                                                              command=dev_build.COMMAND))
+                                                              command=dev_build.COMMAND), 'aliyun')
         self.image = self.root / 'image.json'
         self.image.write_text(json.dumps(dict(user='dev', home=str(self.home), uid=info.st_uid, gid=info.st_gid,
                                               preparation_sha='1' * 40, build_tools=tools)))

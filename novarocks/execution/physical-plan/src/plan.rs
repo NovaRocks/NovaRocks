@@ -121,6 +121,7 @@ pub enum ResultValueDomain {
     QDigestBigint,
     QDigestReal,
     QDigestDouble,
+    TDigest,
 }
 
 // Design: ADR-0325 (docs/adr/ADR-0325-select-root-formats-by-consumer.md)
@@ -131,7 +132,11 @@ impl ResultValueDomain {
             Self::Plain => true,
             Self::Json => matches!(data_type, D::LargeBinary),
             Self::Variant => matches!(data_type, D::LargeBinary),
-            Self::HyperLogLog | Self::QDigestBigint | Self::QDigestReal | Self::QDigestDouble => {
+            Self::HyperLogLog
+            | Self::QDigestBigint
+            | Self::QDigestReal
+            | Self::QDigestDouble
+            | Self::TDigest => {
                 matches!(data_type, D::Binary)
             }
             Self::Object | Self::Percentile => {
@@ -153,6 +158,7 @@ impl ResultValueDomain {
             V::QDigestBigint => Self::QDigestBigint,
             V::QDigestReal => Self::QDigestReal,
             V::QDigestDouble => Self::QDigestDouble,
+            V::TDigest => Self::TDigest,
         }
     }
 }

@@ -103,7 +103,9 @@ fn refused_statement_io_case(
     let mut residual = residual(io);
     assert!(matches!(
         residual.poll_retirement(&mut cx),
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(
+            novarocks_query::session_control::ResidualDisposition::Retired
+        ))
     ));
     drop(residual);
     root.business.release();

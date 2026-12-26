@@ -5,3 +5,11 @@ A	1	10	1	1
 A	2	NULL	2	1
 A	3	30	3	2
 B	1	NULL	1	0
+
+-- query 4
+-- types	integer	bigint	bigint	bigint
+i	n	present_n	total
+1	4	2	0
+2	3	1	-2
+3	2	1	-2
+4	1	0	NULL

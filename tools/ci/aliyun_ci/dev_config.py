@@ -27,6 +27,7 @@ import re
 import subprocess
 
 from .config import DeploymentConfig, fields, positive
+from .instance import dev_registry
 
 
 def read_public_key(path):
@@ -54,6 +55,9 @@ def validate_development(data):
     data = dict(data)
     if 'work_disk' in data:
         disk = data.pop('work_disk')
+        registry = data.pop('cargo_registry', 'aliyun')
+        if registry not in dev_registry.CHOICES:
+            raise ValueError('cargo_registry must be aliyun or crates-io')
         keys = ('zone_id', 'category', 'performance_level', 'size_gib', 'snapshots')
         if isinstance(disk, dict) and 'snapshot_image' in disk:
             keys += ('snapshot_image',)
@@ -158,4 +162,5 @@ def validate_development(data):
     data['launch_overrides'] = overrides
     if disk:
         data['work_disk'] = disk
+        data['cargo_registry'] = registry
     return DeploymentConfig(json.loads(json.dumps(data)))

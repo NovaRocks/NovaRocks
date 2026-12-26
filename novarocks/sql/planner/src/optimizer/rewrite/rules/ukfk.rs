@@ -23,8 +23,7 @@ use std::collections::{HashMap, HashSet};
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
 use novarocks_scalar_types::{
-    FunctionArgumentType, FunctionVolatility, OperatorFunction, OrderedComparisonAlgorithm,
-    ValueLogicalType,
+    FunctionArgumentType, FunctionValueType, FunctionVolatility, OperatorFunction, ValueLogicalType,
 };
 
 use crate::column_id::ColumnId;
@@ -450,7 +449,7 @@ fn selected_equality_columns(arena: &ScalarArena, expr: ScalarId) -> Option<(Sca
         || right_type != arena.value_type(right)
         || left_type.data_type() != right_type.data_type()
         || left_type.logical_type() != right_type.logical_type()
-        || !OrderedComparisonAlgorithm::ScalarOrderV1.supports_value_type(left_type)
+        || !supports_unique_key_equality(left_type)
         || result != arena.value_type(expr)
         || result.data_type() != &DataType::Boolean
         || result.logical_type() != ValueLogicalType::Physical
@@ -463,6 +462,28 @@ fn selected_equality_columns(arena: &ScalarArena, expr: ScalarId) -> Option<(Sca
         selected_equality_column_operand(arena, left)?,
         selected_equality_column_operand(arena, right)?,
     ))
+}
+
+/// Join elimination relies on equality in the installed unique-key domain.
+/// An ordering relation alone cannot prove this (in particular for NaN).
+fn supports_unique_key_equality(ty: &FunctionValueType) -> bool {
+    match ty.logical_type() {
+        ValueLogicalType::LargeInt => novarocks_scalar_types::is_largeint_data_type(ty.data_type()),
+        ValueLogicalType::Physical => matches!(
+            ty.data_type(),
+            DataType::Boolean
+                | DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::Utf8
+                | DataType::Utf8View
+                | DataType::Date32
+                | DataType::Timestamp(_, _)
+                | DataType::Decimal128(_, _)
+        ),
+        _ => false,
+    }
 }
 
 /// An original key still certifies the selected comparison after an identity

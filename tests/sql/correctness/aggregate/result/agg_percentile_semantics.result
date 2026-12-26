@@ -153,3 +153,25 @@ i	by_row	by_value
 -- types	double	double
 missing_digest	missing_both
 NULL	NULL
+
+-- query 56
+-- types	varchar	varchar
+first_accuracy	last_accuracy
+9A9999999999C93F	9A9999999999B93F
+
+-- query 57
+-- types	array(bigint)
+endpoints
+[2,9]
+
+-- query 60
+-- types	varchar	varchar
+first_accuracy	last_accuracy
+9A9999999999C93F	9A9999999999B93F
+9A9999999999C93F	9A9999999999B93F
+
+-- query 61
+-- types	array(bigint)
+endpoints
+[2,9]
+[2,9]

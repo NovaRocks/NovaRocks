@@ -19,8 +19,7 @@
 //! DISTINCT, function ORDER BY and DECIMAL256 inputs are explicit refusals.
 //! SUM OVER folds each frame through this same exact kernel.
 
-use super::aggregate_sum::{SumDomain, SumKernel, SumState};
-use super::aggregate_window_adapter::InlineAggregateWindowKernel;
+use super::aggregate_sum::{SumDomain, SumKernel};
 use super::registration::AggregateResolver;
 use arrow_schema::DataType;
 use novarocks_functions::kernel_control::{compile_failure, invalid};
@@ -186,12 +185,6 @@ fn domain(
         return Err(invalid("SUM result or state differs from its exact domain"));
     }
     Ok(domain)
-}
-
-impl InlineAggregateWindowKernel for SumKernel {
-    fn copy_state(&self, state: &SumState) -> Result<SumState, KernelFailure> {
-        Ok(*state)
-    }
 }
 
 impl PureAggregateWindowImplementation for SumOwner {

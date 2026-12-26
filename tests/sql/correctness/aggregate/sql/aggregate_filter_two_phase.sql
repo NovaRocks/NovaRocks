@@ -374,6 +374,20 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
 -- query 43
+SELECT element_at(multimap_agg(1,tag ORDER BY k ASC NULLS FIRST),1) AS v1,
+       element_at(multimap_agg(1,tag ORDER BY k ASC NULLS LAST),1) AS v2,
+       element_at(multimap_agg(1,tag ORDER BY k DESC NULLS FIRST),1) AS v3,
+       element_at(multimap_agg(1,tag ORDER BY k DESC NULLS LAST),1) AS v4
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k);
+
+-- query 44
+SELECT element_at(multimap_agg(1,tag ORDER BY k ASC NULLS FIRST) OVER (),1) AS v1,
+       element_at(multimap_agg(1,tag ORDER BY k ASC NULLS LAST) OVER (),1) AS v2,
+       element_at(multimap_agg(1,tag ORDER BY k DESC NULLS FIRST) OVER (),1) AS v3,
+       element_at(multimap_agg(1,tag ORDER BY k DESC NULLS LAST) OVER (),1) AS v4
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k);
+
+-- query 45
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

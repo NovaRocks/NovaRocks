@@ -109,18 +109,41 @@ async fn a_failure_after_the_handoff_keeps_the_single_end() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_end_refused_by_the_consumer_fails_the_query() {
+    refused_end(Fault::EndRefused, Retired::ByWriter).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_consumer_also_refuses_failure_publication_and_requires_takeover() {
+    refused_end(Fault::ConsumerFailedBeforeEnd, Retired::BySupervisor).await;
+}
+
+async fn refused_end(fault: Fault, retired: Retired) {
     let mut rig = Rig::new().await;
     let mut case = rig.client_query().await;
     let slot = case.slot().slot.clone();
-    slot.probe.arm(&[Fault::EndRefused]);
+    slot.probe.arm(&[fault]);
     case.launch();
     let error = read_to_the_end(&mut case).await.unwrap_err();
     assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
-    assert_eq!(slot.probe.fired(), [Fault::EndRefused]);
-    // The latched consumer also refuses to publish the failure, so the
-    // supervisor finishes the cleanup. The nodes are aborted: a recorded
-    // success would release them.
-    rig.finish(case, Retired::BySupervisor).await;
+    assert_eq!(
+        error,
+        crate::coordination::writer::infrastructure("the consumer failed before End")
+    );
+    assert_eq!(slot.probe.fired(), [fault]);
+    if retired == Retired::BySupervisor {
+        let exit = case.logical.exit.as_mut().unwrap();
+        let cause = rig
+            .drive(std::future::poll_fn(|cx| {
+                match exit.poll_owner_failure(cx) {
+                    Some(cause) => std::task::Poll::Ready(cause),
+                    None => std::task::Poll::Pending,
+                }
+            }))
+            .await;
+        assert_eq!(cause, error);
+    }
+    // The nodes are aborted: a recorded success would release them.
+    rig.finish(case, retired).await;
     assert!(rig.peer.single_root_abort_observed());
     rig.drain(false).await;
 }

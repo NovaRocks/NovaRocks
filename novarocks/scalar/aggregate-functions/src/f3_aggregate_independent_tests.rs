@@ -108,21 +108,13 @@ fn f3_array_aggregate_retains_order_duplicate_and_null_from_handwritten_input() 
     let mut state = ArrayAggState::new(TestAllocator);
     let mut work = ScalarWork::new(None);
     for row in 0..source.len() {
-        update_row(
-            &mut state,
-            std::iter::once((&source, row)),
-            false,
-            false,
-            &mut work,
-        )
-        .unwrap();
+        update_row(&mut state, std::iter::once((&source, row)), &[], &mut work).unwrap();
     }
     let ty = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
     let input_type = DataType::Int32;
     let spec = ArrayAggConfig {
         distinct: false,
-        ascending: &[],
-        nulls_first: &[],
+        ordering: &[],
         output_type: &ty,
         intermediate_type: Some(&ty),
         input_arg_type: Some(&input_type),

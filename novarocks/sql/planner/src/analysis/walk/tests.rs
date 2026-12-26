@@ -108,6 +108,7 @@ fn parents() -> Vec<(TypedExpr, i64)> {
         else_expr: Some(boxed(5)),
     };
     let window = ExprKind::WindowCall {
+        key_sources: Default::default(),
         name: "walk".into(),
         args: vec![leaf(0)].into(),
         distinct: false,

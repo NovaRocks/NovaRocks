@@ -113,15 +113,17 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
         (R::HyperLogLog, ValueKind::Nominal(ValueLogicalType::HyperLogLog))
         | (R::QDigestBigint, ValueKind::Nominal(ValueLogicalType::QDigestBigint))
         | (R::QDigestReal, ValueKind::Nominal(ValueLogicalType::QDigestReal))
-        | (R::QDigestDouble, ValueKind::Nominal(ValueLogicalType::QDigestDouble)) => true,
-        (R::HyperLogLog | R::QDigestBigint | R::QDigestReal | R::QDigestDouble, _)
+        | (R::QDigestDouble, ValueKind::Nominal(ValueLogicalType::QDigestDouble))
+        | (R::TDigest, ValueKind::Nominal(ValueLogicalType::TDigest)) => true,
+        (R::HyperLogLog | R::QDigestBigint | R::QDigestReal | R::QDigestDouble | R::TDigest, _)
         | (
             _,
             ValueKind::Nominal(
                 ValueLogicalType::HyperLogLog
                 | ValueLogicalType::QDigestBigint
                 | ValueLogicalType::QDigestReal
-                | ValueLogicalType::QDigestDouble,
+                | ValueLogicalType::QDigestDouble
+                | ValueLogicalType::TDigest,
             ),
         ) => false,
         (R::BoundedCharacter(render), ValueKind::BoundedCharacter(declared)) => render == declared,
@@ -186,7 +188,12 @@ fn render_carrier_matches(
         | (R::String | R::BoundedCharacter(_), D::Utf8 | D::LargeUtf8 | D::Utf8View)
         | (R::Binary, D::Binary | D::BinaryView)
         | (
-            R::HyperLogLog | R::QDigestBigint | R::QDigestReal | R::QDigestDouble | R::Opaque(_),
+            R::HyperLogLog
+            | R::QDigestBigint
+            | R::QDigestReal
+            | R::QDigestDouble
+            | R::TDigest
+            | R::Opaque(_),
             D::Binary,
         )
         | (R::Json | R::Variant | R::Number, D::LargeBinary)

@@ -257,6 +257,7 @@ fn resolve_leaf(
         }
         "varbinary" => (ValueKind::Binary, Binary),
         "hyperloglog" => (ValueKind::Nominal(ValueLogicalType::HyperLogLog), Binary),
+        "tdigest" => (ValueKind::Nominal(ValueLogicalType::TDigest), Binary),
         "jsonpath" => (ValueKind::Nominal(ValueLogicalType::JsonPath), LargeBinary),
         "json" => (ValueKind::Nominal(ValueLogicalType::Json), LargeBinary),
         "number" => (ValueKind::Nominal(ValueLogicalType::Number), LargeBinary),
@@ -346,7 +347,7 @@ fn resolve_leaf(
             };
             return Ok((ValueKind::Nominal(domain), Binary));
         }
-        "ipaddress" | "p4hyperloglog" | "tdigest" => {
+        "ipaddress" | "p4hyperloglog" => {
             return Err(unsupported(
                 span,
                 format!("SQL type {name} is not supported"),

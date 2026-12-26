@@ -22,7 +22,7 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_scalar::{
-    ScalarStateAllocator, ScalarWork, StateRows, TrackedAggScalarValue,
+    RetainedOrder, ScalarStateAllocator, ScalarWork, StateRows, TrackedAggScalarValue,
     aggregate_vec_with_capacity, tracked_scalar_from_array, tracked_scalar_heap_capacity,
 };
 use std::{cmp::Ordering, sync::Arc};
@@ -78,6 +78,7 @@ impl<A: ScalarStateAllocator> ListaggState<A> {
     pub fn update_row(
         &mut self,
         columns: &[(&ArrayRef, usize)],
+        ordering: &[RetainedOrder],
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
         let mut values = aggregate_vec_with_capacity(
@@ -86,54 +87,26 @@ impl<A: ScalarStateAllocator> ListaggState<A> {
             "reserve LISTAGG row values",
             work,
         )?;
-        for (idx, (column, row)) in columns.iter().enumerate() {
+        let (logical, keys) = columns.split_at(5);
+        for (column, row) in logical {
             work.step()?;
             let value = tracked_scalar_from_array(column, *row, &self.allocator, work)?;
-            if idx < 5 && value.is_none() {
+            if value.is_none() {
                 return Ok(());
             }
             values.push(value);
+        }
+        for (key, (column, row)) in ordering.iter().zip(keys) {
+            work.step()?;
+            values.push(key.read(column, *row, &self.allocator, work)?);
         }
         self.push_row(values, work)
     }
 }
 
-fn compare_optional_scalar<A: ScalarStateAllocator>(
-    left: &Option<TrackedAggScalarValue<A>>,
-    right: &Option<TrackedAggScalarValue<A>>,
-    asc: bool,
-    nulls_first: bool,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<Ordering, novarocks_functions::KernelFailure> {
-    let ord = match (left, right) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => {
-            if nulls_first {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            }
-        }
-        (Some(_), None) => {
-            if nulls_first {
-                Ordering::Greater
-            } else {
-                Ordering::Less
-            }
-        }
-        (Some(left), Some(right)) => {
-            let ord = novarocks_functions::aggregate_scalar::ExtremaDirection::Minimum
-                .compare_tracked(left, right, work)?;
-            if asc { ord } else { ord.reverse() }
-        }
-    };
-    Ok(ord)
-}
-
 fn sort_indices<A: ScalarStateAllocator>(
     state: &ListaggState<A>,
-    is_asc_order: &[bool],
-    nulls_first: &[bool],
+    ordering: &[RetainedOrder],
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ScalarVec<usize, A>, novarocks_functions::KernelFailure> {
     let rows = &state.rows;
@@ -148,7 +121,7 @@ fn sort_indices<A: ScalarStateAllocator>(
         indices.push(index);
     }
     work.flush()?;
-    if is_asc_order.is_empty() {
+    if ordering.is_empty() {
         return Ok(indices);
     }
 
@@ -158,15 +131,9 @@ fn sort_indices<A: ScalarStateAllocator>(
         if error.is_some() {
             return Ordering::Equal;
         }
-        for key in 0..is_asc_order.len() {
-            let col = 5 + key;
-            match compare_optional_scalar(
-                &rows.row(*l)[col],
-                &rows.row(*r)[col],
-                is_asc_order[key],
-                nulls_first[key],
-                work,
-            ) {
+        for (index, key) in ordering.iter().enumerate() {
+            let col = 5 + index;
+            match key.compare(&rows.row(*l)[col], &rows.row(*r)[col], work) {
                 Ok(Ordering::Equal) => continue,
                 Ok(ord) => return ord,
                 Err(e) => {
@@ -191,8 +158,7 @@ pub(super) fn build_listagg_array<
 >(
     states: I,
     distinct: bool,
-    ascending: &[bool],
-    nulls_first: &[bool],
+    ordering: &[RetainedOrder],
     layout: &DataType,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, novarocks_functions::KernelFailure> {
@@ -211,7 +177,7 @@ pub(super) fn build_listagg_array<
     };
     for state in states {
         work.step()?;
-        let indices = sort_indices(state, ascending, nulls_first, work)?;
+        let indices = sort_indices(state, ordering, work)?;
         let ordered = indices.iter().map(|index| state.rows.row(*index));
         if let Some(output) = listagg_emission::emit(ordered, distinct, &state.allocator, work)? {
             let value = std::str::from_utf8(&output).map_err(|_| {

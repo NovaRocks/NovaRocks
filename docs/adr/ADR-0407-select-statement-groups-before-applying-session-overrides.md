@@ -1,5 +1,5 @@
 ---
-id: ADR-0406
+id: ADR-0407
 title: "Select the statement group before applying session overrides"
 domain: [distributed-query-lifecycle]
 status: active

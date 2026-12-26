@@ -62,6 +62,38 @@ impl CoordinatorQuerySession {
         }
     }
 
+    pub(super) async fn run_command<T: Send + 'static>(
+        &self,
+        decision: Arc<StatementDecision>,
+        command: impl Future<Output = Result<T, QueryServiceError>> + Send + 'static,
+    ) -> Result<T, QueryServiceError> {
+        let returned = decision.start_command();
+        let (mut reply, receive) = tokio::sync::oneshot::channel();
+        let service = self.service.clone();
+        let original = decision.clone();
+        self.service.query_reaper.monitor(
+            decision.query_id().clone(),
+            QueryWorkKind::Statement,
+            async move {
+                let monitor = service.supervise_command(&original, returned, command);
+                tokio::pin!(monitor);
+                let result = tokio::select! {
+                    result = &mut monitor => result,
+                    () = reply.closed() => {
+                        original.command_receiver_dropped();
+                        monitor.await
+                    }
+                };
+                let _ = reply.send(result);
+            },
+        );
+        receive.await.unwrap_or_else(|_| {
+            Err(decision.select_error(internal_error("command supervision stopped")))
+        })
+    }
+}
+
+impl CoordinatorQueryService {
     fn observe_command_exits(&self, decision: &Arc<StatementDecision>) -> bool {
         let mut pending = false;
         for mut work in decision.take_command_exits() {
@@ -71,11 +103,9 @@ impl CoordinatorQuerySession {
                 None => None,
             };
             pending = true;
-            let novarocks_query::session_control::SessionOrigin::ClientStatement(id) = &self.origin;
-            let query_id: Arc<str> = Arc::from(id.as_str());
+            let query_id = decision.query_id().clone();
             let decision = decision.clone();
             let observer = self
-                .service
                 .query_control
                 .reclaimer()
                 .expect("execution cleanup owner")
@@ -100,28 +130,29 @@ impl CoordinatorQuerySession {
                     at = decision.cleanup_due(local) => observer.continue_cleanup(info(at), work),
                 }
             };
-            self.service
-                .query_reaper
+            self.query_reaper
                 .monitor(observed, QueryWorkKind::Blocking, monitor);
         }
         pending
     }
 
-    pub(super) async fn run_command<T: Send + 'static>(
+    // Design: ADR-0406 (docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)
+    async fn supervise_command<T: Send + 'static>(
         &self,
-        decision: Arc<StatementDecision>,
+        original_decision: &Arc<StatementDecision>,
+        returned: novarocks_query::cancellation::CommandReturn,
         command: impl Future<Output = Result<T, QueryServiceError>> + Send + 'static,
     ) -> Result<T, QueryServiceError> {
-        let control = &self.service.query_control;
+        let decision = original_decision.clone();
+        let control = &self.query_control;
         let reclaimer = control.reclaimer().expect("coordinator owns query cleanup");
-        let returned = decision.start_command();
         let custody = reclaimer.clone();
         let original = decision.clone();
         let mut command_job = novarocks_coordination_runtime::JobScope::new(move |jobs| {
             custody.retain(
                 DetachedQuery {
                     query_id: original.query_id().clone(),
-                    kind: QueryWorkKind::Statement,
+                    kind: original.cleanup_kind(),
                     waited: original
                         .first()
                         .map_or(std::time::Duration::ZERO, |first| first.at.elapsed()),
@@ -132,14 +163,10 @@ impl CoordinatorQuerySession {
         });
         assert!(
             command_job
-                .spawn(
-                    &self.service.query_reaper.data,
-                    decision.token(),
-                    async move {
-                        let _returned = returned;
-                        command.await
-                    }
-                )
+                .spawn(&self.query_reaper.data, decision.token(), async move {
+                    let _returned = returned;
+                    command.await
+                })
                 .is_ok(),
             "fresh command scope is open"
         );
@@ -150,15 +177,12 @@ impl CoordinatorQuerySession {
         let joined = match ready {
             Some(result) => result,
             None => {
-                // Once an Action is bound it owns the cut, including any
-                // borrowed poll. This task then only observes its receipt.
-                if let Some(cut) = control.cut_statement(&decision, None) {
-                    let novarocks_query::session_control::SessionOrigin::ClientStatement(id) =
-                        &self.origin;
+                if let Some((cut, action)) = control.cut_command(&decision) {
+                    let query_id = decision.query_id().clone();
                     let pending = self.observe_command_exits(&decision);
                     let completion = decision.clone();
                     let original_control = control.clone();
-                    let tail: RemainingQueryWork = Box::pin(async move {
+                    let join: RemainingQueryWork = Box::pin(async move {
                         let result = match command_job.next().await.expect("one original command").1
                         {
                             Ok(Ok(value)) => {
@@ -175,11 +199,24 @@ impl CoordinatorQuerySession {
                         }
                         Ok(result)
                     });
+                    let tail: RemainingQueryWork = if let Some(action) = action {
+                        Box::pin(async move {
+                            let (command, source) = tokio::join!(join, action);
+                            match (command, source) {
+                                (Err(command), Err(source)) => {
+                                    Err(Box::new((command, source)) as Box<dyn Send>)
+                                }
+                                (Err(original), _) | (_, Err(original)) => Err(original),
+                                (Ok(status), Ok(_)) => Ok(status),
+                            }
+                        })
+                    } else {
+                        join
+                    };
                     if pending {
                         // The executor still owns this work. Its waiting
                         // command must not contribute a second gauge.
                         let observer = reclaimer.clone();
-                        let query_id: Arc<str> = Arc::from(id.as_str());
                         let observed = query_id.clone();
                         let monitor = async move {
                             match tail.await {
@@ -198,16 +235,13 @@ impl CoordinatorQuerySession {
                                 ),
                             }
                         };
-                        self.service.query_reaper.monitor(
-                            observed,
-                            QueryWorkKind::Blocking,
-                            monitor,
-                        );
+                        self.query_reaper
+                            .monitor(observed, QueryWorkKind::Blocking, monitor);
                     } else {
                         reclaimer.continue_cleanup(
                             DetachedQuery {
-                                query_id: Arc::from(id.as_str()),
-                                kind: QueryWorkKind::Statement,
+                                query_id,
+                                kind: decision.cleanup_kind(),
                                 waited: cut.first.at.elapsed(),
                                 effects: cut.facts,
                             },
@@ -239,3 +273,6 @@ impl CoordinatorQuerySession {
         Err(decision.select_error(error))
     }
 }
+
+#[cfg(test)]
+mod tests;

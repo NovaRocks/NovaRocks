@@ -237,7 +237,7 @@ fn aggregate_topn_grouped_parent_matches_with(
         || topn.output.columns[0] != key
         || !state_value_types_match(&expression.ty, &input_definition.ty, false, charge)?
         || !state_value_types_match(&expression.ty, &key_definition.ty, false, charge)?
-        || !comparator.supports_value_type(&key_definition.ty)
+        || !comparator.supports_grouped_state_key(&key_definition.ty)
     {
         return Ok(false);
     }

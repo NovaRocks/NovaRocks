@@ -73,7 +73,8 @@ impl From<WindowGeometryError> for crate::runtime::task::ExecutionFailure {
 
 /// Peer groups of one partition of `rows` rows. `peer(row)` states whether
 /// `row` (at least 1) has the same ORDER BY keys as `row - 1`.
-pub(crate) fn peer_groups(rows: usize, peer: impl Fn(usize) -> bool) -> Vec<WindowRowRange> {
+#[cfg(test)]
+pub(super) fn peer_groups(rows: usize, peer: impl Fn(usize) -> bool) -> Vec<WindowRowRange> {
     let mut groups = Vec::new();
     if rows == 0 {
         return groups;

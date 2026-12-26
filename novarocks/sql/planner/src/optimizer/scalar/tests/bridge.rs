@@ -708,6 +708,7 @@ fn all_variants_round_trip_and_dedup() {
         lambda_param_ref,
         typed(
             ExprKind::WindowCall {
+                key_sources: Default::default(),
                 name: "first_value".to_string(),
                 args: (vec![col(9, DataType::Int64)]).into(),
                 distinct: false,

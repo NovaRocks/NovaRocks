@@ -152,6 +152,7 @@ fn residual_retires_after_an_ordinary_io_refusal() {
             publication: None,
             io: Some(io),
             continuation_error: None,
+            cleanup_refusal: None,
             failure: None,
             health: StatementBackendHealthFailure::actual_exit_unproven(
                 "component mutation health cause",

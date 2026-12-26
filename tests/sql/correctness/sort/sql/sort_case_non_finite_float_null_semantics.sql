@@ -47,3 +47,53 @@ FROM (VALUES
 ) AS t(id, k)
 ORDER BY k ASC NULLS FIRST, id DESC
 LIMIT 4;
+
+-- query 5
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x;
+
+-- query 6
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
+
+-- query 7
+SELECT tag, dense_rank() OVER (ORDER BY k ASC NULLS FIRST) AS r
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k)
+ORDER BY k ASC NULLS FIRST;
+
+-- query 8
+SELECT tag, dense_rank() OVER (ORDER BY k ASC NULLS LAST) AS r
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k)
+ORDER BY k ASC NULLS LAST;
+
+-- query 9
+SELECT tag, dense_rank() OVER (ORDER BY k DESC NULLS FIRST) AS r
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k)
+ORDER BY k DESC NULLS FIRST;
+
+-- query 10
+SELECT tag, dense_rank() OVER (ORDER BY k DESC NULLS LAST) AS r
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k)
+ORDER BY k DESC NULLS LAST;
+
+-- query 11
+SELECT tag, dense_rank() OVER (ORDER BY k ASC) AS r
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k)
+ORDER BY k ASC;
+
+-- query 12
+SELECT tag, dense_rank() OVER (ORDER BY k DESC) AS r
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k)
+ORDER BY k DESC;
+
+-- query 13
+SELECT tag FROM (VALUES
+    ('n', CAST(NULL AS ARRAY(INTEGER))), ('a', ARRAY[CAST(NULL AS INTEGER)]),
+    ('z', ARRAY[0]), ('p', ARRAY[1])) t(tag,k)
+ORDER BY k DESC NULLS LAST;
+
+-- query 14
+SELECT tag FROM (VALUES ('s','a'),('t',concat('a',chr(9)))) t(tag,k)
+ORDER BY CAST(k AS CHAR(2));
+
+-- query 15
+SELECT tag FROM (VALUES ('s','a'),('t',concat('a',chr(9)))) t(tag,k)
+ORDER BY CAST(k AS VARCHAR);

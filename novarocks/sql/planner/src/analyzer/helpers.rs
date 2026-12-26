@@ -55,6 +55,7 @@ pub(crate) fn sql_logical_projection(
         V::QDigestBigint => Some(S::QDigestBigint),
         V::QDigestReal => Some(S::QDigestReal),
         V::QDigestDouble => Some(S::QDigestDouble),
+        V::TDigest => Some(S::TDigest),
         V::Physical => None,
     }
 }
@@ -871,36 +872,21 @@ fn is_constant_expr(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(_))
 }
 
-/// Freeze execution flags using the original NULL placement rule. Undefined
-/// remains an AST fact; this conversion does not rewrite it to a default enum.
+/// NULL placement defaults to LAST for every SQL ORDER BY, in either direction.
 pub(super) fn sort_item_flags(item: &ast::SortItem) -> (bool, bool) {
-    let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
-    let nulls_first = sort_item_explicit_nulls(item).unwrap_or(ascending);
-    (ascending, nulls_first)
-}
-
-/// A Trino window orders NULLs last in either direction unless stated explicitly.
-pub(super) fn window_sort_item_flags(item: &ast::SortItem) -> (bool, bool) {
-    let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
-    (ascending, sort_item_explicit_nulls(item).unwrap_or(false))
-}
-
-fn sort_item_explicit_nulls(item: &ast::SortItem) -> Option<bool> {
-    match item.null_ordering {
-        ast::NullOrdering::First => Some(true),
-        ast::NullOrdering::Last => Some(false),
-        ast::NullOrdering::Undefined => None,
-    }
+    (
+        matches!(item.ordering, ast::SortOrdering::Ascending),
+        matches!(item.null_ordering, ast::NullOrdering::First),
+    )
 }
 
 fn write_ordering(item: &ast::SortItem, out: &mut DisplayOutput<'_, '_>) -> Display {
     let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
     out.append(if ascending { " ASC" } else { " DESC" })?;
-    match sort_item_explicit_nulls(item) {
-        Some(true) if !ascending => out.append(" NULLS FIRST"),
-        Some(false) if ascending => out.append(" NULLS LAST"),
-        _ => Ok(()),
+    if sort_item_flags(item).1 {
+        out.append(" NULLS FIRST")?;
     }
+    Ok(())
 }
 
 fn write_window(over: &ast::WindowSpecification, out: &mut DisplayOutput<'_, '_>) -> Display {

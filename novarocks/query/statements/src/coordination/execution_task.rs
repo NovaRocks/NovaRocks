@@ -400,7 +400,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             config.rows.delivery_capacity,
             observations,
         )
-        .map(Some)
+        .map(|consumer| Some(consumer.with_client_statement(source.decision.clone())))
     } else {
         Ok(None)
     };

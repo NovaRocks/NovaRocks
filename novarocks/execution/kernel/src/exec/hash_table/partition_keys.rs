@@ -1507,6 +1507,10 @@ pub(crate) fn variant_partition_fixture() -> (ArrayRef, FunctionValueType) {
 }
 
 #[cfg(test)]
+#[path = "partition_keys/tests.rs"]
+pub(crate) mod colocation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{
@@ -1567,7 +1571,11 @@ mod tests {
         assert_ne!(hashes[4], hashes[5]);
     }
 
-    fn hashes(array: ArrayRef, ty: FunctionValueType, selected: &[usize]) -> Vec<Option<u64>> {
+    pub(super) fn hashes(
+        array: ArrayRef,
+        ty: FunctionValueType,
+        selected: &[usize],
+    ) -> Vec<Option<u64>> {
         let len = array.len();
         let owner = owner();
         exchange_v1_hashes_observed(

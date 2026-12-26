@@ -23,3 +23,8 @@ row_count
 -- types	bigint	boolean
 map_count	original_order
 1	true
+
+-- query 13
+-- types	bigint
+n
+2
