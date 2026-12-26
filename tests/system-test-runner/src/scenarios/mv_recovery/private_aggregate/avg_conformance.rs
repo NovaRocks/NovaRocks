@@ -108,13 +108,16 @@ pub(super) fn verify(
     let historical = data_requests(&calibration[seeded.len()..], &source_from, S3Operation::Get)?;
     ensure!(cold.iter().all(|file| historical.contains(file.as_str())));
 
+    // The last read checks the published result after a deliberately refused
+    // refresh. Zero grace would inline the changed source and evaluate the
+    // ambiguous AVG again. Fail if the stored result cannot be read.
     let refresh = format!("REFRESH MATERIALIZED VIEW {FULL_RESULT}");
     execute(
         context,
         &mut sql,
         "declare the ordinary BIGINT AVG without a rewrite",
         &format!(
-            "CREATE MATERIALIZED VIEW {FULL_RESULT} AS SELECT k, AVG(v) AS mean FROM {FULL_SOURCE} GROUP BY k"
+            "CREATE MATERIALIZED VIEW {FULL_RESULT} GRACE PERIOD INTERVAL '1' DAY WHEN STALE FAIL AS SELECT k, AVG(v) AS mean FROM {FULL_SOURCE} GROUP BY k"
         ),
     )?;
     execute(
@@ -337,13 +340,18 @@ pub(super) fn verify(
         window_snapshot(&t_unchanged)? == t
             && window_snapshot(&s_unchanged)? == s
             && publication_points(summary(&s_unchanged, s)?)? == (t, to)
-            && visible_bits(context, &mut sql)? == visible
+    );
+    let after_refusal = visible_bits(context, &mut sql)?;
+    ensure!(
+        after_refusal == visible,
+        "published AVG changed after refusal: {visible:?} -> {after_refusal:?}"
     );
     require_content_commit_count(tc, proxy.mutation_counts("ns", &state), 0)?;
     require_content_commit_count(sc, proxy.mutation_counts("ns", &storage), 0)?;
     fs::write(
         artifact.join("refusal.json"),
         serde_json::to_vec_pretty(&json!({
+            "published_s_bag_bits":after_refusal,
             "source_to":refused_to,"visible_source_to":to,"state_snapshot":t,"result_snapshot":s,
             "error_code":public.error_code,"error_name":public.error_name,"error_type":public.error_type,
             "error_message":public.message,"actual_plan":refused_plan,

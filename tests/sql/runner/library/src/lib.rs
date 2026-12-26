@@ -6932,12 +6932,21 @@ fn check_selected_run_inputs(
             }
         }
 
-        let storage_variant = RunVariant::bind(req, storage_kind, None);
+        let effective_storage =
+            if req.conditions.rest_isolation == Some(case_conditions::RestIsolation::Mv) {
+                FixtureEndpoints::exclusive_storage(config)?
+            } else {
+                storage_kind
+            };
+        let storage_variant = RunVariant::bind(req, effective_storage, None);
         let profile_variant =
             RunVariant::bind(req, FixtureStorageKind::Minio, cli.cluster_launch_profile);
         if let Err(error) = &storage_variant {
             reject(
-                format!("{error:#}; effective storage is {}", storage_kind.label()),
+                format!(
+                    "{error:#}; effective storage is {}",
+                    effective_storage.label()
+                ),
                 &[
                     "prepared_dataset",
                     "rest_isolation",
@@ -6957,11 +6966,6 @@ fn check_selected_run_inputs(
         }
         if let (Ok(mut variant), Ok(profile)) = (storage_variant, profile_variant) {
             variant.profile = profile.profile;
-            let effective_storage = if variant.fixture.exclusive() {
-                FixtureStorageKind::Minio
-            } else {
-                storage_kind
-            };
             if let Err(error) = FixtureEndpoints::check_source_storage(effective_storage, file) {
                 reject(format!("{error:#}"), &[]);
             }
@@ -7586,8 +7590,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let batch_plan = batches
         .iter()
         .enumerate()
-        .map(|(index, batch)| batch.record(index, storage_kind))
-        .collect::<Vec<_>>();
+        .map(|(index, batch)| {
+            let storage = if batch.variant.fixture.exclusive() {
+                FixtureEndpoints::exclusive_storage(&runner_config)?
+            } else {
+                storage_kind
+            };
+            Ok(batch.record(index, storage))
+        })
+        .collect::<Result<Vec<_>>>()?;
     run_record["selection"]["batches"] = serde_json::json!(batch_plan);
     if let Some(first) = batches.first() {
         let profile = if batches
@@ -8897,11 +8908,7 @@ impl FixtureLaunchBatch {
             "index": index + 1,
             "profile": launch_profile_name(self.variant.profile),
             "fixture": self.variant.fixture.label(),
-            "storage": if self.variant.fixture.exclusive() {
-                config::FixtureStorageKind::Minio
-            } else {
-                storage
-            }.label(),
+            "storage": storage.label(),
             "suites": self.cases.keys().collect::<Vec<_>>(),
             "members": members,
         })

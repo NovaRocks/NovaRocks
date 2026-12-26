@@ -403,9 +403,21 @@ impl FixtureEndpoints {
         })
     }
 
+    pub(crate) fn exclusive_storage(config: &RunnerConfig) -> Result<FixtureStorageKind> {
+        Self::storage_kind(&RunnerConfig {
+            values: config.exclusive_fixture.clone(),
+            ..Default::default()
+        })
+    }
+
     pub(crate) fn missing_exclusive_keys(config: &RunnerConfig, mv_hook: bool) -> Vec<String> {
+        let oss = matches!(
+            Self::exclusive_storage(config),
+            Ok(FixtureStorageKind::NodeLocal)
+        );
         EXCLUSIVE_REQUIRED_KEYS
             .into_iter()
+            .filter(|key| !oss || !matches!(*key, "oss_ak" | "oss_sk"))
             .chain(mv_hook.then_some("publication_hook_control_uri"))
             .filter(|key| {
                 config
@@ -418,6 +430,16 @@ impl FixtureEndpoints {
     }
 
     pub(crate) fn from_exclusive_fixture(config: &RunnerConfig) -> Result<Self> {
+        if Self::exclusive_storage(config)? == FixtureStorageKind::NodeLocal {
+            let scoped = RunnerConfig {
+                path: config.path.clone(),
+                values: config.exclusive_fixture.clone(),
+                ..Default::default()
+            };
+            let endpoints = Self::from_runner_config(&scoped)?;
+            endpoints.role_local_catalog_access()?;
+            return Ok(endpoints.with_primary_rest_mv());
+        }
         let missing = Self::missing_exclusive_keys(config, false);
         anyhow::ensure!(missing.is_empty(), "missing {}", missing.join(", "));
         let required = |key: &str| {
@@ -1557,6 +1579,22 @@ paimon_object_store_credential_generation = "v1"
             project_fixture_value(&mut config, key, value);
         }
         (directory, config)
+    }
+
+    #[test]
+    fn exclusive_oss_uses_role_inputs_and_does_not_imply_a_publication_hook() {
+        let (_directory, mut config) = node_local_config();
+        config.exclusive_fixture = config.values.clone();
+        config.values.clear();
+        assert!(matches!(
+            FixtureEndpoints::exclusive_storage(&config),
+            Ok(FixtureStorageKind::NodeLocal)
+        ));
+        assert!(FixtureEndpoints::missing_exclusive_keys(&config, false).is_empty());
+        assert_eq!(
+            FixtureEndpoints::missing_exclusive_keys(&config, true),
+            ["exclusive_fixture.publication_hook_control_uri"]
+        );
     }
 
     #[test]

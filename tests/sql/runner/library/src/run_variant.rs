@@ -43,14 +43,13 @@ impl FixtureVariant {
             _ => RestFixture::Shared,
         };
         let exclusive = rest == RestFixture::Mv;
-        let minio = exclusive || storage == FixtureStorageKind::Minio;
         ensure!(
             requirements.conditions.prepared_dataset.is_none()
                 || (!exclusive && storage == FixtureStorageKind::Minio),
             "prepared_dataset requires the shared MinIO fixture"
         );
         ensure!(
-            minio || !requirements.requires_minio_static_credentials,
+            storage == FixtureStorageKind::Minio || !requirements.requires_minio_static_credentials,
             "Iceberg orphan fixture requires MinIO static credentials"
         );
         Ok(Self {
@@ -150,6 +149,17 @@ pub(crate) fn fixture_by_storage(
 mod tests {
     use super::*;
     use crate::preconfigured_catalogs::CatalogPurpose;
+
+    #[test]
+    fn exclusive_mv_respects_the_selected_store() {
+        let mut requirements = CaseRequirements::default();
+        requirements.conditions.rest_isolation = Some(RestIsolation::Mv);
+        assert_eq!(fixture_by_storage(&requirements)["aliyun-oss"], "mv-rest");
+        requirements.requires_minio_static_credentials = true;
+        let supported = fixture_by_storage(&requirements);
+        assert!(!supported.contains_key("aliyun-oss"));
+        assert_eq!(supported["minio"], "mv-rest");
+    }
 
     #[test]
     fn performance_profile_requires_clean_cases() {

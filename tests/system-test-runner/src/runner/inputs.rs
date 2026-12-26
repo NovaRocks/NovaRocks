@@ -6,7 +6,7 @@ use super::{LaunchBatch, Scenario, scenario_id};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    isolated_iceberg_rest::{ImageIssue, PrivateRestInputs, inspect_local_image},
+    isolated_iceberg_rest::{ImageIssue, PrivateRestInputs, inspect_local_image, oss::OssConfig},
     reference_inputs::{self, ReferenceInput, ResolvedReference},
     role_template_digest,
 };
@@ -126,7 +126,16 @@ impl Checks {
                 .into();
             let mut facts = scenario.bind_run_inputs(&mut |name| self.inspect(name))?;
             self.programs(&declaration, &mut facts)?;
-            if let Some(profile) = private_profile(declaration.fixture) {
+            let fixture = match declaration.fixture {
+                ScenarioFixture::PrivateAggregateRest if OssConfig::selected()? => {
+                    self.input = "private OSS catalog".into();
+                    OssConfig::check_inputs()?;
+                    facts["storage"] = json!("aliyun-oss");
+                    ScenarioFixture::PrivateLocalMvRest
+                }
+                fixture => fixture,
+            };
+            if let Some(profile) = private_profile(fixture) {
                 if matches!(
                     profile,
                     PrivateRestInputs::Compose
@@ -280,7 +289,7 @@ fn executable(path: &Path) -> bool {
 fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateRest => Some(PrivateRestInputs::Compose),
+        PrivateRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
         PrivateLocalWarehouseRest | PublishedDatasetWithPrivateLocalWarehouseRest => {
             Some(PrivateRestInputs::Local)

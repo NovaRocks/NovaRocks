@@ -91,12 +91,31 @@ docker compose --env-file "$NOVA_ENV_COMPOSE_ENV" -p nr-fixture-shared -f "$NOVA
 准备者配置临时 OSS 前缀的生命周期策略。标准基准数据与其他保留输入使用独立前缀。
 普通 OSS 冒烟运行共享项目，选集见 [ECS 开发验证说明](../../tools/ci/aliyun_ci/README.md)。
 
+在已有 OSS 镜像和 SDK 的 ECS 上，独占 MV SQL 可复用同一份 `compose.env`。
+取得 `nr-fixture-exclusive` 的独占使用窗口后，额外生成独占输入并只启动两项 REST 服务。
+
+```bash
+python3 "$fixture/generate-config.py" --object-store-config "$oss_config" --with-exclusive
+(
+  source "$fixture/runtime/local/env-exclusive.sh"
+  docker compose --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" \
+    -f "$NOVA_ENV_COMPOSE_FILE" up -d --wait --no-build --pull never rest rest-mv
+)
+source "$fixture/runtime/local/env.sh"
+```
+
+独占项目的目录卷、网络、端口和 OSS 仓库与共享项目分开。默认端口为 29002 和 29003，
+仓库位于任务根下的 `fixtures/exclusive/{rest,rest-mv}`。该配置使用 ECS RAM 角色，
+没有静态密钥和发布 hook。结束后在独占项目环境中用同一组 Compose 参数执行 `down -v`，
+只回收本项目的容器、网络和本地卷。删除 schema 后仍可能有 OSS 文件。核实写者退出和目录回收后，
+按 SQL 回执的 `run_id` 和实际 schema 清理本次独占仓库子目录，或使用任务前缀的生命周期策略。
+
 ## 已准备的输入与实际清理
 
 - [标准 READY 数据集](../../tests/sql/fixtures/benchmarks/README.md) 由准备者显式生成或导入并深检。runner 读取当前选中比例的 READY 一次，按原 manifest 注册并读回，在清理时解除登记。
 - [HMS 手工准备](../iceberg-hive/README.md) 使用独立的 HMS 项目，保留准备输入中的快照和唯一名称。异常清理由准备者执行。
 - [参照输入供给](../fixture-inputs/README.md) 继续使用仓库声明。镜像命令使用 `--pull never`，非镜像输入由显式结果路径绑定。
-- [System runner](../../tests/system-test-runner/README.md) 按场景拥有私有 REST 和 MinIO。普通 SQL 完成 case/suite 清理后，按本次运行前缀尽力清理普通 REST schema，再实际退出所拥有的角色。
+- [System runner](../../tests/system-test-runner/README.md) 按场景拥有私有 REST，聚合恢复场景支持使用任务 OSS。普通 SQL 完成 case/suite 清理后，按本次运行前缀尽力清理普通 REST schema，再实际退出所拥有的角色。
 
 ## 旧项目的一次性人工清理
 

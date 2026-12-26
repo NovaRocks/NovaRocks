@@ -80,7 +80,22 @@ class FixtureConfigTests(unittest.TestCase):
         cloud.write_text(json.dumps({"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "test-fixture-bucket",
                                     "role_name": "fixture-role", "root_prefix": "test-scope/"}))
         (self.output / "compose.env").write_text("NOVA_OSS_OPS_PYTHON='/fixture/python'\n")
-        config = tomllib.loads(self.render(cloud=cloud).read_text())
+        (self.output / "compose-exclusive.env").unlink()
+        config = tomllib.loads(self.render(cloud=cloud, exclusive=True).read_text())
+        private_env = env_values(self.output / "env-exclusive.sh")
+        self.assertEqual(private_env["NOVA_ENV_OBJECT_STORE_CONFIG"], str(cloud))
+        self.assertEqual(private_env["NOVA_ENV_COMPOSE_PROJECT"], "nr-fixture-exclusive")
+        self.assertEqual(private_env["NOVA_ENV_COMPOSE_ENV"], str(self.output / "compose.env"))
+        private = config["exclusive_fixture"]
+        self.assertEqual(private["fixture_object_store_kind"], "aliyun-oss")
+        self.assertNotIn("oss_ak", private)
+        self.assertNotIn("oss_sk", private)
+        self.assertNotIn("publication_hook_control_uri", private)
+        self.assertEqual(private["iceberg_rest_mv_uri"], "http://127.0.0.1:29003")
+        self.assertEqual(private["iceberg_rest_mv_warehouse"],
+                         "s3://test-fixture-bucket/test-scope/fixtures/exclusive/rest-mv")
+        self.assertNotEqual(private["iceberg_rest_mv_warehouse"], config["env"]["iceberg_rest_mv_warehouse"])
+        self.assertEqual(private["worker2_etc_dir"], config["env"]["worker2_etc_dir"])
         values = config["env"]
         self.assertEqual(values["oss_endpoint"], "https://s3.oss-cn-beijing-internal.aliyuncs.com")
         self.assertEqual(values["oss_native_endpoint"], "https://oss-cn-beijing-internal.aliyuncs.com")
