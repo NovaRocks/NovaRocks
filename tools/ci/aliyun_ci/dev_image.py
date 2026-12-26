@@ -464,7 +464,7 @@ def target_version(config, ecs, oss, candidate):
     return selected, value
 
 
-def qualification_proof(archive, candidate, run, target=None):
+def qualification_proof(archive, candidate, run, runtime_sha, target=None):
     if hashlib.sha256(archive).hexdigest() != run['evidence']['sha256']:
         raise ValueError('qualification archive no longer matches its original readback')
     with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as source:
@@ -489,7 +489,8 @@ def qualification_proof(archive, candidate, run, target=None):
                     or verified[0].get('kind') != 'verified_step' or not first_query(verified[0])):
                 raise ValueError('qualification archive lacks the original verified OSS query result')
         if (request['qualify'] is not True or request['image_id'] != candidate['image_id']
-                or request['sha'] != run['sha'] or request['preparation_sha'] != candidate['preparation_sha']
+                or request['sha'] != run['sha'] or request['preparation_sha'] != runtime_sha
+                or request.get('image_preparation_sha') != candidate['preparation_sha']
                 or request['instance_id'] != run['instance_id'] or request['image_mode'] != 'prebaked'
                 or run['instance_id'] == candidate['builder_instance_id'] or run.get('passed') is not True
                 or end['exit_code'] != 0 or end['sdk_probe'] != 'passed' or end['sql'] != 'passed'
@@ -497,7 +498,7 @@ def qualification_proof(archive, candidate, run, target=None):
                 or run['archive'] != 'verified'):
             raise ValueError('fresh-instance qualification lacks its original terminal evidence')
         if (reuse['images'] != {name: ref['id'] for name,ref in candidate['images'].items()}
-                or any(reuse.get(k) != candidate.get(k) for k in ('sdk_python','uid','gid','home'))):
+                or any(reuse.get(k) != candidate.get(k) for k in ('sdk_python','uid','gid','home','preparation_sha'))):
             raise ValueError('the qualification instance did not reuse the captured image inputs')
         fixture = obj('fixture.json')
         expected_swap = candidate['worker_swap']
@@ -515,6 +516,7 @@ def qualification_proof(archive, candidate, run, target=None):
             if any(line.startswith(b'NOVA_FIXTURE_INPUT ') for line in logs):
                 raise ValueError('qualification performed input repairs on a fresh prebaked image')
     proof = {'instance_id': run['instance_id'],'candidate_sha': run['sha'],'archive': run['evidence'],
+             'preparation_sha': runtime_sha, 'image_preparation_sha': candidate['preparation_sha'],
              'sql': end['sql'],'sdk_probe': end['sdk_probe'],'cleanup': end['cleanup']}
     if target is not None:
         proof['binding_sha256'] = binding.digest(target)
@@ -526,8 +528,9 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
     timeline = Timeline(local)
     root = image_root(config, image_id)
     candidate = cloud.optional(oss,root + '/candidate.json')
+    runtime_sha = config['preparation_sha']
     if (not candidate or candidate.get('region') != config['region'] or candidate.get('image_id') != image_id
-            or candidate.get('preparation_sha') != config['preparation_sha']):
+            or not re.fullmatch(r'[a-f0-9]{40}', candidate.get('preparation_sha', ''))):
         raise ValueError('image has no matching original capture in the trusted control bucket')
     if candidate.get('source_manual'):
         imported = cloud.optional(oss, root + '/imported.json')
@@ -541,7 +544,7 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
                 or any(captured.get(k) != v for k, v in candidate.items())):
             raise ValueError('original image builder release is unconfirmed')
     selected, target = target_version(config,ecs,oss,candidate)
-    root = binding.target_root(config, selected)
+    root = binding.qualification_root(config, selected, runtime_sha)
     release = cloud.optional(oss,root + '/qualified.json')
     if release:
         binding.verify_release(config, release, selected, candidate.get('base_image_id'), config['preparation_sha'], target)
@@ -549,15 +552,17 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
             raise ValueError('target already has a qualified release for another verification input')
         return release
     warm = validate_config({**config.data,'base_image_id':candidate.get('base_image_id'),'template':selected})
-    task = 'qualify-' + binding.digest(target)[:40]
+    task = 'qualify-' + binding.digest([target, runtime_sha])[:40]
     previous = cloud.optional(oss,root + '/qualification-proof.json')
-    if previous and (previous['candidate_sha'] != sha or previous.get('binding_sha256') != binding.digest(target)):
+    if previous and (previous['candidate_sha'] != sha or previous.get('binding_sha256') != binding.digest(target)
+                     or previous.get('preparation_sha') != runtime_sha
+                     or previous.get('image_preparation_sha') != candidate['preparation_sha']):
         raise ValueError('original qualification proof targets a different commit or numeric template')
     if not previous:
         try:
             run = run_dev(warm,ecs,oss,task=task,source=source,sha=sha,test='oss-smoke',
                           qualify=True,evidence_root=local)
-            proof = qualification_proof(oss.get(run['evidence']['key']),candidate,run,target)
+            proof = qualification_proof(oss.get(run['evidence']['key']), candidate, run, runtime_sha, target)
             previous = cloud.elect(oss,root + '/qualification-proof.json',proof)
             if previous != proof:
                 raise ValueError('concurrent qualification proof has different original evidence')
@@ -571,10 +576,10 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
     if 'work_disk' in config.data and closed.get('disk', {}).get('state') != 'retained':
         raise ValueError('qualification work disk retention is unconfirmed')
     release = {'schema':2,'region':config['region'],'image_id':image_id,'base_image_id':candidate.get('base_image_id'),
-               'preparation_sha':candidate['preparation_sha'],'template_id':selected['id'],
+               'preparation_sha':runtime_sha,'template_id':selected['id'],
                'template_version':selected['version'],'binding_sha256':binding.digest(target),
                'qualification':{**previous,'compute':'released'}}
-    # This is the first record accepted by normal warm dev-run.
+    # Independent workers never consult this optional verification record.
     if 'work_disk' in config.data:
         release['qualification']['disk'] = closed['disk']
     oss.put(root + '/qualified.json', cloud.encode(release), write_once=True)

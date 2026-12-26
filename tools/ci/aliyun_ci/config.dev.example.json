@@ -9,13 +9,12 @@
   "oss": {"bucket": "replace-control-bucket", "prefix": "novarocks-development-control"},
   "data": {"bucket": "replace-data-bucket", "prefix": "dev/tasks"},
   "preparation_sha": "0000000000000000000000000000000000000000",
-  "template": {"id": "lt-replace", "version": 1, "image_id": "replace-with-official-ubuntu24-amd64-image-id", "mode": "cold"},
+  "template": {"id": "lt-replace", "version": 1, "image_id": "m-replace-with-system-image-id", "mode": "prebaked"},
   "work_disk": {
     "zone_id": "cn-beijing-f",
     "category": "cloud_essd",
     "performance_level": "PL0",
-    "size_gib": 150,
-    "snapshots": false
+    "size_gib": 150
   },
   "launch_overrides": {"security_group_id": "sg-replace"},
   "ssh": {"user": "ubuntu", "home": "/home/ubuntu", "transport": "workbench", "workbench_profile": "novarocks-ci-audit"},

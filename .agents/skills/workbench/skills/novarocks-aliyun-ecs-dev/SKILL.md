@@ -20,6 +20,8 @@ plan 不指定运行环境。只有两种情况使用本 skill：获批 plan 在
 
 一个子任务独占一块工作盘，同时至多使用一台 ECS。多个候选复用工作盘和 Cargo `target/`。默认在本地任务 worktree 编辑、评审、提交，远端按完整 SHA 验证。尚未推送的本地提交也可以验证。
 
+预装系统镜像提供默认 CI 所需工具。部署顶层 `preparation_sha` 单独固定运行时脚本的完整 Git 提交。切换脚本无需重新制镜，重连和换机沿用原申请。`--sha` 单独指定待测源码。
+
 独立开发机默认走阿里云 Cargo 镜像。镜像出错时保留原始错误，禁止自动切源。显式选择与换机规则见[开发机 Cargo 源](references/controller.md#开发机-cargo-源)。
 
 - **需要新开发机**时，用下文的 `dev-run`。第一次调用会申请计费实例并运行所选测试。先确认本次任务已授权申请。从授权部署配置读取模板 ID、数字版本、镜像 ID、工作盘和自动释放期限。独立盘部署直接使用指定的预装镜像，无需等待镜像资格报告。启用独立盘时先按[控制端说明](references/controller.md)核实无数据盘的计算模板。已有任务沿用原申请记录。
@@ -28,7 +30,7 @@ plan 不指定运行环境。只有两种情况使用本 skill：获批 plan 在
 
 ## 从本机提交第一轮
 
-首次使用先看[控制端、模板与镜像配置](references/controller.md)。在本地候选 worktree 的 Bash 中，把 `controller_repo` 设为可信控制端 checkout、`operator_python` 设为其 venv 的 Python、`dev_config` 设为本部署的非秘密 JSON，三者都用绝对路径。新任务按控制端说明核实已授权的模板 ID 和固定数字版本，独立部署使用 OSS。`task` 取本子任务独有的短名，后续各轮沿用。
+首次使用先看[控制端、模板与镜像配置](references/controller.md)。在本地候选 worktree 的 Bash 中，把 `controller_repo` 设为可信控制端 checkout、`operator_python` 设为其 venv 的 Python、`dev_config` 设为本部署的非秘密 JSON，三者都用绝对路径。新任务按控制端说明核实已授权的模板 ID 和固定数字版本，独立部署使用 OSS。`task` 原样使用 Workbench 任务名，保留大小写和必要后缀，后续各轮沿用。首次申请前确认独立工作盘的使用及按核实源码改名已获授权。
 
 ```bash
 repo=$(git rev-parse --show-toplevel)
@@ -58,7 +60,7 @@ cloud validate-config
 | 完整 nextest 和 doctest（仅当加测点要求 Linux 完整批次），复用当前开发机 | `run_candidate --test rust` |
 | 一条真实 OSS 读写用例，1 FE + 3 BE | `run_candidate --test oss-smoke` |
 
-首次申请可在所选命令末尾加 `--data-disk-size-gib 80`，按任务估算空间；独立盘省略时取部署的 `work_disk.size_gib`，示例为 150 GiB。控制端冻结本次工作盘大小。两个测试入口都会先绑定任务的 OSS fixture。SQL 用例是 `iceberg-rest-object-store/object_store_read_write_delete`。其他 SQL/System 用例可用 Workbench 在同一实例上运行其原生入口。
+首次调用不指定盘 ID 时，新建独立盘。默认容量取 `work_disk.size_gib`，例如 150 GiB。可加 `--data-disk-size-gib 80` 指定新盘容量。要接用已结束任务的盘，改用 `--data-disk-id "$disk_id"`，两项互斥。两个测试入口都会先绑定本任务的 OSS fixture。SQL 用例是 `iceberg-rest-object-store/object_store_read_write_delete`。
 
 ## 在同一台机上迭代
 
@@ -67,9 +69,11 @@ cloud validate-config
 - 原机仍在时重连。原机确认释放后，对独立盘执行 `cloud dev-resume --task "$task" --evidence-root "$evidence"`。控制端按原 ID、同区和原 UUID 挂回，返回 HEAD、未提交状态和证据目录。核对未提交及未跟踪文件，先保存改动，再另交候选。恢复不执行测试。原轮缺项单列。历史申请按原记录核查盘的实际去向。
 - 回归入口使用 [受管运行](references/controller.md#受管运行)。提交前确认本轮云和身份授权。不要用另一个 Workbench 会话启动同一组写者。
 
-## 发布与复用构建
+## 接用另一项任务的工作盘
 
-复用默认关闭。只有获准启用的预制部署按兼容键选择已发布快照，保留各键基线。换机始终用原工作盘。发布前先核实原轮次的编译和退出回执，用 `dev-snapshot-publish` 估算整理盘、发布盘、试创盘和快照费用。实际发布另需本次授权文件。用 `dev-snapshot-status` 按原请求查证。命令、权限和恢复流程见[镜像资格与编译快照](references/controller.md#镜像资格与编译快照)，手动机先生成[手动构建回执](references/workbench.md#手动构建回执)。
+在阿里云控制台或通过 `DescribeDisks` 查询已获准使用的盘。盘名示例 `nr-dev-BUILD-02-8ca24ee3c3fa` 表示 BUILD-02 最近成功导入并核实的源码。测试失败也会更新。核对完整提交和任务记录后，用 DiskId 选择。盘名不证明可交接或测试通过。
+
+前一任务先正常 `dev-close`。确认原实例释放、写者退出、归档和清理完成、工作盘可用。仅被抢占的任务先按原名恢复。新任务首次调用可用 `run_candidate --test oss-smoke --data-disk-id "$disk_id"`。后续沿用该申请，不能换盘。交接后原任务只读历史。禁止抢挂、清空、重置工作树或格式化原盘。见[工作盘交接](references/controller.md#按-id-交接工作盘)。
 
 ## 取回结果并释放
 

@@ -77,8 +77,9 @@ class ImageTest(unittest.TestCase):
         end={'exit_code':0,'sdk_probe':'passed','sql':'passed','cleanup':'passed','writers_exited':True}
         uri='s3://bucket/dev/tasks/qualify/1/qualification/123'
         request={'image_id':'m-example','image_mode':'prebaked','instance_id':'i-new','qualify':True,
-                 'sha':'b'*40,'preparation_sha':candidate['preparation_sha'],'qualification_probe_uri':uri}
-        reuse={k:candidate[k] for k in ('home','uid','gid','sdk_python')}
+                 'sha':'b'*40,'preparation_sha':'c'*40,'image_preparation_sha':candidate['preparation_sha'],
+                 'qualification_probe_uri':uri}
+        reuse={k:candidate[k] for k in ('home','uid','gid','sdk_python','preparation_sha')}
         reuse['images']={k:v['id'] for k,v in candidate['images'].items()}
         fixture = {'cargo_build_jobs': '6', 'worker_swap': {
             'path': '/swapfile', 'file_bytes': 16*1024**3, 'swappiness': 60, 'active': True}}
@@ -95,8 +96,12 @@ class ImageTest(unittest.TestCase):
             packed=out.getvalue()
             run={'passed':True,'archive':'verified','evidence':{'key':'remote','sha256':hashlib.sha256(packed).hexdigest()},
                  'instance_id':new,'sha':'b'*40}
-            return dev_image.qualification_proof(packed,candidate,run)
+            return dev_image.qualification_proof(packed, candidate, run, 'c' * 40)
         self.assertEqual(check()['sdk_probe'],'passed')
+        for record, field in ((request, 'preparation_sha'), (request, 'image_preparation_sha'),
+                              (reuse, 'preparation_sha')):
+            with self.subTest(field=field), patch.dict(record, {field: 'e' * 40}), self.assertRaises(ValueError):
+                check()
         with self.assertRaises(ValueError):
             check(b'NOVA_FIXTURE_INPUT {"action":"derived_build"}\n')
         with self.assertRaises(ValueError):

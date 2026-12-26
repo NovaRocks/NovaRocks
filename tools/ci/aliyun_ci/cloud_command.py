@@ -26,6 +26,15 @@ from .ports import APIError
 TERMINAL = frozenset(('Success', 'Failed', 'Error', 'Timeout', 'Cancelled', 'Terminated', 'Invalid', 'Aborted'))
 
 
+def receipt_script(command, guard=''):
+    # Cloud Assistant merges both streams. Forward diagnostics only on failure
+    # so a successful command returns its complete, unmodified JSON document.
+    return ('set -eu\n' + guard
+            + 'diagnostics=$(mktemp)\n'
+              'trap \'rm -f -- "$diagnostics"\' EXIT\n'
+            + command + ' 2>"$diagnostics" || { rc=$?; cat "$diagnostics" >&2; exit "$rc"; }\n')
+
+
 def dispatch(config, ecs, instance_id, script, deadline, *, persist, now=None, sleep=time.sleep):
     now = now or (lambda: datetime.now(timezone.utc))
     timeout = int((parse_time(deadline) - now()).total_seconds())
