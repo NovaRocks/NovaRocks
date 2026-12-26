@@ -264,6 +264,40 @@ async fn a_new_uri_references_the_same_object_but_another_bucket_does_not() {
 }
 
 #[tokio::test]
+async fn object_comparison_tracks_the_backend_path_and_preserves_case_and_escapes() {
+    let mut graph = Graph::new(FormatVersion::V2);
+    graph.live.statistics.extend(
+        [
+            "file://localhost/table/part",
+            "hdfs://alice@one:8020/table/part",
+            "s3a://bucket//table///part",
+        ]
+        .map(String::from),
+    );
+    let distinct = [
+        "hdfs://one:8021/table/part",
+        "hdfs://two:8020/table/part",
+        "s3://bucket/table%2Fpart",
+        "s3://bucket/table/Part",
+    ];
+    let same = [
+        "/table/./part",
+        "file:///table/part",
+        "hdfs://bob@one:8020/table//part",
+        "s3://bucket/table/part",
+    ];
+    graph.statistics.extend(
+        same.into_iter()
+            .chain(distinct)
+            .map(|uri| (uri.into(), FormatHint::MayBeData)),
+    );
+    let files = graph.run(4, &mut ReadProgress::default()).await.unwrap();
+    let mut actual = files.statistics;
+    actual.sort();
+    assert_eq!(actual, distinct);
+}
+
+#[tokio::test]
 async fn copies_in_rewritten_and_new_partition_specs_protect_the_original_paths() {
     let mut graph = Graph::new(FormatVersion::V2);
     let old = graph
@@ -319,7 +353,27 @@ async fn aliases_of_shared_manifests_and_lists_use_the_live_source_once() {
 }
 
 #[tokio::test]
-async fn only_live_blobs_and_statistics_protect_a_puffin_not_the_surviving_data_file() {
+async fn replacing_a_vector_retires_its_old_puffin_while_the_data_file_survives() {
+    let mut graph = Graph::new(FormatVersion::V3);
+    let shared = graph.manifest("data", [(Added, data(F))]).await;
+    let old = graph.manifest("old", [(Added, vector(P1, F, 4))]).await;
+    let current = graph
+        .manifest(
+            "current",
+            [(Deleted, vector(P1, F, 4)), (Added, vector(P2, F, 4))],
+        )
+        .await;
+    graph.root(1, false, [old, shared.clone()]).await;
+    graph.root(2, true, [current, shared]).await;
+    let mut progress = ReadProgress::default();
+    let files = graph.run(4, &mut progress).await.unwrap();
+    assert_eq!(files.content, [P1]);
+    assert_eq!(progress.manifest_reads, 2);
+    assert_eq!(progress.live_manifests_skipped, 1);
+}
+
+#[tokio::test]
+async fn a_live_vector_or_statistics_registration_protects_the_whole_puffin() {
     let mut graph = Graph::new(FormatVersion::V3);
     let retired = "s3://bucket/retired.puffin";
     let stats = "s3://bucket/registered.puffin";

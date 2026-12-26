@@ -460,6 +460,9 @@ impl<'a> ReadJobs<'a> {
         progress: &mut ReadProgress,
     ) -> Result<bool, ConnectorError> {
         self.context.check_active()?;
+        if sources.is_empty() {
+            return Ok(true);
+        }
         let data = kind == ManifestContentType::Data;
         let total = sources.len();
         let targets = Arc::new(
