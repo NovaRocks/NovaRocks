@@ -187,9 +187,13 @@ fn the_final_poll_settles_before_the_group_stops_even_on_clock_or_counter_failur
         let harness = PendingHarness::submit_with_runtime(&executor, (62_001, 62_002), runtime);
         let parked = harness.wait_parked();
         let deadline = Duration::from_secs(3);
-        let original = ExecutionFailure::from(novarocks_functions::KernelFailure::DeadlineExceeded);
+        // A deadline is a stop observation. Use an originating failure whose
+        // identity the Task owner retains through the last exit poll.
+        let original =
+            ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted);
         if matches!(case, AlreadyFailed) {
             harness.completion.fail(original.clone());
+            assert!(control.error().unwrap().same_occurrence(&original));
             assert!(wait_until(deadline, || harness.work.polls() > parked));
             harness.wait_parked();
         }
