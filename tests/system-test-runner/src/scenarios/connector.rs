@@ -188,14 +188,16 @@ impl Scenario for MultiSplitDop {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
-            .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PRIVATE_REST)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader and versioned Task usage for each DOP statement",
-            ))
+        statement_usage::declare(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+                .with_environment(DOCKER_ENVIRONMENT)
+                .with_heavy(PRIVATE_REST)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader and versioned Task usage for each DOP statement",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -801,13 +803,15 @@ impl Scenario for DistributedReaderCancel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
-            .with_environment(DOCKER_ENVIRONMENT)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader and versioned Task usage before and after cancellation",
-            ))
+        statement_usage::declare(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+                .with_environment(DOCKER_ENVIRONMENT)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader and versioned Task usage before and after cancellation",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {

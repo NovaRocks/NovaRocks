@@ -2768,13 +2768,18 @@ impl Scenario for DistributedWriterRowLevel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
+        let declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
                 "row-level writers and separate Task usage for the small-slot INSERT and UPDATE",
-            ))
+            ));
+        if self.small_slots {
+            super::statement_usage::declare(declaration)
+        } else {
+            declaration
+        }
     }
 
     fn name(&self) -> &'static str {

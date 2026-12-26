@@ -53,7 +53,7 @@ impl Scenario for RoleLocalRestMv {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        super::statement_usage::declare(ScenarioDeclaration::member(file!())
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
@@ -63,7 +63,7 @@ impl Scenario for RoleLocalRestMv {
             })
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize REFRESH Task usage separately from the direct materialized view reader",
-            ))
+            )))
     }
 
     fn launch_config_until(

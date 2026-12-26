@@ -17,11 +17,21 @@
 
 //! Reconcile versioned observations without using engine counter arithmetic.
 
-use crate::scenario::ScenarioContext;
+use crate::scenario::{ScenarioContext, ScenarioDeclaration};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_observation_markers as markers;
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclaration {
+    declaration
+        .owned_inputs
+        .push(crate::scenario::definition_input(
+            file!(),
+            novarocks_test_functional_catalog::InputKind::Container,
+        ));
+    declaration
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Task<'a> {
@@ -198,7 +208,9 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
     let mut returned = None;
     let mut current = Total::default();
     let mut selected = BTreeSet::new();
-    let mut batches = BTreeMap::new();
+    let mut batches = BTreeSet::new();
+    let mut previous = None;
+    let mut boundaries = Vec::new();
     for line in fe.lines().filter(|line| {
         line.contains(markers::TASK_USAGE_ACCEPTED)
             || line.contains(markers::STATEMENT_USAGE_RETURNED)
@@ -228,9 +240,16 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
             );
         }
         let batch = field(line, "batch")?.parse::<u64>()?;
-        if source != "stop" {
-            batches.insert((task.execution, batch), direct);
+        // One status publication may change several Tasks. Its direct
+        // read includes all rows, so compare only at the batch boundary.
+        let group = (source != "stop").then_some((task.execution, batch));
+        if let Some(group) = group {
+            batches.insert(group);
         }
+        if !tasks.is_empty() && (group.is_none() || previous != group) {
+            boundaries.push((current, Total::sum(&tasks)));
+        }
+        previous = group;
         tasks.entry(task).or_default().accept(source, values)?;
         current = direct;
     }
@@ -243,7 +262,15 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
     ensure!(
         current == expected
             && expected.covers(released)
-            && batches.values().all(|value| expected.covers(*value)),
+            && boundaries.iter().all(|(direct, sum)| {
+                if matches!(check, Check::Refresh) {
+                    // Independent execution writers can commit before the
+                    // other writer logs. Only the settled sum is exact.
+                    expected.covers(*direct)
+                } else {
+                    direct == sum
+                }
+            }),
         "{check:?} totals disagree: latest={current:?}, recomputed={expected:?}, return={released:?}, tasks={tasks:?}"
     );
     let positive = |n: Option<u64>| n.is_some_and(|n| n > 0);

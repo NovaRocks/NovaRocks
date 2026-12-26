@@ -88,7 +88,7 @@ impl Scenario for SuccessBeforeReleaseAck {
                 ));
         }
         statement_work::declare(&mut declaration);
-        declaration
+        statement_usage::declare(declaration)
     }
     fn name(&self) -> &'static str {
         "query-concurrency/success-before-release-ack"
