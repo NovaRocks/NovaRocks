@@ -38,6 +38,30 @@ from .test_dev_snapshot import ECS as SnapshotIndex, VOLUME, compatibility, exam
 from .test_dev_task import ECS, NOW, OFFICIAL, Store, config
 
 
+class StorageReceiptTests(unittest.TestCase):
+    @staticmethod
+    def invoke(script, guard=''):
+        # Cloud Assistant supplies a single combined output stream.
+        command = dev_storage.storage_command('e30=', script, guard)
+        return subprocess.run(['sh', '-c', command], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+
+    def test_success_keeps_only_the_json_receipt_and_failure_keeps_the_diagnostic(self):
+        diagnostic = 'import os; os.write(2, b"filesystem diagnostic\\n")\n'
+        success = self.invoke(diagnostic + 'print(\'{"unmounted": true}\')')
+        self.assertEqual(success.returncode, 0, success.stdout)
+        self.assertEqual(json.loads(success.stdout), {'unmounted': True})
+        failure = self.invoke(diagnostic + 'raise SystemExit(7)')
+        self.assertEqual(failure.returncode, 7)
+        self.assertIn('filesystem diagnostic', failure.stdout)
+
+    def test_a_missing_filesystem_cannot_reenter_initialization_on_replacement(self):
+        guard = 'blkid() { return 2; }\n' + dev_storage.recovery_guard('d-retained', VOLUME)
+        result = self.invoke('print("unexpected initialization")', guard)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('unexpected initialization', result.stdout)
+
+
 class SnapshotBindingTests(unittest.TestCase):
     def setUp(self):
         self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

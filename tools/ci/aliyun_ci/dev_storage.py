@@ -28,6 +28,29 @@ import subprocess
 from . import dev_image_binding as binding
 
 
+def storage_command(payload, script, guard=''):
+    # Cloud Assistant merges stderr into stdout. Keep successful tool diagnostics
+    # (including dumpe2fs banners) out of the single JSON receipt. Replay stderr
+    # on failure and preserve the helper's exit status.
+    return ('set -eu\n' + guard
+            + 'diagnostics=$(mktemp)\n'
+              'trap \'rm -f -- "$diagnostics"\' EXIT\n'
+              '/usr/bin/python3 -I - ' + shlex.quote(payload)
+            + ' 2>"$diagnostics" <<\'NOVAROCKS_STORAGE\' || { rc=$?; cat "$diagnostics" >&2; exit "$rc"; }\n'
+            + script + '\nNOVAROCKS_STORAGE\n')
+
+
+def recovery_guard(disk_id, filesystem_uuid):
+    # A lost first mount receipt leaves no local binding on the replacement.
+    # Permit only the original, already formatted device to reach the pinned
+    # storage helper. An absent filesystem must never request initialization.
+    return ('device=$(blkid -U ' + shlex.quote(filesystem_uuid) + ')\n'
+            'test -b "$device"\n'
+            'serial=$(lsblk -dnro SERIAL "$device")\n'
+            'test "$serial" = ' + shlex.quote(disk_id)
+            + ' || test "$serial" = ' + shlex.quote(disk_id.removeprefix('d-')) + '\n')
+
+
 def original_disks(config, ecs, instance_id, *, work_disk=False):
     reply = ecs.call('DescribeDisks', RegionId=config['region'], InstanceId=instance_id, PageSize=100)
     rows = reply['Disks']['Disk']
@@ -103,8 +126,9 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
         from .instance.dev_build import reservation
         guard = ('exec 8<' + shlex.quote(args['home']) + '\nflock -nx 8\n'
                  + 'test ! -e ' + shlex.quote(str(reservation(int(args['volume']['uid'])))) + '\n')
-    result = execute_command('set -eu\n' + guard + '/usr/bin/python3 -I - ' + shlex.quote(payload)
-                             + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n',
+    elif 'previous_attempt' in opening and args['volume'] is None and 'snapshot' not in args:
+        guard = recovery_guard(disk['DiskId'], args['initial_uuid'])
+    result = execute_command(storage_command(payload, script, guard),
                              'unmount-storage' if unmount else 'task-storage')
     return {'disks': disks, 'layout': json.loads(result)}
 
