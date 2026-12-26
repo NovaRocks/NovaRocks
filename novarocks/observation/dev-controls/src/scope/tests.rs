@@ -165,3 +165,51 @@ async fn scope_cancellation_wakes_waiters_and_hit_is_only_an_observation() {
         ["claimed", "hit", "claim-released"]
     );
 }
+
+#[test]
+fn memory_probe_permissions_follow_the_original_role_and_order() {
+    use crate::memory::{PROBE_DOMAIN, ProbeControl, ProbePlan, ProbeStep::*, ProbeWindow};
+    let root = PrivateRoot::create();
+    let window = ProbeWindow {
+        directory: root.path().to_owned(),
+        plan: ProbePlan::Trigger,
+        participants: vec!["original".into()],
+    };
+    let mut declaration = root.declaration(5000);
+    let process =
+        ProcessBinding::Coordinator(novarocks_cluster_types::testkit::coordinator_process_id());
+    declaration.role = SessionRole::Coordinator;
+    declaration.domain_grants[0].parameters = serde_json::to_value(&window).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let ordinary = SessionScope::bind(declaration.clone(), process, deadline).unwrap();
+    assert!(ProbeControl::bind(&ordinary).unwrap().is_none());
+    declaration.domain_grants[0].domain = PROBE_DOMAIN.into();
+    let scope = SessionScope::bind(declaration.clone(), process, deadline).unwrap();
+    let mut control = ProbeControl::bind(&scope).unwrap().unwrap();
+    assert!(window.request(Prepare).is_err());
+    assert!(window.request(Trigger).is_err());
+    assert_eq!(control.poll_step().unwrap(), None);
+    window.request(Drain).unwrap();
+    assert_eq!(control.poll_step().unwrap(), Some(Drain));
+    assert_eq!(control.poll_step().unwrap(), None);
+    assert!(control.acknowledge(Trigger).is_err());
+    control.acknowledge(Drain).unwrap();
+    assert!(control.acknowledge(Drain).is_err());
+    assert!(window.request(Drain).is_err());
+    window.request(Trigger).unwrap();
+    assert_eq!(control.poll_step().unwrap(), Some(Trigger));
+    scope.close(CloseCause::Disconnected);
+    assert!(!control.active());
+    assert!(control.acknowledge(Trigger).is_err());
+    assert!(!window.completed(Trigger).unwrap());
+    drop(control);
+    assert_eq!(scope.observations().last().unwrap().event, "claim-released");
+    declaration.role = SessionRole::Worker;
+    let foreign = SessionScope::bind(
+        declaration,
+        ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id()),
+        deadline,
+    )
+    .unwrap();
+    assert!(ProbeControl::bind(&foreign).is_err());
+}

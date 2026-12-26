@@ -1,0 +1,225 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Finite, launch-private memory probe permissions. Requests carry no data.
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const PROBE_DOMAIN: &str = "memory-probes";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProbePlan {
+    Pause,
+    Trigger,
+    PrepareAndTrigger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeStep {
+    Drain,
+    Prepare,
+    Trigger,
+    Resume,
+}
+
+impl ProbePlan {
+    pub fn steps(self) -> &'static [ProbeStep] {
+        use ProbeStep::*;
+        match self {
+            Self::Pause => &[Drain, Resume],
+            Self::Trigger => &[Drain, Trigger, Resume],
+            Self::PrepareAndTrigger => &[Drain, Prepare, Trigger, Resume],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeWindow {
+    pub plan: ProbePlan,
+    pub directory: PathBuf,
+    pub participants: Vec<String>,
+}
+
+impl ProbeWindow {
+    fn path(&self, step: ProbeStep, suffix: &str) -> std::io::Result<PathBuf> {
+        if !self.plan.steps().contains(&step) {
+            return Err(crate::session::invalid("undeclared memory probe step"));
+        }
+        Ok(self.directory.join(format!("{step:?}.{suffix}")))
+    }
+
+    pub fn request(&self, step: ProbeStep) -> std::io::Result<()> {
+        let path = self.path(step, "request")?;
+        if let Some(previous) = self.plan.steps().iter().take_while(|&&s| s != step).last()
+            && !self.completed(*previous)?
+        {
+            return Err(crate::session::invalid(
+                "previous memory probe step is pending",
+            ));
+        }
+        std::fs::create_dir(path)
+    }
+
+    pub fn completed(&self, step: ProbeStep) -> std::io::Result<bool> {
+        self.path(step, "done")?.try_exists()
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+pub use control::ProbeControl;
+
+#[cfg(novarocks_dev_controls)]
+mod control {
+    use super::*;
+    use crate::scope::{ActionClaim, GrantHandle, ProcessBinding, SessionScope};
+    use std::collections::{BTreeSet, VecDeque};
+
+    #[derive(Debug)]
+    pub struct ProbeControl {
+        windows: VecDeque<(GrantHandle, ProbeWindow)>,
+        position: usize,
+        claim: Option<ActionClaim>,
+        pending: Option<ProbeStep>,
+    }
+
+    impl ProbeControl {
+        pub fn bind(scope: &SessionScope) -> Result<Option<Self>, String> {
+            let mut windows = VecDeque::new();
+            let mut directories = BTreeSet::new();
+            let mut tokens = BTreeSet::new();
+            for grant in scope.grants_for(PROBE_DOMAIN) {
+                let window: ProbeWindow = serde_json::from_value(grant.parameters().clone())
+                    .map_err(|e| e.to_string())?;
+                if !matches!(scope.process(), ProcessBinding::Coordinator(_))
+                    || !window.directory.is_absolute()
+                    || !window.directory.is_dir()
+                    || !directories.insert(
+                        std::fs::canonicalize(&window.directory).map_err(|e| e.to_string())?,
+                    )
+                    || window.participants.is_empty()
+                {
+                    return Err("invalid memory probe window".into());
+                }
+                for token in &window.participants {
+                    crate::registry_hold_socket_path(token)?;
+                    if !tokens.insert(token.clone()) {
+                        return Err("duplicate memory probe participant".into());
+                    }
+                }
+                windows.push_back((grant, window));
+            }
+            Ok((!windows.is_empty()).then_some(Self {
+                windows,
+                position: 0,
+                claim: None,
+                pending: None,
+            }))
+        }
+
+        pub fn active(&self) -> bool {
+            self.windows
+                .front()
+                .is_some_and(|(grant, _)| grant.cancellation().is_active())
+        }
+
+        pub fn window(&self) -> Option<&ProbeWindow> {
+            self.windows.front().map(|(_, w)| w)
+        }
+
+        /// Called by the original manager at a round boundary, never waits for a request.
+        pub fn poll_step(&mut self) -> Result<Option<ProbeStep>, String> {
+            if !self.active() || self.pending.is_some() {
+                return Ok(None);
+            }
+            let (grant, window) = &self.windows[0];
+            let step = window.plan.steps()[self.position];
+            if !window
+                .path(step, "request")
+                .map_err(|e| e.to_string())?
+                .is_dir()
+            {
+                return Ok(None);
+            }
+            if step == ProbeStep::Drain {
+                self.claim = Some(
+                    grant
+                        .claim_once(grant.cancellation().process())
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            self.pending = Some(step);
+            Ok(Some(step))
+        }
+
+        pub fn acknowledge(&mut self, step: ProbeStep) -> Result<(), String> {
+            if !self.active() || self.pending != Some(step) {
+                return Err("no matching live memory probe step".into());
+            }
+            if step == ProbeStep::Drain {
+                self.claim
+                    .as_mut()
+                    .ok_or("missing memory probe claim")?
+                    .record_hit()
+                    .map_err(|e| e.to_string())?;
+            }
+            let path = self.windows[0]
+                .1
+                .path(step, "done")
+                .map_err(|e| e.to_string())?;
+            std::fs::create_dir(path).map_err(|e| e.to_string())?;
+            self.pending = None;
+            self.position += 1;
+            if step == ProbeStep::Resume {
+                self.windows.pop_front();
+                self.claim = None;
+                self.position = 0;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Fixed before launch and consumed only by the selected Task. A reserve of
+/// zero is a positional hold only (e.g. cancellation during actual work).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskHold {
+    pub point: MemoryPoint,
+    pub reserve_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemoryPoint {
+    BeforeBlock,
+    AcceptedRoot,
+    Input,
+    BeforeSearchFlush,
+}
+
+impl TaskHold {
+    pub fn validate(self) -> Result<(), String> {
+        if self.reserve_bytes > i64::MAX as u64
+            || (self.point == MemoryPoint::BeforeSearchFlush && self.reserve_bytes != 0)
+        {
+            return Err("invalid Task memory hold reservation".into());
+        }
+        Ok(())
+    }
+}

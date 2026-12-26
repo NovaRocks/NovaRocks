@@ -23,6 +23,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleStatementObservation, TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleLaunchReference, RoleSlot},
 };
+use novarocks_dev_controls::memory::{PROBE_DOMAIN, ProbePlan, ProbeWindow, TaskHold};
 use novarocks_dev_controls::session::DomainGrant;
 use serde_json::json;
 use std::{
@@ -169,7 +170,14 @@ fn add(launch: &mut Launch, domain: &str, parameters: serde_json::Value) -> Stri
     });
     id
 }
+#[derive(Default)]
+pub(super) struct MemorySchedule {
+    pub probes: Vec<(ProbePlan, std::ops::Range<usize>)>,
+    pub tasks: BTreeMap<(usize, usize), TaskHold>,
+}
+
 struct Frozen {
+    windows: Vec<ProbeWindow>,
     statements: Vec<SelectedStatement>,
     _root: PathBuf,
     _references: BTreeMap<RoleSlot, RoleLaunchReference>,
@@ -199,6 +207,10 @@ pub(super) enum ControlRpcAction<'a> {
 #[derive(Clone, Copy)]
 enum StatementRefinement<'a> {
     Receive(&'a super::direct_execution_controls::DirectIntentOwner),
+    Memory(
+        &'a MemorySchedule,
+        Option<&'a super::direct_execution_controls::DirectIntentOwner>,
+    ),
     BeforeSchemaFailure,
     RootObservation,
     FeedbackRejection,
@@ -498,6 +510,48 @@ impl SqlIntentOwner {
         )
     }
 
+    pub(super) fn freeze_memory(
+        &self,
+        mut specs: Vec<StatementSpec>,
+        schedule: &MemorySchedule,
+        receivers: Option<&super::direct_execution_controls::DirectIntentOwner>,
+        size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        for (&(statement, backend), hold) in &schedule.tasks {
+            hold.validate().map_err(anyhow::Error::msg)?;
+            specs
+                .get_mut(statement)
+                .context("memory hold outside SQL plan")?
+                .faults
+                .push((
+                    backend,
+                    novarocks_dev_controls::QueryLifecycleFaultKind::TaskMemoryHold.as_str(),
+                ));
+        }
+        self.freeze_internal(
+            specs,
+            &[],
+            size,
+            deadline,
+            Some(StatementRefinement::Memory(schedule, receivers)),
+        )
+    }
+
+    pub(super) fn probe_window(&self, index: usize) -> Result<ProbeWindow> {
+        let owner = self
+            .frozen
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
+        owner
+            .as_ref()
+            .context("SQL intent not frozen")?
+            .windows
+            .get(index)
+            .cloned()
+            .context("undeclared memory probe window")
+    }
+
     fn freeze_internal(
         &self,
         specs: Vec<StatementSpec>,
@@ -681,6 +735,17 @@ impl SqlIntentOwner {
                 let target = launches[&RoleSlot::Backend(index)].reference.clone();
                 let mut bind = json!({"action":format!("bind-{kind}"),"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
                 let mut fault = json!({"action":kind,"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id});
+                if kind == novarocks_dev_controls::QueryLifecycleFaultKind::TaskMemoryHold.as_str()
+                {
+                    let Some(StatementRefinement::Memory(schedule, _)) = refinement else {
+                        anyhow::bail!("Task memory holds require fixed inputs");
+                    };
+                    let hold = schedule
+                        .tasks
+                        .get(&(statement_index, index))
+                        .context("missing Task memory hold")?;
+                    fault["memory_hold"] = json!(hold);
+                }
                 if matches!(refinement, Some(StatementRefinement::RemoteWriterSender(selected)) if selected == statement_index)
                 {
                     bind["task_selector"] = json!("remote-writer-sender");
@@ -765,7 +830,38 @@ impl SqlIntentOwner {
                 deadline,
             });
         }
-        if let Some(StatementRefinement::Receive(receivers)) = refinement {
+        let mut windows = vec![];
+        if let Some(StatementRefinement::Memory(schedule, _)) = refinement {
+            let mut used = BTreeSet::new();
+            for (index, (mode, range)) in schedule.probes.iter().enumerate() {
+                let participants = statements
+                    .get(range.clone())
+                    .context("probe participants outside SQL plan")?;
+                ensure!(
+                    !participants.is_empty() && range.clone().all(|i| used.insert(i)),
+                    "invalid or reused probe participant"
+                );
+                let window = ProbeWindow {
+                    plan: *mode,
+                    directory: plan.reserve_transport(&format!("memory-probes-{index}"))?,
+                    participants: participants
+                        .iter()
+                        .map(|statement| statement.token.clone())
+                        .collect(),
+                };
+                add(
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
+                    PROBE_DOMAIN,
+                    json!(window),
+                );
+                windows.push(window);
+            }
+        }
+        if let Some(
+            StatementRefinement::Receive(receivers)
+            | StatementRefinement::Memory(_, Some(receivers)),
+        ) = refinement
+        {
             let target = launches
                 .get_mut(&RoleSlot::Backend(0))
                 .context("original receiver missing")?;
@@ -827,6 +923,7 @@ impl SqlIntentOwner {
         }
         plan.validate_selected_intents(cluster_size)?;
         *owner = Some(Frozen {
+            windows,
             statements,
             _root: root,
             _references: references,
