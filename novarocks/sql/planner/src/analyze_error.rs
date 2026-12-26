@@ -70,6 +70,11 @@ const UNKNOWN_FUNCTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const FUNCTION_IMPLEMENTATION_MISSING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.function_implementation_missing"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const OPERATOR_NOT_FOUND: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.operator_not_found"),
     phase: ErrorPhase::Analyze,
@@ -297,6 +302,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNKNOWN_COLUMN,
     PERMISSION_DENIED,
     UNKNOWN_FUNCTION,
+    FUNCTION_IMPLEMENTATION_MISSING,
     OPERATOR_NOT_FOUND,
     UNKNOWN_TYPE,
     AMBIGUOUS_FUNCTION_CALL,
@@ -349,6 +355,7 @@ pub enum AnalyzeErrorKind {
     UnknownColumn,
     PermissionDenied,
     UnknownFunction,
+    FunctionImplementationMissing,
     OperatorNotFound,
     UnknownType,
     AmbiguousFunctionCall,
@@ -409,6 +416,7 @@ impl AnalyzeErrorKind {
             Self::UnknownColumn => UNKNOWN_COLUMN,
             Self::PermissionDenied => PERMISSION_DENIED,
             Self::UnknownFunction => UNKNOWN_FUNCTION,
+            Self::FunctionImplementationMissing => FUNCTION_IMPLEMENTATION_MISSING,
             Self::OperatorNotFound => OPERATOR_NOT_FOUND,
             Self::UnknownType => UNKNOWN_TYPE,
             Self::AmbiguousFunctionCall => AMBIGUOUS_FUNCTION_CALL,

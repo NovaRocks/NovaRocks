@@ -41,6 +41,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.unknown_column",
             "sql.analyze.permission_denied",
             "sql.analyze.unknown_function",
+            "sql.analyze.function_implementation_missing",
             "sql.analyze.operator_not_found",
             "sql.analyze.unknown_type",
             "sql.analyze.ambiguous_function_call",
