@@ -343,9 +343,9 @@ T、E 表示输入的元素类型。返回空数组时类型仍存在。可用 `
 
 <!-- doc:function -->
 
-`cardinality(array(T)) → bigint`、`cardinality(map(K,V)) → bigint`、`cardinality(HyperLogLog) → bigint`
+`cardinality(array(T)) → bigint`、`cardinality(map(K,V)) → bigint`、`cardinality(HyperLogLog) → bigint`、`cardinality(SetDigest) → bigint`
 
-返回数组项数或 MAP 的键数，包括值为空的项。容器本身为空值时返回 NULL。传入 [HyperLogLog 摘要](statistics.md#approx_set) 时返回不同值的估计数，空摘要返回 0，NULL 摘要返回 NULL。
+返回数组项数或 MAP 的键数，包括值为空的项。容器本身为空值时返回 NULL。传入 [HyperLogLog 摘要](statistics.md#approx_set) 时返回不同值的估计数，空摘要返回 0，NULL 摘要返回 NULL。传入 [SetDigest 摘要](statistics.md#make_set_digest) 时，样本未满返回保留的键数，达到容量时返回内嵌 HyperLogLog 的估计值。
 
 `SELECT cardinality(ARRAY[1,NULL]),cardinality(map())` 得到 `[2,0]`。
 
