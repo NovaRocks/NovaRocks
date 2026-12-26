@@ -325,12 +325,12 @@ SELECT values_at_quantiles(merge(sketch ORDER BY IF(i=1,1e0,nan()) ASC NULLS FIR
                            ARRAY[0e0,1e0]) AS endpoints FROM d;
 
 -- query 58
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,USER_ERROR
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
 SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS FIRST)
 FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
 
 -- query 59
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,USER_ERROR
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
 SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS LAST)
 FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
 
@@ -348,11 +348,11 @@ SELECT values_at_quantiles(merge(sketch ORDER BY IF(i=1,1e0,nan()) ASC NULLS FIR
                            ARRAY[0e0,1e0]) AS endpoints FROM d;
 
 -- query 62
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,USER_ERROR
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
 SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS FIRST) OVER ()
 FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
 
 -- query 63
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,USER_ERROR
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
 SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS LAST) OVER ()
 FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
