@@ -302,7 +302,7 @@ SQL client
 - `novarocks/server/coordinator/src/query_execution/completion_facts/policies.rs` 获取每次关系引用的策略。
   `novarocks/sql/planner/src/analyzer/policy.rs` 绑定原始行、过滤和掩码投影，并在 INSERT 赋值后加入逐行断言。
   DELETE 命中过滤时先走行级路径。受影响的发布不参加透明改写，聚合刷新同时核对 S 与 T。
-  见 [ADR-0411](docs/adr/ADR-0411-apply-row-filters-and-column-masks-at-relation-boundaries.md)。
+  见 [ADR-0413](docs/adr/ADR-0413-apply-row-filters-and-column-masks-at-relation-boundaries.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
