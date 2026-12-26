@@ -53,6 +53,8 @@ def add_commands(sub):
                      help='Size of a new work disk in GiB (defaults to the deployment selection)')
     resume = sub.add_parser('dev-resume', help='Recover the original work disk without importing or running a candidate')
     resume.add_argument('--task', required=True)
+    resume.add_argument('--use-template-spot', action='store_true',
+                        help='Use the original spot template for replacement after temporary on-demand compute')
     status = sub.add_parser('dev-status', help='Recover the original instance and candidate round')
     status.add_argument('--task', required=True)
     status.add_argument('--follow', action='store_true')
@@ -75,7 +77,8 @@ def execute(config, args):
         return value, int(not value.get('passed'))
     services = adapters(config)
     if args.command == 'dev-resume':
-        return resume_dev(config, services['ecs'], services['oss'], task=args.task, **args_root), 0
+        return resume_dev(config, services['ecs'], services['oss'], task=args.task,
+                          use_template_spot=args.use_template_spot, **args_root), 0
     if args.command == 'dev-status':
         value = status_dev(config, services['ecs'], services['oss'], task=args.task, follow=args.follow, **args_root)
         return value, 0
@@ -767,7 +770,7 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
     return value
 
 
-def resume_dev(config, ecs, oss, *, task, evidence_root=None, guest_factory=SSHGuest,
+def resume_dev(config, ecs, oss, *, task, evidence_root=None, guest_factory=SSHGuest, use_template_spot=False,
                now=cloud.utcnow, sleep=time.sleep):
     """Recover the original machine or replace released compute. Never submit a round."""
     opening, closed = cloud.latest(config, oss, task)
@@ -791,8 +794,10 @@ def resume_dev(config, ecs, oss, *, task, evidence_root=None, guest_factory=SSHG
         closed = close_dev(config, ecs, oss, task=task, evidence_root=evidence_root,
                            guest_factory=guest_factory, now=now, sleep=sleep)
     if closed:
-        opening = cloud.replacement(config, ecs, oss, opening, closed, now)
+        opening = cloud.replacement(config, ecs, oss, opening, closed, now, use_template_spot=use_template_spot)
         attempt = cloud.attempt_root(config, opening)
+    if use_template_spot and 'spot_strategy' in opening['launch_overrides']:
+        raise ValueError('original attempt is on-demand; only a new replacement can use template spot')
     if not instance or not cloud.optional(oss, attempt + '/running-disks.json'):
         instance = cloud.allocate(config, ecs, oss, opening, timeline, now, sleep)
     identifier = instance['InstanceId']

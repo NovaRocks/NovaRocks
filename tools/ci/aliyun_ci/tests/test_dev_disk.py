@@ -152,6 +152,38 @@ class DiskTests(unittest.TestCase):
             self.allocate('mismatch')
         self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
 
+    def layout(self, opening):
+        return dict(disk_id='d-retained', uuid=opening['work_disk']['uuid'], label='novarocks-dev',
+                      size_gib=150, user='ubuntu', uid=1000, gid=1000, home='/home/ubuntu', bindings={},
+                      root='/srv/novarocks-dev', format_state='formatted')
+
+    def test_only_replacement_can_explicitly_return_to_the_original_spot_template(self):
+        self.value['launch_overrides']['spot_strategy'] = 'NoSpot'
+        self.cfg = validate_config(self.value)
+        first = self.allocate('temporary')
+        previous = self.opening()
+        with self.assertRaisesRegex(ValueError, 'original attempt is on-demand'):
+            resume_dev(self.cfg, self.ecs, self.oss, use_template_spot=True, **self.opts)
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        layout = self.layout(previous)
+        proof = dict(**layout, unmounted=True, ext4={'needs_recovery': False})
+        with patch('aliyun_ci.dev_storage.prepare_guest', return_value={'layout': proof}):
+            close_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        guest = Mock(storage={'layout': layout})
+        guest._run.return_value = b''
+        restored = resume_dev(self.cfg, self.ecs, self.oss, use_template_spot=True,
+                              guest_factory=Mock(return_value=guest), **self.opts)
+        self.assertEqual(restored['previous_instance_id'], first['InstanceId'])
+        self.assertEqual(restored['disk_id'], layout['disk_id'])
+        self.assertEqual(self.ecs.instances[restored['instance_id']]['SpotStrategy'], 'SpotAsPriceGo')
+        first_request, second_request = self.ecs.calls_for('RunInstances')
+        self.assertEqual(first_request['SpotStrategy'], 'NoSpot')
+        self.assertNotIn('SpotStrategy', second_request)
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+        self.assertEqual(previous['launch_overrides']['spot_strategy'], 'NoSpot')
+        self.assertEqual(self.opening()['template'], previous['template'])
+        self.assertEqual(self.opening()['work_disk'], previous['work_disk'])
+
     def test_refuse_unsupported_purchase_overrides(self):
         for value in ('SpotWithPriceLimit', 'NoSpot', ''):
             data = deepcopy(self.value)
@@ -220,9 +252,7 @@ class DiskTests(unittest.TestCase):
     def test_reconnect_release_and_replace_preserve_one_original_disk_and_dirty_files(self):
         first = self.allocate('original')
         opening = self.opening()
-        layout = dict(disk_id='d-retained', uuid=opening['work_disk']['uuid'], label='novarocks-dev',
-                      size_gib=150, user='ubuntu', uid=1000, gid=1000, home='/home/ubuntu', bindings={},
-                      root='/srv/novarocks-dev', format_state='formatted')
+        layout = self.layout(opening)
         guest = Mock(storage={'layout': layout})
         guest._run.return_value = b'0' * 40 + b'\n M src/main.rs\n?? notes\n'
         def recover():

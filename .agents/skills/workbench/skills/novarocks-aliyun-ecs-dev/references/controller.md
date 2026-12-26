@@ -40,7 +40,7 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 
 回查镜像、规格、交换机、角色、安全组及抢占条件。模板保留 `SpotAsPriceGo` 和 1 小时保护期，按工作、上传和收尾窗口确定自动释放时间。
 
-用户明确授权临时按量实例时，在独立工作盘部署的临时配置中设置 `launch_overrides.spot_strategy` 为 `NoSpot`。仅本次启动覆盖购买方式，模板与日常配置不动。核对实例实际为 `PostPaid` 和 `NoSpot`，单独看到 `PostPaid` 不能排除抢占式。重连与原盘换机沿用已登记的选择，新任务使用原配置。
+用户明确授权临时按量实例时，在独立工作盘部署的临时配置中设置 `launch_overrides.spot_strategy` 为 `NoSpot`。仅本次启动覆盖购买方式，模板与日常配置不动。核对实例实际为 `PostPaid` 和 `NoSpot`，单独看到 `PostPaid` 不能排除抢占式。重连与原盘换机默认沿用已登记的选择。按量授权仅限原机时，先确认原机已释放，再执行 `dev-resume --task "$task" --use-template-spot`。新计算尝试使用原数字模板的抢占策略，核对实际为 `SpotAsPriceGo`，盘和镜像绑定不变。此参数不能修改已登记的按量尝试。
 
 | 配置项 | 取值依据 |
 |---|---|

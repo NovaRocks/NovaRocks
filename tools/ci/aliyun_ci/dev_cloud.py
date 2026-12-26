@@ -178,7 +178,7 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
     return actual
 
 
-def replacement(config, ecs, oss, previous, closed, now):
+def replacement(config, ecs, oss, previous, closed, now, *, use_template_spot=False):
     if ('disk_owner' not in previous or previous['purpose'] != 'development' or not closed
             or closed.get('compute') != 'released' or closed.get('attempt') != previous['attempt']):
         raise ValueError('replacement requires confirmed release of the original retained task')
@@ -203,6 +203,10 @@ def replacement(config, ecs, oss, previous, closed, now):
         proposal = dict(previous, attempt=number, token=token, tags=tags, previous_attempt=previous['attempt'],
                         previous_instance_id=closed['instance_id'], opened=timestamp(start),
                         deadline=timestamp(deadline), auto_release=timestamp(end))
+        if use_template_spot:
+            # Only a new attempt can return to the original template's purchase option.
+            proposal['launch_overrides'] = dict(previous['launch_overrides'])
+            proposal['launch_overrides'].pop('spot_strategy', None)
         validate_launch(config, ecs, oss, proposal)
         existing = elect(oss, key, proposal)
     if (existing['attempt'] != number or existing.get('previous_attempt') != previous['attempt']
