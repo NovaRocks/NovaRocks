@@ -30,7 +30,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
 
@@ -1227,6 +1227,18 @@ pub(crate) async fn resolve_request_access_for_location(
 ) -> std::result::Result<IcebergFsAccess, ConnectorError> {
     binding
         .resolve_access_for_request_async(location)
+        .await
+        .map(IcebergFsAccess::new)
+}
+
+/// Resolve a complete group before any of its deletion batches are authorized.
+pub(crate) async fn resolve_request_access_for_locations(
+    locations: &[String],
+    binding: &IcebergReadBinding,
+    request: &ConnectorRequestContext,
+) -> std::result::Result<IcebergFsAccess, ConnectorError> {
+    binding
+        .resolve_group_for_request(locations, request)
         .await
         .map(IcebergFsAccess::new)
 }
