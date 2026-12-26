@@ -3694,6 +3694,7 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
+ "novarocks-process-stop",
  "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -4356,6 +4357,23 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-query-admission"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "novarocks-failure-types",
+ "novarocks-resource-api",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-query-results"
+version = "0.1.0"
+dependencies = [
+ "novarocks-resource-api",
 ]
 
 [[package]]
@@ -5127,6 +5145,7 @@ dependencies = [
  "novarocks-memory-failure",
  "novarocks-observation-markers",
  "novarocks-plan-codec",
+ "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-resource-api",
  "novarocks-result-types",

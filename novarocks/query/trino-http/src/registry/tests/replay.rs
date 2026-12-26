@@ -17,7 +17,7 @@
 
 use super::*;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_exactly() {
     let fixture = Fixture::standard();
     let (entry, queued) = fixture.register();
@@ -33,12 +33,25 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     let token = next(&data);
     fixture.outcome(&entry).await;
     fixture.assert_decided();
+    let observation = &fixture.registry.observation;
+    assert_eq!(observation.pending_terminal_deliveries(), 1);
+    tokio::time::advance(fixture.idle_timeout / 2).await;
     assert!(fixture.registry.heartbeat(&entry, 0).await);
+    assert_eq!(
+        entry.delivery.lock().unwrap().activity,
+        tokio::time::Instant::now()
+    );
     assert!(fixture.registry.heartbeat(&entry, token).await);
     assert!(!fixture.registry.heartbeat(&entry, token + 1).await);
+    tokio::time::advance(fixture.idle_timeout / 2).await;
     let original = bytes(&data);
     let replay = get(&fixture.registry, &entry, 0).await;
     assert!(Arc::ptr_eq(&data, &replay));
+    assert_eq!(
+        entry.delivery.lock().unwrap().activity,
+        tokio::time::Instant::now()
+    );
+    assert_eq!(observation.pending_terminal_deliveries(), 1);
     assert_eq!(bytes(&replay), original);
     assert!(
         fixture
@@ -48,7 +61,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     );
     assert_eq!(
         fixture.registry.get(&entry, token + 1).await.err().unwrap(),
-        StatusCode::NOT_FOUND
+        crate::delivery::GetError::Status(StatusCode::NOT_FOUND)
     );
     drop(replay);
     let column_backing = |page: &QueryResultsResponse| {
@@ -99,7 +112,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     assert_eq!(bytes(&repeated), bytes(&terminal));
     assert_eq!(
         fixture.registry.get(&entry, 0).await.err().unwrap(),
-        StatusCode::GONE
+        crate::delivery::GetError::Status(StatusCode::GONE)
     );
     fixture.registry.cancel(&entry).await;
     assert_eq!(fixture.protocol_metrics(), (0, 1));
@@ -119,8 +132,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
         }
     };
     drop((terminal_body, repeated, columns));
-    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * fixture.idle_timeout;
-    entry.requests.notify_one();
+    tokio::time::advance(2 * fixture.idle_timeout).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while terminal_owner.upgrade().is_some() {
             tokio::task::yield_now().await;

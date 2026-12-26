@@ -260,6 +260,17 @@ impl ExchangeSenderGroup {
                 .cloned()
                 .ok_or_else(|| contract("exchange stream has no exact frozen destination gate"))?;
             let sender_observable = Arc::new(Observable::new());
+            let failure = Arc::new(OnceLock::new());
+            let original_control = control.clone();
+            let failure_view = failure.clone();
+            let first_failure = self.first_failure.clone();
+            let report = Arc::new(move |fact| {
+                let error = ExecutionFailure::from_domain(DeliveryFailure(fact));
+                if failure_view.set(error.clone()).is_ok() {
+                    let _ = first_failure.set(error.clone());
+                    original_control.set_error(error);
+                }
+            });
             let sender = ExchangeStreamSender::try_new_with_memory(
                 config.clone(),
                 measured.clone(),
@@ -272,26 +283,11 @@ impl ExchangeSenderGroup {
                         context,
                         control: control.clone(),
                     }),
+                Some(report),
             )
             .map_err(sender_error)?;
-            let failure = Arc::new(OnceLock::new());
-            let original_control = control.clone();
-            let sender_view = Arc::downgrade(&sender);
-            let failure_view = failure.clone();
-            let first_failure = self.first_failure.clone();
             let group_observable = Arc::downgrade(&self.observable);
-            // Real callback ownership retains its original Task even after the
-            // factory group exits. All edges back to sender/group are weak.
             sender_observable.add_observer(Arc::new(move || {
-                if let Some(sender) = sender_view.upgrade()
-                    && let Some(fact) = sender.failure()
-                {
-                    let error = ExecutionFailure::from_domain(DeliveryFailure(fact));
-                    if failure_view.set(error.clone()).is_ok() {
-                        let _ = first_failure.set(error.clone());
-                        original_control.set_error(error);
-                    }
-                }
                 if let Some(observable) = group_observable.upgrade() {
                     observable.defer_notify().arm();
                 }
@@ -670,18 +666,16 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         destination: crate::runtime::endpoint::RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: super::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
         self.inner.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.inner.forget_unit_facts(stream);
     }
     fn schedule_unit_retry(
         &self,
         delay: std::time::Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.inner.schedule_unit_retry(delay, activity, task)
     }
 }

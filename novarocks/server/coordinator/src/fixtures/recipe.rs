@@ -1397,9 +1397,7 @@ fn prepare_original_recipe_process_inner(
     .unwrap()
     .owner;
     let capacity = workload.result_handles();
-    let (supervisor, client) = LogicalExecutionSupervisor::try_with_clock(
-        &mut workload,
-        0,
+    let (supervisor, client) = LogicalExecutionSupervisor::with_clock(
         NonZeroUsize::new(7).unwrap(),
         handle.clone(),
         fixture.dispatcher.executor(),
@@ -1408,8 +1406,7 @@ fn prepare_original_recipe_process_inner(
         novarocks_cluster_types::testkit::coordinator_process_id(),
         config,
         clock.clone(),
-    )
-    .unwrap();
+    );
     if let Some(cpu) = cpu {
         cpu.bind_for_test_before_ready(&mut workload).unwrap();
     }

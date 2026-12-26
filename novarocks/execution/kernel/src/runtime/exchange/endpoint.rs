@@ -58,7 +58,7 @@ mod factory;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub use consumer::ExchangeReceiverPin;
-pub(crate) use consumer::{ExchangeHandoffObligation, ExchangeInputUnit, ExchangeUnitPoll};
+pub(crate) use consumer::{ExchangeInputHandoff, ExchangeInputUnit, ExchangeUnitPoll};
 #[cfg(novarocks_dev_controls)]
 pub use events::ExchangeEndpointObserver;
 use factory::FactoryCore;

@@ -152,10 +152,3 @@ impl std::fmt::Display for WorkError {
 impl std::error::Error for WorkError {}
 
 mod control_storage;
-mod role_poll;
-
-pub use role_poll::ingress::{MountAttempt, RoleIngress};
-pub use role_poll::{
-    PollCompletion, PollFailure, PollOutput, PollTurnCompletion, RoleBackingRetirementObserver,
-    RolePollBank,
-};

@@ -78,16 +78,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::task::{Context, Poll, Wake};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResidualDisposition {
-    Retired,
-    /// No further polls are possible. The role must keep the original
-    /// inventory, diagnostics and its charged execution work together.
-    Retained,
-}
-
 /// An original accepted responsibility after its business result is delivered.
-/// Pending retains that exact responsibility; Ready ends scheduling for this source.
+/// Pending retains that exact responsibility; only actual retirement is Ready.
 /// This source has no default timeout disposition and grants no new capacity.
 pub trait GovernedStatementResidual: Send + 'static {
     /// True only for a local continuation after business delivery. A client
@@ -99,7 +91,7 @@ pub trait GovernedStatementResidual: Send + 'static {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<ResidualDisposition, crate::api::StatementBackendHealthFailure>>;
+    ) -> Poll<Result<(), crate::api::StatementBackendHealthFailure>>;
 }
 
 /// FA implements the business state machine. Polling may only borrow its same
@@ -194,7 +186,6 @@ pub enum StatementActionWaitError {
     },
 }
 /// Immutable output facts admitted by this same SQL session before publication.
-/// Background actions have no client projection and never construct this value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StatementCompletionProjection {
     shape: crate::session::StatementOutputShape,
@@ -451,11 +442,7 @@ impl StatementActionReceipt {
                 drop(state);
                 return Err(self);
             }
-            let mut owner = state
-                .owner
-                .take()
-                .expect("checked original owner")
-                .into_sql();
+            let mut owner = state.owner.take().expect("checked original owner");
             owner.restore_control_link(&self.service);
             let result = state.result.take().expect("checked original result");
             state.delivered = true;
@@ -463,7 +450,7 @@ impl StatementActionReceipt {
                 result,
                 owner,
                 completion_rows: state.completion_rows.take(),
-                completion_projection: self.source.completion_projection,
+                completion_projection: Some(self.source.completion_projection),
                 external_effect: state.external_effect,
             });
         }
@@ -471,7 +458,7 @@ impl StatementActionReceipt {
             self.service.port.detach_statement_action(
                 destination.as_ref().expect("stable receiver").owner.token(),
                 &self.source
-            ) || (self.source.independent() && self.source.decision.as_ref().unwrap().is_frozen()),
+            ),
             "same original statement source"
         );
         self.transferred = true;
@@ -480,7 +467,7 @@ impl StatementActionReceipt {
         Ok(StatementActionAttempt {
             result: Ok(()),
             root,
-            pending: !self.source.independent(),
+            pending: true,
         })
     }
 }
@@ -497,10 +484,6 @@ impl std::future::Future for StatementActionWaiter {
         assert!(!self.completed, "a statement observer is consumed once");
         let source = Arc::clone(&self.source);
         source.waiter.register(cx.waker());
-        if source.independent() {
-            source.wake.background.register(cx.waker());
-            source.poll();
-        }
         {
             let state = source.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.detached {
@@ -553,112 +536,21 @@ impl Drop for StatementActionWaiter {
     }
 }
 
-enum ActionOwner {
-    Sql(GovernedQueryStatementOwner),
-    Background(super::background_source::BackgroundActionCustody),
-}
-impl ActionOwner {
-    fn sql_mut(&mut self) -> &mut GovernedQueryStatementOwner {
-        match self {
-            Self::Sql(owner) => owner,
-            Self::Background(_) => panic!("SQL facade requires its original SQL owner"),
-        }
-    }
-    fn into_sql(self) -> GovernedQueryStatementOwner {
-        match self {
-            Self::Sql(owner) => owner,
-            Self::Background(_) => panic!("SQL receipt requires its original SQL owner"),
-        }
-    }
-    fn is_background(&self) -> bool {
-        matches!(self, Self::Background(_))
-    }
-    fn execution_owner_slot(&mut self) -> &mut Option<WorkOwner> {
-        match self {
-            Self::Sql(owner) => owner.execution_owner_slot(),
-            Self::Background(owner) => &mut owner.owner,
-        }
-    }
-}
-enum ActionBody {
-    Sql(Box<dyn GovernedStatementAction>),
-    Background(Box<dyn super::background_source::GovernedBackgroundAction>),
-}
-impl ActionBody {
-    fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
-        match self {
-            Self::Sql(a) => a.external_effect_disposition(),
-            Self::Background(a) => a.external_effect_disposition(),
-        }
-    }
-    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
-        match self {
-            Self::Sql(a) => a.local_health_failure(),
-            Self::Background(a) => a.local_health_failure(),
-        }
-    }
-    fn handoff_residual_in(
-        &mut self,
-        target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), crate::api::StatementBackendHealthFailure> {
-        match self {
-            Self::Sql(a) => a.handoff_residual_in(target),
-            Self::Background(a) => a.handoff_residual_in(target),
-        }
-    }
-    fn poll_action(
-        &mut self,
-        owner: &mut ActionOwner,
-        source: &Arc<StatementActionSource>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        match (self, owner) {
-            (Self::Sql(action), ActionOwner::Sql(owner)) => {
-                owner.observe_control_start();
-                let window = owner.result_window_alias();
-                let mut context = owner.registered_action_context(window.as_ref(), source);
-                action.poll_action(&mut context, cx)
-            }
-            (Self::Background(action), ActionOwner::Background(owner)) => {
-                owner.poll(action.as_mut(), cx).map(|result| {
-                    // Background actions return no SQL mutation count.
-                    result.map(|()| StatementActionValue::Ok(StatementCommandCompletion::empty()))
-                })
-            }
-            _ => panic!("same original action and owner kind"),
-        }
-    }
-}
-#[derive(Clone)]
-enum ActionCancellation {
-    Sql(GovernedStatementCancellation),
-    Background(novarocks_workload_control::WorkCancellationRequester),
-}
-impl ActionCancellation {
-    fn requester(&self) -> &novarocks_workload_control::WorkCancellationRequester {
-        match self {
-            Self::Sql(c) => c.requester(),
-            Self::Background(c) => c,
-        }
-    }
-}
-
 struct StatementActionState {
     detached: bool,
     extra_failures: u64,
     driving: bool,
-    retained: bool,
     local_since: Option<tokio::time::Instant>,
     // Passive result backing drops before its original owner/window/payload.
     result: Option<Result<StatementActionValue, QueryServiceError>>,
     completion_rows: Option<crate::api::OwnedLocalResult>,
-    owner: Option<ActionOwner>,
-    action: Option<ActionBody>,
+    owner: Option<GovernedQueryStatementOwner>,
+    action: Option<Box<dyn GovernedStatementAction>>,
     residual: Option<Box<dyn GovernedStatementResidual>>,
     residual_work: Option<WorkOwner>,
     retirement_complete: bool,
     delivered: bool,
-    cancellation: Option<ActionCancellation>,
+    cancellation: Option<GovernedStatementCancellation>,
     failure: Option<Arc<StatementActionFailure>>,
     // Retirement health retains the source without vetoing completed business.
     business_failed: bool,
@@ -670,9 +562,9 @@ struct StatementActionState {
 }
 #[doc(hidden)]
 pub struct StatementActionSource {
-    decision: Option<Arc<crate::cancellation::StatementDecision>>,
+    decision: Arc<crate::cancellation::StatementDecision>,
     changed: tokio::sync::Notify,
-    completion_projection: Option<StatementCompletionProjection>,
+    completion_projection: StatementCompletionProjection,
     state: Mutex<StatementActionState>,
     waiter: AtomicWaker,
     abandoned: AtomicBool,
@@ -681,38 +573,27 @@ pub struct StatementActionSource {
 }
 struct StatementActionWake {
     root: Weak<StatementProgressSlot>,
-    independent: bool,
-    background: AtomicWaker,
-    takeover: AtomicWaker,
+    // Once custody moves to the reclaimer the same waker must still
+    // reach the detached poller when the original action makes progress.
+    detached: AtomicWaker,
 }
 impl Wake for StatementActionWake {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        if !self.independent
-            && let Some(root) = self.root.upgrade()
-        {
+        if let Some(root) = self.root.upgrade() {
             root.notify();
         }
-        self.background.wake();
-        self.takeover.wake();
+        self.detached.wake();
     }
 }
 impl StatementActionSource {
     fn empty(
         root: &Arc<StatementProgressSlot>,
         decision: Arc<crate::cancellation::StatementDecision>,
-        projection: StatementCompletionProjection,
+        completion_projection: StatementCompletionProjection,
     ) -> Arc<Self> {
-        Self::empty_with_root(Arc::downgrade(root), Some(projection), Some(decision))
-    }
-    fn empty_with_root(
-        root: Weak<StatementProgressSlot>,
-        completion_projection: Option<StatementCompletionProjection>,
-        decision: Option<Arc<crate::cancellation::StatementDecision>>,
-    ) -> Arc<Self> {
-        let independent = decision.as_ref().is_some_and(|d| d.command_pending());
         Arc::new(Self {
             decision,
             changed: tokio::sync::Notify::new(),
@@ -721,7 +602,6 @@ impl StatementActionSource {
                 detached: false,
                 extra_failures: 0,
                 driving: false,
-                retained: false,
                 local_since: None,
                 owner: None,
                 action: None,
@@ -744,10 +624,8 @@ impl StatementActionSource {
             abandoned: AtomicBool::new(false),
             cancel_requested: AtomicBool::new(false),
             wake: Arc::new(StatementActionWake {
-                root,
-                independent,
-                background: AtomicWaker::new(),
-                takeover: AtomicWaker::new(),
+                root: Arc::downgrade(root),
+                detached: AtomicWaker::new(),
             }),
         })
     }
@@ -765,9 +643,9 @@ impl StatementActionSource {
             .as_mut()
             .expect("checked original owner")
             .park_control_link();
-        state.owner = owner.take().map(ActionOwner::Sql);
-        state.action = action.take().map(ActionBody::Sql);
-        state.cancellation = Some(ActionCancellation::Sql(cancellation.clone()));
+        state.owner = owner.take();
+        state.action = action.take();
+        state.cancellation = Some(cancellation.clone());
     }
     fn abandon(&self) {
         self.abandoned.store(true, Ordering::Release);
@@ -820,14 +698,11 @@ impl StatementActionSource {
                 Some((packet, state.extra_failures))
             }
         };
-        if blocks_business && let Some(decision) = &self.decision {
-            decision.fail(QueryServiceError::new(
+        if blocks_business {
+            self.decision.fail(QueryServiceError::new(
                 crate::session_error::QueryServiceErrorKind::Internal,
                 "statement action could not confirm local exit",
             ));
-            if self.independent() {
-                decision.shorten_cleanup(tokio::time::Instant::now());
-            }
         }
         self.changed.notify_one();
         if let Some((packet, extra_failures)) = overflow {
@@ -842,7 +717,7 @@ impl StatementActionSource {
             }
         }
     }
-    fn retain_local_health(&self, action: &ActionBody) -> bool {
+    fn retain_local_health(&self, action: &dyn GovernedStatementAction) -> bool {
         // Borrow foreign metadata outside State. The original action remains
         // in its restoration loan on panic and on an actual-exit refusal.
         match catch_unwind(AssertUnwindSafe(|| action.local_health_failure())) {
@@ -857,7 +732,7 @@ impl StatementActionSource {
             }
         }
     }
-    fn retain_external_effect(&self, action: &ActionBody) -> bool {
+    fn retain_external_effect(&self, action: &dyn GovernedStatementAction) -> bool {
         // Foreign code runs outside the metadata lock, while the original
         // action/owner loan and its first raw failure remain retained.
         let fact = match catch_unwind(AssertUnwindSafe(|| action.external_effect_disposition())) {
@@ -898,22 +773,10 @@ impl StatementActionSource {
             let _ = cancellation.requester().request(reason);
         }
     }
-    pub(crate) fn independent(&self) -> bool {
-        self.wake.independent
-    }
-
-    pub(crate) fn wake_driver(&self) {
-        self.wake.wake_by_ref();
-    }
-
     pub(crate) fn stop(&self) {
         self.abandoned.store(true, Ordering::Release);
     }
     fn poll(self: &Arc<Self>) {
-        if self.decision.is_none() {
-            self.poll_body();
-            return;
-        }
         {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.detached || state.driving {
@@ -951,23 +814,25 @@ impl StatementActionSource {
         let waker = std::task::Waker::from(Arc::clone(&self.wake));
         let mut cx = Context::from_waker(&waker);
         let result = catch_unwind(AssertUnwindSafe(|| {
+            let owner = loan.owner.as_mut().expect("same original owner");
+            owner.observe_control_start();
+            let window = owner.result_window_alias();
+            let mut context = owner.registered_action_context(window.as_ref(), self);
             loan.action
                 .as_mut()
-                .unwrap()
-                .poll_action(loan.owner.as_mut().unwrap(), self, &mut cx)
+                .expect("same original action")
+                .poll_action(&mut context, &mut cx)
         }));
-        if let Ok(Poll::Ready(Err(error))) = &result
-            && let Some(decision) = &self.decision
-        {
-            decision.fail(error.clone());
+        if let Ok(Poll::Ready(Err(error))) = &result {
+            self.decision.fail(error.clone());
         }
         match result {
             Ok(Poll::Pending) => {
                 let healthy =
-                    self.retain_local_health(loan.action.as_ref().expect("same original action"));
+                    self.retain_local_health(loan.action.as_deref().expect("same original action"));
                 if !healthy {
                     self.retain_external_effect(
-                        loan.action.as_ref().expect("same original action"),
+                        loan.action.as_deref().expect("same original action"),
                     );
                 }
                 drop(loan);
@@ -979,7 +844,7 @@ impl StatementActionSource {
                 // The same original cause becomes stable BEFORE any action/F
                 // cleanup. The poisoned action is retained and never repolled.
                 self.record_failure(primary);
-                self.retain_external_effect(loan.action.as_ref().expect("same original action"));
+                self.retain_external_effect(loan.action.as_deref().expect("same original action"));
                 drop(loan);
                 self.waiter.wake();
             }
@@ -989,9 +854,10 @@ impl StatementActionSource {
                 loan.result = Some(result);
                 // A close failure preserves the whole action/owner even when
                 // its safe business result is Ready. It is not a fake panic.
-                if !self.retain_local_health(loan.action.as_ref().expect("same original action")) {
+                if !self.retain_local_health(loan.action.as_deref().expect("same original action"))
+                {
                     self.retain_external_effect(
-                        loan.action.as_ref().expect("same original action"),
+                        loan.action.as_deref().expect("same original action"),
                     );
                     drop(loan);
                     self.waiter.wake();
@@ -999,7 +865,8 @@ impl StatementActionSource {
                 }
                 // The value is stable before reading the original effect fact,
                 // which must survive a subsequent action destructor panic.
-                if !self.retain_external_effect(loan.action.as_ref().expect("same original action"))
+                if !self
+                    .retain_external_effect(loan.action.as_deref().expect("same original action"))
                 {
                     drop(loan);
                     self.waiter.wake();
@@ -1011,23 +878,18 @@ impl StatementActionSource {
                     .unwrap_or_else(|p| p.into_inner())
                     .external_effect;
                 let projected = catch_unwind(AssertUnwindSafe(|| {
-                    match (loan.owner.as_ref(), self.completion_projection) {
-                        (Some(ActionOwner::Sql(owner)), Some(projection)) => {
-                            let prepared = prepare_completion_rows(
-                                loan.result.as_ref().expect("same original selected result"),
-                                owner,
-                                projection,
-                            );
-                            install_completion_projection(
-                                loan.result.as_mut().expect("same original selected result"),
-                                &mut loan.completion_rows,
-                                prepared,
-                                effect,
-                            );
-                        }
-                        (Some(ActionOwner::Background(_)), None) => {}
-                        _ => panic!("same admitted SQL projection or Background owner"),
-                    }
+                    let owner = loan.owner.as_ref().expect("same original owner");
+                    let prepared = prepare_completion_rows(
+                        loan.result.as_ref().expect("same original selected result"),
+                        owner,
+                        self.completion_projection,
+                    );
+                    install_completion_projection(
+                        loan.result.as_mut().expect("same original selected result"),
+                        &mut loan.completion_rows,
+                        prepared,
+                        effect,
+                    );
                 }));
                 if let Err(primary) = projected {
                     self.record_failure(primary);
@@ -1081,24 +943,7 @@ impl StatementActionSource {
                 let cleanup = catch_unwind(AssertUnwindSafe(|| drop(action)));
                 match cleanup {
                     Ok(()) => {
-                        // The residual is stable and the action actually exited.
-                        // Release query concurrency at business terminal, without
-                        // dropping the original Root or waiting for unrelated GC.
-                        let query_permit = {
-                            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                            match state.owner.as_mut() {
-                                Some(ActionOwner::Background(owner)) => {
-                                    owner.take_business_query_permit()
-                                }
-                                _ => None,
-                            }
-                        };
-                        match catch_unwind(AssertUnwindSafe(|| drop(query_permit))) {
-                            Ok(()) => {
-                                self.state.lock().unwrap_or_else(|p| p.into_inner()).closed = true
-                            }
-                            Err(primary) => self.record_failure(primary),
-                        }
+                        self.state.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
                     }
                     Err(primary) => self.record_failure(primary),
                 }
@@ -1163,17 +1008,7 @@ impl StatementActionSource {
                 drop(loan);
                 self.waiter.wake();
             }
-            Ok(Poll::Ready(Ok(ResidualDisposition::Retained))) => {
-                // A detached cleanup must return the original as unproven. A
-                // normal handoff owns only the inventory and its execution work.
-                let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                state.retained = true;
-                state.local_since = None;
-                drop(state);
-                drop(loan);
-                self.hold_inventory();
-            }
-            Ok(Poll::Ready(Ok(ResidualDisposition::Retired))) => {
+            Ok(Poll::Ready(Ok(()))) => {
                 // Restore original Work before foreign Drop. Failed destruction
                 // retains its actual root, and the poisoned residual is not repolled.
                 let residual = loan.residual.take();
@@ -1182,30 +1017,6 @@ impl StatementActionSource {
                     self.record_retirement_cause(StatementActionFailureCause::Panic(Mutex::new(
                         primary,
                     )));
-                    self.waiter.wake();
-                    return;
-                }
-                let background_restored = {
-                    let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if matches!(state.owner, Some(ActionOwner::Background(_))) {
-                        let work = state.residual_work.take();
-                        if let Some(ActionOwner::Background(owner)) = state.owner.as_mut() {
-                            assert!(owner.owner.is_none());
-                            owner.owner = work;
-                            if owner.owner.is_some() {
-                                state.retirement_complete = true;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            unreachable!()
-                        }
-                    } else {
-                        false
-                    }
-                };
-                if background_restored {
                     self.waiter.wake();
                     return;
                 }
@@ -1234,39 +1045,6 @@ impl StatementActionSource {
             }
         }
     }
-    fn hold_inventory(&self) {
-        let Some(control) = self.wake.root.upgrade().and_then(|slot| slot.control()) else {
-            return;
-        };
-        let Some(reclaimer) = control.reclaimer() else {
-            return;
-        };
-        let (residual, work) = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.detached {
-                return;
-            }
-            (
-                state.residual.take().unwrap(),
-                state.residual_work.take().unwrap(),
-            )
-        };
-        let decision = self.decision.as_ref().expect("registered SQL source");
-        reclaimer.hold(
-            crate::reclaim::DetachedQuery {
-                query_id: decision.query_id().clone(),
-                kind: crate::reclaim::QueryWorkKind::ArtifactCleanup,
-                waited: std::time::Duration::ZERO,
-                effects: decision.facts(),
-            },
-            Box::new((residual, work)),
-        );
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retirement_complete = true;
-    }
-
     pub(crate) fn can_retire(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.closed
@@ -1299,7 +1077,6 @@ impl StatementActionSource {
                 || state.business_failed
                 || state.polling
                 || state.owner.is_none()
-                || state.owner.as_ref().is_some_and(ActionOwner::is_background)
             {
                 return;
             }
@@ -1314,24 +1091,17 @@ impl StatementActionSource {
         let Some(mut loan) = StatementCleanupLoan::take(Arc::clone(self)) else {
             return;
         };
-        let token = loan
-            .owner
-            .as_mut()
-            .expect("same original owner")
-            .sql_mut()
-            .token();
+        let token = loan.owner.as_mut().expect("same original owner").token();
         let port = loan
             .owner
             .as_mut()
             .expect("same original owner")
-            .sql_mut()
             .service
             .port();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             loan.owner
                 .as_mut()
                 .expect("same original owner")
-                .sql_mut()
                 .cleanup_abandoned_action_in_place()
         }));
         if let Err(primary) = outcome {
@@ -1358,149 +1128,6 @@ impl StatementActionSource {
         self.waiter.wake();
         self.changed.notify_one();
     }
-    pub(crate) fn empty_background() -> Arc<Self> {
-        Self::empty_with_root(Weak::new(), None, None)
-    }
-    pub(crate) fn install_background(
-        &self,
-        custody: super::background_source::BackgroundActionCustody,
-        requester: novarocks_workload_control::WorkCancellationRequester,
-        action: &mut Option<Box<dyn super::background_source::GovernedBackgroundAction>>,
-    ) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            assert!(state.owner.is_none() && state.action.is_none());
-            state.owner = Some(ActionOwner::Background(custody));
-            state.action = action.take().map(ActionBody::Background);
-            state.cancellation = Some(ActionCancellation::Background(requester));
-        }
-    }
-    pub(crate) fn install_background_owner(&self, owner: &mut Option<WorkOwner>) {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(ActionOwner::Background(custody)) = state.owner.as_mut() else {
-            panic!("original background custody is installed before its bank mount");
-        };
-        custody.install_owner(owner);
-    }
-    pub(crate) fn validate_background_owner(&self, owner: &WorkOwner) -> bool {
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        matches!(&state.owner, Some(ActionOwner::Background(c))
-            if c.owner.is_none() && c.cancellation().is_for_scope(&owner.scope()))
-    }
-    pub(crate) fn poll_background(
-        self: &Arc<Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::QueryExecutionError>> {
-        self.wake.background.register(cx.waker());
-        self.poll();
-        if self.failure().is_some() {
-            return Poll::Ready(Err(super::background_source::background_failed()));
-        }
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.closed
-            && !state.polling
-            && state.retirement_complete
-            && state.residual.is_none()
-            && state.residual_work.is_none()
-            && matches!(&state.owner, Some(ActionOwner::Background(_)))
-        {
-            // The original business receipt already retains an ordinary Err.
-            // This role reports supervision health: clean action/residual exit
-            // cannot poison the process supervisor for a domain failure.
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
-    }
-    pub(crate) fn finish_background_after_bank_exit(self: &Arc<Self>) {
-        {
-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if !state.closed
-                || state.polling
-                || state.failure.is_some()
-                || !state.retirement_complete
-                || state.residual.is_some()
-                || state.residual_work.is_some()
-                || !matches!(&state.owner, Some(ActionOwner::Background(c)) if !c.finished())
-            {
-                return;
-            }
-        }
-        // Keep the canonical business result in this SAME Source through the
-        // original bank footer; acknowledgement never destroys its raw error.
-        let Some(mut loan) = StatementCleanupLoan::take(Arc::clone(self)) else {
-            return;
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let Some(ActionOwner::Background(custody)) = loan.owner.as_mut() else {
-                panic!("same background owner cleanup loan");
-            };
-            custody.close();
-        }));
-        if let Err(primary) = outcome {
-            // Same common first-cause slots precede restoration/foreign Drop.
-            self.record_failure(primary);
-        }
-        drop(loan);
-        // The original bank receiver publishes its footer before notifying.
-        // No arbitrary receiver wake is permitted in this silent close cut.
-    }
-    pub(crate) fn background_actual_exit(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.failure.is_none()
-            && !state.polling
-            && state.closed
-            && state.retirement_complete
-            && state.residual.is_none()
-            && state.residual_work.is_none()
-            && matches!(&state.owner, Some(ActionOwner::Background(c)) if c.finished())
-    }
-    pub(crate) fn poll_background_ready(
-        &self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), Arc<StatementActionFailure>>> {
-        self.waiter.register(cx.waker());
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        // As for SQL, the closed business result stays in this source
-        // while a residual owns its separate work.
-        if state.polling && !state.closed {
-            return Poll::Pending;
-        }
-        if state.business_failed {
-            return Poll::Ready(Err(Arc::clone(state.failure.as_ref().unwrap())));
-        }
-        if state.closed && state.result.is_some() {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
-    }
-    pub(crate) fn try_background_result(&self) -> Option<BackgroundActionResultGuard<'_>> {
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        (state.closed && state.result.is_some()).then_some(BackgroundActionResultGuard { state })
-    }
-    pub(crate) fn background_result(&self) -> BackgroundActionResultGuard<'_> {
-        BackgroundActionResultGuard {
-            state: self.state.lock().unwrap_or_else(|p| p.into_inner()),
-        }
-    }
-    pub(crate) fn acknowledge_background(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        assert!(state.closed && state.result.is_some() && !state.delivered);
-        // Delivery is a pure acknowledgement. It does not wake or gate the
-        // independent original execution/retirement path.
-        state.delivered = true;
-    }
-    pub(crate) fn abandon_background(&self) {
-        if !self.background_actual_exit() {
-            self.abandon();
-        }
-    }
-    pub(crate) fn stop_background(&self) {
-        self.stop();
-        self.notify_root();
-    }
-
     pub(crate) fn is_settled(&self) -> bool {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).settled
     }
@@ -1518,7 +1145,7 @@ fn external_effect_code(fact: Option<StatementExternalEffectDisposition>) -> u8 
 // the original owner on every unwind BEFORE the root can retain its packet.
 struct StatementCleanupLoan {
     source: Arc<StatementActionSource>,
-    owner: Option<ActionOwner>,
+    owner: Option<GovernedQueryStatementOwner>,
 }
 impl StatementCleanupLoan {
     fn take(source: Arc<StatementActionSource>) -> Option<Self> {
@@ -1545,8 +1172,8 @@ struct StatementPollLoan {
     source: Arc<StatementActionSource>,
     result: Option<Result<StatementActionValue, QueryServiceError>>,
     completion_rows: Option<crate::api::OwnedLocalResult>,
-    action: Option<ActionBody>,
-    owner: Option<ActionOwner>,
+    action: Option<Box<dyn GovernedStatementAction>>,
+    owner: Option<GovernedQueryStatementOwner>,
     residual: Option<Box<dyn GovernedStatementResidual>>,
     residual_work: Option<WorkOwner>,
 }
@@ -1607,11 +1234,7 @@ impl StatementRetirementLoan {
     fn take(source: Arc<StatementActionSource>) -> Option<Self> {
         let residual = {
             let mut state = source.state.lock().unwrap_or_else(|p| p.into_inner());
-            if !state.closed
-                || state.polling
-                || state.retained
-                || state.failure.is_some()
-                || state.residual.is_none()
+            if !state.closed || state.polling || state.failure.is_some() || state.residual.is_none()
             {
                 return None;
             }
@@ -1635,7 +1258,7 @@ impl Drop for StatementRetirementLoan {
 /// Weak back-link; action futures may therefore use the original Registry.
 #[doc(hidden)]
 pub struct StatementProgressSlot {
-    #[cfg(novarocks_dev_controls)]
+    #[cfg(any(test, novarocks_dev_controls))]
     panic_requested: AtomicBool,
     control: Mutex<Option<QueryControlService>>,
     accepting: AtomicBool,
@@ -1648,7 +1271,7 @@ pub(crate) struct StatementProgressCursor {
     active: bool,
 }
 impl StatementProgressSlot {
-    #[cfg(novarocks_dev_controls)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn inject_shared_panic(&self) {
         self.panic_requested.store(true, Ordering::Release);
         self.wake.wake();
@@ -1656,7 +1279,7 @@ impl StatementProgressSlot {
 
     pub(crate) fn empty() -> Arc<Self> {
         Arc::new(Self {
-            #[cfg(novarocks_dev_controls)]
+            #[cfg(any(test, novarocks_dev_controls))]
             panic_requested: AtomicBool::new(false),
             control: Mutex::new(None),
             accepting: AtomicBool::new(true),
@@ -1688,7 +1311,7 @@ impl StatementProgressSlot {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
-    pub(crate) fn notify(&self) {
+    fn notify(&self) {
         self.ready.store(true, Ordering::Release);
         self.wake.wake();
     }
@@ -1714,7 +1337,7 @@ impl StatementProgressSlot {
         cx: &mut Context<'_>,
     ) -> Poll<()> {
         self.wake.register(cx.waker());
-        #[cfg(novarocks_dev_controls)]
+        #[cfg(any(test, novarocks_dev_controls))]
         if self.panic_requested.load(Ordering::Acquire) {
             panic!("injected shared supervisor panic");
         }
@@ -1807,7 +1430,7 @@ impl QueryControlService {
                 completed: false,
             });
         }
-        let pending = result.is_ok() && !source.independent();
+        let pending = result.is_ok();
         Ok(StatementActionAttempt {
             result,
             root,
@@ -1815,26 +1438,6 @@ impl QueryControlService {
         })
     }
 }
-pub struct BackgroundActionResultGuard<'a> {
-    state: std::sync::MutexGuard<'a, StatementActionState>,
-}
-impl BackgroundActionResultGuard<'_> {
-    pub fn result(&self) -> super::background_source::BackgroundActionResultView<'_> {
-        match self
-            .state
-            .result
-            .as_ref()
-            .expect("live original background business receipt")
-        {
-            Ok(StatementActionValue::Ok(_)) => {
-                super::background_source::BackgroundActionResultView::Succeeded
-            }
-            Err(error) => super::background_source::BackgroundActionResultView::Failed(error),
-            _ => unreachable!("closed Background action returns no SQL output"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod completion_tests {
     use super::*;

@@ -20,6 +20,8 @@
 //! Connectors and filesystem adapters project the route they actually selected;
 //! governance consumes that fact without resolving catalog names or DNS aliases.
 
+mod position;
+pub use position::{CountedPosition, PositionCount};
 mod retention;
 pub mod stop;
 pub use retention::{ExistingOwnerRetentionPin, RetentionOwner, RetentionPinError};

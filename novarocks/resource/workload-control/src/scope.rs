@@ -122,7 +122,6 @@ impl WorkloadConfig {
 }
 
 pub(crate) struct Node {
-    pub(crate) mounted: bool,
     pub(crate) result_usage: Arc<crate::result_window::retained_bytes::Usage>,
     pub(crate) internal_result_bytes:
         std::sync::Weak<crate::result_window::retained_bytes::RetainedBytes>,
@@ -179,7 +178,6 @@ impl Node {
             result_windows: crate::ResultCapacitySnapshot::default(),
             pending_query: false,
             statement_admission: None,
-            mounted: false,
             cancellation_signalled: false,
             cancellation_notification: cancellation_delivery::Notification::Idle,
         }
@@ -198,7 +196,6 @@ impl Node {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub(crate) roles: BTreeSet<usize>,
     pub(crate) cancellations: CancellationStorage,
     pub root_admission_closed: bool,
     pub closed: bool,
@@ -299,7 +296,6 @@ impl State {
                 || !node.obligations.is_empty()
                 || node.resource_holders != 0
                 || node.resource_waiters != 0
-                || node.mounted
                 || !node.cancellation_notification.is_idle()
             {
                 return;

@@ -238,9 +238,19 @@ impl<F: Future<Output = ()>> Future for ExchangeCallFuture<F> {
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         let future = this.future.as_mut().expect("live exchange call");
+        // Finish in the original scope on unwind too. Dropping a pending
+        // completion reports the failed wait before the activity retires.
+        let mut poll = || match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(context))) {
+            Ok(result) => result,
+            Err(payload) => {
+                discard_panic(payload);
+                tracing::warn!("exchange call panicked before exit");
+                Poll::Ready(())
+            }
+        };
         let result = if let Some(activity) = this.activity.as_ref() {
             if let Some(memory) = activity.task_memory() {
-                match memory.run(|| future.as_mut().poll(context)) {
+                match memory.run(poll) {
                     Ok(result) => {
                         activity.report_memory_limit();
                         result
@@ -251,12 +261,12 @@ impl<F: Future<Output = ()>> Future for ExchangeCallFuture<F> {
                     }
                 }
             } else if let Some(observation) = activity.memory_observation() {
-                observation.run(|| future.as_mut().poll(context))
+                observation.run(poll)
             } else {
-                future.as_mut().poll(context)
+                poll()
             }
         } else {
-            future.as_mut().poll(context)
+            poll()
         };
         if result.is_ready() {
             this.finish();
@@ -272,7 +282,7 @@ impl<F> Drop for ExchangeCallFuture<F> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The original ExchangeCallActivity covers the transmitted future and its captures; see ADR-0218."
+    reason = "The original completion reports lost calls. ExchangeCallFuture retires the activity after capture exit."
 )]
 fn spawn_exchange_call(
     runtime: &WorkerDataRuntime,
@@ -799,36 +809,33 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         destination: novarocks_execution::runtime::endpoint::RuntimeEndpoint,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: novarocks_execution::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
+    ) -> Result<
+        novarocks_execution::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+        novarocks_execution_types::failure::FailureFact,
+    > {
         #[cfg(novarocks_dev_controls)]
         if self.grant_probe(stream).ok().flatten().is_some()
             && let Ok(Some(observer)) = self.probe_observer(stream)
         {
-            return self.grants.watch(destination, stream, Arc::new(move |notice| {
+            return self.grants.watch(destination, stream, wake.observe(move |notice| {
                 if matches!(&notice, novarocks_execution::runtime::task::io::exchange_unit::ExchangeGrantNotice::Facts(_)) {
                     observe_grant_only(Some(observer.as_ref()), stream, "grant_observed");
                 }
-                wake(notice);
             }));
         }
         self.grants.watch(destination, stream, wake)
-    }
-
-    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
-        self.grants.forget(stream);
     }
 
     fn schedule_unit_retry(
         &self,
         delay: Duration,
         activity: novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
+        task: novarocks_execution::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         spawn_exchange_call(&self.runtime, activity, async move {
             tokio::time::sleep(delay).await;
-            task();
+            task(Ok(()));
         });
-        Ok(())
     }
 }
 

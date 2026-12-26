@@ -16,7 +16,9 @@
 // under the License.
 
 use crate::{
-    body, query_detail,
+    body,
+    delivery::{GetError, InterruptResultRequest, ResultRequest},
+    query_detail,
     registry::TrinoQueryRegistry,
     request::{ParsedStatementRequest, QueryTextLimit, StatementBody},
 };
@@ -192,6 +194,7 @@ async fn submit(
 }
 async fn next(
     State(registry): State<Arc<TrinoQueryRegistry>>,
+    marker: Option<Extension<ResultRequest>>,
     Path((id, slug, token)): Path<(String, String, String)>,
 ) -> Response {
     let Ok(token) = token.parse::<u64>() else {
@@ -200,9 +203,22 @@ async fn next(
     let Some(entry) = registry.lookup(&id, &slug, token) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match registry.get(&entry, token).await {
-        Ok(page) => body::response(page, Arc::clone(&entry.progress)),
-        Err(status) => status.into_response(),
+    match registry
+        .get_response(
+            &entry,
+            token,
+            marker.as_ref().map(|request| &request.0),
+            |page| body::response(page, Arc::clone(&entry.progress)),
+        )
+        .await
+    {
+        Ok(response) => response,
+        Err(GetError::Status(status)) => status.into_response(),
+        Err(GetError::Interrupt) => {
+            let mut response = Response::new(Body::empty());
+            response.extensions_mut().insert(InterruptResultRequest);
+            response
+        }
     }
 }
 

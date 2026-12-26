@@ -75,6 +75,11 @@ impl TrinoService {
     pub fn begin_drain(&self) {
         self.registry.begin_drain();
     }
+    /// Close new GETs before deciding outstanding cancellations. Already
+    /// accepted requests finish through their original handler.
+    pub fn close_result_requests(&self) {
+        self.registry.close_result_requests();
+    }
     pub async fn drain_readers(&self, cut: std::time::Instant) {
         self.registry.drain_readers(cut.into()).await;
     }
@@ -87,6 +92,9 @@ impl TrinoService {
         let _ = self.shutdown.send(Some(cut));
     }
     pub fn poll_failure(&mut self) -> Option<String> {
+        if let Some(error) = self.registry.failure.get() {
+            return Some(error.clone());
+        }
         if !self.join.as_ref().is_some_and(|join| join.is_finished()) {
             return None;
         }

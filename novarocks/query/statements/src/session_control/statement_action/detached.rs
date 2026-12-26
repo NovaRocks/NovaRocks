@@ -18,7 +18,7 @@ impl Drop for OriginalTurn<'_> {
             state.detached
         };
         if detached {
-            self.0.wake.takeover.wake();
+            self.0.wake.detached.wake();
         }
         self.0.changed.notify_one();
     }
@@ -54,92 +54,18 @@ impl StatementActionSource {
         Some(cut)
     }
 
-    /// The registration lock protects the binding. A delivered result may
-    /// still be unlinking its source. Its residual already has separate custody.
-    pub(crate) fn cut_command_if_due(
-        self: &Arc<Self>,
-        decision: &Arc<StatementDecision>,
-    ) -> Option<(StatementCut, Option<Arc<Self>>)> {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.detached || state.settled {
-            return None;
-        }
-        let cut = decision.cut_if_due()?;
-        let original = if state.delivered {
-            None
-        } else {
-            state.detached = true;
-            Some(self.clone())
-        };
-        Some((cut, original))
-    }
-
-    fn detach_residual(
-        self: &Arc<Self>,
-        service: &QueryControlService,
-        failed: bool,
-    ) -> Option<Instant> {
-        let start = {
+    fn detach_residual(self: &Arc<Self>, service: &QueryControlService) -> bool {
+        {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.detached
                 || !(state.delivered || state.settled)
-                || state.retained
                 || (state.failure.is_none() && state.retirement_complete)
             {
-                return None;
+                return false;
             }
-            let start = if failed {
-                state.failure.as_ref()?;
-                Instant::now()
-            } else {
-                if state.failure.is_some() {
-                    return None;
-                }
-                self.decision.as_ref()?.cleanup_due_now(state.local_since)?
-            };
             state.detached = true;
-            start
-        };
-        self.wake.background.wake();
-        service
-            .port
-            .retire_statement_action_source(self)
-            .then_some(start)
-    }
-
-    pub(crate) fn cleanup(
-        self: Arc<Self>,
-        service: QueryControlService,
-    ) -> crate::reclaim::RemainingQueryWork {
-        self.abandoned.store(true, Ordering::Release);
-        self.waiter.wake();
-        self.wake.background.wake();
-        self.changed.notify_one();
-        Box::pin(async move {
-            let _control = service;
-            std::future::poll_fn(|cx| {
-                self.wake.takeover.register(cx.waker());
-                if self.state.lock().unwrap_or_else(|p| p.into_inner()).driving {
-                    return Poll::Pending;
-                }
-                self.poll_body();
-                if self.failure().is_some()
-                    || self
-                        .state
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .retained
-                {
-                    return Poll::Ready(Err(Box::new(self.clone()) as Box<dyn Send>));
-                }
-                if self.can_retire() {
-                    Poll::Ready(Ok("retired"))
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await
-        })
+        }
+        service.port.retire_statement_action_source(self)
     }
 
     /// The caller holds a strong source until the reclaimer accepts it.
@@ -153,12 +79,12 @@ impl StatementActionSource {
             (state.business_failed, state.delivered || state.settled)
         };
         if delivered {
-            return self.detach_residual(service, true).is_some();
+            return self.detach_residual(service);
         }
         if !blocked {
             return false;
         }
-        let decision = self.decision.as_ref().expect("SQL registration");
+        let decision = &self.decision;
         decision.fail(QueryServiceError::new(
             crate::session_error::QueryServiceErrorKind::Internal,
             "statement action could not confirm local exit",
@@ -168,7 +94,7 @@ impl StatementActionSource {
     }
 
     async fn observe(self: Arc<Self>, service: QueryControlService) {
-        let decision = self.decision.as_ref().expect("SQL registration").clone();
+        let decision = Arc::clone(&self.decision);
         let reclaimer = service.reclaimer().expect("role cleanup").clone();
         let info = |kind, at: Instant| DetachedQuery {
             query_id: decision.query_id().clone(),
@@ -183,16 +109,6 @@ impl StatementActionSource {
             if self.is_detached() || self.can_retire() {
                 return;
             }
-            let (delivered, local) = {
-                let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                (state.delivered || state.settled, state.local_since)
-            };
-            if self.independent() && !delivered {
-                // Until delivery only the command supervisor can transfer the
-                // bound Action, together with its unique command Join.
-                changed.await;
-                continue;
-            }
             if self.detach_failed(&service) {
                 self.waiter.wake();
                 let started = decision.first().map_or_else(Instant::now, |f| f.at);
@@ -202,6 +118,10 @@ impl StatementActionSource {
                 );
                 return;
             }
+            let (delivered, local) = {
+                let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                (state.delivered || state.settled, state.local_since)
+            };
             let started = tokio::select! {
                 () = changed => continue,
                 at = async {
@@ -212,11 +132,11 @@ impl StatementActionSource {
                     }
                 } => at,
             };
-            let (kind, started) = if delivered {
-                let Some(at) = self.detach_residual(&service, false) else {
+            let kind = if delivered {
+                if !self.detach_residual(&service) {
                     continue;
-                };
-                (QueryWorkKind::SuccessResidual, at)
+                }
+                QueryWorkKind::SuccessResidual
             } else {
                 if service.cut_statement(&decision, Some(&self)).is_none() {
                     if self.is_detached() {
@@ -224,32 +144,40 @@ impl StatementActionSource {
                     }
                     continue;
                 }
-                (decision.cleanup_kind(), started)
+                self.abandoned.store(true, Ordering::Release);
+                self.waiter.wake();
+                decision.cleanup_kind()
             };
-            reclaimer.continue_cleanup(info(kind, started), self.clone().cleanup(service));
+            let source = self.clone();
+            let control = service.clone();
+            reclaimer.continue_cleanup(
+                info(kind, started),
+                Box::pin(async move {
+                    let _control = control;
+                    std::future::poll_fn(|cx| {
+                        source.wake.detached.register(cx.waker());
+                        if source
+                            .state
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .driving
+                        {
+                            return Poll::Pending;
+                        }
+                        source.poll_body();
+                        if source.failure().is_some() {
+                            return Poll::Ready(Err(Box::new(source.clone()) as Box<dyn Send>));
+                        }
+                        if source.can_retire() {
+                            Poll::Ready(Ok("retired"))
+                        } else {
+                            Poll::Pending
+                        }
+                    })
+                    .await
+                }),
+            );
             return;
         }
-    }
-}
-
-impl StatementActionWaiter {
-    /// After result transfer the role starts one independent retirement
-    /// driver. A first poll is required even if the Action woke the old task.
-    pub fn residual_driver(
-        &self,
-    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static + use<>> {
-        let source = self.source.clone();
-        if !source.independent() || source.can_retire() || source.is_detached() {
-            return None;
-        }
-        Some(std::future::poll_fn(move |cx| {
-            source.wake.background.register(cx.waker());
-            source.poll();
-            if source.is_detached() || source.can_retire() || source.failure().is_some() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        }))
     }
 }

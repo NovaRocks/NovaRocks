@@ -1046,18 +1046,18 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
         destination: RuntimeEndpoint,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
+    ) -> Result<
+        crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+        novarocks_failure_types::FailureFact,
+    > {
         self.unit.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
-        self.unit.forget_unit_facts(stream)
     }
     fn schedule_unit_retry(
         &self,
         delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.unit.schedule_unit_retry(delay, activity, task)
     }
 }

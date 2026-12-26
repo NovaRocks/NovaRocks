@@ -114,14 +114,14 @@ impl ExchangeSendBuffer {
         &self.observable
     }
 
-    fn retain(self: &Arc<Self>, bytes: usize) -> Option<Arc<SendBufferObligation>> {
+    fn retain(self: &Arc<Self>, bytes: usize) -> Option<Arc<SendBufferCharge>> {
         self.retained
             .try_update(Ordering::AcqRel, Ordering::Acquire, |retained| {
                 retained.checked_add(bytes)
             })
             .ok()?;
         self.process_retained.fetch_add(bytes, Ordering::Relaxed);
-        Some(Arc::new(SendBufferObligation {
+        Some(Arc::new(SendBufferCharge {
             buffer: self.clone(),
             bytes,
             #[cfg(novarocks_dev_controls)]
@@ -130,9 +130,9 @@ impl ExchangeSendBuffer {
     }
 }
 
-/// One allocation's pending publication and custody obligations. Its RPC byte
-/// aliases keep the original Work accounting, without extending this charge.
-pub(super) struct SendBufferObligation {
+/// Pending publication and custody share one charge until the last local
+/// reference drops. RPC byte aliases retain their own memory accounting.
+pub(super) struct SendBufferCharge {
     buffer: Arc<ExchangeSendBuffer>,
     bytes: usize,
     #[cfg(novarocks_dev_controls)]
@@ -140,13 +140,13 @@ pub(super) struct SendBufferObligation {
 }
 
 #[cfg(novarocks_dev_controls)]
-impl SendBufferObligation {
+impl SendBufferCharge {
     pub(super) fn mark_accepted(&self) {
         self.accepted.store(true, Ordering::Relaxed);
     }
 }
 
-impl Drop for SendBufferObligation {
+impl Drop for SendBufferCharge {
     fn drop(&mut self) {
         let previous = self.buffer.retained.fetch_sub(self.bytes, Ordering::AcqRel);
         self.buffer
@@ -174,7 +174,7 @@ impl Drop for SendBufferObligation {
 /// retain the same backing owner after local custody or Task cancellation.
 pub(crate) struct ExchangeRetainedPayload {
     bytes: Bytes,
-    send_buffer: Option<Arc<SendBufferObligation>>,
+    send_buffer: Option<Arc<SendBufferCharge>>,
 }
 
 impl ExchangeRetainedPayload {
@@ -193,7 +193,7 @@ impl ExchangeRetainedPayload {
         self.send_buffer.is_some()
     }
 
-    pub(super) fn send_buffer_obligation(&self) -> Option<Arc<SendBufferObligation>> {
+    pub(super) fn send_buffer_charge(&self) -> Option<Arc<SendBufferCharge>> {
         self.send_buffer.clone()
     }
 

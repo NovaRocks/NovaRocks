@@ -182,6 +182,24 @@ fn completed_exchange_call_drops_captures_before_its_activity() {
 }
 
 #[test]
+fn a_panicking_exchange_poll_retires_its_captures_before_its_activity() {
+    let runtime = crate::worker_test_support::test_worker_data_runtime();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let activity_events = events.clone();
+    let capture = ExitCapture(events.clone());
+    let job = spawn_exchange_call(
+        &runtime,
+        ExchangeCallActivity::for_test(move || activity_events.lock().unwrap().push("activity")),
+        async move {
+            let _capture = capture;
+            panic!("Register exited before its callback");
+        },
+    );
+    runtime.block_on(job).unwrap();
+    assert_eq!(*events.lock().unwrap(), ["capture", "activity"]);
+}
+
+#[test]
 fn exchange_poll_and_capture_drop_use_the_original_task_scope() {
     use novarocks_memory::attribution::AttributingAllocator;
     use novarocks_memory::lane::RecordRef;
@@ -401,18 +419,14 @@ fn runtime_shutdown_drops_a_sleeping_retry_capture_before_its_activity() {
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let activity_events = events.clone();
     let capture = ExitCapture(events.clone());
-    transmitter
-        .schedule_unit_retry(
-            Duration::from_secs(3600),
-            ExchangeCallActivity::for_test(move || {
-                activity_events.lock().unwrap().push("activity")
-            }),
-            Box::new(move || {
-                drop(capture);
-                panic!("shutdown must cancel the sleeping retry");
-            }),
-        )
-        .unwrap();
+    transmitter.schedule_unit_retry(
+        Duration::from_secs(3600),
+        ExchangeCallActivity::for_test(move || activity_events.lock().unwrap().push("activity")),
+        Box::new(move |_| {
+            drop(capture);
+            panic!("shutdown must cancel the sleeping retry");
+        }),
+    );
     carrier.block_on(async {
         tokio::task::yield_now().await;
     });

@@ -69,7 +69,7 @@ pub use endpoint::{
     ExchangeEndpointSnapshot, ExchangeFlowSnapshot, ExchangeReceiveEndpoint, ExchangeReceiverPin,
     ExchangeRefusal,
 };
-pub(crate) use endpoint::{ExchangeHandoffObligation, ExchangeInputUnit, ExchangeUnitPoll};
+pub(crate) use endpoint::{ExchangeInputHandoff, ExchangeInputUnit, ExchangeUnitPoll};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExchangeKey {

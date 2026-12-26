@@ -22,14 +22,11 @@ use crate::cancellation::StatementDecision;
 use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind};
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_workload_control::PollCompletion;
 use std::{
     fmt,
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll},
 };
-
-type RoleResult = PollCompletion<Result<(), QueryExecutionError>>;
 
 // Original runtime exit is retained directly. There is no logical actor task
 // JoinHandle and no synthesized Tokio JoinError for an isolated runtime scope.
@@ -72,7 +69,6 @@ struct State {
     backend_dormant_failed: bool,
     backend_closure_seen: bool,
     backend_return_disposition: Option<LocalExecutionDisposition>,
-    role: Option<RoleResult>,
     role_ended: bool,
     role_failed: bool,
     retained: bool,
@@ -105,7 +101,6 @@ pub(super) struct OriginalLogicalExit {
     state: Mutex<State>,
     pub(super) decision: Option<Arc<StatementDecision>>,
     pub(super) backend: Arc<tokio::sync::Mutex<OriginalBackendPreparation>>,
-    pub(super) background: Option<Arc<crate::session_control::StatementActionSource>>,
     changed: futures::task::AtomicWaker,
     owner_failure_changed: futures::task::AtomicWaker,
 }
@@ -140,7 +135,6 @@ impl OriginalLogicalExit {
                 backend_dormant_failed: false,
                 backend_closure_seen: false,
                 backend_return_disposition: None,
-                role: None,
                 role_ended: false,
                 role_failed: false,
                 retained: false,
@@ -150,7 +144,6 @@ impl OriginalLogicalExit {
             backend: Arc::new(tokio::sync::Mutex::new(
                 OriginalBackendPreparation::default(),
             )),
-            background: None,
             changed: futures::task::AtomicWaker::new(),
             owner_failure_changed: futures::task::AtomicWaker::new(),
         });
@@ -158,13 +151,6 @@ impl OriginalLogicalExit {
         // race its lazy initialization through a newly published Source.
         drop(source.state.lock().unwrap_or_else(|p| p.into_inner()));
         source
-    }
-    pub(super) fn with_background(
-        source: Arc<crate::session_control::StatementActionSource>,
-    ) -> Arc<Self> {
-        let mut original = Self::new();
-        Arc::get_mut(&mut original).unwrap().background = Some(source);
-        original
     }
     pub(super) fn with_backend(
         request: crate::api::QueryExecutionRequest,
@@ -541,7 +527,7 @@ impl OriginalLogicalExit {
         let decision = self.decision.as_ref();
         let query_id = decision.map(|d| d.query_id().clone()).unwrap_or_else(|| {
             self.lock().association.map_or_else(
-                || Arc::from("background"),
+                || Arc::from("unassociated"),
                 |a| Arc::from(format!("{:?}", a.initial.query_id())),
             )
         });
@@ -583,46 +569,13 @@ impl OriginalLogicalExit {
         self.lock().owner_failure.clone()
     }
     pub(super) fn has_unhandled_failure(&self) -> bool {
-        if self
-            .background
-            .as_ref()
-            .is_some_and(|source| source.failure().is_some())
-        {
-            return true;
-        }
         let s = self.lock();
         s.role_failed
             || s.failure.is_some()
             || s.backend_body_cleanup_panic.is_some()
             || s.consumer_failed
     }
-    pub(super) fn retire_background_after_bank_exit_silent(&self, packet: &RoleResult) {
-        let actual_frame_exit = match packet {
-            PollCompletion::Ready(_) => true,
-            PollCompletion::Panicked(original) => original.value().cleanup().is_none(),
-        };
-        if actual_frame_exit && let Some(source) = &self.background {
-            source.finish_background_after_bank_exit();
-        }
-    }
-    pub(super) fn receive_role_silent(&self, packet: &mut Option<RoleResult>) {
-        let mut s = self.lock();
-        assert!(
-            s.role.is_none() && packet.is_some(),
-            "one original role completion"
-        );
-        s.role_ended = true;
-        s.role_failed |= matches!(packet, Some(PollCompletion::Panicked(_)));
-        s.role = packet.take();
-    }
     pub(super) fn has_failure(&self) -> bool {
-        if self
-            .background
-            .as_ref()
-            .is_some_and(|source| source.failure().is_some())
-        {
-            return true;
-        }
         let s = self.lock();
         s.role_failed
             || s.owner_failure.is_some()
@@ -645,21 +598,8 @@ impl OriginalLogicalExit {
             )
     }
     fn disposition(&self) -> Option<LocalExecutionDisposition> {
-        if self
-            .background
-            .as_ref()
-            .is_some_and(|source| !source.background_actual_exit())
-        {
-            return None;
-        }
         let s = self.lock();
-        let cleared = match &s.role {
-            Some(PollCompletion::Ready(_)) => true,
-            Some(PollCompletion::Panicked(p)) => p.value().cleanup().is_none(),
-            // Only background work runs in a role bank.
-            None => self.background.is_none() && s.role_ended,
-        };
-        if !cleared || !s.body_exited {
+        if !s.role_ended || !s.body_exited {
             return None;
         }
         match s.phase {
@@ -728,7 +668,7 @@ impl OriginalBackendPreparation {
     }
 }
 
-/// Bound to the role service before admission. Test-only component banks
+/// Bound to the role service before admission. Test-only components
 /// without a role runtime use an inspectable receiver for original objects.
 #[derive(Default)]
 pub(super) struct LogicalReclaimer {
@@ -820,9 +760,6 @@ impl LogicalExecutionExitView<'_> {
     pub fn role_failed(&self) -> bool {
         self.state.role_failed
     }
-    pub fn role_result(&self) -> Option<&RoleResult> {
-        self.state.role.as_ref()
-    }
     /// Diagnostic facts only; none substitutes for an actual local return.
     pub fn backend_preparation_failure(&self) -> Option<&(dyn std::any::Any + Send)> {
         self.state.failure.as_deref()
@@ -871,21 +808,6 @@ impl LogicalExecutionExitObserver {
             .map(|original| LogicalOwnerFailureObservation {
                 original: Arc::downgrade(original),
             })
-    }
-    /// Borrow the canonical background business result without cloning its cause.
-    pub fn background_result(
-        &self,
-    ) -> Option<crate::session_control::BackgroundActionResultGuard<'_>> {
-        self.source
-            .as_ref()?
-            .background
-            .as_ref()?
-            .try_background_result()
-    }
-    pub fn background_failure(
-        &self,
-    ) -> Option<Arc<crate::session_control::StatementActionFailure>> {
-        self.source.as_ref()?.background.as_ref()?.failure()
     }
     pub(super) fn new(source: Arc<OriginalLogicalExit>) -> Self {
         Self {
@@ -938,17 +860,6 @@ impl LogicalExecutionExitReceipt {
         LogicalOwnerFailureObservation {
             original: Arc::downgrade(&self.source),
         }
-    }
-    /// The same original Source survives the bank footer and retains raw facts.
-    pub fn background_result(
-        &self,
-    ) -> Option<crate::session_control::BackgroundActionResultGuard<'_>> {
-        self.source.background.as_ref()?.try_background_result()
-    }
-    pub fn background_failure(
-        &self,
-    ) -> Option<Arc<crate::session_control::StatementActionFailure>> {
-        self.source.background.as_ref()?.failure()
     }
     pub const fn local_disposition(&self) -> LocalExecutionDisposition {
         self.local

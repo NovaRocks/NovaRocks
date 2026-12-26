@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Included in supervisor::tests; same original paid bank, final Backend API only.
+// Shared logical execution supervision fixtures.
 #[derive(Clone, Copy, Debug)]
 enum FixtureFailureReason {
     InjectedExecution,
@@ -86,7 +86,10 @@ fn completion_request_in(
 struct UnreachablePreparationPort;
 
 impl AttemptPreparationPort for UnreachablePreparationPort {
-    fn prepare_in(&mut self, _request: &mut crate::api::AttemptPreparationWork) -> Result<(), crate::api::AttemptPreparationError> {
+    fn prepare_in(
+        &mut self,
+        _request: &mut crate::api::AttemptPreparationWork,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
         panic!("unreachable Attempt preparation")
     }
 }
@@ -103,7 +106,10 @@ impl Drop for DropTrackedPreparationPort {
 }
 
 impl AttemptPreparationPort for DropTrackedPreparationPort {
-    fn prepare_in(&mut self, _request: &mut crate::api::AttemptPreparationWork) -> Result<(), crate::api::AttemptPreparationError> {
+    fn prepare_in(
+        &mut self,
+        _request: &mut crate::api::AttemptPreparationWork,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
         panic!("the holding port never delegates")
     }
 }
@@ -223,7 +229,11 @@ struct StartSlots {
     exit: Option<crate::coordination::LogicalExecutionExitObserver>,
 }
 impl StartSlots {
-    fn new(client: &QueryExecutionClient, request: QueryExecutionRequest, owner: WorkOwner) -> Self {
+    fn new(
+        client: &QueryExecutionClient,
+        request: QueryExecutionRequest,
+        owner: WorkOwner,
+    ) -> Self {
         Self {
             input: Some(
                 client

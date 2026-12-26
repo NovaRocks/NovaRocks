@@ -18,50 +18,27 @@
 // Included only inside the original supervisor unit-test module. This is an
 // explicit neutral test policy, never a complete production profile.
 
-type TestRoleFactory<F> = fn(WorkOwner, BackgroundRoleInput) -> F;
-type TestRoleBank<F> =
-    RolePollBank<BackgroundRoleInput, F, TestRoleFactory<F>, Arc<OriginalLogicalExit>>;
-struct TestGovernance<F: Future> {
+struct TestGovernance {
     control: Option<WorkloadControl>,
-    // A metadata-only Option move transfers this SAME bank into the root.
-    bank: std::sync::Mutex<Option<TestRoleBank<F>>>,
     progress: Option<TestProgressOwner>,
     dispatcher: crate::cpu::DispatchExecutorOwner,
     finished: bool,
 }
-impl<F: Future> std::ops::Deref for TestGovernance<F> {
+impl std::ops::Deref for TestGovernance {
     type Target = WorkloadControl;
     fn deref(&self) -> &Self::Target {
         self.control.as_ref().expect("original test authority")
     }
 }
-impl<F: Future> TestGovernance<F> {
-    async fn begin_root(&self) -> RootWork {
-        self.begin_root_request(WorkRequest::new(WorkClass::Query))
-            .await
-    }
-    async fn begin_root_request(&self, request: WorkRequest) -> RootWork {
-        self.try_begin_root(request).unwrap()
-    }
-
-    async fn finish_for_process_exit(&mut self) {
-        // This test deliberately proved unresolved Backend custody. Stop and
-        // observe only the real fixture service; retain the actual unproven
-        // ledger/backing to process exit without fabricating WC.drained.
-        self.close_admission();
-        self.progress.as_mut().unwrap().finish().await;
-        std::mem::forget(self.progress.take());
-        std::mem::forget(self.control.take());
-        let bank = { self.bank.lock().unwrap().take() };
-        std::mem::forget(bank);
-        self.finished = true;
+impl TestGovernance {
+    fn begin_root(&self) -> RootWork {
+        self.try_begin_root(WorkRequest::new(WorkClass::Query))
+            .unwrap()
     }
 
     async fn finish(&mut self) {
         // Caller returns this owner from an inner test block: every ordinary
         // local View/Bytes/window/source alias has already actually dropped.
-        let bank = { self.bank.lock().unwrap().take() };
-        drop(bank);
         self.close_admission();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -95,7 +72,7 @@ impl<F: Future> TestGovernance<F> {
         self.finished = true;
     }
 }
-impl<F: Future> Drop for TestGovernance<F> {
+impl Drop for TestGovernance {
     fn drop(&mut self) {
         if !self.finished {
             // Preserve original finite owners on a failed assertion. This is
@@ -105,24 +82,10 @@ impl<F: Future> Drop for TestGovernance<F> {
     }
 }
 
-fn governance_empty() -> TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send>
-{
-    governance_with_client_compute(false)
-}
-fn governance_with_client_compute(
-    client: bool,
-) -> TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send> {
-    governance_with_query_limit(client, None)
-}
-fn governance_with_query_limit(
-    client: bool,
-    query_limit: Option<usize>,
-) -> TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send> {
-    let factory: TestRoleFactory<_> = make_background_role;
-    let query_concurrency_limit = query_limit.unwrap_or(if client { 1 } else { 8 });
-    let mut control = WorkloadControl::try_new(
+fn governance_empty() -> TestGovernance {
+    let control = WorkloadControl::try_new(
         WorkloadConfig {
-            query_concurrency_limit,
+            query_concurrency_limit: 8,
             ..WorkloadConfig::default()
         },
         ResourceConfig {
@@ -132,53 +95,29 @@ fn governance_with_query_limit(
         },
     )
     .unwrap();
-    let bank =
-        RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context(
-            &mut control,
-            0,
-            factory,
-        )
-        .unwrap();
     control.mark_ready().unwrap();
     let progress = TestProgressOwner::start(control.deadline_expiry_handle());
     TestGovernance {
         control: Some(control),
-        bank: std::sync::Mutex::new(Some(bank)),
         progress: Some(progress),
         dispatcher: crate::cpu::DispatchExecutorOwner::new(),
         finished: false,
     }
 }
-async fn governance() -> (
-    TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send>,
-    RootWork,
-) {
+fn governance() -> (TestGovernance, RootWork) {
     let control = governance_empty();
-    let root = control.begin_root().await;
+    let root = control.begin_root();
     (control, root)
 }
-fn test_supervisor_with_clock<F>(
-    control: &TestGovernance<F>,
+fn test_supervisor(
+    control: &TestGovernance,
     runtime: Handle,
     backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
     coordinator_process_id: CoordinatorProcessId,
     config: LogicalExecutionSupervisorConfig,
-    clock: Arc<dyn MonotonicClock>,
-) -> (LogicalExecutionSupervisor, QueryExecutionClient)
-where
-    F: Future<Output = Result<(), QueryExecutionError>> + Send + 'static,
-{
-    let bank = {
-        control
-            .bank
-            .lock()
-            .unwrap()
-            .take()
-            .expect("transfer original installed bank exactly once")
-    };
-    LogicalExecutionSupervisor::start_installed_bank(
-        bank,
+) -> (LogicalExecutionSupervisor, QueryExecutionClient) {
+    LogicalExecutionSupervisor::new(
         NonZeroUsize::new(7).unwrap(),
         runtime,
         control.dispatcher.executor(),
@@ -186,29 +125,6 @@ where
         namespace,
         coordinator_process_id,
         config,
-        clock,
-    )
-    .unwrap()
-}
-fn test_supervisor<F>(
-    control: &TestGovernance<F>,
-    runtime: Handle,
-    backend: Arc<dyn LogicalExecutionBackendPort>,
-    namespace: QueryProcessNamespace,
-    coordinator_process_id: CoordinatorProcessId,
-    config: LogicalExecutionSupervisorConfig,
-) -> (LogicalExecutionSupervisor, QueryExecutionClient)
-where
-    F: Future<Output = Result<(), QueryExecutionError>> + Send + 'static,
-{
-    test_supervisor_with_clock(
-        control,
-        runtime,
-        backend,
-        namespace,
-        coordinator_process_id,
-        config,
-        Arc::new(super::super::ProcessMonotonicClock::new()),
     )
 }
 
@@ -219,9 +135,7 @@ struct TestProgressOwner {
     joined: bool,
 }
 impl TestProgressOwner {
-    fn start(
-        deadlines: novarocks_workload_control::DeadlineExpiryHandle,
-    ) -> Self {
+    fn start(deadlines: novarocks_workload_control::DeadlineExpiryHandle) -> Self {
         let (stop, mut stopped) = watch::channel(false);
         let mut owner = Self {
             stop: Some(stop),
@@ -235,7 +149,9 @@ impl TestProgressOwner {
         )]
         let join = Handle::current().spawn(async move {
             loop {
-                if *stopped.borrow() { return; }
+                if *stopped.borrow() {
+                    return;
+                }
                 deadlines.expire_deadlines();
                 let revision = deadlines.progress_revision();
                 let next = deadlines.next_deadline();
@@ -277,26 +193,18 @@ impl Drop for TestProgressOwner {
     }
 }
 
-// A real producer can be paused before its original root starts polling. The
-// test still consumes the production driver and actual factory, not a mailbox.
-fn unpolled_test_driver<F>(
-    control: &TestGovernance<F>,
+// Keep the actual producer and exit registration without a polling task.
+fn unpolled_test_driver(
+    control: &TestGovernance,
     backend: Arc<dyn LogicalExecutionBackendPort>,
 ) -> (
-    TestRoleBank<F>,
     watch::Sender<bool>,
     LogicalExecutionRuntimeRegistry,
     QueryExecutionClient,
-)
-where
-    F: Future<Output = Result<(), QueryExecutionError>> + Send + 'static,
-{
-    let bank = { control.bank.lock().unwrap().take().unwrap() };
-    let ingress = bank.ingress().unwrap();
+) {
     let registry = LogicalExecutionRuntimeRegistry::new();
     let (shutdown, receiver) = watch::channel(false);
     let driver = QueryExecutionDriverHandle {
-        ingress,
         dispatch: control.dispatcher.executor(),
         shutdown: receiver,
         query_ids: Arc::new(ProcessQueryIdAllocator::new(QueryProcessNamespace::new(
@@ -308,5 +216,5 @@ where
         clock: Arc::new(super::super::ProcessMonotonicClock::new()),
         registry: registry.handle(),
     };
-    (bank, shutdown, registry, QueryExecutionClient::new(driver))
+    (shutdown, registry, QueryExecutionClient::new(driver))
 }

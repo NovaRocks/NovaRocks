@@ -328,9 +328,7 @@ impl CoordinatorExecutionRuntimeOwner {
         let lifecycle_diagnostics = Arc::new(CoordinatorLifecycleDiagnostics::default());
         let clock: Arc<dyn novarocks_coordination_types::MonotonicClock> =
             Arc::new(novarocks_query::coordination::ProcessMonotonicClock::new());
-        let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::try_with_clock(
-            &mut workload.owner,
-            0,
+        let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::with_clock(
             // Preserve the existing cooperative yield interval for the logical
             // supervisor. It bounds work per turn only.
             NonZeroUsize::new(7).unwrap(),
@@ -341,13 +339,7 @@ impl CoordinatorExecutionRuntimeOwner {
             coordinator_process_id,
             supervisor_config,
             Arc::clone(&clock),
-        )
-        .map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                error,
-            )
-        })?;
+        );
         let deadline_supervisor = CoordinatorWorkloadDeadlineSupervisor::start(
             &runtime,
             workload.owner.deadline_expiry_handle(),

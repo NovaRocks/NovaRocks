@@ -180,6 +180,7 @@ impl QueryCancellationView {
             .map(crate::api::StatementPublication)
     }
 
+    #[cfg(test)]
     pub(crate) fn governed_timeout_for_scope(
         &self,
         scope: &novarocks_workload_control::WorkScope,

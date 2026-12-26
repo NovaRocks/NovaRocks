@@ -306,14 +306,12 @@ impl Service {
         Self::with_backend(namespace, Backend::default())
     }
     fn with_backend(namespace: u64, backend: Backend) -> Self {
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;
         let dispatcher = DispatchExecutorOwner::new();
         let backend = Arc::new(backend);
-        let (supervisor, client) = LogicalExecutionSupervisor::try_new(
-            &mut control,
-            0,
+        let (supervisor, client) = LogicalExecutionSupervisor::new(
             NonZeroUsize::new(7).unwrap(),
             tokio::runtime::Handle::current(),
             dispatcher.executor(),
@@ -325,8 +323,7 @@ impl Service {
                 OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
             ),
-        )
-        .unwrap();
+        );
         control.mark_ready().unwrap();
         Self {
             control,

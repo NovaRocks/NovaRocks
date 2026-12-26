@@ -244,9 +244,11 @@ fn semantic_terminal_latch_does_not_prove_executor_wrapper_exit() {
         runtime
             .services()
             .sink_io()
-            .spawn(
-                &crate::runtime::execution_services::test_io_control(),
-                async {
+            .spawn_task_actor(
+                &Arc::new(RuntimeErrorState::default()),
+                None,
+                None,
+                || async {
                     std::future::pending::<()>().await;
                 },
             )
@@ -388,9 +390,11 @@ fn never_polled_executor_cancellation_releases_the_accepted_queue_and_typed_fund
     // This is the real one-worker sink executor. The original writer task
     // cannot run before its external cancellation request is installed.
     let blocker = executor
-        .spawn(
-            &crate::runtime::execution_services::test_io_control(),
-            async move {
+        .spawn_task_actor(
+            &Arc::new(RuntimeErrorState::default()),
+            None,
+            None,
+            || async move {
                 entered.send(()).unwrap();
                 let _ = released.recv();
             },

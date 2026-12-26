@@ -44,17 +44,10 @@ pub(crate) struct QueryResultsResponse {
     pub(crate) _window: Option<ResultWindowAlias>,
     pub(crate) wire: Option<novarocks_workload_control::ResponseBytes>,
 }
-pub(crate) struct StreamProgress {
-    pub(crate) decision: Arc<novarocks_query::cancellation::StatementDecision>,
-    pub(crate) seen_end: bool,
-    pub(crate) finished: bool,
-}
-
 #[derive(Default)]
 pub(crate) struct Production {
     pub(crate) closed: bool,
     pub(crate) delivering: bool,
-    pub(crate) stream: Option<StreamProgress>,
     pub(crate) pipeline: Option<PagePipeline>,
     pub(crate) columns: Option<Bytes>,
     pub(crate) outcome: Option<Outcome>,
@@ -65,48 +58,37 @@ pub(crate) struct Production {
     pub(crate) update_count: Option<u64>,
 }
 impl Production {
-    pub(crate) fn stream_failed(&self) -> bool {
-        self.stream
-            .as_ref()
-            .is_some_and(|stream| stream.decision.first().is_some())
+    /// An available prefix, or the last partial page once the producer ended.
+    pub(crate) fn data_ready(&self) -> bool {
+        self.pipeline.as_ref().is_some_and(|pipeline| {
+            pipeline.ready() || (self.outcome.is_some() && pipeline.has_rows())
+        })
     }
 
-    pub(crate) fn producing(&self) -> bool {
-        self.outcome.is_none() || self.stream.as_ref().is_some_and(|stream| !stream.finished)
-    }
-
-    // Streaming settlement is installed before schema delivery. Only a completed
-    // End and the last published page permit success. Failure needs neither.
+    // A successful Outcome includes the original End (or local input completion)
+    // and the business result. Rows still in the pipeline are not a published page.
     pub(crate) fn terminal_ready(&self) -> bool {
-        let Some(outcome) = &self.outcome else {
-            return false;
-        };
-        let consumed = !self.pipeline.as_ref().is_some_and(PagePipeline::has_rows);
-        if let Some(stream) = &self.stream {
-            return stream.decision.first().is_some() || (stream.finished && consumed);
-        }
-        outcome.error.is_some()
-            || consumed
-            || outcome
-                .settlement
-                .as_ref()
-                .is_some_and(|s| s.owner.cancellation_reason().is_some())
+        self.outcome.as_ref().is_some_and(|outcome| {
+            outcome.error.is_some()
+                || !self.pipeline.as_ref().is_some_and(PagePipeline::has_rows)
+                || outcome
+                    .settlement
+                    .as_ref()
+                    .is_some_and(|s| s.owner.cancellation_reason().is_some())
+        })
     }
 
-    pub(crate) fn take_terminal(
-        &mut self,
-    ) -> Option<(Option<Bytes>, Outcome, Option<PagePipeline>)> {
+    pub(crate) fn take_terminal(&mut self) -> Option<(Option<Bytes>, Outcome)> {
         if !self.terminal_ready() {
             return None;
         }
         let mut outcome = self.outcome.take().expect("original terminal outcome");
         self.closed = true;
-        let pipeline = self.pipeline.take();
-        if let Some(pipeline) = &pipeline {
+        if let Some(pipeline) = self.pipeline.take() {
             outcome.replay_usage = Some(pipeline.window.replay_usage());
         }
         self.retained = false;
-        Some((self.columns.take(), outcome, pipeline))
+        Some((self.columns.take(), outcome))
     }
 }
 
@@ -155,12 +137,6 @@ pub(crate) struct RegisteredQueryRequest {
     pub(crate) unclaimed: crate::observation::UnclaimedQueryObservation,
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct ReaderStop {
-    pub(crate) deadline: Option<tokio::time::Instant>,
-    pub(crate) stopping: bool,
-}
-
 pub(crate) struct QueryEntry {
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) id: novarocks_query::session_control::ClientQueryId,
@@ -177,17 +153,13 @@ pub(crate) struct QueryEntry {
     pub(crate) external_effect:
         Mutex<Option<novarocks_query::api::StatementExternalEffectDisposition>>,
     #[cfg(test)]
-    pub(crate) reader_test: crate::registry::tests::stream::ReaderControl,
-    #[cfg(test)]
     pub(crate) delivery_panic:
         Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
     pub(crate) progress: Arc<Notify>,
-    pub(crate) touched: Mutex<Instant>,
-    pub(crate) long_polls: std::sync::atomic::AtomicUsize,
+    pub(crate) delivery: Mutex<crate::delivery::Delivery>,
     pub(crate) created: Instant,
     pub(crate) started: Mutex<Option<Instant>>,
     pub(crate) command: watch::Sender<Option<Disposition>>,
-    pub(crate) reader_stop: Mutex<ReaderStop>,
     pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) finisher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) terminal_envelope: Mutex<Option<BoundedJsonBytes>>,
@@ -243,10 +215,5 @@ impl QueryEntry {
             .external_effect
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(crate) fn touch(&self) {
-        *self.touched.lock().expect("query request clock") = Instant::now();
-        self.requests.notify_one();
     }
 }

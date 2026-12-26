@@ -299,25 +299,26 @@ async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refuse
     fixture.registry.finalize().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statement() {
     let timeout = Duration::from_millis(100);
     let fixture = Fixture::new(false, false, timeout);
     let (entry, _) = fixture.register();
     let id = entry.id.to_string();
     let slug = entry.uris.slug(0);
-    // Use the same real monotonic clock as the production owner. Explicit
-    // aging exercises expiry, while request notification reschedules its timer.
-    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        0
+    );
+    tokio::time::advance(timeout / 2).await;
     assert!(fixture.registry.heartbeat(&entry, 0).await);
     tokio::task::yield_now().await;
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    tokio::time::advance(timeout / 2).await;
     assert!(
         fixture.registry.lookup(&id, &slug, 0).is_some(),
         "a valid request refreshes the entry"
     );
-    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
-    entry.requests.notify_one();
+    tokio::time::advance(timeout).await;
     let weak = Arc::downgrade(&entry);
     drop(entry);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -365,7 +366,8 @@ async fn begin_late_command(
         }
         LateCommand::IdleAbandon => {
             // Wake the actual registry timer with an actually stale entry clock.
-            *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * fixture.idle_timeout;
+            entry.delivery.lock().unwrap().activity =
+                tokio::time::Instant::now() - 2 * fixture.idle_timeout;
             entry.requests.notify_one();
             None
         }
@@ -1354,7 +1356,7 @@ async fn invalid_get_does_not_refresh_original_client_heartbeat_or_claim() {
         .last_heartbeat;
     assert!(matches!(
         fixture.registry.get(&entry, 1).await,
-        Err(StatusCode::NOT_FOUND)
+        Err(crate::delivery::GetError::Status(StatusCode::NOT_FOUND))
     ));
     assert!(!fixture.registry.heartbeat(&entry, 1).await);
     let unchanged = fixture.observe(entry.id.as_str(), false).unwrap();
@@ -1473,14 +1475,14 @@ async fn drain_returns_the_original_error_to_a_long_poll_before_unmounting() {
     let original = entry.clone();
     let first_get = tokio::spawn(async move { get(&registry, &original, 0).await });
     entered.wait().await;
-    assert_eq!(entry.long_polls.load(Ordering::Acquire), 1);
+    assert_eq!(entry.waiting_gets(), 1);
     fixture.registry.begin_drain();
     let decision = entry.registration().decision().unwrap();
     assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
     let cut = tokio::time::Instant::now();
     fixture.registry.drain_readers(cut).await;
     assert_eq!(tokio::time::Instant::now(), cut);
-    assert_eq!(entry.long_polls.load(Ordering::Acquire), 0);
+    assert_eq!(entry.waiting_gets(), 0);
     assert!(decision.is_frozen());
     let terminal = first_get.await.unwrap();
     let wire = json(&terminal);

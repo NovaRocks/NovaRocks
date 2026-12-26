@@ -298,7 +298,127 @@ pub enum ExchangeGrantNotice {
     Refused(FailureFact),
 }
 
-pub type ExchangeGrantWake = Arc<dyn Fn(ExchangeGrantNotice) + Send + Sync + 'static>;
+/// The waiting stream owns the outcome independently of the activity that
+/// protects transport captures. A dropped callback never proves non-delivery.
+pub type ExchangeRetryCallback = Box<dyn FnOnce(Result<(), FailureFact>) + Send>;
+
+pub(super) fn unexpected_exit() -> FailureFact {
+    use novarocks_failure_types::FailureProjection;
+    super::TaskIoError::new(
+        super::TaskIoOperation::ExchangeTransmit,
+        super::TaskIoErrorKind::Internal,
+        "exchange operation exited before reporting its result",
+    )
+    .failure_fact()
+}
+
+pub(super) fn isolated<T>(call: impl FnOnce() -> T) -> Option<T> {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(result) => Some(result),
+        Err(payload) => {
+            if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                std::mem::forget(secondary);
+            }
+            None
+        }
+    }
+}
+
+struct PendingCall<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for PendingCall<F> {
+    fn drop(&mut self) {
+        if let Some(failure) = self.0.take() {
+            let _ = isolated(failure);
+        }
+    }
+}
+
+impl<F: FnOnce()> PendingCall<F> {
+    fn complete(mut self, call: impl FnOnce()) {
+        if isolated(call).is_some() {
+            self.0 = None;
+        }
+    }
+}
+
+/// Install the failure path before handing the operation to any adapter.
+/// A refusal is a regular typed result. Cancellation, a panic before the
+/// callback, or an unwinding callback takes the independent path exactly once.
+pub(super) fn supervised<T: 'static>(
+    done: impl FnOnce(T) + Send + 'static,
+    failure: impl FnOnce() + Send + 'static,
+) -> Box<dyn FnOnce(T) + Send> {
+    let pending = PendingCall(Some(failure));
+    Box::new(move |result| pending.complete(|| done(result)))
+}
+
+/// A copied subscription notice carries a separate exit for the original
+/// stream. Never report an exception through the callback that just failed.
+#[derive(Clone)]
+pub struct ExchangeGrantWake {
+    notify: Arc<dyn Fn(ExchangeGrantNotice) + Send + Sync>,
+    failure: Arc<dyn Fn(FailureFact) + Send + Sync>,
+}
+
+impl ExchangeGrantWake {
+    pub fn new(
+        notify: impl Fn(ExchangeGrantNotice) + Send + Sync + 'static,
+        failure: impl Fn(FailureFact) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            notify: Arc::new(notify),
+            failure: Arc::new(failure),
+        }
+    }
+
+    pub fn deliver(&self, notice: ExchangeGrantNotice) {
+        if isolated(|| (self.notify)(notice)).is_none() {
+            self.fail(unexpected_exit());
+        }
+    }
+
+    pub fn fail(&self, cause: FailureFact) {
+        let _ = isolated(|| (self.failure)(cause));
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn observe(self, before: impl Fn(ExchangeGrantNotice) + Send + Sync + 'static) -> Self {
+        let notify = self.notify;
+        Self {
+            notify: Arc::new(move |notice| {
+                before(notice);
+                notify(notice);
+            }),
+            failure: self.failure,
+        }
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(crate) fn same_watch(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.notify, &other.notify)
+    }
+}
+
+/// Hold only while this stream still wants observations. Drop outside the
+/// stream lock, including when an installation returns after withdrawal.
+#[must_use]
+pub struct ExchangeGrantRegistration(Option<Box<dyn FnOnce() + Send>>);
+
+impl ExchangeGrantRegistration {
+    pub fn new(revoke: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(revoke)))
+    }
+}
+
+impl Drop for ExchangeGrantRegistration {
+    fn drop(&mut self) {
+        if let Some(revoke) = self.0.take() {
+            revoke();
+        }
+    }
+}
 
 /// The receiver publishes after releasing its state lock. Observers only wake
 /// or coalesce by exact stream; the receiver's cumulative state is authoritative.

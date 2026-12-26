@@ -9,6 +9,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+novarocks-process-stop.workspace = true
 novarocks-worker-execution.workspace = true
 novarocks-rpc-transport.workspace = true
 futures.workspace = true

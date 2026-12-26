@@ -83,11 +83,10 @@ async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
             "the assertion that actually failed"
         );
 
-        let joined = tokio::time::timeout(Duration::from_secs(1), &mut original_join)
+        tokio::time::timeout(Duration::from_secs(1), &mut original_join)
             .await
             .expect("the same abandoned root must actually join")
             .unwrap();
-        assert!(matches!(joined, OriginalRootOutcome::Completed(Ok(()))));
 
         control
     };
@@ -270,7 +269,7 @@ fn query_id_issuance_exhaustion_never_wraps_or_reuses_the_final_sequence() {
 #[tokio::test]
 async fn registry_shutdown_error_retries_without_promoting_logical_failure() {
     let mut _control = {
-        let (_control, root) = governance().await;
+        let (_control, root) = governance();
         let (mut supervisor, client) = test_supervisor(
             &_control,
             Handle::current(),
@@ -342,7 +341,7 @@ fn cluster_memory_start_preserves_the_committed_root_failure() {
 async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
     let mut control = {
         let control = governance_empty();
-        let (mut supervisor, client) = test_supervisor(
+        let (mut supervisor, _client) = test_supervisor(
             &control,
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
@@ -350,20 +349,90 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
             novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
-        let held = MountedBackground::start(&control, &client, WorkClass::Query).await;
+        // Hold a real statement after its caller gives up. A shutdown timeout
+        // must retain the same supervisor and the source that will wake it.
+        struct HeldStatement(tokio::sync::oneshot::Receiver<()>);
+        impl crate::session_control::GovernedStatementAction for HeldStatement {
+            fn poll_action(
+                &mut self,
+                _owner: &mut crate::session_control::GovernedActionContext<'_>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::StatementActionValue,
+                    crate::session_error::QueryServiceError,
+                >,
+            > {
+                std::pin::Pin::new(&mut self.0).poll(cx).map(|result| {
+                    result.expect("release sender");
+                    Ok(crate::session_control::StatementActionValue::Ok(
+                        crate::session_control::StatementCommandCompletion::empty(),
+                    ))
+                })
+            }
+        }
+        let service = crate::query_control::QueryApplicationControl::service();
+        supervisor
+            .install_statement_control(service.clone())
+            .unwrap();
+        let session = service
+            .register_session(crate::session_control::SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let mut owner = Some(
+            service
+                .begin_governed_query_statement(
+                    session.token(),
+                    &control.root_admission(),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+        );
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let mut action: Option<Box<dyn crate::session_control::GovernedStatementAction>> =
+            Some(Box::new(HeldStatement(gate)));
+        let mut receiver = None;
+        service
+            .publish_statement_action_in(
+                &mut owner,
+                &mut action,
+                crate::session_control::StatementCompletionProjection::new(
+                    crate::session::StatementOutputShape::Empty,
+                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                        novarocks_result_types::TrinoJsonFacts {
+                            parametric_datetime: true,
+                            parametric_interval: false,
+                            variant: false,
+                            variant_binary: false,
+                            number: false,
+                        },
+                    ),
+                ),
+                &mut receiver,
+            )
+            .unwrap()
+            .finish()
+            .unwrap();
+        drop(receiver.take());
+        let join = supervisor.join.as_ref().unwrap().id();
         assert_eq!(
             supervisor
                 .shutdown_until(Instant::now() + Duration::from_millis(20))
                 .await,
             Err(LogicalExecutionSupervisorShutdownError::DeadlineExceeded)
         );
-        held.signals.release.store(true, Ordering::Release);
-        held.signals.residual_wake.wake();
+        assert_eq!(supervisor.join.as_ref().unwrap().id(), join);
+        assert!(supervisor.statements.has_sources());
+        release.send(()).unwrap();
         supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        held.finish().await;
+        assert!(!supervisor.statements.has_sources());
         control
     };
     control.finish().await;

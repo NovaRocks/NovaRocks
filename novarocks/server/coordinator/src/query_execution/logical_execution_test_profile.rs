@@ -75,16 +75,14 @@ fn process_inner(
     statements: Option<novarocks_query::session_control::QueryControlService>,
 ) -> (IdentityTestOwner, QueryExecutionClient) {
     let count = 4;
-    let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
+    let control = WorkloadControl::try_new_counted(WorkloadConfig {
         query_concurrency_limit: count,
         ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let (mut supervisor, client) = LogicalExecutionSupervisor::try_new(
-        &mut control,
-        0,
+    let (mut supervisor, client) = LogicalExecutionSupervisor::new(
         NonZeroUsize::new(7).unwrap(),
         runtime,
         dispatcher.executor(),
@@ -92,8 +90,7 @@ fn process_inner(
         namespace,
         coordinator,
         config,
-    )
-    .unwrap();
+    );
     if let Some(service) = statements {
         supervisor.install_statement_control(service).unwrap();
     }

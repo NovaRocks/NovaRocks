@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::delivery::{FirstDelivery, GetError, ResultRequest};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     TaskExecutionCounters, TaskFinalCounters, TaskOutputFacts, TaskResourceFacts, TaskState,
@@ -220,7 +221,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     assert!(!retry.is_finished());
     assert_eq!(
         fixture.registry.get(&entry, data_token).await.err(),
-        Some(StatusCode::GONE)
+        Some(crate::delivery::GetError::Status(StatusCode::GONE))
     );
     first.abort();
     assert!(first.await.err().unwrap().is_cancelled());
@@ -604,7 +605,7 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn originating_governed_failure_survives_late_commands_before_and_after_driver_publication() {
     for (reason, expected_name, expected_code) in [
         (
@@ -757,7 +758,15 @@ async fn delete_after_last_page_preserves_success_and_original_history() {
     drop(requester_owner);
     drop(requester);
     drop(data);
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        1
+    );
     fixture.registry.cancel(&entry).await;
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        0
+    );
     assert_eq!(
         cancellation.reason(),
         None,
@@ -776,8 +785,7 @@ async fn delete_after_last_page_preserves_success_and_original_history() {
 }
 
 async fn expire_replay(fixture: &Fixture, entry: &Arc<QueryEntry>) {
-    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * fixture.idle_timeout;
-    entry.requests.notify_one();
+    tokio::time::advance(2 * fixture.idle_timeout).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !matches!(entry.state.lock().await.phase, Phase::Expired) {
             tokio::task::yield_now().await;
@@ -787,7 +795,7 @@ async fn expire_replay(fixture: &Fixture, entry: &Arc<QueryEntry>) {
     .expect("the replay URI must expire without another GET");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abandonment_settles_live_work_and_expiry_keeps_frozen_success() {
     for held in [true, false] {
         let fixture = Fixture::new(held, false, Duration::from_millis(80));
@@ -806,7 +814,7 @@ async fn abandonment_settles_live_work_and_expiry_keeps_frozen_success() {
             );
             assert_eq!(
                 fixture.registry.get(&entry, old_token).await.err(),
-                Some(StatusCode::NOT_FOUND)
+                Some(crate::delivery::GetError::Status(StatusCode::NOT_FOUND))
             );
             fixture.assert_released().await;
             fixture.registry.finalize().await;
@@ -990,6 +998,9 @@ async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
         1,
     );
     let (entry, _) = fixture.register_sql("INSERT INTO fixture VALUES (91)".into(), None);
+    let observation = &fixture.registry.observation;
+    let mut changes = observation.subscribe_terminal_deliveries();
+    assert_eq!(observation.pending_terminal_deliveries(), 0);
     let pending = get(&fixture.registry, &entry, 0).await;
     fixture.assert_live_original();
     let control = &fixture.state.control;
@@ -1039,7 +1050,25 @@ async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
     drop(owner);
     drop(second);
     fixture.assert_decided();
-    let terminal = get(&fixture.registry, &entry, next(&data)).await;
+    assert_eq!(observation.pending_terminal_deliveries(), 1);
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    let terminal = fixture
+        .registry
+        .get_response(&entry, next(&data), None, |page| {
+            assert_eq!(observation.pending_terminal_deliveries(), 1);
+            let response = body::response(Arc::clone(&page), Arc::clone(&entry.progress));
+            (response, page)
+        })
+        .await
+        .unwrap();
+    assert_eq!(observation.pending_terminal_deliveries(), 0);
+    assert!(changes.has_changed().unwrap());
+    let (response, terminal) = terminal;
+    let replay = get(&fixture.registry, &entry, next(&data)).await;
+    assert!(Arc::ptr_eq(&terminal, &replay));
+    assert_eq!(observation.pending_terminal_deliveries(), 0);
+    drop(response);
     assert_eq!(json(&terminal)["updateCount"], 1);
     assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
     drop(data);
@@ -1196,7 +1225,15 @@ async fn interrupted_get_observes_empty_completion_or_cancellation_after_buffere
         }
         wait_settled(&entry).await;
         fixture.assert_decided();
+        assert_eq!(
+            fixture.registry.observation.pending_terminal_deliveries(),
+            1
+        );
         let terminal = get(&fixture.registry, &entry, 0).await;
+        assert_eq!(
+            fixture.registry.observation.pending_terminal_deliveries(),
+            0
+        );
         let wire = json(&terminal);
         assert!(wire.get("data").is_none());
         assert!(wire.get("nextUri").is_none());
@@ -1531,6 +1568,10 @@ async fn finish_with_missing_stop(
         entry.state.lock().await.phase,
         Phase::Finishing { .. }
     ));
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        1
+    );
     (entry, terminal, writer, task)
 }
 
@@ -1634,4 +1675,198 @@ async fn irreversible_loss_finishes_early_and_drain_releases_open_observers() {
         assert_eq!(tokio::time::Instant::now(), before);
         fixture.assert_released().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_without_a_get_closes_first_delivery_but_does_not_truncate_statistics() {
+    let fixture = Fixture::new(true, false, Duration::from_secs(2));
+    let (entry, token, writer, task) = finish_with_missing_stop(&fixture).await;
+    let observation = &fixture.registry.observation;
+    let mut changes = observation.subscribe_terminal_deliveries();
+    let last = entry.delivery.lock().unwrap().activity;
+    fixture.registry.begin_drain();
+    let drain_end = last + Duration::from_secs(30);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!fixture.registry.heartbeat(&entry, token + 1).await);
+    assert_eq!(
+        fixture.registry.get(&entry, token + 1).await.err(),
+        Some(GetError::Status(StatusCode::NOT_FOUND))
+    );
+    assert_eq!(entry.delivery.lock().unwrap().activity, last);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    changes.changed().await.unwrap();
+    assert_eq!(tokio::time::Instant::now(), last + Duration::from_secs(2));
+    assert_eq!(observation.pending_terminal_deliveries(), 0);
+    assert_eq!(
+        entry.delivery.lock().unwrap().first,
+        FirstDelivery::Abandoned
+    );
+    assert!(matches!(
+        entry.state.lock().await.phase,
+        Phase::Finishing { .. }
+    ));
+    tokio::time::advance(Duration::from_secs(8)).await;
+    assert!(tokio::time::Instant::now() < drain_end);
+    publish_stop(&writer, task);
+    wait_settled(&entry).await;
+    assert_eq!(entry.delivery.lock().unwrap().activity, last);
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["stats"]["completedSplits"], 2);
+    assert_eq!(observation.pending_terminal_deliveries(), 0);
+    assert_eq!(
+        entry.delivery.lock().unwrap().first,
+        FirstDelivery::Abandoned
+    );
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_waiting_get_rechecks_original_activity_without_renewing_it() {
+    for keep in [true, false] {
+        let fixture = Fixture::new(true, false, Duration::from_secs(2));
+        let (entry, token, writer, task) = finish_with_missing_stop(&fixture).await;
+        fixture.registry.begin_drain();
+        let observation = &fixture.registry.observation;
+        let mut changes = observation.subscribe_terminal_deliveries();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let mut first = Box::pin(fixture.registry.get(&entry, token));
+        let mut second = Box::pin(fixture.registry.get(&entry, token));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        assert_eq!(entry.waiting_gets(), 2);
+        let activity = tokio::time::Instant::now();
+        assert_eq!(entry.delivery.lock().unwrap().activity, activity);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        drop(first);
+        tokio::task::yield_now().await;
+        assert_eq!(entry.waiting_gets(), 1);
+        assert_eq!(observation.pending_terminal_deliveries(), 1);
+        assert_eq!(
+            entry
+                .delivery
+                .lock()
+                .unwrap()
+                .deadline(fixture.idle_timeout),
+            None
+        );
+        if keep {
+            tokio::time::advance(Duration::from_secs(6)).await;
+            publish_stop(&writer, task);
+            let terminal = second.await.unwrap();
+            assert_eq!(json(&terminal)["stats"]["completedSplits"], 2);
+            assert_eq!(
+                entry.delivery.lock().unwrap().first,
+                FirstDelivery::Delivered
+            );
+        } else {
+            let departure = tokio::time::Instant::now();
+            drop(second);
+            changes.changed().await.unwrap();
+            assert_eq!(tokio::time::Instant::now(), departure);
+            assert_eq!(
+                entry.delivery.lock().unwrap().first,
+                FirstDelivery::Abandoned
+            );
+            publish_stop(&writer, task);
+            wait_settled(&entry).await;
+        }
+        assert_eq!(entry.delivery.lock().unwrap().activity, activity);
+        assert_eq!(entry.waiting_gets(), 0);
+        assert_eq!(observation.pending_terminal_deliveries(), 0);
+        fixture.registry.finalize().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepted_get_tracks_a_no_row_statement_across_execution_and_statistics() {
+    let fixture = Fixture::new(true, true, Duration::from_secs(2));
+    let capture = capture_observation_window(&fixture);
+    let (entry, _) = fixture.register();
+    let marker = ResultRequest::default();
+    let mut request = Box::pin(fixture.registry.get_response(
+        &entry,
+        0,
+        Some(&marker),
+        std::convert::identity,
+    ));
+    assert!(futures::poll!(&mut request).is_pending());
+    assert!(marker.registered());
+    let (writer, task) =
+        accept_observed_task(&fixture, capture.await.unwrap(), TaskState::Finished);
+    writer
+        .observe_counter(
+            task.query_execution_id(),
+            &CounterObservation::Expected(Arc::from([task])),
+        )
+        .unwrap();
+    let arrival = entry.delivery.lock().unwrap().activity;
+    assert_eq!(entry.waiting_gets(), 1);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    fixture.release_execute();
+    fixture.outcome(&entry).await;
+    assert!(futures::poll!(&mut request).is_pending());
+    assert_eq!(entry.waiting_gets(), 1);
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        1
+    );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(entry.delivery.lock().unwrap().activity, arrival);
+    publish_stop(&writer, task);
+    let terminal = request.await.unwrap();
+    assert_eq!(json(&terminal)["updateType"], "USE");
+    assert_eq!(entry.waiting_gets(), 0);
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        0
+    );
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_interrupts_pending_statistics_and_does_not_change_the_original_success() {
+    let fixture = Fixture::new(true, false, Duration::from_secs(60));
+    let (entry, token, writer, task) = finish_with_missing_stop(&fixture).await;
+    let marker = ResultRequest::default();
+    let request =
+        fixture
+            .registry
+            .get_response(&entry, token, Some(&marker), std::convert::identity);
+    tokio::pin!(request);
+    assert!(futures::poll!(&mut request).is_pending());
+    assert!(marker.registered());
+    fixture.registry.begin_drain();
+    fixture.registry.close_result_requests();
+    let rejected = ResultRequest::default();
+    assert_eq!(
+        fixture
+            .registry
+            .get_response(&entry, token, Some(&rejected), std::convert::identity)
+            .await
+            .err(),
+        Some(GetError::Interrupt)
+    );
+    assert!(!rejected.registered());
+    let cut = tokio::time::Instant::now();
+    let ((), result) = tokio::join!(fixture.registry.drain_readers(cut), request);
+    assert_eq!(result.err(), Some(GetError::Interrupt));
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert_eq!(
+        fixture.registry.observation.pending_terminal_deliveries(),
+        0
+    );
+    assert_eq!(entry.delivery.lock().unwrap().first, FirstDelivery::Stopped);
+    assert!(matches!(
+        entry.state.lock().await.phase,
+        Phase::Finishing { .. }
+    ));
+    assert_eq!(
+        fixture.observe(entry.id.as_str(), false).unwrap().state,
+        ClientQueryState::Finished
+    );
+    assert_eq!(fixture.captured().cancellation.reason(), None);
+    publish_stop(&writer, task);
+    wait_settled(&entry).await;
+    assert_eq!(entry.delivery.lock().unwrap().first, FirstDelivery::Stopped);
+    fixture.registry.finalize().await;
 }

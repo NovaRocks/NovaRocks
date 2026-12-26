@@ -24,18 +24,13 @@ use std::{
     time::Duration,
 };
 
-mod background_source;
 mod statement_action;
-pub use background_source::{
-    BackgroundActionCustody, BackgroundActionReady, BackgroundActionReceipt,
-    BackgroundActionResultView, GovernedBackgroundAction,
-};
 pub(crate) use statement_action::StatementProgressCursor;
 pub use statement_action::{
-    BackgroundActionResultGuard, GovernedStatementAction, GovernedStatementResidual,
-    ResidualDisposition, StatementActionAttempt, StatementActionFailure, StatementActionReady,
-    StatementActionReceipt, StatementActionValue, StatementActionWaitError, StatementActionWaiter,
-    StatementCommandCompletion, StatementCommandRowCount, StatementCompletionProjection,
+    GovernedStatementAction, GovernedStatementResidual, StatementActionAttempt,
+    StatementActionFailure, StatementActionReady, StatementActionReceipt, StatementActionValue,
+    StatementActionWaitError, StatementActionWaiter, StatementCommandCompletion,
+    StatementCommandRowCount, StatementCompletionProjection,
 };
 #[doc(hidden)]
 pub use statement_action::{StatementActionSource, StatementProgressSlot};
@@ -52,12 +47,11 @@ use crate::query_control::{
     ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
     ManagementCancellationRequest,
 };
-use novarocks_resource_group_types::QueryPriority;
 use novarocks_workload_control::{
-    CancellationReason, CancellationView, PendingQueryRoot, ResourceGroup, ResultClosingCut,
-    ResultWindowAlias, ResultWindowClass, ResultWindowGrant, RootAdmissionHandle, StatementPlace,
-    StatementScheduling, WorkCancellationRequestOutcome, WorkClass, WorkError, WorkOwner,
-    WorkRequest, WorkScope, WorkSuccessSealer,
+    CancellationReason, CancellationView, PendingQueryRoot, ResultClosingCut, ResultWindowAlias,
+    ResultWindowClass, ResultWindowGrant, RootAdmissionHandle, StatementPlace,
+    WorkCancellationRequestOutcome, WorkClass, WorkError, WorkOwner, WorkRequest, WorkScope,
+    WorkSuccessSealer,
 };
 
 /// Query-application identity, never reused during this control owner's lifetime.
@@ -329,25 +323,13 @@ impl std::fmt::Display for GovernedQueryStatementBeginError {
 
 impl std::error::Error for GovernedQueryStatementBeginError {}
 
-#[doc(hidden)]
-pub enum StatementCutTarget<'a> {
-    Exact(Option<&'a Arc<StatementActionSource>>),
-    Command,
-}
-
-#[doc(hidden)]
-pub struct StatementCutReceipt {
-    pub cut: crate::cancellation::StatementCut,
-    pub source: Option<Arc<StatementActionSource>>,
-}
-
 pub trait QueryControlPort: Send + Sync + 'static {
     fn termination_timeout(&self) -> std::time::Duration;
     fn cut_statement(
         &self,
         decision: &Arc<crate::cancellation::StatementDecision>,
-        target: StatementCutTarget<'_>,
-    ) -> Option<StatementCutReceipt>;
+        source: Option<&Arc<StatementActionSource>>,
+    ) -> Option<crate::cancellation::StatementCut>;
 
     #[doc(hidden)]
     fn client_query_lifecycle(&self) -> Option<&dyn ClientQueryLifecyclePort> {
@@ -538,24 +520,7 @@ impl QueryControlService {
         decision: &Arc<crate::cancellation::StatementDecision>,
         source: Option<&Arc<StatementActionSource>>,
     ) -> Option<crate::cancellation::StatementCut> {
-        self.port
-            .cut_statement(decision, StatementCutTarget::Exact(source))
-            .map(|receipt| receipt.cut)
-    }
-
-    /// Transfer the bound source together with the command's original Join.
-    pub fn cut_command(
-        &self,
-        decision: &Arc<crate::cancellation::StatementDecision>,
-    ) -> Option<(
-        crate::cancellation::StatementCut,
-        Option<crate::reclaim::RemainingQueryWork>,
-    )> {
-        let receipt = self
-            .port
-            .cut_statement(decision, StatementCutTarget::Command)?;
-        let work = receipt.source.map(|source| source.cleanup(self.clone()));
-        Some((receipt.cut, work))
+        self.port.cut_statement(decision, source)
     }
 
     pub fn mint_client_query_id(&self) -> ClientQueryId {
@@ -915,7 +880,6 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             None,
-            StatementScheduling::GLOBAL_DEFAULT,
         )
         .await
     }
@@ -931,7 +895,6 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         class: ResultWindowClass,
-        scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         self.begin_queued(
             session,
@@ -940,7 +903,6 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             Some(class),
-            scheduling,
         )
         .await
     }
@@ -953,7 +915,6 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         window: Option<ResultWindowClass>,
-        scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         let mut request = WorkRequest::new(WorkClass::Query);
         request.deadline = deadline;
@@ -972,7 +933,7 @@ impl QueryControlService {
                 None
             };
             Ok::<_, WorkError>((
-                queue_original_query(&registration.decision.place, &scope, window, scheduling)?,
+                queue_original_query(&registration.decision.place, &scope, window)?,
                 retention,
             ))
         })();
@@ -1023,7 +984,6 @@ impl QueryControlService {
         admission: &RootAdmissionHandle,
         statement_text: Arc<str>,
         class: ResultWindowClass,
-        group: ResourceGroup,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         if class == ResultWindowClass::Closing {
             return Err(GovernedQueryStatementBeginError::Admission(
@@ -1048,7 +1008,6 @@ impl QueryControlService {
         owner.result_window = Some(StatementResultCapacity::RootRetention(retention));
         owner.session_query_admission = Some(SessionQueryAdmissionSlots {
             class,
-            group,
             queue_started: false,
         });
         Ok(owner)
@@ -1352,7 +1311,7 @@ impl StatementActionVisibilityRequest<'_> {
 
 // This synchronous loan borrows the original owner's visibility fields. Its
 // registered form also borrows the exact Source; a scope or token alone cannot
-// construct it, and neither a Background owner nor a public view supplies it.
+// construct it, and a public view cannot supply it.
 struct StatementVisibilityLoan<'a> {
     service: &'a GovernedControlLink,
     token: StatementToken,
@@ -1423,10 +1382,9 @@ fn queue_original_query(
     place: &Arc<StatementPlace>,
     scope: &WorkScope,
     class: Option<ResultWindowClass>,
-    scheduling: StatementScheduling,
 ) -> Result<SessionQueryAdmission, WorkError> {
     let window = class.filter(|class| *class != ResultWindowClass::Internal);
-    let pending = place.queue(scope, scheduling, window)?;
+    let pending = place.queue(scope, window)?;
     let place = place.clone();
     Ok(Box::pin(async move {
         let window = pending.await?;
@@ -1435,14 +1393,13 @@ fn queue_original_query(
 }
 
 struct SessionQueryAdmissionSlots {
-    group: ResourceGroup,
     class: ResultWindowClass,
     queue_started: bool,
 }
 
 /// A synchronous borrow of one original action's existing root slots.
 /// This view owns no Work, result alias, registration, permit or authority;
-/// constructing it neither admits work nor manufactures a background root.
+/// constructing it does not admit work.
 /// The source author supplies its exact existing scope, owner slot and facts.
 pub struct GovernedActionContext<'a> {
     memory_statement: Option<(&'a GovernedControlLink, StatementToken)>,
@@ -1519,7 +1476,7 @@ impl<'a> GovernedActionContext<'a> {
     }
 
     /// Seal only this original registered SQL action's visibility boundary.
-    /// A plain view or Background action has no statement visibility loan.
+    /// A plain view has no statement visibility loan.
     pub fn seal_success_visibility(&mut self) -> GovernedStatementVisibilitySealOutcome {
         match self.visibility.as_mut() {
             Some(visibility) => visibility.seal_success_visibility(),
@@ -1581,7 +1538,6 @@ impl<'a> GovernedActionContext<'a> {
     pub fn queue_after_session_preparation(
         &mut self,
         timeout: Option<Duration>,
-        priority: QueryPriority,
     ) -> Result<SessionQueryAdmission, SessionQueryAdmissionError> {
         let slots = self
             .session_query_admission
@@ -1605,15 +1561,7 @@ impl<'a> GovernedActionContext<'a> {
             .decision
             .map(|decision| &decision.place)
             .ok_or(SessionQueryAdmissionError::Queue(WorkError::Conflict))?;
-        let result = queue_original_query(
-            place,
-            self.scope,
-            Some(slots.class),
-            StatementScheduling {
-                group: slots.group,
-                priority,
-            },
-        );
+        let result = queue_original_query(place, self.scope, Some(slots.class));
         if let Some(admission) = self.scope.statement_admission()
             && let Some(visibility) = &self.visibility
             && let Some(lifecycle) = visibility.service.port().client_query_lifecycle()
@@ -2084,8 +2032,8 @@ impl QueryControlPort for TestQueryControlPort {
     fn cut_statement(
         &self,
         _decision: &Arc<crate::cancellation::StatementDecision>,
-        _target: StatementCutTarget<'_>,
-    ) -> Option<StatementCutReceipt> {
+        _source: Option<&Arc<StatementActionSource>>,
+    ) -> Option<crate::cancellation::StatementCut> {
         None
     }
 
@@ -2196,14 +2144,6 @@ pub struct StatementRequestGuard<'a> {
 }
 
 impl StatementMemoryControl {
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn statement_token(&self) -> Option<StatementToken> {
-        match &self.root {
-            MemoryRoot::Statement(_, token) => Some(*token),
-            MemoryRoot::Independent(_) => None,
-        }
-    }
-
     pub(crate) fn request(
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,
