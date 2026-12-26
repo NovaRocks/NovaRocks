@@ -17,12 +17,11 @@
 
 //! The single typed contract for catalog desired state.
 //!
-//! A deployment selects exactly one [`CatalogDesiredStateSourceMode`] before
-//! startup produces any side effect, and every mode answers the same question
-//! in the same type: what is the *complete* set of catalogs this deployment
-//! wants, right now.  That answer is a [`CatalogDesiredStateSnapshot`], and it
-//! is the only input the projection materializes from.
-//!
+//! Static deployments reconcile a complete [`CatalogDesiredStateSnapshot`].
+//! Development SQL prepares a private candidate for one CREATE. The control
+//! host owns the published set for the lifetime of the coordinator.
+//! Design: ADR-0410 (docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md).
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
@@ -62,7 +61,7 @@ const STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION: u8 = 1;
 // Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogDesiredStateSourceMode {
-    /// Development SQL writes a process-local source bound to this FE identity.
+    /// Development SQL prepares candidates bound to this FE identity.
     DevMemory,
     /// Pre-deployment configuration files are the authority.
     StaticFile,

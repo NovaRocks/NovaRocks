@@ -31,7 +31,13 @@ CREATE CATALOG [ IF NOT EXISTS ] name USING connector [ WITH (key = value [, ...
 
 名称是后续查询的第一段。`USING iceberg` 选择 Connector。含句点的属性名要作为完整标识符加双引号。属性由对应 Connector 校验。不要在 SQL 中放入真实长期凭据，查询历史可能保留语句文本。
 
-FE 使用 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 使用 dynamic 并省略 store。发布构建会在预检时拒绝这种模式。看到目录名只证明登记成功，实际读表还需要匹配的 BE 定义、网络和本地授权。
+FE 使用 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 使用 dynamic 并省略 store。发布构建会在预检时拒绝这种模式。静态模式不支持这条语句。新建成功表示 FE 已在本地建立并发布目录实例。实际读表还需要匹配的 BE 定义、网络和本地授权。
+
+## 同名目录与重试
+
+即使使用 `IF NOT EXISTS`，仍会检查权限、求值属性并校验 `USING` 后的连接器名格式。已有名字会跳过新实例的插件查找和配置校验，保留原配置。省略 `IF NOT EXISTS` 时返回 `ALREADY_EXISTS`。开发模式下，内置的 `system` 和 `default_catalog` 都按已有名字处理，不允许删除。
+
+确认本次 CREATE 在发布前因本地物化失败时，可以改正参数后用同名重发。若消息包含 `do_not_retry=true`，不要重试。连接中断、超时或缺少该标记都不能证明重试安全，先核实当前目录及其配置。
 
 ## 示例
 

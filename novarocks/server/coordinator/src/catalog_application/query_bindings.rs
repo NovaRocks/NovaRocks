@@ -719,6 +719,8 @@ pub struct QueryTableBindingStore {
     exact_binding_receipts: ExactBindingReceiptStore,
     entries: Mutex<HashMap<QueryTableBindingKey, CatalogResolutionResult<StoredBinding>>>,
     by_id: Mutex<HashMap<SqlTableBindingId, Arc<QueryTableBinding>>>,
+    // Keep the first admitted generation across dependency rounds.
+    // Design: ADR-0410 (docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md).
     bound_catalogs: Mutex<BTreeMap<CatalogName, CatalogRuntimeObservation>>,
     qualifications: Mutex<super::quoted_metadata_qualification::CatalogQualificationBook>,
     pub(super) observed_relations:

@@ -619,6 +619,7 @@ fn project_source(
     };
     project_message(query_id, code, message, location, effect)
 }
+// Design: ADR-0410 (docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md).
 fn project_message(
     query_id: Option<&str>,
     code: Code,

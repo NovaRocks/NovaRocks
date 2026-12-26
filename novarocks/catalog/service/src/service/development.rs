@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Design: ADR-0410 (docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md).
 //! Development DDL only. Readers use the control generation without taking this lock.
 
 use super::*;

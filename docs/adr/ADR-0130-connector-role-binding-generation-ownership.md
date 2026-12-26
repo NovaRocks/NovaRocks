@@ -5,6 +5,9 @@ domain: [provider-spi, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0410]
+partially-superseded-scope:
+  ADR-0410: "Development CREATE no longer awaits a scheduler ticket."
 date: 2026-08-31
 provenance:
   - "discussion: 2026-08-31 connector role-binding convergence"
@@ -39,7 +42,7 @@ FE control 与 BE execution 分别拥有 role-local factory set、registry 和�
 
 ## 接受的妥协（诚实记录）
 
-我们接受 control/execution binding 内会暂时携带少量仍由旧 SPI effect contract 消费的通用 capability，且 FE 的 CREATE 要通过 scheduler completion ticket 等待首次 attempt。这不是更简单的实现；代价是显式的 binding 类型、更多失败状态测试和较长的启动构造链。它换来的是 generation 只有一个可发布答案，且 retry、suppression 与 lease 的 owner 不会因调用入口不同而漂移。
+控制与执行绑定暂时携带少量旧 SPI 仍使用的通用能力。显式绑定类型增加构造和测试成本，换来每个角色每代只有一个完整的发布结果。FE 的开发 CREATE 等待调度器首次尝试回执的约定由 [ADR-0410](ADR-0410-publish-development-catalogs-after-materialization.md) 取代，改由目录服务在原语句内物化一次。静态装载的重试、抑制和角色绑定约定继续有效。
 
 ## 何时重新评估
 

@@ -17,9 +17,9 @@
 
 //! Coordinator implementation of the catalog application boundary.
 //!
-//! Every reconcile runs one path: enumerate a complete
-//! [`CatalogDesiredStateSnapshot`] from the selected source, validate it, then
-//! materialize each located entry on its own. The two failure scopes that path
+//! Static reconciliation enumerates a complete
+//! [`CatalogDesiredStateSnapshot`] from the selected source, validates it, then
+//! materializes each located entry on its own. The two failure scopes that path
 //! produces are carried by the error type rather than by which call happened to
 //! propagate — see [`CatalogApplicationErrorKind::DesiredStateEnumerationIncomplete`]
 //! for the global one and [`CatalogApplicationService::materialize_entry`]
