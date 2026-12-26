@@ -3543,6 +3543,62 @@ fn selected_network_target_key_cannot_acquire_the_null_identity() {
 }
 
 #[test]
+fn exchange_v1_routes_year_month_intervals_in_their_declared_carrier() {
+    use novarocks_scalar_types::{
+        FunctionValueType, IntervalField, IntervalQualifier, TemporalPrecision, TemporalType,
+        ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let months = TemporalType::Interval(
+        IntervalQualifier::new(
+            IntervalField::Year,
+            IntervalField::Month,
+            2,
+            TemporalPrecision::WHOLE_SECONDS,
+        )
+        .unwrap(),
+    );
+    let storage = ValueTypeStorageLifetime::pure();
+    let ty = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::Temporal(months), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(&months.carrier(), storage).unwrap(),
+    )
+    .unwrap();
+    let key: ArrayRef = Arc::new(Int32Array::from(vec![
+        Some(-13),
+        Some(0),
+        Some(17),
+        Some(-13),
+        None,
+        None,
+    ]));
+    let source = crate::exec::chunk::typed_fixture::columns(
+        &["months"],
+        &[SlotId::new(1)],
+        std::slice::from_ref(&ty),
+        vec![key.clone()],
+        key.len(),
+    );
+    let parts = partition_chunk_by_hash_arrays_created_with(
+        &source,
+        &[key],
+        |_| Ok(ty.value_type()),
+        3,
+        false,
+        &|| Ok(()),
+        |_, rows| Ok(rows.to_vec()),
+    )
+    .unwrap();
+    assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), source.len());
+    for (left, right) in [(0, 3), (4, 5)] {
+        assert!(
+            parts
+                .iter()
+                .any(|rows| rows.contains(&left) && rows.contains(&right))
+        );
+    }
+}
+
+#[test]
 fn hierarchical_network_uses_frozen_instance_domain_and_keeps_ordinary_mapping() {
     let fixture = Fixture::new();
     let source = typed_int64_chunk(3);
