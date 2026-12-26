@@ -20,7 +20,7 @@
 //! Static deployments reconcile a complete [`CatalogDesiredStateSnapshot`].
 //! Development SQL prepares a private candidate for one CREATE. The control
 //! host owns the published set for the lifetime of the coordinator.
-//! Design: ADR-0410 (docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md).
+//! Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;

@@ -1,5 +1,5 @@
 ---
-id: ADR-0410
+id: ADR-0412
 title: "Publish development catalogs after materialization"
 domain: [catalog-attachment, provider-spi, distributed-query-lifecycle]
 status: active

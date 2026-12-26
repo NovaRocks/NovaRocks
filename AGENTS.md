@@ -210,7 +210,7 @@ SQL client
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
   开发目录在 `novarocks/catalog/service/src/service/development.rs` 物化一次再切换控制代，DROP 按锁内当前名字撤销。
-  `QueryTableBindingStore` 按目录名核对同一句各轮的代次，已绑定的读者保留原代，见 [ADR-0410](docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md)。
+  `QueryTableBindingStore` 按目录名核对同一句各轮的代次，已绑定的读者保留原代，见 [ADR-0412](docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md)。
   FE 不开本地数据库。进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
 
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`

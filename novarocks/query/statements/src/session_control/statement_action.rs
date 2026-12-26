@@ -301,7 +301,7 @@ impl StatementActionReady {
         {
             return Err("command result belongs to another statement");
         }
-        // Design: ADR-0410 (docs/adr/ADR-0410-publish-development-catalogs-after-materialization.md).
+        // Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
         // An action may leave publication reporting to the original decision.
         // Read its live or frozen facts before moving the statement owner.
         let effect = match (ready.external_effect, &ready.result) {
