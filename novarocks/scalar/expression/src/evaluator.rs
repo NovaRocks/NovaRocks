@@ -383,7 +383,7 @@ impl CompiledExpressionInstance {
             pending: 0,
             scalar_host: None,
         };
-        let result = Self::prepare(program, root, &mut work);
+        let result = Self::prepare(program, root, None, &mut work);
         work.finish(result)
     }
     pub fn try_new_with_allocator(
@@ -399,6 +399,7 @@ impl CompiledExpressionInstance {
     fn prepare(
         program: Arc<CompiledExprSet>,
         root: RootOrdinal,
+        mut columns: Option<&mut BTreeSet<usize>>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Self, KernelFailure> {
         let compiled_root = program
@@ -506,6 +507,11 @@ impl CompiledExpressionInstance {
             }
             if !seen.insert(use_id) {
                 return Err(invalid("expression occurrence is shared or cyclic"));
+            }
+            if let Some(columns) = &mut columns
+                && let Some(ordinal) = input_ordinal(&program, input, occurrence)
+            {
+                columns.insert(ordinal);
             }
             let node = definitions
                 .node(invocation.definition)
@@ -807,65 +813,21 @@ impl CompiledExpressionInstance {
                 work,
             );
         }
-        let frozen = layout.schema();
-        let shared = input.shared_structure();
-        let checked = match shared {
-            Some(batch) => batch.has_structure(frozen, || work.step())?,
-            None => false,
-        };
-        if !checked {
-            work.flush()?;
-            let schema = input.schema();
-            // The original exact Field author checks all names, metadata, encoding
-            // attributes and parameters; only physical NULL flags may widen. Active
-            // logical requiredness is checked below against the frozen channel FVT.
-            let same_metadata = schema.metadata() == frozen.metadata();
-            work.flush()?;
-            if !same_metadata || schema.fields().len() != frozen.fields().len() {
-                return Err(invalid("actual input fields differ from the frozen root port").into());
+        check_structure(input, layout, work)?;
+        if let Some(columns) = input.filter_columns {
+            check_columns(input, columns.ordinals().iter().copied(), work)?;
+            for &ordinal in columns.ordinals() {
+                let array = input
+                    .original_column(ordinal)
+                    .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+                validate_column(layout, ordinal, array, selection, work)?;
             }
-            for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
-                if !self::input::match_input_field_observed(expected, actual, || work.step())? {
-                    return Err(
-                        invalid("actual input fields differ from the frozen root port").into(),
-                    );
-                }
+        } else {
+            // Standalone roots keep the complete materialized input contract.
+            check_columns(input, self.required_input_columns(), work)?;
+            for (ordinal, array) in input.columns_with_ordinals() {
+                validate_column(layout, ordinal, array, selection, work)?;
             }
-            if let Some(batch) = shared {
-                batch.record_structure(frozen);
-            }
-        }
-        if input.is_projected() {
-            for ordinal in self.required_input_columns() {
-                work.step()?;
-                if !input.has_materialized_column(ordinal) {
-                    return Err(
-                        invalid("projected root input omits a required frozen column").into(),
-                    );
-                }
-            }
-        }
-        // Whole inputs still validate every column. An explicit projected port
-        // validates every materialized column at its original frozen ordinal;
-        // its complete logical declaration was checked above. Missing Slot
-        // materialization remains an error, including under empty selection.
-        for (ordinal, array) in input.columns_with_ordinals() {
-            let ty = layout
-                .ordinal_type(ordinal)
-                .ok_or_else(|| invalid("missing exact incoming scope type"))?;
-            work.flush()?;
-            if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
-                let argument = EvaluatedArgument::Column(array);
-                visit_selected_nulls(argument, selection, work.control, |_, _, is_null| {
-                    if is_null && !ty.nullable() {
-                        return Err(invalid("non-null slot contains a selected SQL NULL"));
-                    }
-                    Ok(())
-                })?;
-            } else {
-                validate_required_input_rows_observed(array, selection, ty, work.control)?;
-            }
-            work.step()?;
         }
         if allow_dictionary
             && activation == novarocks_functions::ScalarInvocationActivation::Activated
@@ -912,12 +874,9 @@ impl CompiledExpressionInstance {
     /// occurrences may name one ordinal; consumers deduplicate coordinates.
     /// This exposes no evaluator, value algorithm or resource authority.
     pub fn required_input_columns(&self) -> impl Iterator<Item = usize> + '_ {
-        self.effects.keys().filter_map(|occurrence| {
-            self.program
-                .input(*occurrence)
-                .filter(|source| source.scope == self.input)
-                .map(|source| source.ordinal as usize)
-        })
+        self.effects
+            .keys()
+            .filter_map(|&id| input_ordinal(&self.program, self.input, id))
     }
     fn evaluate_root<'a, R>(
         &mut self,
@@ -1004,6 +963,98 @@ impl CompiledExpressionInstance {
             .map(EvaluatedProjection::Ordinary)
             .map_err(Into::into)
     }
+}
+
+fn input_ordinal(
+    program: &CompiledExprSet,
+    scope: RootScope,
+    id: ExpressionUseId,
+) -> Option<usize> {
+    program
+        .input(id)
+        .filter(|source| source.scope == scope)
+        .map(|source| source.ordinal as usize)
+}
+
+fn check_structure(
+    input: FrameInput<'_>,
+    layout: &crate::ScopeLayout,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<(), KernelFailure> {
+    let frozen = layout.schema();
+    let shared = input.shared_structure();
+    let checked = match shared {
+        Some(batch) => batch.has_structure(frozen, || work.step())?,
+        None => false,
+    };
+    if !checked {
+        work.flush()?;
+        let schema = input.schema();
+        // The original exact Field author checks all names, metadata, encoding
+        // attributes and parameters; only physical NULL flags may widen. Active
+        // logical requiredness is checked below against the frozen channel FVT.
+        let same_metadata = schema.metadata() == frozen.metadata();
+        work.flush()?;
+        if !same_metadata || schema.fields().len() != frozen.fields().len() {
+            return Err(invalid(
+                "actual input fields differ from the frozen root port",
+            ));
+        }
+        for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
+            if !self::input::match_input_field_observed(expected, actual, || work.step())? {
+                return Err(invalid(
+                    "actual input fields differ from the frozen root port",
+                ));
+            }
+        }
+        if let Some(batch) = shared {
+            batch.record_structure(frozen);
+        }
+    }
+    Ok(())
+}
+
+fn check_columns(
+    input: FrameInput<'_>,
+    ordinals: impl Iterator<Item = usize>,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<(), KernelFailure> {
+    if input.is_projected() {
+        for ordinal in ordinals {
+            work.step()?;
+            if !input.has_materialized_column(ordinal) {
+                return Err(invalid(
+                    "projected root input omits a required frozen column",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_column(
+    layout: &crate::ScopeLayout,
+    ordinal: usize,
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<(), KernelFailure> {
+    let ty = layout
+        .ordinal_type(ordinal)
+        .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+    work.flush()?;
+    if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
+        let argument = EvaluatedArgument::Column(array);
+        visit_selected_nulls(argument, selection, work.control, |_, _, is_null| {
+            if is_null && !ty.nullable() {
+                return Err(invalid("non-null slot contains a selected SQL NULL"));
+            }
+            Ok(())
+        })?;
+    } else {
+        validate_required_input_rows_observed(array, selection, ty, work.control)?;
+    }
+    work.step()
 }
 
 fn finish_root_value<'a>(

@@ -100,3 +100,151 @@ fn filter_conjunction_actual_repeated_definition_distinct_use_order_and_wide_roo
         );
     }
 }
+
+use arrow::{
+    array::{ArrayRef, Int32Array},
+    datatypes::{DataType, Schema},
+    record_batch::RecordBatch,
+};
+use novarocks_expression::{
+    CompiledExpressionInstance, ExprEvaluationFailure, InputColumnProjection,
+    testkit::filter_conjunction_fixture::{Predicate::*, bits, presence_roots},
+};
+use novarocks_functions::{KernelFailure, ScalarInvocationActivation, ScalarInvocationScope};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
+use std::sync::Arc;
+
+#[test]
+fn only_reached_predicates_validate_required_input_values() {
+    let nullable = FunctionValueType::new(DataType::Int32, true);
+    let roots = presence_roots(
+        crate::catalogue::if_only(),
+        &[
+            nullable.clone(),
+            nullable.clone(),
+            nullable,
+            FunctionValueType::new(DataType::Int32, false),
+        ],
+        &[Present(2), Present(3)],
+    );
+    let schema = Arc::new(Schema::new(
+        roots[0].0.scopes()[0]
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.as_ref().clone().with_nullable(true))
+            .collect::<Vec<_>>(),
+    ));
+    let selected = Selection::all(3);
+    for date in [Some(1), None] {
+        let other = Arc::new(Int32Array::from(vec![1, 2, 3])) as ArrayRef;
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                other.clone(),
+                other,
+                Arc::new(Int32Array::from(vec![date, Some(2), Some(3)])),
+                Arc::new(Int32Array::from(vec![None, Some(2), Some(3)])),
+            ],
+        )
+        .unwrap();
+        let input = EvaluationInput::Batch {
+            batch: &batch,
+            source: None,
+        };
+        let run = |n, selection| {
+            CompiledFilterConjunctionInstance::try_new_with_allocator(&roots[..n], &Control, None)
+                .unwrap()
+                .evaluate(input, selection, &Control, &mut PassThroughCallHost)
+        };
+        assert_eq!(
+            bits(&run(1, selected).unwrap()),
+            [Some(date.is_some()), Some(true), Some(true)]
+        );
+        assert_eq!(
+            bits(&run(2, Selection::try_sparse(3, &[1, 2]).unwrap()).unwrap()),
+            [Some(true); 2]
+        );
+        let mut standalone =
+            CompiledExpressionInstance::try_new(roots[0].0.clone(), roots[0].1, &Control).unwrap();
+        let ExprEvaluationFailure::Kernel(cause) = standalone
+            .evaluate(
+                input,
+                ScalarInvocationScope::new(selected, selected),
+                ScalarInvocationActivation::Activated,
+                &Control,
+                &mut PassThroughCallHost,
+            )
+            .err()
+            .unwrap()
+        else {
+            panic!("expected required slot failure")
+        };
+        assert!(matches!(cause, KernelFailure::InvalidProgram(_)));
+        if date.is_some() {
+            assert!(
+                matches!(run(2,selected),Err(ExprEvaluationFailure::Kernel(actual)) if actual==cause)
+            );
+        } else {
+            assert_eq!(
+                bits(&run(2, selected).unwrap()),
+                [Some(false), Some(true), Some(true)]
+            );
+        }
+    }
+}
+
+#[test]
+fn projected_predicates_check_missing_slots_only_on_entry() {
+    let roots = presence_roots(
+        crate::catalogue::if_only(),
+        &vec![FunctionValueType::new(DataType::Int32, true); 4],
+        &[AllPresent(&[2, 0, 2]), Present(1)],
+    );
+    let schema = roots[0].0.scopes()[0].schema();
+    let projection = Arc::new(InputColumnProjection::from_owned(
+        vec![0, 2, 3],
+        ValueTypeStorageLifetime::pure(),
+    ));
+    let compact = Arc::new(schema.project(projection.ordinals()).unwrap());
+    let column = |a, b| Arc::new(Int32Array::from(vec![a, b])) as ArrayRef;
+    let batch = RecordBatch::try_new(
+        compact,
+        vec![
+            column(Some(1), Some(2)),
+            column(None, Some(7)),
+            column(Some(1), None),
+        ],
+    )
+    .unwrap();
+    let input = EvaluationInput::try_projected_observed(
+        &batch,
+        schema,
+        &projection,
+        None,
+        &Control,
+        |_, _| Ok(true),
+    )
+    .unwrap();
+    let run = |n, selection| {
+        CompiledFilterConjunctionInstance::try_new_with_allocator(&roots[..n], &Control, None)
+            .unwrap()
+            .evaluate(input, selection, &Control, &mut PassThroughCallHost)
+    };
+    assert_eq!(
+        bits(&run(1, Selection::all(2)).unwrap()),
+        [Some(false), Some(true)]
+    );
+    assert_eq!(
+        bits(&run(2, Selection::try_sparse(2, &[0]).unwrap()).unwrap()),
+        [Some(false)]
+    );
+    for selection in [Selection::all(2), Selection::try_sparse(2, &[]).unwrap()] {
+        assert!(matches!(
+            run(2, selection),
+            Err(ExprEvaluationFailure::Kernel(
+                KernelFailure::InvalidProgram(_)
+            ))
+        ));
+    }
+}

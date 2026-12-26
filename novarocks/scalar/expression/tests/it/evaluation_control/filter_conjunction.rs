@@ -131,3 +131,30 @@ fn filter_conjunction_actual_row_quantum_and_empty_schema_validation() {
             .is_err()
     );
 }
+
+#[test]
+fn binding_can_stop_inside_a_deep_single_slot_predicate() {
+    use novarocks_expression::{
+        CompiledFilterConjunctionInstance,
+        testkit::filter_conjunction_fixture::{Predicate, presence_roots},
+    };
+    let roots = presence_roots(
+        crate::catalogue::if_only(),
+        &[novarocks_scalar_types::FunctionValueType::new(
+            arrow::datatypes::DataType::Int32,
+            true,
+        )],
+        &[Predicate::NestedPresence(0, 400)],
+    );
+    let success = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
+    CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &success, None).unwrap();
+    let trace = success.trace();
+    let stop_at = trace.iter().position(|&n| n == 256).unwrap() + 1;
+    assert!(trace[stop_at..].contains(&256));
+    let control = CallbackControl::new(KernelFailure::ResourceExhausted, stop_at);
+    assert!(matches!(
+        CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &control, None),
+        Err(KernelFailure::ResourceExhausted)
+    ));
+    assert_eq!(control.trace(), trace[..stop_at]);
+}

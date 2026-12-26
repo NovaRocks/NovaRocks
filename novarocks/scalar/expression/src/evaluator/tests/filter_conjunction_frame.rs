@@ -58,3 +58,65 @@ fn filter_conjunction_actual_pending_error_commits_before_rand_boundary() {
         "a terminal row never creates the later actual RAND instance"
     );
 }
+
+// Inspect the bound projection itself: evaluating the same Slot twice has the
+// same value whether or not its requiredness was checked twice.
+#[test]
+fn filter_binds_repeated_slots_once_in_original_order() {
+    use crate::CompiledFilterConjunctionInstance;
+    use crate::testkit::filter_conjunction_fixture::{Predicate, presence_roots};
+    let types =
+        vec![
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int32, true);
+            4
+        ];
+    let predicates = presence_roots(
+        crate::test_catalogue::if_only(),
+        &types,
+        &[Predicate::AllPresent(&[2, 0, 2]), Predicate::Present(3)],
+    );
+    let filter =
+        CompiledFilterConjunctionInstance::try_new_with_allocator(&predicates, &Control, None)
+            .unwrap();
+    assert_eq!(filter.root_columns(0), [0, 2]);
+    assert_eq!(filter.root_columns(1), [3]);
+}
+
+#[test]
+fn filter_preparation_keeps_outer_captures_and_skips_lambda_parameters() {
+    use crate::evaluator::{CompiledExpressionInstance, ObservedControl, Work, lambda_observation};
+    use arrow::{
+        array::{ArrayRef, Int32Array, ListArray},
+        datatypes::Int32Type,
+    };
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, atomic::AtomicBool},
+    };
+    let items = ListArray::from_iter_primitive::<Int32Type, _, _>([Some([Some(1)])]);
+    let columns = [
+        ("a", Arc::new(items) as ArrayRef, false),
+        ("bias", Arc::new(Int32Array::from(vec![7])), false),
+    ];
+    let (program, _) = lambda_observation::program("transform(a, x -> x + bias)", &columns);
+    let control = ObservedControl {
+        original: &Control,
+        refused: AtomicBool::new(false),
+        operation_aborted: AtomicBool::new(false),
+    };
+    let mut work: Work<'_, '_> = Work {
+        control: &control,
+        pending: 0,
+        scalar_host: None,
+    };
+    let mut inputs = BTreeSet::new();
+    let root = CompiledExpressionInstance::prepare(
+        program,
+        novarocks_expression_types::RootOrdinal::new(0),
+        Some(&mut inputs),
+        &mut work,
+    )
+    .unwrap();
+    assert_eq!(inputs, BTreeSet::from([0, 1]));
+    assert_eq!(root.required_input_columns().count(), 2);
+}

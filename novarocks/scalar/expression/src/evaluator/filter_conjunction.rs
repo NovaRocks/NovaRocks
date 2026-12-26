@@ -21,9 +21,14 @@ use super::*;
 use novarocks_scalar_types::EvaluationDemand;
 
 pub struct CompiledFilterConjunctionInstance {
-    roots: Vec<CompiledExpressionInstance>,
+    roots: Vec<FilterRoot>,
     failed: bool,
 }
+struct FilterRoot {
+    instance: CompiledExpressionInstance,
+    columns: Arc<InputColumnProjection>,
+}
+
 fn same_input_scope(
     left: &crate::ScopeLayout,
     right: &crate::ScopeLayout,
@@ -102,12 +107,23 @@ impl CompiledFilterConjunctionInstance {
                         "Filter predicate is not its original physical Boolean",
                     ));
                 }
-                let instance = CompiledExpressionInstance::try_new_with_allocator(
+                let mut referenced = BTreeSet::new();
+                let mut instance = CompiledExpressionInstance::prepare(
                     Arc::clone(program),
                     site,
-                    work.control,
-                    allocator.clone(),
+                    Some(&mut referenced),
+                    &mut work,
                 )?;
+                instance.allocator = allocator.clone();
+                let mut ordinals = Vec::with_capacity(referenced.len());
+                for ordinal in referenced {
+                    work.step()?;
+                    ordinals.push(ordinal);
+                }
+                let columns = Arc::new(InputColumnProjection::from_owned(
+                    ordinals,
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                ));
                 if program.scopes().is_empty() {
                     return Err(invalid("Filter predicate has no original input port"));
                 }
@@ -123,7 +139,7 @@ impl CompiledFilterConjunctionInstance {
                 } else {
                     actual_input = Some(input);
                 }
-                roots.push(instance);
+                roots.push(FilterRoot { instance, columns });
                 work.step()?;
             }
             Ok(Self {
@@ -134,8 +150,12 @@ impl CompiledFilterConjunctionInstance {
         work.finish(result)
     }
     #[cfg(test)]
+    pub(super) fn root_columns(&self, predicate: usize) -> &[usize] {
+        self.roots[predicate].columns.ordinals()
+    }
+    #[cfg(test)]
     pub(crate) fn constructed_root_call_instances(&self, predicate: usize) -> usize {
-        self.roots[predicate].instances.len()
+        self.roots[predicate].instance.instances.len()
     }
     fn evaluate_once<'a, R>(
         &mut self,
@@ -154,7 +174,12 @@ impl CompiledFilterConjunctionInstance {
             remaining.push(ordinal);
             work.step()?;
         }
-        for root in &mut self.roots {
+        for FilterRoot {
+            instance: root,
+            columns,
+        } in &mut self.roots
+        {
+            let input = input.for_filter(columns);
             if remaining.is_empty() {
                 if selection.is_empty() {
                     // A zero-row invocation validates the entire original port,
@@ -283,7 +308,7 @@ impl CompiledFilterConjunctionInstance {
         if result.is_err() {
             self.failed = true;
             for root in &mut self.roots {
-                root.clear_dictionary_cache();
+                root.instance.clear_dictionary_cache();
             }
         }
         result
