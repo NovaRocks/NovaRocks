@@ -60,8 +60,8 @@ def validate_development(data):
                 or not re.fullmatch(re.escape(data['region']) + r'-[a-z0-9]+', disk['zone_id'])
                 or (disk['category'], disk['performance_level']) != ('cloud_essd', 'PL0')):
             raise ValueError('work_disk requires a zone in the deployment region and ESSD PL0')
-        if disk['snapshots'] is not False:
-            raise ValueError('snapshot selection requires a supported build cache configuration')
+        if type(disk['snapshots']) is not bool:
+            raise ValueError('work_disk.snapshots must be a boolean')
     else:
         disk = None
     overrides = data.pop('launch_overrides', {})
@@ -106,6 +106,8 @@ def validate_development(data):
         raise ValueError('template mode must be cold or prebaked')
     if (template['mode'] == 'cold') != (template['image_id'] == data['base_image_id']):
         raise ValueError('cold requires the official base image and prebaked requires a derived image')
+    if disk and disk['snapshots'] and template['mode'] != 'prebaked':
+        raise ValueError('work_disk.snapshots requires a prebaked image with verified build tools')
     ssh = data['ssh']
     if not isinstance(ssh, dict) or not {'user', 'home'} <= set(ssh):
         raise ValueError('ssh requires a development account and its absolute home')
