@@ -103,6 +103,7 @@ impl CoordinatorQuerySession {
         };
         let AdmittedTrinoStatement {
             source: statement_source,
+            query_type: _,
             parameters,
             action,
         } = admit_trino_statement_request_in_namespace(
