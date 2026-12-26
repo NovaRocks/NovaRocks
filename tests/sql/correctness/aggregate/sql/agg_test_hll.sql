@@ -300,9 +300,9 @@ CROSS JOIN TABLE(sequence(1,2050)) samples(i);
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @explain_contains=HASH EXCHANGE
-SELECT i, cardinality(make_set_digest(x) FILTER (WHERE i > 4)) AS keys_seen,
-       cardinality(hash_counts(make_set_digest(p * 2050 + i))) AS samples
-FROM ${case_db}.trc_set_parts WHERE i BETWEEN 4 AND 6 GROUP BY i ORDER BY i;
+SELECT x, cardinality(make_set_digest(p) FILTER (WHERE i > 4)) AS keys_seen,
+       cardinality(hash_counts(make_set_digest(p))) AS partitions_seen
+FROM ${case_db}.trc_set_parts GROUP BY x ORDER BY x;
 
 -- query 62
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
