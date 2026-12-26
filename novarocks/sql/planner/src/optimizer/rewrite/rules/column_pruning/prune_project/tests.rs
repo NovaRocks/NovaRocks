@@ -302,90 +302,102 @@ fn prune_project_single_item_dropped_auto_fill_is_changed() {
 /// references its `output_column_id`.
 #[test]
 fn prune_project_assert_true_item_survives_even_when_not_in_needed() {
-    use novarocks_scalar_types::FunctionValueType;
-    let count_id = ColumnId::new_for_test(2);
-    let id_x = ColumnId::new_for_test(1);
-    let out_x = ColumnId::new_for_test(101);
-    let assert_id = ColumnId::new_for_test(200);
+    for (id, name) in [
+        (crate::functions::ASSERT_TRUE_ID, "assert_true"),
+        (crate::functions::ASSERT_INSERT_ROW_ID, "assert_insert_row"),
+    ] {
+        use novarocks_scalar_types::FunctionValueType;
+        let count_id = ColumnId::new_for_test(2);
+        let id_x = ColumnId::new_for_test(1);
+        let out_x = ColumnId::new_for_test(101);
+        let assert_id = ColumnId::new_for_test(200);
 
-    let (mut ctx, arena_rc) = ctx_with_factory_and_arena();
-    let items = {
-        let mut arena = arena_rc.borrow_mut();
-        // x → out_x item
-        let x_expr = arena.intern(
-            ScalarNode::ColumnRef(id_x),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        );
-        let x_item = ScalarProjectItem {
-            expr: x_expr,
-            output_name: "x".to_string(),
-            output_column_id: out_x,
-            expr_display: None,
+        let (mut ctx, arena_rc) = ctx_with_factory_and_arena();
+        let items = {
+            let mut arena = arena_rc.borrow_mut();
+            // x → out_x item
+            let x_expr = arena.intern(
+                ScalarNode::ColumnRef(id_x),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
+            );
+            let x_item = ScalarProjectItem {
+                expr: x_expr,
+                output_name: "x".to_string(),
+                output_column_id: out_x,
+                expr_display: None,
+            };
+            let count = arena.intern(
+                ScalarNode::ColumnRef(count_id),
+                FunctionValueType::new(DataType::Int64, false),
+            );
+            let one = arena.intern(
+                ScalarNode::Literal(scalar::HashableLiteral(crate::analysis::LiteralValue::Int(
+                    1,
+                ))),
+                FunctionValueType::new(DataType::Int64, false),
+            );
+            let valid = arena.test_intern_operator(
+                crate::analysis::BinOp::Le,
+                count,
+                one,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+            );
+            let control = crate::optimizer::test_optimizer_control();
+            let argument =
+                crate::optimizer::scalar::function_argument(&arena, valid, control).unwrap();
+            let selected = crate::functions::bind_assertion(
+                test_metadata![Value, System],
+                id,
+                &[argument],
+                control,
+            )
+            .unwrap();
+            let binding = crate::binding::SqlFunctionBinding::from_plan(
+                crate::binding::PlanBindingAuthority::Optimizer(
+                    crate::optimizer::BindingAuthority(()),
+                ),
+                selected,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+            );
+            let assert_expr = arena.intern(
+                ScalarNode::FunctionCall {
+                    binding,
+                    volatility: crate::functions::FunctionVolatility::Immutable,
+                    name: name.to_string(),
+                    args: vec![valid],
+                    distinct: false,
+                },
+                novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
+            );
+            let assert_item = ScalarProjectItem {
+                expr: assert_expr,
+                output_name: "__assert".to_string(),
+                output_column_id: assert_id,
+                expr_display: None,
+            };
+            vec![x_item, assert_item]
         };
-        let count = arena.intern(
-            ScalarNode::ColumnRef(count_id),
-            FunctionValueType::new(DataType::Int64, false),
-        );
-        let one = arena.intern(
-            ScalarNode::Literal(scalar::HashableLiteral(crate::analysis::LiteralValue::Int(
-                1,
-            ))),
-            FunctionValueType::new(DataType::Int64, false),
-        );
-        let valid = arena.test_intern_operator(
-            crate::analysis::BinOp::Le,
-            count,
-            one,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        let control = crate::optimizer::test_optimizer_control();
-        let argument = crate::optimizer::scalar::function_argument(&arena, valid, control).unwrap();
-        let selected =
-            crate::functions::bind_assert_true(test_metadata![Value, System], &[argument], control)
-                .unwrap();
-        let binding = crate::binding::SqlFunctionBinding::from_plan(
-            crate::binding::PlanBindingAuthority::Optimizer(crate::optimizer::BindingAuthority(())),
-            selected,
-            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-        );
-        let assert_expr = arena.intern(
-            ScalarNode::FunctionCall {
-                binding,
-                volatility: crate::functions::FunctionVolatility::Immutable,
-                name: "assert_true".to_string(),
-                args: vec![valid],
-                distinct: false,
-            },
-            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-        );
-        let assert_item = ScalarProjectItem {
-            expr: assert_expr,
-            output_name: "__assert".to_string(),
-            output_column_id: assert_id,
-            expr_display: None,
-        };
-        vec![x_item, assert_item]
-    };
 
-    let mut scan = make_scan(id_x, count_id, ColumnId::new_for_test(3));
-    let Operator::LogicalScan(scan_op) = &mut scan.op else {
-        unreachable!()
-    };
-    scan_op.columns[1].value_type = FunctionValueType::new(DataType::Int64, false);
-    scan_op.table.columns[1].data_type = DataType::Int64;
-    let tagged = crate::optimizer::rewrite::required_columns::tag_required_columns(
-        project_expr(scan, items, None),
-        &arena_rc.borrow(),
-        Some(HashSet::from([out_x])),
-    );
-    assert_eq!(
-        tagged.children[0].required_output_columns,
-        Some(HashSet::from([id_x, count_id]))
-    );
-    assert!(matches!(
-        PruneProjectColumns.apply(tagged, &mut ctx).unwrap(),
-        RewriteResult::Unchanged
-    ));
+        let mut scan = make_scan(id_x, count_id, ColumnId::new_for_test(3));
+        let Operator::LogicalScan(scan_op) = &mut scan.op else {
+            unreachable!()
+        };
+        scan_op.columns[1].value_type = FunctionValueType::new(DataType::Int64, false);
+        scan_op.table.columns[1].data_type = DataType::Int64;
+        let tagged = crate::optimizer::rewrite::required_columns::tag_required_columns(
+            project_expr(scan, items, None),
+            &arena_rc.borrow(),
+            Some(HashSet::from([out_x])),
+        );
+        assert_eq!(
+            tagged.children[0].required_output_columns,
+            Some(HashSet::from([id_x, count_id]))
+        );
+        assert!(matches!(
+            PruneProjectColumns.apply(tagged, &mut ctx).unwrap(),
+            RewriteResult::Unchanged
+        ));
+    }
 }
 
 #[test]

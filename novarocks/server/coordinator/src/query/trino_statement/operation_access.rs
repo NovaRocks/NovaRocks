@@ -235,13 +235,6 @@ impl<'a> CommandAccess<'a> {
                 })
                 .await
             }
-            Prep::DeleteEntireBranch { table, branch } => {
-                self.table(&table.parts, |table| Action::DeleteFromTable {
-                    table,
-                    branch: Some(branch.clone()),
-                })
-                .await
-            }
             Prep::Update(node) => {
                 self.object(&node.table.name, |table| Action::UpdateTableColumns {
                     table,

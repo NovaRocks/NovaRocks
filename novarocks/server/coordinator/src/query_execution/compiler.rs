@@ -923,6 +923,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     current_database: &str,
     query: Arc<Query>,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
+    insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     table_bindings: Arc<QueryTableBindingStore>,
     query_opts: Option<QueryOptions>,
     root_distribution: novarocks_sql::compiler::RootDistributionRequirement,
@@ -984,7 +985,18 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
                 };
                 Ok((prepared, sink))
             },
-            |sink, control| sink.root_write_assignments(control),
+            move |sink, control| {
+                let mut assignments = sink.root_write_assignments(control)?;
+                if let Some(policy) = insert_policy {
+                    let sites = assignments.as_mut().ok_or_else(|| {
+                        novarocks_sql::compiler::SqlCompileError::InvalidRequest(
+                            "INSERT policies require assigned write fields".into(),
+                        )
+                    })?;
+                    Arc::make_mut(sites).set_insert_policy(policy);
+                }
+                Ok(assignments)
+            },
         )
         .await?;
     let workers = crate::query_execution::planning::wait_for_workers(execution).await?;

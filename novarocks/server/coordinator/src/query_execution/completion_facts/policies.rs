@@ -39,7 +39,7 @@ pub(crate) struct PolicyReader<'a> {
 }
 
 impl PolicyReader<'_> {
-    async fn expression(
+    pub(crate) async fn expression(
         &self,
         policy: PolicyExpression,
         span: Span,
@@ -69,12 +69,26 @@ impl PolicyReader<'_> {
         ) -> Result<(), SqlCompileError>,
         needs: &[CatalogRelationNeed],
     ) -> Result<Vec<CatalogRelationFact>, SqlCompileError> {
+        self.resolve_with_overlays(qualify, needs, &[]).await
+    }
+    pub(crate) async fn resolve_with_overlays(
+        &self,
+        qualify: impl Fn(
+            &mut RelationPolicyFacts,
+            &RelationPolicyRequest,
+        ) -> Result<(), SqlCompileError>,
+        needs: &[CatalogRelationNeed],
+        overlays: &[crate::catalog_application::query_materializer::QueryLocalTableOverlay],
+    ) -> Result<Vec<CatalogRelationFact>, SqlCompileError> {
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
             let request = need.policy_request().ok_or_else(|| {
                 SqlCompileError::InvalidRequest("mixed policy and table requests".into())
             })?;
-            let mut policies = self.read(request).await?;
+            let mut policies = match overlays.iter().find_map(|o| o.mutation_policies(request)) {
+                Some(frozen) => frozen,
+                None => self.read(request).await?,
+            };
             qualify(&mut policies, request)?;
             facts.push(CatalogRelationFact::policies(need, policies));
         }
@@ -146,7 +160,7 @@ impl PolicyReader<'_> {
         Ok(facts)
     }
 
-    async fn masks(
+    pub(crate) async fn masks(
         &self,
         subject: &AccessSubject,
         catalog: &str,

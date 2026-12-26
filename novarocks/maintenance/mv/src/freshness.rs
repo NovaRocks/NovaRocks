@@ -398,6 +398,29 @@ mod tests {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
     #[test]
+    fn policy_marker_changes_rewrite_eligibility_without_rebinding_a_named_read() {
+        use crate::persistence::keyed_documents::{
+            keyed_view_fixture, resolve_current_view_documents,
+        };
+        let (catalog, view, public) = keyed_view_fixture(Some(7), true);
+        let mut current = resolve_current_view_documents(view, catalog, &public).unwrap();
+        assert!(!current.publication_policy_applied());
+        let declaration = current.versions.binding_document.clone();
+        current
+            .versions
+            .binding_document
+            .view
+            .as_mut()
+            .unwrap()
+            .policy_applied = true;
+        assert!(current.publication_policy_applied());
+        assert!(mv_read_binding_matches(
+            &current.versions.binding_document,
+            &declaration
+        ));
+    }
+
+    #[test]
     fn named_grace_uses_the_original_query_time_at_nanosecond_precision() {
         let stale = MvReadFreshness::Stale {
             reason: MvStaleReason::SourcesOlder,

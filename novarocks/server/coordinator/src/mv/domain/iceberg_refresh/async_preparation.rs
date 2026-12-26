@@ -136,6 +136,8 @@ pub(crate) struct RefreshRebuildBinding {
 }
 
 pub(crate) struct RefreshBindingCandidate {
+    pub(crate) previous_policy_current: bool,
+    pub(crate) policy_requires_full: bool,
     query: Arc<ast::Query>,
     pub(crate) public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     pub(crate) refresh_start_ms: u64,
@@ -185,7 +187,6 @@ impl RefreshBindingObservation {
 fn stored_analysis_failure(error: RefreshError, view: &TableIdentity, sql: &str) -> RefreshError {
     use crate::mv::domain::refresh::definition::{is_definition_failure, stored_analysis_error};
     if error.0.compile_control_error().is_none()
-        && error.0.original_failure().is_none()
         && let Some(cause) = error.0.analyze_error().filter(|e| is_definition_failure(e))
     {
         return novarocks_sql::compiler::SqlCompileError::Analyze(stored_analysis_error(
@@ -260,6 +261,7 @@ pub(crate) fn fresh_result(
 ) -> bool {
     ordinary
         && unchanged_binding
+        && candidate.previous_policy_current
         && !refresh_view_version_changed(current, candidate.public_view.version.version_id)
         && refresh_row_visibility_proven(current, &candidate.observed)
         && refresh_sources_unchanged(current, &candidate.observed)
@@ -347,6 +349,23 @@ pub(crate) async fn prepare_refresh_binding_candidate(
             nested: &nested,
         },
     )?;
+    let policies = io.captured_sources().policies();
+    let previous_policy_current = crate::mv::domain::freshness::policy_sources_current(
+        stored.publication(),
+        source.connector_control(),
+        context,
+        Some(io),
+    )
+    .await?;
+    let policy_requires_full = !previous_policy_current
+        || policies.as_ref().is_some_and(|p| {
+            !p.simple_scan
+                || p.freshness
+                    != novarocks_mv::persistence::codec::keyed::PolicyFreshness::Comparable
+        });
+    if let Some(view) = observed.document.view.as_mut() {
+        view.policy_applied |= policies.as_ref().is_some_and(|p| p.applied);
+    }
     let binding = observed.document.digests();
     if binding.outputs != stored.binding().digests().outputs {
         return Ok(RefreshBindingObservation::ChangedOutput(binding));
@@ -421,6 +440,8 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(
         RefreshBindingCandidate {
+            previous_policy_current,
+            policy_requires_full,
             query: Arc::new(query),
             public_view: public.clone(),
             refresh_start_ms,
@@ -574,7 +595,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     };
     let candidate = *candidate;
     let visibility_requires_full =
-        !refresh_row_visibility_proven(&observed_current, &candidate.observed);
+        !refresh_row_visibility_proven(&observed_current, &candidate.observed)
+            || candidate.policy_requires_full;
     let visibility_full_statement = visibility_requires_full.then(|| {
         let mut full = stmt.clone();
         full.mode = crate::mv::domain::application::MvRefreshRequestMode::Full;

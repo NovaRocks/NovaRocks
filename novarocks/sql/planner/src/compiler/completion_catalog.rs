@@ -1508,6 +1508,7 @@ impl From<CatalogLookupTarget> for CatalogTargetKey {
     }
 }
 
+#[derive(Clone)]
 enum CatalogEntry {
     SystemTable(
         Result<
@@ -1525,6 +1526,7 @@ enum CatalogEntry {
 }
 
 /// Analyzer catalog backed solely by one exact completion answer batch.
+#[derive(Clone)]
 pub(super) struct FactBackedCatalog {
     current_catalog: Option<Box<str>>,
     current_database: Box<str>,
@@ -1538,7 +1540,56 @@ pub(super) struct FactBackedCatalog {
     table_changes: std::sync::Arc<[super::TableChangesFact]>,
 }
 
+impl CatalogCompletionState {
+    pub(super) fn policy_sites(&self) -> Vec<(TableIdentity, novarocks_sql_parser::Span)> {
+        self.root_references
+            .iter()
+            .map(|r| (r.key.relation.clone(), r.span))
+            .collect()
+    }
+}
+
 impl FactBackedCatalog {
+    pub(super) fn inherit_policies(
+        &mut self,
+        from: &Self,
+        sites: &[(TableIdentity, novarocks_sql_parser::Span)],
+    ) -> Result<(), SqlCompileError> {
+        if !from.policies.applied() {
+            return Ok(());
+        }
+        self.qualifications.merge(&from.qualifications)?;
+        self.owners.extend(from.owners.clone());
+        for (key, entry) in &from.entries {
+            self.entries
+                .entry(key.clone())
+                .or_insert_with(|| entry.clone());
+        }
+        self.table_changes = from.table_changes.clone();
+        let mut bindings = from.policies.as_ref().clone();
+        // Generated full and append queries have their own parser offsets.
+        // Rebind only outer uses. Nested definitions retain their own syntax.
+        let mut positions = HashMap::<TableIdentity, std::collections::VecDeque<_>>::new();
+        for (relation, span) in sites {
+            positions
+                .entry(relation.clone())
+                .or_default()
+                .push_back(*span);
+        }
+        for occurrence in &mut bindings.occurrences {
+            let request = &mut occurrence.request;
+            if request.parent == policies::PolicyParent::Root
+                && let Some(span) = positions
+                    .get_mut(&request.relation)
+                    .and_then(|queue| queue.pop_front())
+            {
+                request.span = span;
+            }
+        }
+        self.policies = std::sync::Arc::new(bindings);
+        Ok(())
+    }
+
     fn try_new(
         current_catalog: Option<&str>,
         current_database: &str,

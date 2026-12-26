@@ -125,6 +125,18 @@ impl AggregateRefreshBaseline {
         published_view_version_id: Option<i32>,
     ) -> Result<(), MvDocumentError> {
         let generation = AggregateStateGeneration::from_binding(binding)?;
+        // A leading T with the same policy-marked B may have been produced
+        // under another caller. A different B cannot supply a continuation
+        // either. Keep the actual physical head as the conditional write base.
+        if binding
+            .view
+            .as_ref()
+            .is_some_and(|view| view.policy_applied)
+        {
+            self.from = None;
+            self.published = PublishedState::Replace;
+            return Ok(());
+        }
         let Some(latest) = self
             .latest
             .as_ref()

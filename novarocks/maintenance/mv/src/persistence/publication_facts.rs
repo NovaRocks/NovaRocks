@@ -350,7 +350,7 @@ impl MvPublicationInputs {
     }
 }
 
-fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
+pub fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
     std::str::from_utf8(object)
         .ok()
         .and_then(|value| Uuid::parse_str(value).ok())

@@ -54,7 +54,7 @@ pub(crate) enum DeletePath {
         condition: ConnectorDeleteCondition,
         payload: Option<ConnectorProcessLocalPayload>,
     },
-    RowLevel,
+    RowLevel(novarocks_sql::compiler::RelationPolicyFacts),
 }
 
 pub(crate) struct DeleteDecision {
@@ -99,6 +99,15 @@ async fn prove_delete_path(
     connector: &ConnectorRequestContext,
     facts: &CoordinatorCompletionCustody,
 ) -> Result<DeleteDecision, DmlExecutionError> {
+    let policies = super::super::target_policy::select(
+        state,
+        target,
+        original,
+        context.execution(),
+        connector,
+        super::super::target_policy::Operation::Delete,
+    )
+    .await?;
     let observation = connector_read_facts::observe_delete_target(
         state.connector_control_host(),
         original,
@@ -107,12 +116,13 @@ async fn prove_delete_path(
     .map_err(project_connector_error)?
     .ok_or_else(|| "Iceberg DELETE target has no original observation".to_owned())?;
     let mut decision = DeleteDecision {
-        path: DeletePath::RowLevel,
+        path: DeletePath::RowLevel(Default::default()),
         snapshot_id: observation.snapshot_id,
         row_delete_strategy: observation.row_delete_strategy,
         constrained_columns: Vec::new(),
     };
-    if statement.target.branch_is_explicit() {
+    if !policies.filters.is_empty() {
+        decision.path = DeletePath::RowLevel(policies);
         return Ok(decision);
     }
     let Some(predicate) = statement.selection.as_ref() else {
@@ -120,13 +130,16 @@ async fn prove_delete_path(
         return Ok(decision);
     };
 
+    if statement.target.branch_is_explicit() {
+        return Ok(decision);
+    }
     let execution = context.execution();
     let capacity = execution
         .result_capacity()
         .cloned()
         .ok_or_else(|| "DELETE predicate probe has no original result capacity".to_owned())?;
     let bindings = Arc::new(QueryTableBindingStore::try_new()?);
-    let overlay = original_target_overlay(target, original)?;
+    let overlay = original_target_overlay(target, original)?.with_target_policies(policies);
     let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
     let scope = StatementFactScope::binding_only(
         execution.view_owners(),
@@ -184,7 +197,7 @@ async fn prove_delete_path(
         decision.path = match probe {
             DeleteAbsorption::Empty => DeletePath::Empty,
             DeleteAbsorption::AllRows => DeletePath::all_rows(),
-            DeleteAbsorption::RowLevel => DeletePath::RowLevel,
+            DeleteAbsorption::RowLevel => DeletePath::RowLevel(Default::default()),
             DeleteAbsorption::Filter(need) => {
                 let answer = connector_read_facts::probe_delete_filter(
                     &need,
@@ -210,7 +223,9 @@ async fn prove_delete_path(
                             payload: Some(payload),
                         }
                     }
-                    ConnectorDeleteConditionOutcome::Refused { .. } => DeletePath::RowLevel,
+                    ConnectorDeleteConditionOutcome::Refused { .. } => {
+                        DeletePath::RowLevel(Default::default())
+                    }
                 }
             }
         };

@@ -66,6 +66,7 @@ pub(crate) struct MvObservedStorageForRead {
 
 #[derive(Clone)]
 pub(crate) struct MvStorageReadCandidate {
+    pub(crate) policy_current: bool,
     pub(crate) current: MvKeyedObservedCurrentDocuments,
     pub(crate) original: ConnectorTableMetadata,
     pub(crate) view: ConnectorQueryViewMaterialization,
@@ -111,6 +112,7 @@ impl QualifiedMvStorageRead {
     /// captured source in a fresh binding scope.
     pub(crate) fn retained_candidate(&self) -> MvStorageReadCandidate {
         MvStorageReadCandidate {
+            policy_current: matches!(self.freshness, MvReadFreshness::Exact),
             current: self.current.clone(),
             original: self.original.clone(),
             view: self.view.clone(),
@@ -287,6 +289,7 @@ fn project_storage_candidate(
             .map_err(document_error)?
     };
     Ok(Some(MvStorageReadCandidate {
+        policy_current: true,
         current,
         original,
         view: view.clone(),
@@ -346,7 +349,8 @@ impl MvStorageReadCandidate {
     }
 
     pub(crate) fn usable_refresh_dependency(&self) -> bool {
-        self.current.scan_snapshot.is_some()
+        self.policy_current
+            && self.current.scan_snapshot.is_some()
             && self
                 .current
                 .servable_publication()
@@ -370,7 +374,7 @@ impl MvStorageReadCandidate {
             .expect("MV candidate comes from a public view");
         let reason = if view.version.version_id != state.view_version_id {
             MvStaleReason::DefinitionVersion
-        } else if sources.values().any(|source| !source.same_content) {
+        } else if !self.policy_current || sources.values().any(|source| !source.same_content) {
             MvStaleReason::SourcesOlder
         } else {
             return MvReadFreshness::Exact;
@@ -797,7 +801,9 @@ impl MvStorageReadCandidate {
                 .refresh_state
                 .as_ref()
                 .map(|state| state.view_version_id),
-            sources_exact: sources.values().all(|source| source.same_content),
+            policy_applied: current.publication_policy_applied(),
+            sources_exact: self.policy_current
+                && sources.values().all(|source| source.same_content),
             original_metadata: self.original.clone(),
         };
         let freshness = self.read_freshness(&sources);

@@ -297,6 +297,7 @@ pub struct QueryLocalTableOverlay {
     namespace: String,
     table: String,
     mutation_target: Option<(String, Option<String>)>,
+    target_policies: Option<novarocks_sql::compiler::RelationPolicyFacts>,
     key: QueryTableBindingKey,
     materialize:
         Arc<dyn Fn(SqlTableBindingId) -> Result<QueryTableBinding, String> + Send + Sync + 'static>,
@@ -320,6 +321,7 @@ impl QueryLocalTableOverlay {
             namespace: namespace.into(),
             table: table.into(),
             mutation_target: None,
+            target_policies: None,
             key,
             materialize: Arc::new(materialize),
         }
@@ -330,6 +332,29 @@ impl QueryLocalTableOverlay {
     pub(crate) fn with_mutation_target(mut self, table: &str, branch: Option<String>) -> Self {
         self.mutation_target = Some((table.to_owned(), branch));
         self
+    }
+
+    pub(crate) fn with_target_policies(
+        mut self,
+        policies: novarocks_sql::compiler::RelationPolicyFacts,
+    ) -> Self {
+        self.target_policies = Some(policies);
+        self
+    }
+    pub(crate) fn mutation_policies(
+        &self,
+        request: &novarocks_sql::compiler::RelationPolicyRequest,
+    ) -> Option<novarocks_sql::compiler::RelationPolicyFacts> {
+        if !request.is_generated_target()
+            || request.relation.catalog != self.catalog
+            || request.relation.namespace != self.namespace
+            || request.relation.table != self.table
+        {
+            return None;
+        }
+        self.target_policies
+            .clone()
+            .or_else(|| self.mutation_target.as_ref().map(|_| Default::default()))
     }
 
     pub(crate) fn mutation_access(

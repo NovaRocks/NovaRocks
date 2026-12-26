@@ -143,9 +143,20 @@ impl CapturedRefreshSource {
     }
 }
 
+pub(crate) struct RefreshPolicies {
+    pub(crate) catalog: novarocks_sql::compiler::SqlCapturedCatalog,
+    pub(crate) bindings:
+        Option<Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>>,
+    pub(crate) sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+    pub(crate) freshness: novarocks_mv::persistence::codec::keyed::PolicyFreshness,
+    pub(crate) simple_scan: bool,
+    pub(crate) applied: bool,
+}
+
 /// No CPU source, pending future, resource grant or cross-attempt cache is stored here.
 #[derive(Default)]
 pub(crate) struct CapturedRefreshSources {
+    policies: Mutex<Option<Arc<RefreshPolicies>>>,
     views: std::sync::OnceLock<crate::catalog_application::query_bindings::FrozenStatementViews>,
     analyzed_fields: std::sync::OnceLock<
         std::collections::BTreeMap<
@@ -165,6 +176,39 @@ pub(crate) struct CapturedRefreshSources {
     >,
 }
 impl CapturedRefreshSources {
+    pub(crate) fn policies(&self) -> Option<Arc<RefreshPolicies>> {
+        self.policies.lock().expect("MV policy capture").clone()
+    }
+
+    pub(super) fn replace_policies(&self, value: Option<RefreshPolicies>) {
+        *self.policies.lock().expect("MV policy capture") = value.map(Arc::new);
+    }
+
+    pub(crate) fn execution_bindings(
+        &self,
+    ) -> Result<Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>, String>
+    {
+        if let Some(bindings) = self
+            .policies()
+            .and_then(|policies| policies.bindings.clone())
+        {
+            return Ok(bindings);
+        }
+        crate::catalog_application::query_bindings::QueryTableBindingStore::try_new().map(Arc::new)
+    }
+
+    pub(crate) fn inherit_policies(
+        &self,
+        catalog: &mut novarocks_sql::compiler::SqlCapturedCatalog,
+    ) -> Result<(), crate::mv::domain::application::MvApplicationError> {
+        if let Some(policies) = self.policies() {
+            catalog
+                .inherit_policies(&policies.catalog)
+                .map_err(crate::mv::domain::application::MvApplicationError::from_compile)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_analyzed_fields(
         &self,
         binding: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,

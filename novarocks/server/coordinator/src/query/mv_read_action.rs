@@ -215,6 +215,7 @@ struct State {
     scope: WorkScope,
     origin: Option<ResultWindowAlias>,
     producer: Option<LocalResultProducer>,
+    statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     view_owners: novarocks_query::admitted_query_context::ViewOwners,
     workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
     input: Option<Box<MvExplainPreparationInput>>,
@@ -271,6 +272,7 @@ pub(crate) fn prepare(
             scope,
             origin: Some(origin),
             producer: None,
+            statement_time: execution.sql_semantics().statement_time(),
             view_owners: execution.view_owners().clone(),
             workers: Arc::clone(execution.workers()),
             input: Some(request),
@@ -447,19 +449,22 @@ impl State {
         let original = io.original_result_scope(&input.context).map_err(|error| {
             QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
         })?;
-        let gate = Arc::new(MvRefreshPreparationIo::new(
-            MvRefreshPreparationServices {
-                workers: Arc::clone(&self.workers),
-                view_owners: self.view_owners.clone(),
-                cpu: self.cpu.clone(),
-                scope: self.scope.clone(),
-                window: window.clone(),
-                cancellation: self.cancellation.clone(),
-                runtime: self.runtime.clone(),
-                wake: self.wake.clone(),
-            },
-            original,
-        ));
+        let gate = Arc::new(
+            MvRefreshPreparationIo::new(
+                MvRefreshPreparationServices {
+                    workers: Arc::clone(&self.workers),
+                    view_owners: self.view_owners.clone(),
+                    cpu: self.cpu.clone(),
+                    scope: self.scope.clone(),
+                    window: window.clone(),
+                    cancellation: self.cancellation.clone(),
+                    runtime: self.runtime.clone(),
+                    wake: self.wake.clone(),
+                },
+                original,
+            )
+            .with_statement_time(self.statement_time),
+        );
         let reader = MvRefreshPreparationOriginal::for_explain(input, gate.clone());
         let custody = MvRefreshTurnCustody::new(
             gate,

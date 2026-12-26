@@ -39,6 +39,16 @@ struct DescriptionCapture {
 }
 
 impl SqlCapturedCatalogPreparation {
+    pub fn include_write_policies(
+        &mut self,
+        assignments: &super::SqlWriteAssignments,
+    ) -> Result<(), SqlCompileError> {
+        if let Some(target) = &assignments.insert_policy {
+            self.catalog.add_insert_policy(target, &self.control)?;
+        }
+        Ok(())
+    }
+
     pub fn try_new(
         query: novarocks_sql_parser::ast::Query,
         current_catalog: Option<&str>,
@@ -422,17 +432,35 @@ impl SqlCapturedCatalogPreparation {
         self.control.check()?;
         let catalog = self.catalog.fact_catalog(facts)?;
         self.control.check()?;
-        Ok(SqlCapturedCatalog { catalog })
+        Ok(SqlCapturedCatalog {
+            catalog,
+            sites: self.catalog.policy_sites(),
+        })
     }
 }
 
 /// An immutable SQL catalog whose only possible answers are captured values.
 /// It can run on the original CPU source without entering an external loader.
+#[derive(Clone)]
 pub struct SqlCapturedCatalog {
+    sites: Vec<(
+        novarocks_catalog_types::naming::TableIdentity,
+        novarocks_sql_parser::Span,
+    )>,
     catalog: FactBackedCatalog,
 }
 
 impl SqlCapturedCatalog {
+    pub fn set_policy_time(
+        &mut self,
+        time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
+    ) {
+        std::sync::Arc::make_mut(&mut self.catalog.policies).time = time;
+    }
+    pub fn inherit_policies(&mut self, from: &Self) -> Result<(), SqlCompileError> {
+        self.catalog.inherit_policies(&from.catalog, &self.sites)
+    }
+
     pub fn policy_applied(&self) -> bool {
         self.catalog.policies.applied()
     }

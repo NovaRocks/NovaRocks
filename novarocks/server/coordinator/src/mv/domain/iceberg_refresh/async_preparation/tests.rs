@@ -159,3 +159,37 @@ fn current_binding_retains_public_definition_and_inner_position() {
     assert_eq!((location.line(), location.column()), (1, 8));
     assert!(stale.to_string().contains(original.message()));
 }
+
+#[tokio::test]
+async fn prior_policy_volatility_and_unversioned_reads_prevent_a_fresh_skip() {
+    use crate::mv::domain::freshness::policy_sources_current;
+    use novarocks_mv::persistence::{
+        codec::keyed::PolicyFreshness, test_support::KeyedProjectionFixture,
+    };
+    let mut fixture = KeyedProjectionFixture::new(
+        novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        Some(11),
+    );
+    let controls = novarocks_catalog::ConnectorControlHost::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(5),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    let prior = fixture.publication.as_mut().unwrap();
+    for (freshness, current) in [
+        (PolicyFreshness::Comparable, true),
+        (PolicyFreshness::Unversioned, false),
+        (PolicyFreshness::NonDeterministic, false),
+    ] {
+        prior.policy_freshness = freshness;
+        assert_eq!(
+            policy_sources_current(Some(prior), &controls, &context, None)
+                .await
+                .unwrap(),
+            current
+        );
+    }
+}

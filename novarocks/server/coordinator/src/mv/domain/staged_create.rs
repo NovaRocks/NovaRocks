@@ -533,6 +533,40 @@ impl AdmittedMvDataPublication {
         })
     }
 
+    /// Keep the original admission and its expected root until publication.
+    /// Only the version referenced by the newly committed P gets the marker.
+    pub(crate) fn bind_policy_inputs(
+        &mut self,
+        applied: bool,
+        sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+        freshness: novarocks_mv::persistence::codec::keyed::PolicyFreshness,
+    ) -> Result<(), String> {
+        let publication = &mut self.publication;
+        let base = publication
+            .replacement
+            .as_ref()
+            .unwrap_or(&publication.versions);
+        let mut document = base.binding_document.clone();
+        let view = document
+            .view
+            .as_mut()
+            .ok_or("MV publication lost its view binding")?;
+        if view.policy_applied != applied {
+            view.policy_applied = applied;
+            publication.replacement = Some(
+                novarocks_mv::persistence::keyed_documents::build_view_keyed_versions(
+                    &publication.interpretation,
+                    document,
+                    base.mapping_document.clone(),
+                    base.aggregate_layout.clone(),
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        self.inputs.set_policy_sources(sources, freshness);
+        Ok(())
+    }
+
     pub(crate) fn bind_refresh_record_inputs(
         &mut self,
         start_ms: u64,

@@ -68,7 +68,7 @@ mod delete_absorption;
 mod dml_catalog;
 pub use delete_absorption::DeleteAbsorption;
 mod write_assignment;
-pub use write_assignment::{SqlWriteAssignmentSite, SqlWriteAssignments};
+pub use write_assignment::{SqlInsertPolicy, SqlWriteAssignmentSite, SqlWriteAssignments};
 mod logical_explain;
 mod mv_identity;
 pub use mv_identity::MvIdentity;
@@ -91,7 +91,7 @@ pub(crate) use completion_driver::{
 pub use dml_catalog::{
     SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlTableSequenceAnalysis,
 };
-pub use logical_explain::SqlLogicalExplainCatalog;
+pub use logical_explain::{SqlColumnEstimates, SqlLogicalExplainCatalog, SqlOutputEstimates};
 pub use mv_rewrite::{
     MvRewriteDefinitionIndex, SqlImvAggregateContractFacts, SqlImvAggregateExecutionFacts,
     SqlImvAggregateExecutionStateColumnFacts, SqlImvAggregateStateColumnFacts,
@@ -1922,6 +1922,35 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     /// Who reads the relations the definition names. It never supplies a value
     /// to an expression: definitions reject session-dependent expressions.
     pub subject: CheckSubject,
+}
+
+/// Reads and refresh eligibility for an already admitted MV definition.
+#[derive(Debug, Clone, Default)]
+pub struct SqlMvPolicyAnalysis {
+    pub access: Box<[AccessRecord]>,
+    pub bindings: Vec<crate::binding::SqlTableBindingId>,
+    pub views: Vec<crate::planning::mv::SqlMvViewDependency>,
+    pub unversioned: bool,
+    pub non_deterministic: bool,
+    pub simple_scan: bool,
+}
+
+pub fn analyze_mv_policy_input(
+    context: SqlMvRefreshAnalysisContext<'_>,
+) -> Result<SqlMvPolicyAnalysis, SqlCompileError> {
+    context.control.check()?;
+    let functions = context
+        .functions
+        .snapshot_with_execution(context.sealed_functions);
+    Ok(crate::analyzer::analyze_mv_policies(
+        &context.query,
+        context.catalog.planner_table_provider(),
+        &context.current_database,
+        context.subject,
+        functions.as_ref(),
+        context.constant_policy,
+        &context.control,
+    )?)
 }
 
 /// A checked MV definition and the reads its authorization must cover.

@@ -55,7 +55,10 @@ pub fn read_stored_mv_query(
 }
 
 pub(crate) fn is_definition_failure(error: &AnalyzeError) -> bool {
-    if error.control_error().is_some() || error.source_failure().is_some() {
+    if error.control_error().is_some()
+        || error.source_failure().is_some()
+        || error.is_policy_error()
+    {
         return false;
     }
     if let Some(cause) =

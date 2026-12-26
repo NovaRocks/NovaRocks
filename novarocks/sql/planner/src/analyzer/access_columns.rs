@@ -171,6 +171,7 @@ pub(crate) struct AccessColumns {
     views: Vec<ViewFrame>,
     ordinary_table: bool,
     policy_applied: bool,
+    pub(super) mv_policy: Option<crate::compiler::SqlMvPolicyAnalysis>,
     /// The identity in effect outside every view body.
     root: CheckContext,
 }
@@ -178,6 +179,17 @@ pub(crate) struct AccessColumns {
 impl AccessColumns {
     /// Record a scan whose rows a worker reads from a table. System and
     /// metadata relations are answered elsewhere and do not call this.
+    pub(super) fn policy_source(&mut self, binding: Option<crate::binding::SqlTableBindingId>) {
+        if let Some(report) = &mut self.mv_policy
+            && self.views.iter().any(|frame| frame.policy_input.is_some())
+        {
+            if let Some(id) = binding {
+                report.bindings.push(id);
+            } else {
+                report.unversioned = true;
+            }
+        }
+    }
     pub(super) fn bind_ordinary_table(&mut self) {
         self.ordinary_table = true;
     }
@@ -289,8 +301,12 @@ impl AccessColumns {
         });
     }
 
-    pub(super) fn leave_policy(&mut self) {
-        self.views.pop().expect("policy expression frame");
+    pub(super) fn leave_policy(&mut self) -> &Names {
+        let frame = self.views.pop().expect("policy expression frame");
+        &self.reads[frame.occurrence]
+            .relation()
+            .expect("raw input")
+            .columns
     }
 
     pub(super) fn enter_view(

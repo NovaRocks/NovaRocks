@@ -954,6 +954,16 @@ impl CoordinatorSystemTableFacts {
         {
             return Ok("STALE");
         }
+        if !crate::mv::domain::freshness::policy_sources_current(
+            Some(publication),
+            self.owners.connector_control.as_ref(),
+            &self.scope.connector_context,
+            None,
+        )
+        .await?
+        {
+            return Ok("STALE");
+        }
         if self.owners.view_read_functions.is_none() {
             return Ok("UNKNOWN");
         }

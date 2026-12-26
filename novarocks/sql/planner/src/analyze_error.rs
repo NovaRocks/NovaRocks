@@ -565,7 +565,7 @@ impl AnalyzeError {
         self.span = (!span.is_empty()).then_some(span);
         self
     }
-    pub(crate) fn is_policy_error(&self) -> bool {
+    pub fn is_policy_error(&self) -> bool {
         self.policy
     }
 

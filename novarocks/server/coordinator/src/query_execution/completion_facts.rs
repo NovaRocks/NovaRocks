@@ -596,14 +596,14 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 identities: &self.scope.view_owners,
                 stop: self.scope.connector_context.stop(),
             }
-            .resolve(|facts,request| {
+            .resolve_with_overlays(|facts,request| {
                 let control=crate::query_execution::planning::sql_compile_control_from_connector_request(&self.scope.connector_context);
                 let candidates=facts.catalog_candidates(&request.relation,&control)?;
                 if !candidates.is_empty() {
                     facts.qualifications=self.scope.bindings.observe_catalog_qualifications(&candidates,self.owners.catalog_application.as_deref())?;
                 }
                 Ok(())
-            },needs)
+            },needs,&self.scope.query_local_overlays)
             .await;
         }
         let _round = self.resolving.lock().await;

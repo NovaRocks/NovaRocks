@@ -2452,3 +2452,25 @@ fn cluster_memory_errors_preserve_limit_kind_and_cumulative_effects() {
         assert!(!result.message.contains("Please try again"));
     }
 }
+
+#[test]
+fn insert_policy_failure_does_not_depend_on_remote_detail() {
+    let fact = FailureFact::new(
+        FailureClass::Data,
+        novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+    );
+    let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
+        fact,
+        SafeDetail::truncating("worker detail"),
+        ExecutionFailureSite::Coordinator,
+    ));
+    let wire = query_error(TrinoErrorSource::Execution {
+        error: &error,
+        sql: "INSERT INTO orders VALUES (1)",
+    });
+    assert_wire(&wire, "PERMISSION_DENIED");
+    assert_eq!(
+        wire.message,
+        "Access Denied: Cannot insert row that does not match a row filter"
+    );
+}

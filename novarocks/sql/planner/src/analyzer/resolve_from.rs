@@ -636,6 +636,10 @@ impl<'a> super::AnalyzerContext<'a> {
         // Build scope
         let mut scope = self.new_scope();
         let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
+        self.factory
+            .borrow_mut()
+            .access
+            .policy_source(Some(source.binding));
         let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
@@ -786,6 +790,10 @@ impl<'a> super::AnalyzerContext<'a> {
             .map(|column| scope.add_table_column(Some(qualifier), column, self.control))
             .collect::<Result<Vec<_>, AnalyzeError>>()?;
         let crate::planner::table::ScanSource::Sql(source) = &table.source;
+        self.factory
+            .borrow_mut()
+            .access
+            .policy_source(Some(source.binding));
         let occurrence = self.factory.borrow_mut().access.bind(
             novarocks_catalog_types::naming::TableIdentity::new(
                 &source.table.catalog,
@@ -926,6 +934,7 @@ impl<'a> super::AnalyzerContext<'a> {
             required_columns.push(ordinal);
         }
         let occurrence = if statement_relation.is_none() {
+            self.factory.borrow_mut().access.policy_source(None);
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 declaration.binding.catalog_name(),
                 &declaration.schema,
@@ -1185,6 +1194,7 @@ impl<'a> super::AnalyzerContext<'a> {
             let resolved =
                 self.catalog
                     .resolve_table_changes(invocation, None, None, &context.subject)?;
+            self.factory.borrow_mut().access.policy_source(None);
             self.factory.borrow_mut().access.table_changes(&resolved);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias

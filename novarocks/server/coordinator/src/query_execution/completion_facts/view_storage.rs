@@ -353,7 +353,7 @@ impl CoordinatorCatalogFacts {
                 None
             }
         };
-        let Some(candidate) = observe_mv_storage_candidate_in_query(
+        let Some(mut candidate) = observe_mv_storage_candidate_in_query(
             view,
             expected,
             &self.scope.bindings,
@@ -372,6 +372,23 @@ impl CoordinatorCatalogFacts {
         else {
             return Ok(None);
         };
+        if matches!(usage, ViewStorageUse::Rewrite(..))
+            && candidate.current.publication_policy_applied()
+        {
+            tracing::debug!(view = %view.definition.identity.fqn(), "Skipping MV rewrite because stored rows were computed under read policies");
+            return Ok(None);
+        }
+        // Inventory already compared this publication before qualifying its definition.
+        if !matches!(usage, ViewStorageUse::Inventory) {
+            candidate.policy_current = crate::mv::domain::freshness::policy_sources_current(
+                candidate.current.servable_publication(),
+                self.owners.connector_control.as_ref(),
+                context,
+                None,
+            )
+            .await
+            .map_err(connector_error)?;
+        }
         let policy = match usage {
             ViewStorageUse::Historical(_) => None,
             ViewStorageUse::NamedRead | ViewStorageUse::Inventory | ViewStorageUse::Rewrite(..) => {

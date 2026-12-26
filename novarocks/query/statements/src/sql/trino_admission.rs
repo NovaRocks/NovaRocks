@@ -319,10 +319,6 @@ pub enum TrinoStatementPreparation {
     ShowBranches(ast::TrinoShowBranches),
     Insert(ast::TrinoInsert),
     Delete(ast::TrinoDelete),
-    DeleteEntireBranch {
-        table: ObjectName,
-        branch: String,
-    },
     Update(ast::TrinoUpdate),
     Merge(ast::TrinoMerge),
     Call(ast::TrinoCall),
@@ -591,17 +587,7 @@ fn select_trino_statement_owner(
                 super::dml_admission::admit_delete_predicate(source, predicate)
                     .map_err(QueryServiceError::from_user_error)?;
             }
-            if node.predicate.is_none()
-                && node.table.query_period.is_none()
-                && let Some(branch) = &node.table.branch
-            {
-                Prepare(Preparation::DeleteEntireBranch {
-                    table: lower_object_name(&node.table.name),
-                    branch: branch.value.clone(),
-                })
-            } else {
-                Prepare(Preparation::Delete(node))
-            }
+            Prepare(Preparation::Delete(node))
         }
         Statement::Update(node) => Prepare(Preparation::Update(node)),
         Statement::Merge(node) => Prepare(Preparation::Merge(node)),
@@ -933,16 +919,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_unfiltered_explicit_branch_selects_whole_branch_delete() {
-        let TrinoStatementAction::Prepare(TrinoStatementPreparation::DeleteEntireBranch {
-            table,
-            branch,
-        }) = admit(r#"DELETE FROM lake."schema.with.dot".t @"Audit-Ref""#).unwrap()
+    fn delete_retains_target_until_policy_selection() {
+        let TrinoStatementAction::Prepare(TrinoStatementPreparation::Delete(node)) =
+            admit(r#"DELETE FROM lake."schema.with.dot".t @"Audit-Ref""#).unwrap()
         else {
-            panic!("expected whole-branch delete");
+            panic!("expected DELETE")
         };
-        assert_eq!(table.parts, ["lake", "schema.with.dot", "t"]);
-        assert_eq!(branch, "Audit-Ref");
+        assert_eq!(
+            lower_object_name(&node.table.name).parts,
+            ["lake", "schema.with.dot", "t"]
+        );
+        assert_eq!(node.table.branch.unwrap().value, "Audit-Ref");
+        assert!(node.predicate.is_none());
 
         for sql in [
             "DELETE FROM lake.db.t",

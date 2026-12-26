@@ -278,3 +278,45 @@ fn empty_text_is_a_message_and_only_all_nulls_mean_default() {
         }
     }
 }
+
+#[test]
+fn insert_guard_is_trusted_only_and_fails_both_false_and_unknown() {
+    use novarocks_failure_types::kernel_reason::{
+        INSERT_ROW_FILTER_MESSAGE, INSERT_ROW_FILTER_VIOLATION,
+    };
+    let catalog = installed_functions(|builder| SystemFunctions.contribute(builder));
+    let id = FunctionId::try_new("builtin.scalar/assert_insert_row/v1").unwrap();
+    let args = [argument(DataType::Boolean)];
+    let public = CallCase::scalar(
+        "assert_insert_row",
+        &catalog,
+        CallBinding::User("assert_insert_row"),
+        &args,
+    );
+    assert!(matches!(
+        public.bind(&CompileRecorder::new(None)),
+        Err(FunctionBindingError::HiddenFunction)
+    ));
+    let call = CallCase::scalar(
+        "assert_insert_row",
+        &catalog,
+        CallBinding::Trusted(&id),
+        &args,
+    );
+    let conditions: ArrayRef = Arc::new(BooleanArray::from(vec![Some(true), Some(false), None]));
+    let expected: ArrayRef = Arc::new(BooleanArray::from(vec![Some(true), None, None]));
+    let denied = || ExpectedRow::RowError {
+        message: INSERT_ROW_FILTER_MESSAGE,
+        public_diagnostic: None,
+        reason: DataFailureReason::Domain(INSERT_ROW_FILTER_VIOLATION),
+    };
+    check_scalar(&ScalarCase::new(
+        call,
+        3,
+        &[EvaluatedArgument::Column(&conditions)],
+        &FunctionValueType::new(DataType::Boolean, false),
+        Some(&expected),
+        &[ExpectedRow::Value, denied(), denied()],
+    ))
+    .unwrap();
+}

@@ -933,12 +933,6 @@ async fn make_delete_explain_preparation(
         }
     };
     let reference = if statement.target.branch_is_explicit() {
-        if statement.selection.is_none() {
-            return Ok(Err(QueryServiceError::new(
-                QueryServiceErrorKind::Unsupported,
-                "EXPLAIN does not support a whole-branch DELETE",
-            )));
-        }
         match statement.target.table_and_reference() {
             Ok((_, reference)) => Some(reference.to_owned()),
             Err(error) => return Ok(Err(internal_error(error))),
@@ -978,7 +972,7 @@ async fn make_delete_explain_preparation(
             snapshot_id: decision.snapshot_id,
             constrained_columns: &decision.constrained_columns,
         }),
-        DeletePath::RowLevel => {
+        DeletePath::RowLevel(policies) => {
             let (snapshot_id, strategy) = if let Some(reference) = &reference {
                 match crate::query_execution::connector_read_facts::observe_delete_target_on_ref(
                     kernel.connector_control_host(),
@@ -1016,9 +1010,13 @@ async fn make_delete_explain_preparation(
                 )
                 .map_err(internal_error)?;
                 let overlay = delete::absorption::original_target_explain_overlay(
-                    &target, &original, reference,
+                    &target,
+                    &original,
+                    reference.clone(),
                 )
-                .map_err(internal_error)?;
+                .map_err(internal_error)?
+                .with_mutation_target(&target.table, reference)
+                .with_target_policies(policies);
                 let planning_context =
                     novarocks_connector_api::connector::ConnectorPlanningContext::try_from_request(
                         connector,

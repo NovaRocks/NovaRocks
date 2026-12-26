@@ -474,6 +474,18 @@ impl MvKeyedObservedCurrentDocuments {
             )
     }
 
+    /// Resolution selected the binding referenced by this publication, even
+    /// when the public root points at a later definition.
+    pub fn publication_policy_applied(&self) -> bool {
+        self.publication.is_some()
+            && self
+                .versions
+                .binding_document
+                .view
+                .as_ref()
+                .is_some_and(|view| view.policy_applied)
+    }
+
     pub fn servable_publication(&self) -> Option<&KeyedPublicationDocument> {
         let binding = self.versions.binding_document.view.as_ref()?;
         if binding.view_uuid != Some(self.public_view.version.uuid) {

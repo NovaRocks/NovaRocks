@@ -47,7 +47,7 @@ pub(super) fn register(
 ) -> Result<(), FunctionCatalogError> {
     let implementation_id =
         PureImplementationId::try_new("builtin.scalar/assert_true/selected-v1")?;
-    let overload = |arguments, implementation| ScalarOverload {
+    let overload = |arguments, implementation, id: &PureImplementationId| ScalarOverload {
         signature: Signature::new(arguments, TypeSpec::Boolean),
         effects: FunctionEffectDeclaration {
             value_stability: FunctionVolatility::Immutable,
@@ -59,7 +59,7 @@ pub(super) fn register(
             observable_effects: ObservableEffects::NONE,
             environment_dependencies: Box::new([]),
         },
-        implementation_id: implementation_id.clone(),
+        implementation_id: id.clone(),
         dependencies: Vec::new(),
         may_raise_invocation_data: false,
         result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),
@@ -79,13 +79,30 @@ pub(super) fn register(
             overloads: vec![
                 overload(
                     vec![TypeSpec::Boolean],
-                    ScalarImplementation::Row(RowKernelFactory::new(AssertTrue)),
+                    ScalarImplementation::Row(RowKernelFactory::new(AssertTrue { insert: false })),
+                    &implementation_id,
                 ),
                 overload(
                     vec![TypeSpec::Boolean, TypeSpec::Utf8],
                     batch(|_, _, _, _| Ok(AssertTrueWithMessage)),
+                    &implementation_id,
                 ),
             ],
+        },
+    )?;
+    builder.register_partial_scalar(
+        "system",
+        ScalarPartialDefinition {
+            facts: ScalarFunctionFacts {
+                name: "assert_insert_row",
+                visibility: FunctionVisibility::Hidden,
+                description: "",
+            },
+            overloads: vec![overload(
+                vec![TypeSpec::Boolean],
+                ScalarImplementation::Row(RowKernelFactory::new(AssertTrue { insert: true })),
+                &PureImplementationId::try_new("builtin.scalar/assert_insert_row/selected-v1")?,
+            )],
         },
     )
 }
@@ -124,7 +141,26 @@ fn assertion(condition: Option<bool>, message: &str) -> Result<RowResult<bool>, 
     )))
 }
 
-struct AssertTrue;
+#[derive(Debug)]
+struct InsertDenied;
+impl fmt::Display for InsertDenied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_MESSAGE)
+    }
+}
+impl std::error::Error for InsertDenied {}
+impl FailureProjection for InsertDenied {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Data,
+            novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+        )
+    }
+}
+
+struct AssertTrue {
+    insert: bool,
+}
 
 impl RowFunction for AssertTrue {
     type Inputs = Boolean;
@@ -155,6 +191,9 @@ impl RowFunction for AssertTrue {
         _: &mut (),
         _: &'row RowWork<'control>,
     ) -> Result<RowResult<bool>, RowFailure> {
+        if self.insert && condition != Some(true) {
+            return Err(RowFailure::data(InsertDenied));
+        }
         assertion(condition, FALSE_MESSAGE)
     }
 }

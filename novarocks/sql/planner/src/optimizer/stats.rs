@@ -817,6 +817,55 @@ pub(crate) fn filter_statistics(
     Ok(stats)
 }
 
+/// Project a filter for a statistics display. Costing floors small row
+/// estimates and substitutes a ratio for missing facts. Neither convention
+/// describes the output of a query. Keep only complete grounded estimates.
+pub(crate) fn estimate_output_filter(
+    arena: &ScalarArena,
+    mut input: Statistics,
+    predicates: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<Statistics>, SqlCompileError> {
+    if input.grounded_rows.value() == Some(0.) {
+        return Ok(Some(input));
+    }
+    let mut conjuncts = Vec::new();
+    for &predicate in predicates {
+        flatten_and_scalar(arena, predicate, &mut conjuncts, work)?;
+    }
+    let mut ids = Vec::new();
+    for id in conjuncts {
+        if super::scalar_expr::is_true_literal(arena, id, work.control())? {
+            continue;
+        }
+        if matches!(arena.node(id), ScalarNode::Literal(l) if matches!(l.0, LiteralValue::Bool(false) | LiteralValue::Null))
+            || matches!(arena.node(id), ScalarNode::Constant(_))
+        {
+            input.grounded_rows = GroundedRows::Known(0.);
+            return Ok(Some(input));
+        }
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Ok(Some(input));
+    }
+    let (_, estimate) = filter::evaluate(arena, &input.column_statistics, None, &ids, work)?;
+    if !estimate.complete {
+        return Ok(None);
+    }
+    input.grounded_rows = input.grounded_rows.map(|rows| rows * estimate.ratio);
+    for (id, stat) in &mut input.column_statistics {
+        work.step()?;
+        if let Some(facts) = estimate.columns.get(id) {
+            stat.grounded = *facts;
+        } else if estimate.ratio < 1. {
+            // A filter on another column does not establish which extrema survive.
+            stat.grounded.bounds = None;
+        }
+    }
+    Ok(Some(input))
+}
+
 struct Selectivity {
     cost: f64,
     grounded: Option<f64>,

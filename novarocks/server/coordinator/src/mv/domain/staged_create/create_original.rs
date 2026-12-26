@@ -2305,7 +2305,7 @@ mod original_stage_tests {
                 .collect::<Vec<_>>(),
             [
                 ("id", &ConnectorDataType::BigInt, true),
-                ("n", &ConnectorDataType::BigInt, false),
+                ("n", &ConnectorDataType::BigInt, true),
             ]
         );
         assert!(!application_properties.contains_key("format-version"));

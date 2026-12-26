@@ -468,6 +468,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
         )
         .map_err(document_error)?;
     let requires_view_replacement = replace_state_layout
+        || input.observed_current.publication_policy_applied()
+        || candidate.policy_requires_full
         || (!first_view_publication
             && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));
     let binding = &candidate.observed.document;
@@ -549,8 +551,11 @@ pub(crate) async fn plan_private_aggregate_refresh(
     } else {
         None
     };
-    let inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
+    let mut inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
         .map_err(RefreshError::user)?;
+    if let Some(policies) = sources.policies() {
+        inputs.set_policy_sources(policies.sources.clone(), policies.freshness);
+    }
     let same_source_endpoints = baseline.from.as_deref() == Some(inputs.inputs());
     let predecessor = baseline.from.as_deref();
     let source_baseline =

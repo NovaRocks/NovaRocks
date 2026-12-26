@@ -28,6 +28,7 @@ use std::sync::Arc;
 pub(crate) enum PolicyParent {
     #[default]
     Root,
+    Insert,
     View(CompileNeedId),
     Expression(CompileNeedId, usize),
 }
@@ -40,6 +41,12 @@ pub struct RelationPolicyRequest {
     pub columns: Names,
     pub span: Span,
     pub(crate) parent: PolicyParent,
+}
+
+impl RelationPolicyRequest {
+    pub fn is_generated_target(&self) -> bool {
+        self.parent == PolicyParent::Root && self.span == novarocks_sql_parser::SYNTHETIC
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -86,7 +93,7 @@ impl RelationPolicyFacts {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct BoundPolicy {
     pub expression: ast::Expr,
     pub context: CheckContext,
@@ -95,15 +102,17 @@ pub(crate) struct BoundPolicy {
     pub references: Vec<Reference>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct PolicyOccurrence {
     pub id: CompileNeedId,
     pub request: RelationPolicyRequest,
     pub expressions: Vec<BoundPolicy>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct PolicyBindings {
+    pub(crate) caller: Option<AccessSubject>,
+    pub(crate) time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     pub(crate) occurrences: Vec<PolicyOccurrence>,
 }
 
@@ -142,7 +151,7 @@ impl PolicyBindings {
             let request = &site.request;
             &request.parent == parent
                 && &request.relation == relation
-                && &request.context == context
+                && (&request.context == context || (request.context.delegated==context.delegated && matches!(context.subject,CheckSubject::Statement) && matches!(&request.context.subject,CheckSubject::Explicit(owner) if self.caller.as_ref()==Some(owner))))
         });
         let first = sites.next();
         // The generated $partitions body uses its own parser coordinates.
@@ -179,7 +188,7 @@ impl PolicyBindings {
         let mut parent = &request.parent;
         loop {
             let occurrence = match parent {
-                PolicyParent::Root => return false,
+                PolicyParent::Root | PolicyParent::Insert => return false,
                 PolicyParent::View(id) => self.ancestor(*id),
                 PolicyParent::Expression(id, index) => {
                     let ancestor = self.ancestor(*id);
@@ -211,7 +220,12 @@ impl CatalogCompletionState {
         &mut self,
         control: &super::super::SqlCompileControl,
     ) -> Result<(), SqlCompileError> {
-        let Some(caller) = self.facts.iter().find_map(|f| f.policy_caller.as_ref()) else {
+        let Some(caller) = self
+            .facts
+            .iter()
+            .find_map(|f| f.policy_caller.as_ref())
+            .or(self.discovery.bindings.caller.as_ref())
+        else {
             return Ok(());
         };
         let first = !self.discovery.started;
@@ -361,19 +375,65 @@ impl CatalogCompletionState {
         Ok(())
     }
 
+    pub(in crate::compiler) fn add_insert_policy(
+        &mut self,
+        target: &crate::compiler::SqlInsertPolicy,
+        control: &super::super::SqlCompileControl,
+    ) -> Result<(), SqlCompileError> {
+        let id = CompileNeedId::new(self.next_need_ordinal);
+        self.next_need_ordinal = self.next_need_ordinal.checked_add(1).ok_or_else(|| {
+            SqlCompileError::InvalidRequest("policy need identity overflow".into())
+        })?;
+        let request = RelationPolicyRequest {
+            relation: target.relation.clone(),
+            context: Default::default(),
+            branch: target.branch.clone(),
+            columns: target.columns.iter().cloned().collect(),
+            span: novarocks_sql_parser::SYNTHETIC,
+            parent: PolicyParent::Insert,
+        };
+        // No target lookup: INSERT already owns its write declaration. Only
+        // subquery dependencies can add real catalog requests here.
+        let mut need = CatalogRelationNeed::try_new(
+            id,
+            target.relation.clone(),
+            CatalogLookupTarget::Table {
+                mode: self.lookup_mode,
+            },
+        )
+        .map_err(|e| SqlCompileError::InvalidRequest(e.to_string()))?;
+        need.policy = Some(Box::new(request));
+        let fact = CatalogRelationFact::policies(&need, target.facts.clone());
+        Arc::make_mut(&mut self.discovery.bindings).caller = Some(target.caller.clone());
+        let original = std::mem::replace(&mut self.needs, Box::from([need]));
+        self.record_policies(Box::from([fact]), control, original.into_vec())?;
+        self.finish_round(control)
+    }
     pub(super) fn accept_policies(
         &mut self,
         facts: Box<[CatalogRelationFact]>,
         control: &super::super::SqlCompileControl,
     ) -> Result<(), SqlCompileError> {
+        self.record_policies(facts, control, Vec::new())?;
+        self.finish_round(control)
+    }
+    fn record_policies(
+        &mut self,
+        facts: Box<[CatalogRelationFact]>,
+        control: &super::super::SqlCompileControl,
+        mut needs: Vec<CatalogRelationNeed>,
+    ) -> Result<(), SqlCompileError> {
+        let existing = needs.len();
         let caller = self
             .facts
             .iter()
             .find_map(|f| f.policy_caller.as_ref())
-            .expect("policies requested for a statement");
-        let mut needs = Vec::new();
+            .or(self.discovery.bindings.caller.as_ref())
+            .expect("policies requested for a statement")
+            .clone();
         let bindings =
             Arc::get_mut(&mut self.discovery.bindings).expect("discovery owns policy bindings");
+        bindings.caller = Some(caller.clone());
         let mut facts = facts.into_vec();
         facts.sort_by_key(CatalogRelationFact::id);
         for (request, fact) in self.needs.iter().zip(facts) {
@@ -405,7 +465,7 @@ impl CatalogCompletionState {
                     };
                     AnalyzeError::invalid_policy(column.is_some(), message, request.span)
                 };
-                if bindings.recursive(request, column.as_deref(), caller) {
+                if bindings.recursive(request, column.as_deref(), &caller) {
                     return Err(invalid("recursive policy").into());
                 }
                 let expression = novarocks_sql_parser::parser::parse_expression(&policy.sql)
@@ -454,8 +514,8 @@ impl CatalogCompletionState {
             });
         }
         self.discovery_round = true;
-        self.all_needs.extend(needs.iter().cloned());
+        self.all_needs.extend(needs[existing..].iter().cloned());
         self.needs = needs.into_boxed_slice();
-        self.finish_round(control)
+        Ok(())
     }
 }

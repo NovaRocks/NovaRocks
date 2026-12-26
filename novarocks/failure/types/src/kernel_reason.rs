@@ -81,3 +81,9 @@ pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
 
 pub const PATH_EVALUATION_ERROR: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(50).unwrap());
+
+/// An assigned INSERT row failed its target policy. This is never caught by TRY.
+pub const INSERT_ROW_FILTER_VIOLATION: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(423).unwrap());
+pub const INSERT_ROW_FILTER_MESSAGE: &str =
+    "Access Denied: Cannot insert row that does not match a row filter";

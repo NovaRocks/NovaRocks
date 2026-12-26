@@ -82,12 +82,24 @@ impl SqlWriteAssignmentSite {
     }
 }
 
+/// Row constraints for the assigned target, in actual writer order.
+#[derive(Clone, Debug)]
+pub struct SqlInsertPolicy {
+    pub relation: novarocks_catalog_types::naming::TableIdentity,
+    pub caller: novarocks_access_control::AccessSubject,
+    pub columns: Vec<String>,
+    pub hidden: Vec<(String, FunctionValueType)>,
+    pub facts: super::RelationPolicyFacts,
+    pub branch: Option<String>,
+}
+
 /// Already owned, strictly ordered sparse occurrences. The application supplies
 /// their original allocation; construction adds no policy cap or hidden sort.
 #[derive(Clone, Debug)]
 pub struct SqlWriteAssignments {
     sites: Box<[SqlWriteAssignmentSite]>,
     mutation_description: bool,
+    pub(crate) insert_policy: Option<std::sync::Arc<SqlInsertPolicy>>,
 }
 impl SqlWriteAssignments {
     pub fn try_new(
@@ -105,6 +117,7 @@ impl SqlWriteAssignments {
         Ok(Self {
             sites,
             mutation_description: false,
+            insert_policy: None,
         })
     }
     /// The original UPDATE/MERGE source projects complete SET/INSERT sites
@@ -119,6 +132,9 @@ impl SqlWriteAssignments {
         self.mutation_description
     }
 
+    pub fn set_insert_policy(&mut self, policy: std::sync::Arc<SqlInsertPolicy>) {
+        self.insert_policy = Some(policy);
+    }
     pub fn sites(&self) -> &[SqlWriteAssignmentSite] {
         &self.sites
     }
