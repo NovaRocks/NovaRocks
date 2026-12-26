@@ -77,7 +77,19 @@ impl ProbeWindow {
     }
 
     pub fn completed(&self, step: ProbeStep) -> std::io::Result<bool> {
-        self.path(step, "done")?.try_exists()
+        match std::fs::read_to_string(self.directory.join("failure")) {
+            Ok(detail) => Err(std::io::Error::other(detail)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.path(step, "done")?.try_exists()
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn fail(&self, detail: &str) -> std::io::Result<()> {
+        let pending = self.directory.join("failure.pending");
+        std::fs::write(&pending, detail)?;
+        std::fs::rename(pending, self.directory.join("failure"))
     }
 }
 
@@ -221,5 +233,34 @@ impl TaskHold {
             return Err("invalid Task memory hold reservation".into());
         }
         Ok(())
+    }
+}
+
+/// Signals carry no input. The Task and byte count come from the role grant.
+#[derive(Debug, Clone)]
+pub struct TaskSignals(PathBuf);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Arrived,
+    Reserve,
+    Reserved,
+    Advance,
+    Advanced,
+    Released,
+}
+
+impl TaskSignals {
+    pub fn new(root: &std::path::Path, token: &str, worker: usize) -> Result<Self, String> {
+        crate::registry_hold_socket_path(token)?;
+        Ok(Self(root.join(format!("memory-{token}-{worker}"))))
+    }
+
+    pub fn publish(&self, signal: Signal) -> std::io::Result<()> {
+        std::fs::create_dir(self.0.with_extension(format!("{signal:?}")))
+    }
+
+    pub fn received(&self, signal: Signal) -> std::io::Result<bool> {
+        self.0.with_extension(format!("{signal:?}")).try_exists()
     }
 }

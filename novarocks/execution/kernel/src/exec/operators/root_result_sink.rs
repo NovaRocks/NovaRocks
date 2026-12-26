@@ -243,6 +243,15 @@ impl StepOperator for RootResultSinkOperator {
         if idle || waiting {
             return Ok(StepResult::new(None, self.next.clone(), 0));
         }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(rows) = self.holding.filter(|rows| *rows > 0)
+            && let Some(wait) = ctx.hold_memory_position(
+                crate::runtime::memory_test_control::Position::AcceptedRoot(rows),
+            )?
+        {
+            self.next = NextStep::Wait(wait);
+            return Ok(StepResult::new(None, self.next.clone(), 0));
+        }
         let step = self.writer()?.advance();
         let mut rows = 0;
         self.next = match unless_stopped(step, RootWriterStep::Closed)? {

@@ -264,6 +264,7 @@ marker_registry! {
     TASK_SPLIT_QUEUE_CLOSE => ("NOVAROCKS_TASK_SPLIT_QUEUE_CLOSE", Reader, Observation(ReaderMarker), ["task", "attempt", "plan_node", "queued_bytes", "queued_items"]),
     TASK_SPLIT_WINDOW_SEND => ("NOVAROCKS_TASK_SPLIT_WINDOW_SEND", Coordinator, Observation(ReaderMarker), ["token", "execution_id", "backend", "stage", "task", "attempt", "plan_node", "quote_bytes", "retained_bytes", "suffix", "used_weight"]),
     TASK_SPLIT_WINDOW_WIRE => ("NOVAROCKS_TASK_SPLIT_WINDOW_WIRE", Coordinator, Observation(ReaderMarker), ["token", "execution_id", "backend", "stage", "task", "attempt", "plan_node", "operation", "fingerprint", "request_bytes"]),
+    TASK_MEMORY_HOLD => ("NOVAROCKS_TASK_MEMORY_HOLD", Task, FaultInjection, ["token", "stage", "task", "operator", "phase", "bytes", "q", "f", "e"]),
     TASK_SPLIT_CONSUMPTION_HOLD => ("NOVAROCKS_TASK_SPLIT_CONSUMPTION_HOLD", Task, FaultInjection, ["token", "stage", "task", "plan_node", "phase"]),
     TASK_SPLIT_WINDOW_PAUSE => ("NOVAROCKS_TASK_SPLIT_WINDOW_PAUSE", Coordinator, Observation(ReaderMarker), ["task", "attempt", "plan_node", "queued_bytes", "queued_items", "used_weight", "pending_items", "pending_bytes", "suffix"]),
     TASK_SPLIT_WINDOW_ADOPT => ("NOVAROCKS_TASK_SPLIT_WINDOW_ADOPT", Coordinator, Observation(ReaderMarker), ["task", "attempt", "plan_node", "queued_bytes", "queued_items"]),

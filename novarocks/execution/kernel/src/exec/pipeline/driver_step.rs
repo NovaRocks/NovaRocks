@@ -584,6 +584,25 @@ impl<'a> DriverStep<'a> {
     }
 
     // Design: ADR-0345 (docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn hold_memory_position(
+        &self,
+        position: crate::runtime::memory_test_control::Position,
+    ) -> ExecutionResult<Option<super::step::WaitFact>> {
+        let (Some(control), Some(memory), Some(site)) = (
+            self.work
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.memory_test_control.as_ref()),
+            self.memory_context,
+            self.site,
+        ) else {
+            return Ok(None);
+        };
+        self.checkpoint()?;
+        control.reach(position, site.operator_ordinal, memory)
+    }
+
     /// Re-entry checks the original restriction even on a zero-growth step.
     pub(crate) fn wait_for_growth(
         &mut self,

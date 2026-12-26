@@ -989,6 +989,22 @@ impl InputEncodingPolicy for ProjectOperator {
     }
 }
 impl TransformKernel for ProjectOperator {
+    #[cfg(novarocks_dev_controls)]
+    fn admission(
+        &self,
+        ctx: &mut DriverStep<'_>,
+        input: &crate::exec::pipeline::input::RawInput,
+    ) -> ExecutionResult<Option<crate::exec::pipeline::step::AdmissionNext>> {
+        if input.rows() == 0 {
+            return Ok(None);
+        }
+        Ok(ctx
+            .hold_memory_position(crate::runtime::memory_test_control::Position::Input(
+                input.rows(),
+            ))?
+            .map(crate::exec::pipeline::step::AdmissionNext::Wait))
+    }
+
     fn end_input(
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,

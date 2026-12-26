@@ -85,6 +85,13 @@ pub fn controlled_stream_observation() -> Controlled {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn controlled_memory(hold: novarocks_dev_controls::memory::TaskHold) -> Controlled {
+    controlled_grants("task-memory-hold", false, false, 10_000, false, |grants| {
+        grants[0].parameters["memory_hold"] = serde_json::json!(hold);
+    })
+}
+
 fn controlled_grants(
     action: &str,
     follow_up: bool,
