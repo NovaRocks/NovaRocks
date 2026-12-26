@@ -1498,7 +1498,7 @@ async fn deadline_returns_only_the_usage_already_observed_on_the_original_statem
         .service
         .begin_queued_governed_query_statement(
             session.token(),
-            &fixture.workload.root_admission(),
+            &fixture.workload,
             Some(tokio::time::Instant::now() + Duration::from_secs(5)),
             Some(5000),
             None,
@@ -1541,7 +1541,7 @@ async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() 
     for granted in [false, true] {
         let fixture = Fixture::with_workload(
             None,
-            WorkloadConfig {
+            AdmissionConfig {
                 query_concurrency_limit: 1,
                 waiting_limit: 1,
             },
@@ -1550,7 +1550,7 @@ async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() 
         let holder = fixture.session(&first);
         let second = fixture.post(None);
         let next = fixture.session(&second);
-        let admission = fixture.workload.root_admission();
+        let admission = fixture.workload.clone();
         let _running = fixture
             .service
             .begin_queued_governed_query_statement(holder.token(), &admission, None, None, None)
@@ -1573,8 +1573,8 @@ async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() 
                 .settle_client_query(&first, user_canceled(), fixture.at(1))
                 .unwrap();
         }
-        assert_eq!(decision.settle_place(), granted);
-        assert!(!decision.settle_place());
+        assert_eq!(decision.settle_admission(), granted);
+        assert!(!decision.settle_admission());
         assert_eq!(received.try_iter().count(), usize::from(granted));
     }
 }

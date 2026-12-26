@@ -285,7 +285,7 @@ async fn concurrent_executions_preserve_every_delta_and_each_read_is_monotonic()
     let owner = service
         .begin_queued_governed_query_statement(
             register(&control, "root"),
-            &workload.root_admission(),
+            &workload,
             None,
             None,
             None,

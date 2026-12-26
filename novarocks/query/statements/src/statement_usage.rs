@@ -20,7 +20,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-// Design: ADR-0413 (docs/adr/ADR-0413-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
+// Design: ADR-0415 (docs/adr/ADR-0415-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
 #[derive(Default)]
 struct Totals {
     cpu_time_nanos: AtomicU64,

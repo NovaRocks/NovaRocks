@@ -77,7 +77,7 @@ struct Producer {
     state: Mutex<State>,
 }
 
-// Design: ADR-0413 (docs/adr/ADR-0413-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
+// Design: ADR-0415 (docs/adr/ADR-0415-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
 #[derive(Clone)]
 pub struct TaskStatisticsProducer(Arc<Producer>);
 
