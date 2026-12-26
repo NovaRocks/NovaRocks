@@ -1602,6 +1602,8 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         ArrayCommon,
         TemporalWriteAssignment,
         OperatorDecimalFloat,
+        SetDigestToHll,
+        TrySetDigestToHll,
     ];
     for domain in [
         SketchDomain::HyperLogLog,
@@ -1609,6 +1611,7 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         SketchDomain::QDigestReal,
         SketchDomain::QDigestDouble,
         SketchDomain::TDigest,
+        SketchDomain::SetDigest,
     ] {
         purposes.extend([
             BinaryToSketch(domain),

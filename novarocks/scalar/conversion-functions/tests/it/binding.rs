@@ -24,12 +24,13 @@ fn nominal(carrier: DataType, domain: ValueLogicalType) -> FunctionValueType {
     FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap()
 }
 
-const SKETCHES: [(SketchDomain, ValueLogicalType); 5] = [
+const SKETCHES: [(SketchDomain, ValueLogicalType); 6] = [
     (SketchDomain::HyperLogLog, ValueLogicalType::HyperLogLog),
     (SketchDomain::QDigestBigint, ValueLogicalType::QDigestBigint),
     (SketchDomain::QDigestReal, ValueLogicalType::QDigestReal),
     (SketchDomain::QDigestDouble, ValueLogicalType::QDigestDouble),
     (SketchDomain::TDigest, ValueLogicalType::TDigest),
+    (SketchDomain::SetDigest, ValueLogicalType::SetDigest),
 ];
 
 #[test]
@@ -106,6 +107,13 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             (TrySketchToBinary(domain), sketch, binary.clone()),
         ]);
     }
+    for op in [SetDigestToHll, TrySetDigestToHll] {
+        samples.push((
+            op,
+            nominal(DataType::Binary, ValueLogicalType::SetDigest),
+            nominal(DataType::Binary, ValueLogicalType::HyperLogLog),
+        ));
+    }
     assert_eq!(overloads.len(), samples.len());
     for (op, source, target) in samples {
         let pattern = ExactPattern::Conversion(op);
@@ -123,6 +131,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
                 | TryTemporalClock
                 | TryBinaryToSketch(_)
                 | TrySketchToBinary(_)
+                | TrySetDigestToHll
         );
         assert_eq!(
             effects.failure_behavior,
@@ -157,7 +166,9 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             | BinaryToSketch(_)
             | TryBinaryToSketch(_)
             | SketchToBinary(_)
-            | TrySketchToBinary(_) => None,
+            | TrySketchToBinary(_)
+            | SetDigestToHll
+            | TrySetDigestToHll => None,
             TryTextJsonPath => Some(TextJsonPath),
             TryTemporal => Some(Temporal),
             TryTemporalZone => Some(TemporalZone),
@@ -658,4 +669,49 @@ fn tdigest_decodes_on_cast_and_only_try_cast_nulls_malformed_input() {
             &[Value, SqlNull, SqlNull, Value, Value],
         );
     }
+}
+
+#[test]
+fn setdigest_extraction_checks_only_the_version_and_hll_extent() {
+    use ExpectedRow::{RowError, SqlNull, Value};
+    use arrow_array::BinaryArray;
+    let sketch = nominal(DataType::Binary, ValueLogicalType::SetDigest);
+    let hll = nominal(DataType::Binary, ValueLogicalType::HyperLogLog);
+    let prefix = &[1, 8, 0, 0, 0, 2, 11, 1, 0, 0x81, 0x29, 0xe1, 0x30][..];
+    let invalid_hll = &[1, 1, 0, 0, 0, 0xfe][..];
+    let input: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(prefix),
+        Some(&[0][..]),
+        None,
+        Some(invalid_hll),
+        Some(prefix),
+    ]));
+    let expected: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&prefix[5..]),
+        None,
+        None,
+        Some(&invalid_hll[5..]),
+        Some(&prefix[5..]),
+    ]));
+    let bad_version = RowError {
+        reason: DataFailureReason::Domain(kernel_reason::INVALID_SETDIGEST),
+        message: "Legacy version of SetDigest cannot cast to HyperLogLog",
+        public_diagnostic: None,
+    };
+    check(
+        SetDigestToHll,
+        &sketch,
+        &input,
+        &hll,
+        &expected,
+        &[Value, bad_version, SqlNull, Value, Value],
+    );
+    check(
+        TrySetDigestToHll,
+        &sketch,
+        &input,
+        &hll,
+        &expected,
+        &[Value, SqlNull, SqlNull, Value, Value],
+    );
 }
