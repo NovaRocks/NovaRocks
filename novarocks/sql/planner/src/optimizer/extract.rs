@@ -203,8 +203,8 @@ fn extract_group(
     let output_columns =
         output_columns_for_physical_expr(&op, &memo.scalars, output_columns, &children)?;
     let inner_output_property = winner
-        .enforcer
-        .as_ref()
+        .enforcers
+        .first()
         .map(|enforcer| enforcer.child_props.clone())
         .unwrap_or_else(|| winner.output.clone());
 
@@ -220,7 +220,7 @@ fn extract_group(
         && winner.operator_cumulative_cost.known == KnownCosts::ALL)
         .then(|| winner.operator_cumulative_cost.clone());
 
-    let inner_node = OptimizedOperatorNode {
+    let mut inner_node = OptimizedOperatorNode {
         op,
         children,
         stats: group_stats.clone(),
@@ -237,8 +237,7 @@ fn extract_group(
         },
     };
 
-    // If the winner has an enforcer, wrap the inner node.
-    if let Some(ref enforcer_info) = winner.enforcer {
+    for (index, enforcer_info) in winner.enforcers.iter().enumerate() {
         let enforcer_op = match &enforcer_info.kind {
             EnforcerKind::Distribution(spec) => {
                 Operator::PhysicalDistribution(PhysicalDistributionOp { spec: spec.clone() })
@@ -267,22 +266,25 @@ fn extract_group(
             }
         };
 
-        return Ok(OptimizedOperatorNode {
+        inner_node = OptimizedOperatorNode {
             op: enforcer_op,
             children: vec![inner_node],
-            stats: group_stats,
+            stats: group_stats.clone(),
             explain_stats: OptimizerExplainStats {
-                cost_estimate: winner.enforcer_cost_estimate.clone(),
+                cost_estimate: Some(enforcer_info.cost_estimate.clone()),
                 reorder_cost: None,
             },
-            output_columns,
+            output_columns: output_columns.clone(),
             execution_props: PlanExecutionProps {
-                output_property: winner.output.clone(),
-                child_output_properties: vec![inner_output_property],
+                output_property: winner
+                    .enforcers
+                    .get(index + 1)
+                    .map_or_else(|| winner.output.clone(), |next| next.child_props.clone()),
+                child_output_properties: vec![enforcer_info.child_props.clone()],
                 join_distribution: None,
                 scalar_arena: None,
             },
-        });
+        };
     }
 
     Ok(inner_node)

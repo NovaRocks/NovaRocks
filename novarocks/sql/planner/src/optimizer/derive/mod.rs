@@ -322,10 +322,30 @@ pub(crate) fn needed_enforcers(
     if !provided.distribution.satisfies(&required.distribution) {
         enforcers.push(EnforcerKind::Distribution(required.distribution.clone()));
     }
-    if !provided.ordering.satisfies(&required.ordering) {
+    let exchanged;
+    let input = if let Some(step) = enforcers.first() {
+        exchanged = enforcer_output(step, provided);
+        &exchanged
+    } else {
+        provided
+    };
+    if !input.ordering.satisfies(&required.ordering) {
         enforcers.push(EnforcerKind::Sort(required.ordering.clone()));
     }
     enforcers
+}
+
+pub(crate) fn enforcer_output(
+    kind: &EnforcerKind,
+    input: &PhysicalPropertySet,
+) -> PhysicalPropertySet {
+    match kind {
+        EnforcerKind::Distribution(spec) => enforcer::exchange_output(spec),
+        EnforcerKind::Sort(ordering) => PhysicalPropertySet {
+            distribution: input.distribution.clone(),
+            ordering: ordering.clone(),
+        },
+    }
 }
 
 /// Estimate the dimensional cost of an enforcer given group statistics.

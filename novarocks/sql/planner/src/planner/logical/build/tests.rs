@@ -3602,6 +3602,7 @@ fn m07_duplicate_and_window_projections_keep_complete_source_witnesses() {
             .map(AnalyzedProjectItem::into_planner)
             .collect(),
         &mut factory,
+        &crate::compiler::SqlCompileControl::unbounded(),
     )
     .unwrap();
     let columns = plan_output_columns(&plan).unwrap();

@@ -9125,28 +9125,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut current = self.lower_node(&plan.children[0])?;
-
-        let mut current_output_columns = plan.children[0].output_columns.clone();
-        let mut start = 0;
-        while start < window.window_exprs.len() {
-            let first = &window.window_exprs[start];
-            let mut end = start + 1;
-            while end < window.window_exprs.len()
-                && same_window_signature(&window.window_exprs[end], first)
-            {
-                end += 1;
-            }
-            current = self.lower_window_group(
-                current,
-                &current_output_columns,
-                &window.window_exprs[start..end],
-                &window_columns[start..end],
-                start == 0,
-            )?;
-            current_output_columns.extend_from_slice(&window_columns[start..end]);
-            start = end;
-        }
+        let child = self.lower_node(&plan.children[0])?;
+        let mut current = self.lower_window_group(child, &window.window_exprs, &window_columns)?;
         // What stands above reads the columns the statement published, in the
         // order it published them.
         let visible = plan
@@ -9170,47 +9150,15 @@ impl<'a> ContractLoweringVisitor<'a> {
 
     fn lower_window_group(
         &mut self,
-        mut child: LoweredNode,
-        child_output_columns: &[OutputColumn],
+        child: LoweredNode,
         expressions: &[crate::planner::payload::WindowExpr],
         output_columns: &[OutputColumn],
-        first_group: bool,
     ) -> Result<LoweredNode, ContractLoweringError> {
         let first = expressions
             .first()
             .ok_or_else(|| ContractLoweringError::InvalidWindow {
                 detail: "window group is empty".to_string(),
             })?;
-        if first.partition_by.is_empty() {
-            child = self.ensure_singleton(child, child_output_columns)?;
-        } else if !distribution_colocates_columns(
-            &child.properties.distribution,
-            &first.partition_by,
-            &child.columns,
-        )? {
-            return Err(ContractLoweringError::PropertyRequirementUnsatisfied {
-                node: "Window",
-                detail: "input distribution does not colocate the exact partition keys",
-            });
-        }
-
-        let needs_sort = match window_ordering_keys(first, &child.columns)? {
-            Some(expected_ordering) => {
-                if expected_ordering.is_empty() {
-                    false
-                } else {
-                    !ordering_has_prefix(&child.properties.ordering, &expected_ordering)
-                }
-            }
-            // The logical builder places the first group's expression sort
-            // below the Window. Its ordering cannot be named as a ValueId,
-            // so a later group must sort again for its own distinct keys.
-            None => !first_group,
-        };
-        if needs_sort {
-            child = self.append_analytic_sort(child, first)?;
-        }
-
         let node = self.fragment_mut().reserve_node_id()?;
         let partition_by =
             lower_window_partition_expressions(self, node, &first.partition_by, &child.columns)?;
@@ -9223,14 +9171,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         for (index, (expression, output_column)) in
             expressions.iter().zip(output_columns).enumerate()
         {
-            if !same_window_signature(expression, first)
-                || expression.output_column_id != output_column.column_id
+            if expression.output_column_id != output_column.column_id
                 || expression.result_type != *output_column.value_type.data_type()
             {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
                     ordinal: child.output.len() + index,
-                    detail: "window group signature or output identity differs".to_string(),
+                    detail: "window output identity differs".to_string(),
                 });
             }
             let original_type = window_result_type(&expression.binding)?;
@@ -9322,39 +9269,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             columns,
             properties,
             display_names: display_names.into_boxed_slice(),
-        })
-    }
-
-    fn append_analytic_sort(
-        &mut self,
-        child: LoweredNode,
-        window: &crate::planner::payload::WindowExpr,
-    ) -> Result<LoweredNode, ContractLoweringError> {
-        let node = self.fragment_mut().reserve_node_id()?;
-        let partition_by =
-            lower_window_partition_expressions(self, node, &window.partition_by, &child.columns)?;
-        let order_by = self
-            .lower_ordering(node, &window.order_by, &child.columns)?
-            .expressions;
-        let mode = if partition_by.is_empty() {
-            SortMode::Global
-        } else {
-            SortMode::Analytic { partition_by }
-        };
-        self.fragment_mut()
-            .add_sort(node, child.node, order_by, mode)?;
-        let properties = self
-            .fragment_mut()
-            .node_output_properties(node)
-            .expect("the sort was just inserted")
-            .clone();
-        Ok(LoweredNode {
-            fragment: self.current_fragment,
-            node,
-            output: child.output,
-            columns: child.columns,
-            properties,
-            display_names: child.display_names,
         })
     }
 
@@ -11543,12 +11457,7 @@ fn require_lowered_output_shape(
     Ok(())
 }
 
-/// The partition keys a window groups by, in the order it groups them.
-///
-/// A key may be an expression -- the merged column a FULL OUTER `USING`
-/// produces is the `COALESCE` of its two sides -- and the window evaluates it
-/// over the rows it receives. What such a key cannot do is prove a layout
-/// colocates it, which is decided where the node's properties are.
+/// Bind the projected partition keys in signature order.
 fn lower_window_partition_expressions(
     visitor: &mut ContractLoweringVisitor,
     owner: NodeId,
@@ -11572,127 +11481,6 @@ fn lower_window_partition_expressions(
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Vec::into_boxed_slice)
-}
-
-fn same_window_signature(
-    left: &crate::planner::payload::WindowExpr,
-    right: &crate::planner::payload::WindowExpr,
-) -> bool {
-    left.partition_by.len() == right.partition_by.len()
-        && left
-            .partition_by
-            .iter()
-            .zip(&right.partition_by)
-            .all(|(left, right)| {
-                identity_column_ref(left).is_some_and(|id| Some(id) == identity_column_ref(right))
-                    && expression_type(left) == expression_type(right)
-            })
-        && left.order_by.len() == right.order_by.len()
-        && left
-            .order_by
-            .iter()
-            .zip(&right.order_by)
-            .all(|(left, right)| {
-                identity_column_ref(&left.expr)
-                    .is_some_and(|id| Some(id) == identity_column_ref(&right.expr))
-                    && expression_type(&left.expr) == expression_type(&right.expr)
-                    && left.asc == right.asc
-                    && left.nulls_first == right.nulls_first
-            })
-}
-
-/// The ordering a window requires of its input, when it can be stated.
-///
-/// An ordering property names values. A window written over an expression --
-/// a FULL OUTER `USING` column is the `COALESCE` of its two sides -- requires
-/// an ordering the plan has no value to name, and `None` says exactly that:
-/// the sort the planner placed below is carried as it wrote it, and nothing
-/// above it claims an ordering it cannot prove.
-fn window_ordering_keys(
-    window: &crate::planner::payload::WindowExpr,
-    visible: &BTreeMap<ColumnId, ValueId>,
-) -> Result<Option<Vec<OrderingKey>>, ContractLoweringError> {
-    let mut ordering = Vec::with_capacity(window.partition_by.len() + window.order_by.len());
-    for expression in &window.partition_by {
-        let Some(column) = identity_column_ref(expression) else {
-            return Ok(None);
-        };
-        ordering.push(OrderingKey {
-            value: visible
-                .get(&column)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(column))?,
-            direction: SortDirection::Ascending,
-            null_ordering: NullOrdering::First,
-        });
-    }
-    for item in &window.order_by {
-        let Some(column) = identity_column_ref(&item.expr) else {
-            return Ok(None);
-        };
-        ordering.push(OrderingKey {
-            value: visible
-                .get(&column)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(column))?,
-            direction: if item.asc {
-                SortDirection::Ascending
-            } else {
-                SortDirection::Descending
-            },
-            null_ordering: if item.nulls_first {
-                NullOrdering::First
-            } else {
-                NullOrdering::Last
-            },
-        });
-    }
-    Ok(Some(ordering))
-}
-
-fn ordering_has_prefix(actual: &[OrderingKey], required: &[OrderingKey]) -> bool {
-    actual.len() >= required.len() && actual[..required.len()] == *required
-}
-
-fn distribution_colocates_columns(
-    distribution: &Distribution,
-    partition_by: &[TypedExpr],
-    visible: &BTreeMap<ColumnId, ValueId>,
-) -> Result<bool, ContractLoweringError> {
-    // One stream holds every partition whole, so there is nothing to compare
-    // the keys against -- which is also the only case where a key written as
-    // an expression can be colocated at all, since the plan has no value to
-    // name it by.
-    if *distribution == Distribution::Singleton {
-        return Ok(true);
-    }
-    let mut keys = std::collections::BTreeSet::new();
-    for expression in partition_by {
-        let Some(column) = identity_column_ref(expression) else {
-            return Ok(false);
-        };
-        keys.insert(
-            visible
-                .get(&column)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(column))?,
-        );
-    }
-    Ok(match distribution {
-        Distribution::Singleton => true,
-        Distribution::Hash {
-            keys: distribution_keys,
-            ..
-        }
-        | Distribution::BucketShuffle {
-            keys: distribution_keys,
-            ..
-        } => distribution_keys.iter().all(|key| keys.contains(key)),
-        Distribution::Unconstrained
-        | Distribution::RoundRobin
-        | Distribution::Broadcast
-        | Distribution::ConditionalKey { .. } => false,
-    })
 }
 
 fn window_result_type(

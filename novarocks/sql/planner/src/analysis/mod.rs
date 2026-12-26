@@ -375,6 +375,14 @@ impl AggregateOccurrence {
     }
 }
 
+/// Each named key list belongs to the definition that introduced it.
+/// Inheritance can share PARTITION BY while introducing a new ORDER BY.
+#[derive(Clone, Debug, Default)]
+pub struct WindowKeySources {
+    pub(crate) partition: Option<std::sync::Arc<()>>,
+    pub(crate) order: Option<std::sync::Arc<()>>,
+}
+
 #[derive(Debug)]
 pub struct TypedExpr {
     pub kind: ExprKind,
@@ -479,35 +487,6 @@ pub(crate) fn window_group_inputs<'a>(
                 .flat_map(WindowFrame::inputs)
                 .map(|e| &**e),
         )
-}
-
-/// Only the selected first/last pair has a proven converse. The caller
-/// binds the returned operation together with the reversed frame.
-pub(crate) fn normalize_window_for_execution(
-    binding: &crate::binding::SqlFunctionBinding,
-    order_by: &mut [SortItem],
-    window_frame: &mut Option<WindowFrame>,
-) -> Option<&'static str> {
-    let frame = window_frame.as_mut()?;
-    if order_by.is_empty()
-        || !matches!(frame.end, WindowBound::UnboundedFollowing)
-        || !matches!(frame.start, WindowBound::CurrentRow)
-        || frame.exclusion != novarocks_scalar_types::WindowFrameExclusion::NoOthers
-    {
-        return None;
-    }
-    let converse = match binding.function_id.as_str() {
-        "builtin.window/first_value/v1" => "last_value",
-        "builtin.window/last_value/v1" => "first_value",
-        _ => return None,
-    };
-    for item in order_by {
-        item.asc = !item.asc;
-        item.nulls_first = !item.nulls_first;
-    }
-    frame.start = WindowBound::UnboundedPreceding;
-    frame.end = WindowBound::CurrentRow;
-    Some(converse)
 }
 
 pub(crate) fn select_scalar_function(
@@ -715,6 +694,7 @@ pub enum ExprKind {
     Nested(AstBox<TypedExpr>),
     /// Window function call: `func(...) OVER (PARTITION BY ... ORDER BY ... frame)`.
     WindowCall {
+        key_sources: WindowKeySources,
         name: String,
         args: AstVec<TypedExpr>,
         distinct: bool,
@@ -893,3 +873,10 @@ pub(crate) struct SubqueryInfo {
 
 #[cfg(test)]
 mod tests;
+
+impl TypedExpr {
+    /// Only a value already computed without reading the input is proof.
+    pub(crate) fn is_constant_value(&self) -> bool {
+        matches!(self.kind, ExprKind::Literal(_) | ExprKind::Constant(_))
+    }
+}

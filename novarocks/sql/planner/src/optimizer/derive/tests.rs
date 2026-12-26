@@ -152,3 +152,24 @@ fn shuffle_join_output_needs_enforcer_for_narrower_shuffle_agg_requirement() {
         other => panic!("expected ShuffleAgg([c10]) distribution enforcer, got {other:?}"),
     }
 }
+
+#[test]
+fn exchanging_an_ordered_input_requires_sorting_again() {
+    let ordering = OrderingSpec::Required(vec![crate::optimizer::property::SortKey {
+        column: ColumnId(1),
+        asc: true,
+        nulls_first: false,
+    }]);
+    let provided = PhysicalPropertySet {
+        distribution: DistributionSpec::Any,
+        ordering: ordering.clone(),
+    };
+    let required = PhysicalPropertySet {
+        distribution: DistributionSpec::Gather,
+        ordering,
+    };
+    assert!(matches!(
+        needed_enforcers(&required, &provided).as_slice(),
+        [EnforcerKind::Distribution(_), EnforcerKind::Sort(_)]
+    ));
+}

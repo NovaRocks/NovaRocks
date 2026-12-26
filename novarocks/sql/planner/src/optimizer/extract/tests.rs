@@ -85,7 +85,7 @@ fn winner_for_test(
         expr_index,
         total_cost,
         &cost_options,
-        enforcer,
+        enforcer.into_iter().collect(),
         output,
         alt_kind,
         child_props,
@@ -739,6 +739,7 @@ fn make_enforced_limit_winner_for_test() -> (
             0,
             3.0,
             Some(EnforcerInfo {
+                cost_estimate: Default::default(),
                 kind: EnforcerKind::Distribution(required.distribution.clone()),
                 child_props: pre_enforcer_output.clone(),
             }),
@@ -1153,12 +1154,12 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
         network_cost: 0.0,
         ..Default::default()
     };
-    winner.enforcer_cost_estimate = Some(crate::optimizer::statistics::CostEstimate {
+    winner.enforcers[0].cost_estimate = crate::optimizer::statistics::CostEstimate {
         cpu_cost: 0.0,
         memory_cost: 0.0,
         network_cost: 7.0,
         ..Default::default()
-    });
+    };
 
     let plan = extract_best(
         &mut memo,

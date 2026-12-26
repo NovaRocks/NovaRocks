@@ -58,9 +58,10 @@ fn window_inputs(spec: &ast::WindowSpecification) -> impl Iterator<Item = &ast::
 }
 
 /// A named window is bound against FROM once. A chain of definitions can
-/// share its keys until a call takes its own copy for normalization.
+/// share the evaluation of inherited keys across calls.
 #[derive(Clone, Default)]
 pub(super) struct ResolvedWindow {
+    key_sources: crate::analysis::WindowKeySources,
     partition_by: Rc<Vec<TypedExpr>>,
     order_by: Rc<Vec<SortItem>>,
     frame: Option<WindowFrame>,
@@ -2041,7 +2042,7 @@ impl<'a> super::AnalyzerContext<'a> {
             )),
             None => None,
         };
-        let mut name = analyzer_aggregate_alias(&original_name)
+        let name = analyzer_aggregate_alias(&original_name)
             .map(str::to_owned)
             .unwrap_or(original_name);
         if name == "map_concat" && original_arguments.len() < 2 {
@@ -2516,21 +2517,10 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
             }
             let partition_by = Rc::unwrap_or_clone(window.partition_by);
-            let mut order_by = Rc::unwrap_or_clone(window.order_by);
-            // Apply the ordered default only after inheritance and explicit
-            // frame restrictions have been checked.
-            let mut window_frame = if window.frame_span.is_none() && !order_by.is_empty() {
-                Some(WindowFrame {
-                    frame_type: WindowFrameType::Range,
-                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
-                    start: WindowBound::UnboundedPreceding,
-                    end: WindowBound::CurrentRow,
-                })
-            } else {
-                window.frame
-            };
+            let order_by = Rc::unwrap_or_clone(window.order_by);
+            let window_frame = window.frame;
             let ordinals = self.described_arguments(&args_typed);
-            let mut binding = if let Some(aggregate) = &aggregate_binding {
+            let binding = if let Some(aggregate) = &aggregate_binding {
                 aggregate.clone()
             } else {
                 let (coerced, binding) = bind_window_call(
@@ -2582,20 +2572,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
                 binding
             };
-            if let Some(converse) = crate::analysis::normalize_window_for_execution(
-                &binding,
-                &mut order_by,
-                &mut window_frame,
-            ) {
-                name = converse.to_owned();
-                (args_typed, binding) = bind_window_call(
-                    &self.binding_finalizer(),
-                    &name,
-                    args_typed,
-                    func.span,
-                    self.constant_policy,
-                )?;
-            }
             self.observe_argument_types(
                 ordinals,
                 binding
@@ -2617,6 +2593,7 @@ impl<'a> super::AnalyzerContext<'a> {
             let ignore_nulls = matches!(func.null_treatment, Some(ast::NullTreatment::IgnoreNulls));
             return Ok(TypedExpr {
                 kind: ExprKind::WindowCall {
+                    key_sources: window.key_sources,
                     name,
                     args: (args_typed).into(),
                     distinct: is_distinct,
@@ -2975,12 +2952,10 @@ impl<'a> super::AnalyzerContext<'a> {
                         ob.sort_key.span(),
                     ));
                 }
-                if (ignores_order || ordered_aggregate)
-                    && !novarocks_functions::position_order::is_orderable_type(
-                        typed.value_type.value_type(),
-                        &mut || self.check_control(),
-                    )?
-                {
+                if !novarocks_functions::position_order::is_orderable_type(
+                    typed.value_type.value_type(),
+                    &mut || self.check_control(),
+                )? {
                     return Err(AnalyzeError::type_mismatch(
                         "Aggregate ORDER BY requires an orderable key",
                         ob.sort_key.span(),
@@ -2996,11 +2971,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         ob.span,
                     ));
                 }
-                let (asc, nulls_first) = if func.window.is_some() {
-                    super::helpers::window_sort_item_flags(ob)
-                } else {
-                    super::helpers::sort_item_flags(ob)
-                };
+                let (asc, nulls_first) = super::helpers::sort_item_flags(ob);
                 items.push(SortItem {
                     expr: typed,
                     asc,
@@ -3220,6 +3191,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 window_inputs(spec).any(|expr| self.expr_contains_aggregate(expr));
         }
 
+        if definition && !spec.partition_by.is_empty() {
+            window.key_sources.partition = Some(std::sync::Arc::new(()));
+        }
+        if definition && spec.order_by.is_some() {
+            window.key_sources.order = Some(std::sync::Arc::new(()));
+        }
         // PARTITION BY
         for (ordinal, expr) in spec.partition_by.iter().enumerate() {
             let key = self.analyze_expr(expr, scope)?;
@@ -3235,6 +3212,15 @@ impl<'a> super::AnalyzerContext<'a> {
                         "Window PARTITION BY key {} contains a JSON value",
                         ordinal + 1
                     ),
+                    expr.span(),
+                ));
+            }
+            if !novarocks_functions::position_order::is_orderable_type(
+                key.value_type.value_type(),
+                &mut || self.check_control(),
+            )? {
+                return Err(AnalyzeError::type_mismatch(
+                    "Window PARTITION BY requires an orderable type",
                     expr.span(),
                 ));
             }
@@ -3265,7 +3251,16 @@ impl<'a> super::AnalyzerContext<'a> {
                     ob.sort_key.span(),
                 ));
             }
-            let (asc, nulls_first) = super::helpers::window_sort_item_flags(ob);
+            if !novarocks_functions::position_order::is_orderable_type(
+                typed.value_type.value_type(),
+                &mut || self.check_control(),
+            )? {
+                return Err(AnalyzeError::type_mismatch(
+                    "Window ORDER BY requires an orderable type",
+                    ob.sort_key.span(),
+                ));
+            }
+            let (asc, nulls_first) = super::helpers::sort_item_flags(ob);
             Rc::make_mut(&mut window.order_by).push(SortItem {
                 expr: typed,
                 asc,
