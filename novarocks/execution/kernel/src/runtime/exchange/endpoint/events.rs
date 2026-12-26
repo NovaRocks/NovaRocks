@@ -44,7 +44,7 @@ impl ExchangeReceiveEndpoint {
         let execution = task.query_execution_id();
         emit_exchange_snapshot_marker(Some(observer.observer.as_ref()), || {
             format!(
-                "event={} execution_id={}:{}:{} destination={} destination_stage={} destination_task={} node_id={} window_bytes={} senders={senders} granted_before={granted} queued_before={queued}",
+                "event={} execution_id={}:{}:{} destination={} destination_stage={} destination_task={} node_id={} window_bytes={} sender_count={senders} granted_before={granted} queued_before={queued}",
                 novarocks_observation_markers::EXCHANGE_WINDOW_OPENED,
                 execution.query_id().high(),
                 execution.query_id().low(),

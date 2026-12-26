@@ -327,7 +327,7 @@ pub(super) fn verify(h: &History) -> Result<()> {
 // complete encoding envelope of every other branch, including data that
 // may already have arrived by the time the held sender is released.
 fn check_window(open: &Value, head: u64) -> Result<()> {
-    let senders = num(open, "senders")?;
+    let senders = num(open, "sender_count")?;
     ensure!(
         (1..=3).contains(&senders) && head > 0 && head <= budget::WINDOW / 3,
         "invalid drain roster or head extent: {open}"
@@ -543,12 +543,11 @@ mod tests {
 
     #[test]
     fn preflight_covers_every_competing_branch_at_the_first_unit_boundary() {
-        let mut open =
-            json!({"senders":3,"window_bytes":budget::WINDOW,"granted_before":0,"queued_before":0});
+        let mut open = json!({"sender_count":3,"window_bytes":budget::WINDOW,"granted_before":0,"queued_before":0});
         check_window(&open, budget::WINDOW / 3).unwrap();
         open["queued_before"] = json!(1);
         assert!(check_window(&open, budget::WINDOW / 3).is_err());
-        open["senders"] = json!(4);
+        open["sender_count"] = json!(4);
         assert!(check_window(&open, 1).is_err());
     }
 
