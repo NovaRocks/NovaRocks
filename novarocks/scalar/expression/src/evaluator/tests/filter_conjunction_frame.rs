@@ -120,3 +120,24 @@ fn filter_preparation_keeps_outer_captures_and_skips_lambda_parameters() {
     assert_eq!(inputs, BTreeSet::from([0, 1]));
     assert_eq!(root.required_input_columns().count(), 2);
 }
+
+#[test]
+fn direct_presence_requires_a_slot_at_the_actual_child_use() {
+    use crate::{
+        CompiledFilterConjunctionInstance,
+        testkit::filter_conjunction_fixture::{Predicate::*, presence_roots},
+    };
+    let roots = presence_roots(
+        crate::test_catalogue::comparisons(),
+        &[novarocks_scalar_types::FunctionValueType::new(
+            arrow::datatypes::DataType::Utf8,
+            true,
+        )],
+        &[Present(0), PresentDate(0), NestedPresence(0, 2)],
+    );
+    let filter =
+        CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &Control, None).unwrap();
+    assert_eq!(filter.direct_ordinal(0), Some(0));
+    assert_eq!(filter.direct_ordinal(1), None);
+    assert_eq!(filter.direct_ordinal(2), None);
+}

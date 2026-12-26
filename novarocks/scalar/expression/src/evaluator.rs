@@ -158,6 +158,25 @@ impl<R> Work<'_, '_, R> {
         }
         Ok(())
     }
+    /// Each operation covers at most one word. End the previous quantum
+    /// before starting a word that would straddle its boundary.
+    fn bitmap_word<T>(
+        &mut self,
+        rows: usize,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, KernelFailure> {
+        let rows = rows as u32;
+        if self.pending + rows > novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK {
+            self.flush()?;
+        }
+        let result = apply();
+        self.pending += rows;
+        if self.pending == novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK {
+            self.flush()?;
+        }
+        Ok(result)
+    }
+
     fn flush(&mut self) -> Result<(), KernelFailure> {
         self.control.checkpoint(self.pending)?;
         self.pending = 0;

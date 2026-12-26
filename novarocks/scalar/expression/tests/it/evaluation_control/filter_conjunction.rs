@@ -158,3 +158,66 @@ fn binding_can_stop_inside_a_deep_single_slot_predicate() {
     ));
     assert_eq!(control.trace(), trace[..stop_at]);
 }
+
+#[test]
+fn sliced_bitmap_filters_stop_on_entry_work_and_exit() {
+    use novarocks_expression::{
+        CompiledFilterConjunctionInstance,
+        testkit::filter_conjunction_fixture::{Predicate::Present, presence_roots},
+    };
+    let roots = presence_roots(
+        crate::catalogue::if_only(),
+        &[novarocks_scalar_types::FunctionValueType::new(
+            arrow::datatypes::DataType::Int32,
+            true,
+        )],
+        &[Present(0)],
+    );
+    let array = arrow::array::Int32Array::from_iter((0..1034).map(|i| (i % 3 == 0).then_some(1)));
+    let batch = RecordBatch::try_new(
+        roots[0].0.scopes()[0].schema().clone(),
+        vec![Arc::new(array.slice(3, 1031))],
+    )
+    .unwrap();
+    let create = || {
+        CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &Control, None).unwrap()
+    };
+    let input = EvaluationInput::Batch {
+        batch: &batch,
+        source: None,
+    };
+    let success = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
+    create()
+        .evaluate(
+            input,
+            Selection::all(1031),
+            &success,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    let trace = success.trace();
+    assert!(trace.iter().all(|&units| units <= 256));
+    assert!(trace.contains(&256));
+    for stop in 1..=trace.len() {
+        for cause in [KernelFailure::Cancelled, KernelFailure::ResourceExhausted] {
+            let control = CallbackControl::new(cause.clone(), stop);
+            let mut group = create();
+            let mut evaluate = || {
+                group.evaluate(
+                    input,
+                    Selection::all(1031),
+                    &control,
+                    &mut PassThroughCallHost,
+                )
+            };
+            assert!(
+                matches!(evaluate(),Err(ExprEvaluationFailure::Kernel(actual)) if actual==cause)
+            );
+            assert!(matches!(
+                evaluate(),
+                Err(ExprEvaluationFailure::Kernel(KernelFailure::InstanceFailed))
+            ));
+            assert_eq!(control.trace(), trace[..stop]);
+        }
+    }
+}
