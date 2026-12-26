@@ -245,6 +245,73 @@ pub struct ByteRegion<'a> {
     pub len: usize,
 }
 
+pub(crate) fn child_range<T: Copy + TryInto<usize>>(
+    offsets: &[T],
+    row: usize,
+    len: usize,
+) -> Result<Range<usize>, ValueError> {
+    let start = offsets.get(row).and_then(|value| (*value).try_into().ok());
+    let end = offsets
+        .get(row + 1)
+        .and_then(|value| (*value).try_into().ok());
+    match (start, end) {
+        (Some(start), Some(end)) if start <= end && end <= len => Ok(start..end),
+        _ => Err(ValueError::invariant(ValueViolation::Bounds)),
+    }
+}
+
+/// Borrow the values and exact child range of a non-null list row.
+pub fn list_values(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, Range<usize>), ValueError> {
+    use arrow_array::{FixedSizeListArray, LargeListArray, ListArray};
+    use arrow_schema::DataType;
+    if row >= array.len() {
+        return Err(ValueError::invariant(ValueViolation::Bounds));
+    }
+    if array.is_null(row) {
+        return Err(ValueError::invariant(ValueViolation::RequiredNull));
+    }
+    Ok(match array.data_type() {
+        DataType::List(_) => {
+            let value: &ListArray = array
+                .as_any()
+                .downcast_ref()
+                .ok_or(ValueError::invariant(ValueViolation::Carrier))?;
+            let values = value.values();
+            (
+                values,
+                child_range(value.value_offsets(), row, values.len())?,
+            )
+        }
+        DataType::LargeList(_) => {
+            let value: &LargeListArray = array
+                .as_any()
+                .downcast_ref()
+                .ok_or(ValueError::invariant(ValueViolation::Carrier))?;
+            let values = value.values();
+            (
+                values,
+                child_range(value.value_offsets(), row, values.len())?,
+            )
+        }
+        DataType::FixedSizeList(_, length) => {
+            let value: &FixedSizeListArray = array
+                .as_any()
+                .downcast_ref()
+                .ok_or(ValueError::invariant(ValueViolation::Carrier))?;
+            let values = value.values();
+            let length = usize::try_from(*length)
+                .map_err(|_| ValueError::invariant(ValueViolation::Bounds))?;
+            let end = row
+                .checked_add(1)
+                .and_then(|row| row.checked_mul(length))
+                .filter(|&end| end <= values.len())
+                .ok_or(ValueError::invariant(ValueViolation::Bounds))?;
+            (values, end - length..end)
+        }
+        _ => return Err(ValueError::invariant(ValueViolation::Carrier)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,71 +402,4 @@ mod tests {
             assert_eq!(arrow_raw::concrete_bindings(), before + 1);
         }
     }
-}
-
-pub(crate) fn child_range<T: Copy + TryInto<usize>>(
-    offsets: &[T],
-    row: usize,
-    len: usize,
-) -> Result<Range<usize>, ValueError> {
-    let start = offsets.get(row).and_then(|value| (*value).try_into().ok());
-    let end = offsets
-        .get(row + 1)
-        .and_then(|value| (*value).try_into().ok());
-    match (start, end) {
-        (Some(start), Some(end)) if start <= end && end <= len => Ok(start..end),
-        _ => Err(ValueError::invariant(ValueViolation::Bounds)),
-    }
-}
-
-/// Borrow the values and exact child range of a non-null list row.
-pub fn list_values(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, Range<usize>), ValueError> {
-    use arrow_array::{FixedSizeListArray, LargeListArray, ListArray};
-    use arrow_schema::DataType;
-    if row >= array.len() {
-        return Err(ValueError::invariant(ValueViolation::Bounds));
-    }
-    if array.is_null(row) {
-        return Err(ValueError::invariant(ValueViolation::RequiredNull));
-    }
-    Ok(match array.data_type() {
-        DataType::List(_) => {
-            let value: &ListArray = array
-                .as_any()
-                .downcast_ref()
-                .ok_or(ValueError::invariant(ValueViolation::Carrier))?;
-            let values = value.values();
-            (
-                values,
-                child_range(value.value_offsets(), row, values.len())?,
-            )
-        }
-        DataType::LargeList(_) => {
-            let value: &LargeListArray = array
-                .as_any()
-                .downcast_ref()
-                .ok_or(ValueError::invariant(ValueViolation::Carrier))?;
-            let values = value.values();
-            (
-                values,
-                child_range(value.value_offsets(), row, values.len())?,
-            )
-        }
-        DataType::FixedSizeList(_, length) => {
-            let value: &FixedSizeListArray = array
-                .as_any()
-                .downcast_ref()
-                .ok_or(ValueError::invariant(ValueViolation::Carrier))?;
-            let values = value.values();
-            let length = usize::try_from(*length)
-                .map_err(|_| ValueError::invariant(ValueViolation::Bounds))?;
-            let end = row
-                .checked_add(1)
-                .and_then(|row| row.checked_mul(length))
-                .filter(|&end| end <= values.len())
-                .ok_or(ValueError::invariant(ValueViolation::Bounds))?;
-            (values, end - length..end)
-        }
-        _ => return Err(ValueError::invariant(ValueViolation::Carrier)),
-    })
 }
