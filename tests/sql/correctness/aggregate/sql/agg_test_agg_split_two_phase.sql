@@ -157,10 +157,10 @@ CROSS JOIN TABLE(sequence(1,2050)) samples(i);
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @explain_contains=HASH EXCHANGE
-SELECT i, element_at(numeric_histogram(2,x,w),7e0) AS weight,
-       element_at(numeric_histogram(2,CAST(x AS REAL)), REAL '7') AS frequency,
-       element_at(numeric_histogram(2,x,w) FILTER (WHERE p <= 2),7e0) AS subset_weight
-FROM ${case_db}.trc_hist_parts WHERE i <= 2 GROUP BY i ORDER BY i;
+SELECT x, element_at(numeric_histogram(2,x,w),x) AS weight,
+       element_at(numeric_histogram(2,CAST(x AS REAL)),CAST(x AS REAL)) AS frequency,
+       element_at(numeric_histogram(2,x,w) FILTER (WHERE p <= 2),x) AS subset_weight
+FROM ${case_db}.trc_hist_parts GROUP BY x ORDER BY x;
 
 -- query 29
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
