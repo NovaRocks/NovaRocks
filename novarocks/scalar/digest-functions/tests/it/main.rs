@@ -16,3 +16,4 @@
 // under the License.
 
 mod hyperloglog;
+mod qdigest;

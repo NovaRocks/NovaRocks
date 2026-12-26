@@ -9,3 +9,147 @@ g	median	endpoints
 -- types	bigint
 median
 2
+
+-- query 5
+-- types	varchar	array(bigint)	double
+wire	quantiles	rank_before
+007B14AE47E17A843F00000000000000000000000000000000FFFFFFFFFFFFDFFF030000000000200005000000000000000000000040FFFFFFFFFFFFDF7F000000000000000840010000000000008000000000000000F03F0300000000002080D700000000000000000100000000000080FF0000000000000000FFFFFFFFFFFFDF7F	[9007199254740995,-9007199254740993,1]	0.3333333333333333
+
+-- query 6
+-- types	varchar	array(real)	double
+wire	quantiles	rank_before
+007B14AE47E17A843F00000000000000000000000000000000FFFF07BFFFFFFFFF000014410000000005000000000000000000000040FFFF07BFFFFFFF7F000000000000000840000000000000008000000000000000F03F00001441000000807B00000000000000000000000000000080FF0000000000000000FFFF07BFFFFFFF7F	[9.25,-7.75,0.0]	0.3333333333333333
+
+-- query 7
+-- types	varchar	array(double)	double
+wire	quantiles	rank_before
+007B14AE47E17A843F00000000000000000000000000000000FFFFFFFFFFFFE0BF000000000080224005000000000000000000000040FFFFFFFFFFFFE03F000000000000000840FFFFFFFFFFFFFF7FFB0000000000000000FFFFFFFFFFFFE03F00000000000000F03F00000000008022C0FF0000000000000000FFFFFFFFFFFFE03F	[9.25,-7.75,-0.0]	0.3333333333333333
+
+-- query 8
+-- types	varchar	bigint
+kind	median
+qdigest(bigint)	NULL
+
+-- query 13
+-- types	array(bigint)	double	array(bigint)
+endpoints	outside_rank	null_element
+[9,2]	NULL	[2]
+
+-- query 15
+-- types	integer	bigint	bigint
+id	maximum	previous_value
+1	7	NULL
+2	7	7
+3	11	7
+4	11	11
+5	3	3
+
+-- query 16
+-- types	integer	bigint
+id	maximum
+1	7
+2	7
+3	11
+4	11
+5	3
+
+-- query 18
+-- types	varchar	varchar	varchar	varchar
+c1	c2	c3	c4
+qdigest(bigint)	qdigest(real)	qdigest(double)	01
+
+-- query 20
+-- types	bigint	real	double
+bigint_maximum	real_maximum	double_maximum
+9007199254740995	21.25	21.25
+
+-- query 21
+-- types	boolean	bigint
+count_decayed	upper_value
+true	17
+
+-- query 22
+-- types	boolean
+merged_count_decayed
+true
+
+-- query 23
+-- types	qdigest(bigint)	qdigest(real)	qdigest(double)
+b	r	d
+AHsUrkfheoQ/AAAAAAAAAAAAAAAAAAAAAAcAAAAAAAAABwAAAAAAAAABAAAAAAAAAAAAAPA/BwAAAAAAAIA=	AHsUrkfheoQ/AAAAAAAAAAAAAAAAAAAAAAAA4EAAAAAAAADgQAAAAAABAAAAAAAAAAAAAPA/AADgQAAAAIA=	AHsUrkfheoQ/AAAAAAAAAAAAAAAAAAAAAAAAAAAAABxAAAAAAAAAHEABAAAAAAAAAAAAAPA/AAAAAAAAHMA=
+
+-- query 24
+-- types	boolean
+empty_digest
+true
+
+-- query 25
+-- types	integer	bigint	bigint
+i	median	repeated
+1	2	2
+2	2	2
+3	9	2
+
+-- query 26
+-- types	bigint	real
+users	median
+3	7.0
+
+-- query 27
+-- types	bigint
+median
+9
+
+-- query 32
+-- types	bigint	array(bigint)	array(bigint)
+absent	empty_list	reverse_list
+NULL	[]	[9,2,2]
+
+-- query 33
+-- types	bigint
+median
+9
+
+-- query 34
+-- types	integer	bigint
+i	median
+1	2
+2	2
+3	9
+
+-- query 40
+-- types	varbinary
+raw
+AA==
+
+-- query 41
+-- types	varbinary
+raw
+AJqZmZmZmbk/AAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAABAAAAAAAAAAAAAPA/AgAAAAAAAIA=
+
+-- query 42
+-- types	real	real
+real_median	decimal_median
+1.5	1.25
+
+-- query 44
+-- types	array(bigint)	bigint
+endpoints	published_groups
+[1,6]	6
+
+-- query 45
+-- types	varchar	double
+wire	masked
+00	0.0
+
+-- query 51
+-- types	integer	bigint	bigint
+i	by_row	by_value
+1	2	2
+2	2	2
+3	2	9
+
+-- query 55
+-- types	double	double
+missing_digest	missing_both
+NULL	NULL

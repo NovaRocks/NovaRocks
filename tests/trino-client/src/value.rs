@@ -291,6 +291,8 @@ impl TypeSignature {
                     ] => start <= end && (*end == 5 || *fractional == 0),
                     _ => false,
                 },
+                "qdigest" => matches!(signature.arguments.as_slice(),
+                    [A::Type(domain)] if matches!(domain.raw_type.as_str(), "bigint" | "real" | "double")),
                 "array" => matches!(signature.arguments.as_slice(), [A::Type(_)]),
                 "map" => matches!(signature.arguments.as_slice(), [A::Type(_), A::Type(_)]),
                 "row" => signature

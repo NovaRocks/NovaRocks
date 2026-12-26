@@ -85,6 +85,9 @@ fn logical_bucket(logical: ValueLogicalType) -> u8 {
         ValueLogicalType::Number => 9,
         ValueLogicalType::JsonPath => 10,
         ValueLogicalType::HyperLogLog => 11,
+        ValueLogicalType::QDigestBigint => 12,
+        ValueLogicalType::QDigestReal => 13,
+        ValueLogicalType::QDigestDouble => 14,
     }
 }
 

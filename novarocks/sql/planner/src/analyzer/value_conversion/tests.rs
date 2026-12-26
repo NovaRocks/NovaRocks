@@ -66,8 +66,10 @@ fn source() -> TypedExpr {
     }
 }
 #[test]
-fn hyperloglog_crosses_the_binary_boundary_only_at_an_explicit_cast() {
+fn hyperloglog_and_qdigest_require_explicit_binary_casts() {
+    use ValueLogicalType as Type;
     use novarocks_functions::authoring::ExactPattern;
+    use novarocks_functions::value_conversion::SketchDomain as Sketch;
     use novarocks_scalar_types::TrinoCastMode::{Explicit, Implicit, StoreAssignment, Try};
 
     let control = control(None);
@@ -90,46 +92,58 @@ fn hyperloglog_crosses_the_binary_boundary_only_at_an_explicit_cast() {
         kind: ExprKind::Literal(LiteralValue::Binary(vec![0xff])),
         value_type: FunctionValueType::new(DataType::Binary, false),
     };
-    let sketch = FunctionValueType::try_with_logical_type(
-        DataType::Binary,
-        true,
-        ValueLogicalType::HyperLogLog,
-    )
-    .unwrap();
-    for (mode, from_bytes, to_bytes) in [
-        (
-            Explicit,
-            Conversion::BinaryHyperLogLog,
-            Conversion::HyperLogLogBinary,
-        ),
-        (
-            Try,
-            Conversion::TryBinaryHyperLogLog,
-            Conversion::TryHyperLogLogBinary,
-        ),
-    ] {
-        let converted = cast(binary.clone(), sketch.clone(), mode).unwrap();
-        let restored = cast(converted.clone(), binary.value_type.clone(), mode).unwrap();
-        for (expr, op, target) in [
-            (&converted, from_bytes, &sketch),
-            (&restored, to_bytes, &binary.value_type),
+    let domains = [
+        (Sketch::HyperLogLog, Type::HyperLogLog),
+        (Sketch::QDigestBigint, Type::QDigestBigint),
+        (Sketch::QDigestReal, Type::QDigestReal),
+        (Sketch::QDigestDouble, Type::QDigestDouble),
+    ];
+    let nominal =
+        |domain| FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap();
+    for (domain, ty) in domains {
+        let sketch = nominal(ty);
+        for (mode, from_bytes, to_bytes) in [
+            (
+                Explicit,
+                Conversion::BinaryToSketch(domain),
+                Conversion::SketchToBinary(domain),
+            ),
+            (
+                Try,
+                Conversion::TryBinaryToSketch(domain),
+                Conversion::TrySketchToBinary(domain),
+            ),
         ] {
-            let ExprKind::FunctionCall { binding, .. } = &expr.kind else {
-                panic!("expected selected byte conversion");
-            };
-            assert_eq!(
-                binding.result_constraint_origin(),
-                &Origin::ExplicitValueConversion
-            );
-            assert_eq!(
-                binding.resolved().selected.overload,
-                ExactPattern::Conversion(op).identity().unwrap()
-            );
-            assert_eq!(expr.value_type, target.with_nullable(mode == Try).unwrap());
-        }
-        for other in [Implicit, StoreAssignment] {
-            assert!(cast(binary.clone(), sketch.clone(), other).is_err());
-            assert!(cast(converted.clone(), binary.value_type.clone(), other).is_err());
+            let converted = cast(binary.clone(), sketch.clone(), mode).unwrap();
+            let restored = cast(converted.clone(), binary.value_type.clone(), mode).unwrap();
+            for (expr, op, target) in [
+                (&converted, from_bytes, &sketch),
+                (&restored, to_bytes, &binary.value_type),
+            ] {
+                let ExprKind::FunctionCall { binding, .. } = &expr.kind else {
+                    panic!("expected selected byte conversion");
+                };
+                assert_eq!(
+                    binding.result_constraint_origin(),
+                    &Origin::ExplicitValueConversion
+                );
+                assert_eq!(
+                    binding.resolved().selected.overload,
+                    ExactPattern::Conversion(op).identity().unwrap()
+                );
+                assert_eq!(expr.value_type, target.with_nullable(mode == Try).unwrap());
+            }
+            let identity = cast(converted.clone(), sketch.clone(), mode).unwrap();
+            assert_eq!(identity.value_type, converted.value_type);
+            for (_, other) in domains {
+                if other != ty {
+                    assert!(cast(converted.clone(), nominal(other), mode).is_err());
+                }
+            }
+            for other in [Implicit, StoreAssignment] {
+                assert!(cast(binary.clone(), sketch.clone(), other).is_err());
+                assert!(cast(converted.clone(), binary.value_type.clone(), other).is_err());
+            }
         }
     }
 }

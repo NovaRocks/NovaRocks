@@ -28,6 +28,7 @@ async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 hashbrown.workspace = true
+libc.workspace = true
 xxhash-rust.workspace = true
 rand.workspace = true
 allocator-api2.workspace = true

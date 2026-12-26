@@ -208,8 +208,21 @@ impl CellCursor {
                     self.literal(b"\"")?;
                 }
             }
-            N::String | N::Binary | N::HyperLogLog | N::BoundedCharacter(_) => {
-                let binary = matches!(field.render_type, N::Binary | N::HyperLogLog);
+            N::String
+            | N::Binary
+            | N::HyperLogLog
+            | N::QDigestBigint
+            | N::QDigestReal
+            | N::QDigestDouble
+            | N::BoundedCharacter(_) => {
+                let binary = matches!(
+                    field.render_type,
+                    N::Binary
+                        | N::HyperLogLog
+                        | N::QDigestBigint
+                        | N::QDigestReal
+                        | N::QDigestDouble
+                );
                 let mut stream = Stream::new(
                     Source::array(array, row),
                     if binary {

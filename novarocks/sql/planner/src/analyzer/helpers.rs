@@ -52,6 +52,9 @@ pub(crate) fn sql_logical_projection(
         V::Object => Some(S::Object),
         V::Percentile => Some(S::Percentile),
         V::HyperLogLog => Some(S::HyperLogLog),
+        V::QDigestBigint => Some(S::QDigestBigint),
+        V::QDigestReal => Some(S::QDigestReal),
+        V::QDigestDouble => Some(S::QDigestDouble),
         V::Physical => None,
     }
 }

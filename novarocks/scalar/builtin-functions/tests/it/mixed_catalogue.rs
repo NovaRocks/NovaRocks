@@ -1572,11 +1572,11 @@ fn anonymous_map_roles_are_normalized_at_the_binding_boundary() {
 fn hidden_conversions_install_each_exact_purpose_once() {
     use novarocks_functions::{
         authoring::ExactPattern,
-        value_conversion::{Conversion::*, VALUE_CONVERSION_NAME},
+        value_conversion::{Conversion::*, SketchDomain, VALUE_CONVERSION_NAME},
     };
     let catalogue = shared_installed_builtin_owner_catalogue();
     let control = CompileRecorder::new(None);
-    let purposes = [
+    let mut purposes = vec![
         OpaqueBinary,
         SignedLargeInt,
         BooleanLargeInt,
@@ -1591,10 +1591,6 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         TextLargeInt,
         TextJsonPath,
         TryTextJsonPath,
-        BinaryHyperLogLog,
-        TryBinaryHyperLogLog,
-        HyperLogLogBinary,
-        TryHyperLogLogBinary,
         NullLift,
         Temporal,
         TemporalWiden,
@@ -1607,6 +1603,19 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         TemporalWriteAssignment,
         OperatorDecimalFloat,
     ];
+    for domain in [
+        SketchDomain::HyperLogLog,
+        SketchDomain::QDigestBigint,
+        SketchDomain::QDigestReal,
+        SketchDomain::QDigestDouble,
+    ] {
+        purposes.extend([
+            BinaryToSketch(domain),
+            TryBinaryToSketch(domain),
+            SketchToBinary(domain),
+            TrySketchToBinary(domain),
+        ]);
+    }
     assert!(
         !catalogue
             .public_function_overloads()

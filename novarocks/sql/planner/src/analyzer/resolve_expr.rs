@@ -2356,7 +2356,11 @@ impl<'a> super::AnalyzerContext<'a> {
 
         if matches!(
             name.as_str(),
-            "approx_distinct" | "approx_percentile" | "approx_most_frequent" | "approx_set"
+            "approx_distinct"
+                | "approx_percentile"
+                | "approx_most_frequent"
+                | "approx_set"
+                | "qdigest_agg"
         ) {
             args_typed = args_typed
                 .into_iter()
@@ -2938,9 +2942,12 @@ impl<'a> super::AnalyzerContext<'a> {
     ) -> Result<Vec<SortItem>, AnalyzeError> {
         let func_name = print_object_name(&func.name).to_ascii_lowercase();
         let trino_order = matches!(func_name.trim_matches('"'), "listagg" | "array_agg");
-        let multimap = func_name.trim_matches('"') == "multimap_agg";
+        let ordered_aggregate = matches!(
+            func_name.trim_matches('"'),
+            "multimap_agg" | "qdigest_agg" | "merge"
+        );
         let distinct_order = func.distinct
-            && (trino_order || ((ignores_order || multimap) && func.window.is_none()));
+            && (trino_order || ((ignores_order || ordered_aggregate) && func.window.is_none()));
         let distinct_arguments = if distinct_order {
             func.arguments
                 .iter()
@@ -2967,7 +2974,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         ob.sort_key.span(),
                     ));
                 }
-                if (ignores_order || multimap)
+                if (ignores_order || ordered_aggregate)
                     && !novarocks_functions::position_order::is_orderable_type(
                         typed.value_type.value_type(),
                         &mut || self.check_control(),
@@ -4441,7 +4448,7 @@ fn approximate_aggregate_target(
     if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
-    if name == "approx_set"
+    if matches!(name, "approx_set" | "qdigest_agg")
         && !matches!(
             input.value_type().kind(),
             novarocks_scalar_types::ValueKind::Scalar(_)
@@ -4467,6 +4474,24 @@ fn approximate_aggregate_target(
         )
     };
     match (name, index, arity) {
+        ("qdigest_agg", 0, 1..=3) | ("qdigest_agg", 1, 2..=3)
+            if small_integer || data_type == &DataType::Null =>
+        {
+            Some(DataType::Int64)
+        }
+        ("qdigest_agg", 0, 1..=3)
+            if matches!(
+                data_type,
+                DataType::Decimal128(..) | DataType::Decimal256(..)
+            ) =>
+        {
+            Some(DataType::Float32)
+        }
+        ("qdigest_agg", 2, 3)
+            if numeric_or_unknown(data_type) || matches!(data_type, DataType::Decimal256(..)) =>
+        {
+            Some(DataType::Float64)
+        }
         ("approx_set", 0, 1) if small_integer || data_type == &DataType::Null => {
             Some(DataType::Int64)
         }

@@ -34,6 +34,8 @@ use novarocks_functions::{
     public_hll::{EMPTY_DEFAULT, HllReadError, PublicHll},
 };
 
+mod qdigest;
+
 pub struct DigestFunctions;
 
 impl FunctionBundleContributor for DigestFunctions {
@@ -54,7 +56,8 @@ impl FunctionBundleContributor for DigestFunctions {
             Signature::new(vec![TypeSpec::HyperLogLog], TypeSpec::Int64),
             FunctionIntrinsicRowError::MayRaise,
             Cardinality,
-        )
+        )?;
+        qdigest::register(builder)
     }
 }
 
@@ -73,35 +76,51 @@ fn register(
                 visibility: FunctionVisibility::Public,
                 description: "",
             },
-            overloads: vec![ScalarOverload {
+            overloads: vec![overload(
+                name,
+                "hyperloglog",
                 signature,
-                effects: FunctionEffectDeclaration {
-                    value_stability: FunctionVolatility::Immutable,
-                    own_row_error,
-                    failure_behavior: FunctionFailureBehavior::Propagate,
-                    null_behavior: FunctionNullBehavior::Strict,
-                    argument_control: ArgumentControl::OrderedNull,
-                    instance_state: FunctionInstanceState::None,
-                    observable_effects: ObservableEffects::NONE,
-                    environment_dependencies: Box::new([]),
-                },
-                implementation_id: PureImplementationId::try_new(format!(
-                    "builtin.scalar/{name}/hyperloglog-selected-v1"
-                ))?,
-                result_type: Some(|arguments, _, _| {
-                    Ok(ScalarResultType::Declared {
-                        nullable: arguments.iter().any(FunctionValueType::nullable),
-                    })
-                }),
-                static_row_error: None,
-                preimage: None,
-                refine_effects: None,
-                dependencies: vec![],
-                may_raise_invocation_data: false,
-                implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
-            }],
+                own_row_error,
+                body,
+            )?],
         },
     )
+}
+
+fn overload(
+    name: &'static str,
+    family: &'static str,
+    signature: Signature,
+    own_row_error: FunctionIntrinsicRowError,
+    body: impl RowFunction,
+) -> Result<ScalarOverload, FunctionCatalogError> {
+    Ok(ScalarOverload {
+        signature,
+        effects: FunctionEffectDeclaration {
+            value_stability: FunctionVolatility::Immutable,
+            own_row_error,
+            failure_behavior: FunctionFailureBehavior::Propagate,
+            null_behavior: FunctionNullBehavior::Strict,
+            argument_control: ArgumentControl::OrderedNull,
+            instance_state: FunctionInstanceState::None,
+            observable_effects: ObservableEffects::NONE,
+            environment_dependencies: Box::new([]),
+        },
+        implementation_id: PureImplementationId::try_new(format!(
+            "builtin.scalar/{name}/{family}-selected-v1"
+        ))?,
+        result_type: Some(|arguments, _, _| {
+            Ok(ScalarResultType::Declared {
+                nullable: arguments.iter().any(FunctionValueType::nullable),
+            })
+        }),
+        static_row_error: None,
+        preimage: None,
+        refine_effects: None,
+        dependencies: vec![],
+        may_raise_invocation_data: false,
+        implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
+    })
 }
 
 struct EmptyApproxSet;

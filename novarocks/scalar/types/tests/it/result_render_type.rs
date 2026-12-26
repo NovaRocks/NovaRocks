@@ -51,6 +51,34 @@ fn hyperloglog_declaration_requires_its_nominal_type_and_binary_storage() {
 }
 
 #[test]
+fn qdigest_declaration_preserves_the_domain_on_shared_binary_storage() {
+    use RenderType as R;
+    use ValueLogicalType as L;
+    let declarations = [
+        (R::QDigestBigint, L::QDigestBigint),
+        (R::QDigestReal, L::QDigestReal),
+        (R::QDigestDouble, L::QDigestDouble),
+        (R::HyperLogLog, L::HyperLogLog),
+        (R::Binary, L::Physical),
+    ];
+    for (render_type, expected) in &declarations {
+        let render = RenderField {
+            render_type: render_type.clone(),
+            nullable: true,
+            presentation: RenderPresentation::TrinoValue,
+        };
+        for (_, logical) in &declarations {
+            let declared =
+                FunctionValueType::try_with_logical_type(DataType::Binary, true, *logical).unwrap();
+            assert_eq!(
+                render_field_matches_declaration(&render, &declared),
+                logical == expected
+            );
+        }
+    }
+}
+
+#[test]
 fn uuid_render_declaration_authenticates_the_nominal_type_and_width() {
     let render = RenderField {
         render_type: RenderType::Uuid,

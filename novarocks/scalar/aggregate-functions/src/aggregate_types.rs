@@ -653,6 +653,15 @@ fn aggregate_type_recipes_core<'a>(
         {
             (binary(), binary())
         }
+        "qdigest_agg"
+            if matches!(
+                first,
+                DataType::Int64 | DataType::Float32 | DataType::Float64
+            ) =>
+        {
+            (binary(), binary())
+        }
+        "merge_qdigest" if first == &DataType::Binary => (binary(), binary()),
         "merge_hyperloglog" if argument_count == 1 && first == &DataType::Binary => {
             (binary(), binary())
         }

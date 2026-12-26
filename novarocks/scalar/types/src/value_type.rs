@@ -730,6 +730,9 @@ impl ValueTypeRef {
         match self.domain() {
             Some(ValueLogicalType::JsonPath) => Some("JsonPath"),
             Some(ValueLogicalType::HyperLogLog) => Some("HyperLogLog"),
+            Some(ValueLogicalType::QDigestBigint) => Some("qdigest(bigint)"),
+            Some(ValueLogicalType::QDigestReal) => Some("qdigest(real)"),
+            Some(ValueLogicalType::QDigestDouble) => Some("qdigest(double)"),
             _ => (0..self.child_count()).find_map(|i| self.child_type_at(i)?.non_comparable_leaf()),
         }
     }

@@ -151,7 +151,7 @@ fn expression_unit_round_trips_temporal_precision_and_observable_value_zone() {
     );
 }
 #[test]
-fn hyperloglog_and_varbinary_constant_pools_do_not_alias() {
+fn qdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
     use arrow::{
         array::{Array, BinaryArray},
         datatypes::DataType,
@@ -169,8 +169,17 @@ fn hyperloglog_and_varbinary_constant_pools_do_not_alias() {
     };
     let hll = make_type(ValueKind::Nominal(ValueLogicalType::HyperLogLog));
     let binary = make_type(ValueKind::Binary);
-    let mut packets = Vec::new();
-    for (ty, other) in [(&hll, &binary), (&binary, &hll)] {
+    let bigint = make_type(ValueKind::Nominal(ValueLogicalType::QDigestBigint));
+    let real = make_type(ValueKind::Nominal(ValueLogicalType::QDigestReal));
+    let double = make_type(ValueKind::Nominal(ValueLogicalType::QDigestDouble));
+    let mut packets = std::collections::HashSet::new();
+    for (ty, other) in [
+        (&hll, &binary),
+        (&binary, &hll),
+        (&bigint, &hll),
+        (&real, &bigint),
+        (&double, &real),
+    ] {
         let array = BinaryArray::from(vec![&[2u8, 12, 0, 0][..]]);
         let constant = p::ConstantPool::try_new(
             Arc::new(ty.try_to_field("exact").unwrap()),
@@ -216,9 +225,8 @@ fn hyperloglog_and_varbinary_constant_pools_do_not_alias() {
                 .encode_to_vec(),
             raw
         );
-        packets.push(raw);
+        assert!(packets.insert(raw));
     }
-    assert_ne!(packets[0], packets[1]);
 }
 
 #[test]

@@ -47,6 +47,9 @@ pub(super) enum Domain {
     Binary,
     Variant,
     HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
     Json,
     JsonPath,
 }
@@ -73,6 +76,15 @@ pub(super) fn layout_for_binding(
         }
         ValueKind::Nominal(ValueLogicalType::HyperLogLog) => {
             domain == Domain::HyperLogLog && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::QDigestBigint) => {
+            domain == Domain::QDigestBigint && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::QDigestReal) => {
+            domain == Domain::QDigestReal && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::QDigestDouble) => {
+            domain == Domain::QDigestDouble && layout == ByteLayout::Binary
         }
         ValueKind::Nominal(ValueLogicalType::Variant) => {
             domain == Domain::Variant && layout == ByteLayout::LargeBinary
@@ -223,6 +235,14 @@ impl Inputs for BorrowedBytes {
 macro_rules! nominal_bytes {
     ($marker:ident, $writer:ident) => {
         pub struct $marker;
+        pub struct $writer<'row, 'control>(ValueWriter<'row, 'control>);
+        impl $writer<'_, '_> {
+            pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
+                self.0.write(segment.len(), |row, grow, work| {
+                    row.write_bytes(segment, grow, work)
+                })
+            }
+        }
         impl private::Inputs for $marker {}
         impl RowInputs for $marker {
             type Values<'batch, 'work, 'control: 'work> = Option<&'batch [u8]>;
@@ -270,6 +290,9 @@ macro_rules! nominal_bytes {
 }
 nominal_bytes!(Variant, VariantWriter);
 nominal_bytes!(HyperLogLog, HyperLogLogWriter);
+nominal_bytes!(QDigestBigint, QDigestBigintWriter);
+nominal_bytes!(QDigestReal, QDigestRealWriter);
+nominal_bytes!(QDigestDouble, QDigestDoubleWriter);
 
 pub struct TextValue<'batch, 'work, 'control> {
     text: &'batch str,
@@ -565,8 +588,6 @@ impl PayloadPlan {
 
 pub struct TextWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct ByteWriter<'row, 'control>(ValueWriter<'row, 'control>);
-pub struct VariantWriter<'row, 'control>(ValueWriter<'row, 'control>);
-pub struct HyperLogLogWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct JsonWriter<'row, 'control>(ValueWriter<'row, 'control>);
 
 pub struct JsonPathWriter<'row, 'control>(ValueWriter<'row, 'control>);
@@ -787,22 +808,6 @@ impl TextWriter<'_, '_> {
             }),
             None => self.append(value.slice),
         }
-    }
-}
-
-impl VariantWriter<'_, '_> {
-    pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
-        self.0.write(segment.len(), |row, grow, work| {
-            row.write_bytes(segment, grow, work)
-        })
-    }
-}
-
-impl HyperLogLogWriter<'_, '_> {
-    pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
-        self.0.write(segment.len(), |row, grow, work| {
-            row.write_bytes(segment, grow, work)
-        })
     }
 }
 
@@ -1107,6 +1112,9 @@ byte_output!(Text, TextWriter, Text);
 byte_output!(Bytes, ByteWriter, Binary);
 byte_output!(Variant, VariantWriter, Variant);
 byte_output!(HyperLogLog, HyperLogLogWriter, HyperLogLog);
+byte_output!(QDigestBigint, QDigestBigintWriter, QDigestBigint);
+byte_output!(QDigestReal, QDigestRealWriter, QDigestReal);
+byte_output!(QDigestDouble, QDigestDoubleWriter, QDigestDouble);
 byte_output!(super::Json, JsonWriter, Json);
 byte_output!(super::JsonPath, JsonPathWriter, JsonPath);
 

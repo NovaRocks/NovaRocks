@@ -16,12 +16,20 @@
 // under the License.
 
 use super::*;
+use novarocks_functions::value_conversion::SketchDomain;
 use novarocks_functions::{FunctionFailureBehavior, FunctionVisibility, testkit::check_compile};
 use novarocks_scalar_types::{ArgumentControl, FunctionArgumentTypes, FunctionNullBehavior};
 
 fn nominal(carrier: DataType, domain: ValueLogicalType) -> FunctionValueType {
     FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap()
 }
+
+const SKETCHES: [(SketchDomain, ValueLogicalType); 4] = [
+    (SketchDomain::HyperLogLog, ValueLogicalType::HyperLogLog),
+    (SketchDomain::QDigestBigint, ValueLogicalType::QDigestBigint),
+    (SketchDomain::QDigestReal, ValueLogicalType::QDigestReal),
+    (SketchDomain::QDigestDouble, ValueLogicalType::QDigestDouble),
+];
 
 #[test]
 fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
@@ -35,7 +43,6 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     declaration.validate_complete_effects().unwrap();
     let overloads = declaration.overloads();
     let binary = ty(DataType::Binary);
-    let sketch = nominal(DataType::Binary, ValueLogicalType::HyperLogLog);
     let decimal = ty(DataType::Decimal128(20, 1));
     let wide = ty(DataType::Decimal256(41, 2));
     let signed = ty(DataType::Int64);
@@ -46,7 +53,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     let zone = clock(T::TimestampWithTimeZone(P::NANOSECONDS));
     let time = clock(T::TimeWithTimeZone(P::WHOLE_SECONDS));
     let large = large_type();
-    let samples = [
+    let mut samples = vec![
         (
             OpaqueBinary,
             nominal(DataType::Binary, ValueLogicalType::Percentile),
@@ -88,11 +95,16 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             nested::map_type(T::Timestamp(P::MICROSECONDS)),
         ),
         (OperatorDecimalFloat, decimal, double),
-        (BinaryHyperLogLog, binary.clone(), sketch.clone()),
-        (TryBinaryHyperLogLog, binary.clone(), sketch.clone()),
-        (HyperLogLogBinary, sketch.clone(), binary.clone()),
-        (TryHyperLogLogBinary, sketch, binary),
     ];
+    for (domain, ty) in SKETCHES {
+        let sketch = nominal(DataType::Binary, ty);
+        samples.extend([
+            (BinaryToSketch(domain), binary.clone(), sketch.clone()),
+            (TryBinaryToSketch(domain), binary.clone(), sketch.clone()),
+            (SketchToBinary(domain), sketch.clone(), binary.clone()),
+            (TrySketchToBinary(domain), sketch, binary.clone()),
+        ]);
+    }
     assert_eq!(overloads.len(), samples.len());
     for (op, source, target) in samples {
         let pattern = ExactPattern::Conversion(op);
@@ -108,8 +120,8 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
                 | TryTemporal
                 | TryTemporalZone
                 | TryTemporalClock
-                | TryBinaryHyperLogLog
-                | TryHyperLogLogBinary
+                | TryBinaryToSketch(_)
+                | TrySketchToBinary(_)
         );
         assert_eq!(
             effects.failure_behavior,
@@ -141,10 +153,10 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             ArrayCommon
             | TemporalWriteAssignment
             | OperatorDecimalFloat
-            | BinaryHyperLogLog
-            | TryBinaryHyperLogLog
-            | HyperLogLogBinary
-            | TryHyperLogLogBinary => None,
+            | BinaryToSketch(_)
+            | TryBinaryToSketch(_)
+            | SketchToBinary(_)
+            | TrySketchToBinary(_) => None,
             TryTextJsonPath => Some(TextJsonPath),
             TryTemporal => Some(Temporal),
             TryTemporalZone => Some(TemporalZone),
@@ -483,43 +495,63 @@ fn nested_conversion_replay_requires_the_original_purpose_ports_and_target_layou
 }
 
 #[test]
-fn hyperloglog_casts_preserve_all_bytes_without_implicit_erasure_or_decoding() {
+fn hyperloglog_and_qdigest_casts_preserve_bytes_without_implicit_erasure_or_decoding() {
     use ExpectedRow::{SqlNull, Value};
     use arrow_array::BinaryArray;
     use novarocks_functions::value_conversion::conversion_intermediate_type;
 
     let binary = ty(DataType::Binary);
-    let sketch = nominal(DataType::Binary, ValueLogicalType::HyperLogLog);
     let path = nominal(DataType::LargeBinary, ValueLogicalType::JsonPath);
     let input: ArrayRef = Arc::new(BinaryArray::from(vec![
         Some(b"\x02\x0c\x00\x00".as_slice()),
-        Some(b"\xff".as_slice()),
+        Some(b"\x00".as_slice()),
         Some(b"\x02\x0c\x01\x00\x81\x29\xe1\x30".as_slice()),
         None,
         Some(b"".as_slice()),
     ]));
-    for (op, source, target) in [
-        (BinaryHyperLogLog, &binary, &sketch),
-        (TryBinaryHyperLogLog, &binary, &sketch),
-        (HyperLogLogBinary, &sketch, &binary),
-        (TryHyperLogLogBinary, &sketch, &binary),
-    ] {
-        check(
-            op,
-            source,
-            &input,
-            target,
-            &input,
-            &[Value, Value, Value, SqlNull, Value],
+    for (domain, ty) in SKETCHES {
+        let sketch = nominal(DataType::Binary, ty);
+        assert!(
+            conversion_intermediate_type(&sketch, &sketch)
+                .unwrap()
+                .is_none()
         );
-        reject(op, target, source);
-        reject(op, source, &target.with_nullable(false).unwrap());
-        reject(op, &path, target);
-        reject(op, source, &path);
-    }
-    for (source, target) in [(&binary, &sketch), (&sketch, &binary)] {
-        reject(OpaqueBinary, source, target);
-        assert!(conversion_intermediate_type(source, target).is_err());
+        for (_, other) in SKETCHES {
+            if other != ty {
+                let wrong = nominal(DataType::Binary, other);
+                assert!(conversion_intermediate_type(&sketch, &wrong).is_err());
+            }
+        }
+        for (op, source, target) in [
+            (BinaryToSketch(domain), &binary, &sketch),
+            (TryBinaryToSketch(domain), &binary, &sketch),
+            (SketchToBinary(domain), &sketch, &binary),
+            (TrySketchToBinary(domain), &sketch, &binary),
+        ] {
+            check(
+                op,
+                source,
+                &input,
+                target,
+                &input,
+                &[Value, Value, Value, SqlNull, Value],
+            );
+            reject(op, target, source);
+            reject(op, source, &target.with_nullable(false).unwrap());
+            reject(op, &path, target);
+            reject(op, source, &path);
+            for (_, other) in SKETCHES {
+                if other != ty {
+                    let wrong = nominal(DataType::Binary, other);
+                    reject(op, &binary, &wrong);
+                    reject(op, &wrong, &binary);
+                }
+            }
+        }
+        for (source, target) in [(&binary, &sketch), (&sketch, &binary)] {
+            reject(OpaqueBinary, source, target);
+            assert!(conversion_intermediate_type(source, target).is_err());
+        }
     }
 }
 

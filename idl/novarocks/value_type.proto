@@ -126,6 +126,9 @@ enum NominalValue {
   // Validated legacy JSON path text in LargeBinary.
   NOMINAL_VALUE_JSON_PATH = 10;
   NOMINAL_VALUE_HYPER_LOG_LOG = 11;
+  NOMINAL_VALUE_Q_DIGEST_BIGINT = 12;
+  NOMINAL_VALUE_Q_DIGEST_REAL = 13;
+  NOMINAL_VALUE_Q_DIGEST_DOUBLE = 14;
 }
 
 enum TimeUnit {

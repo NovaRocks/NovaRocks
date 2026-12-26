@@ -111,6 +111,63 @@ impl ExtremaOrder {
         }))
     }
 
+    /// Compare retained ORDER BY keys directly. The typed recipe distinguishes
+    /// CHAR from VARCHAR and UUID from LARGEINT even inside arrays or rows.
+    pub fn compare_retained<A: crate::aggregate_scalar::ScalarStateAllocator>(
+        &self,
+        left: Option<&crate::aggregate_scalar::TrackedAggScalarValue<A>>,
+        right: Option<&crate::aggregate_scalar::TrackedAggScalarValue<A>>,
+        direction: ExtremaDirection,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Ordering, KernelFailure> {
+        use crate::aggregate_scalar::{ScalarWork, TrackedAggScalarValue as V};
+        work.step()?;
+        let (Some(l), Some(r)) = (left, right) else {
+            if !self.nullable {
+                return Err(invalid("NULL in a required retained order key"));
+            }
+            return Ok(direction.compare_unordered(left.is_none(), right.is_none()));
+        };
+        match (&self.kind, l, r) {
+            (Kind::List(item), V::List(a), V::List(b)) => {
+                for (x, y) in a.iter().zip(b.iter()) {
+                    let order = item.compare_retained(x.as_ref(), y.as_ref(), direction, work)?;
+                    if order != Ordering::Equal {
+                        return Ok(order);
+                    }
+                }
+                Ok(a.len().cmp(&b.len()))
+            }
+            (Kind::Row(fields), V::Struct(a), V::Struct(b))
+                if a.len() == fields.len() && b.len() == fields.len() =>
+            {
+                for (i, field) in fields.iter().enumerate() {
+                    let order =
+                        field.compare_retained(a[i].as_ref(), b[i].as_ref(), direction, work)?;
+                    if order != Ordering::Equal {
+                        return Ok(order);
+                    }
+                }
+                Ok(Ordering::Equal)
+            }
+            (Kind::Flat(leaf), V::Utf8(a), V::Utf8(b)) => super::byte_order(
+                a,
+                b,
+                matches!(leaf, FlatLeaf::Char | FlatLeaf::CharView),
+                work,
+            ),
+            (Kind::Flat(_), V::Binary(a), V::Binary(b)) => super::byte_order(a, b, false, work),
+            // Retained fixed-size values use the same big-endian i128 carrier.
+            (Kind::Flat(FlatLeaf::FixedSizeBinary), V::Decimal128(a), V::Decimal128(b)) => {
+                Ok(a.to_be_bytes().cmp(&b.to_be_bytes()))
+            }
+            (Kind::Flat(_), _, _) => {
+                direction.compare_tracked(l, r, &mut ScalarWork::new(Some(work)))
+            }
+            _ => Err(invalid("retained order key has a foreign shape")),
+        }
+    }
+
     pub fn compare(
         &self,
         left: (&dyn Array, usize),

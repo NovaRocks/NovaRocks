@@ -37,6 +37,10 @@ pub(crate) trait FrameFold: PreparedAggregateKernel {
         prefix: &mut Option<Self::Prefix>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self::Frame, KernelFailure>;
+    /// Keep the layout pass's results when evaluation can observe external state.
+    fn save_frames(&self) -> bool {
+        false
+    }
     fn saved_bytes(&self, _: &Self::Frame) -> usize {
         0
     }
@@ -106,10 +110,11 @@ impl<K: FrameFold> Strategy for Arc<K> {
             work,
         )?;
         let kernel = &p.prepared.owner;
-        // Callback results can depend on invocation state. The layout pass
+        // Callbacks and time-dependent results can depend on invocation state. The layout pass
         // evaluates each frame once and emission reads that same state.
-        let save = kernel.contract().logical_argument_types().len()
-            != kernel.contract().call().logical_argument_count();
+        let save = kernel.save_frames()
+            || kernel.contract().logical_argument_types().len()
+                != kernel.contract().call().logical_argument_count();
         let mut extents = scratch(p.prepared.offsets, &p.allocator)?;
         extents.resize(p.prepared.offsets, 0usize);
         let mut prefix = None;
@@ -122,7 +127,10 @@ impl<K: FrameFold> Strategy for Arc<K> {
                     p.saved
                         .try_reserve(1)
                         .map_err(|_| p.allocator.take_failure())?;
-                    p.saved_bytes += kernel.saved_bytes(&aggregate);
+                    p.saved_bytes = p
+                        .saved_bytes
+                        .checked_add(kernel.saved_bytes(&aggregate))
+                        .ok_or(KernelFailure::ResourceExhausted)?;
                     p.saved.push(aggregate);
                 }
                 extents.fill(0);

@@ -1,0 +1,416 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::{prepare, prepare_ordered};
+use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int64Array, StringArray,
+};
+use arrow_schema::DataType;
+use novarocks_functions::{public_qdigest::PublicQDigest, *};
+use novarocks_scalar_types::ValueLogicalType;
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+fn numeric(ty: DataType) -> FunctionValueType {
+    FunctionValueType::new(ty, true)
+}
+fn digest(domain: ValueLogicalType) -> FunctionValueType {
+    FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap()
+}
+fn ordered(
+    name: &str,
+    types: &[FunctionValueType],
+    distinct: bool,
+    window: bool,
+) -> PreparedPureKernel {
+    ordered_by(name, types, distinct, window, numeric(DataType::Utf8))
+}
+
+fn ordered_by(
+    name: &str,
+    types: &[FunctionValueType],
+    distinct: bool,
+    window: bool,
+    order: FunctionValueType,
+) -> PreparedPureKernel {
+    let args = types
+        .iter()
+        .cloned()
+        .chain([order])
+        .map(|value_type| FunctionArgument::Value {
+            value_type,
+            constant: None,
+        })
+        .collect::<Vec<_>>();
+    prepare_ordered(
+        name,
+        &args,
+        distinct,
+        window,
+        Arc::from([AggregateOrderKey {
+            ascending: true,
+            nulls_first: false,
+        }]),
+    )
+}
+fn grouped(prepared: PreparedPureKernel) -> PreparedAggregateHandle {
+    let PreparedPureKernel::Aggregate(kernel) = prepared else {
+        panic!("expected aggregate")
+    };
+    kernel
+}
+fn binary(values: &ArrayRef) -> &BinaryArray {
+    values.as_any().downcast_ref().unwrap()
+}
+
+fn run(
+    kernel: &PreparedAggregateHandle,
+    batches: &[Vec<ArrayRef>],
+) -> Result<ArrayRef, EvaluationFailure> {
+    let host = Arc::new(Host::default());
+    let control = control(&host, None);
+    let mut groups =
+        AggregateStateColumn::try_new(kernel.clone(), host.clone(), NonZeroUsize::MIN)?;
+    groups.push(&control)?;
+    let result = (|| {
+        for columns in batches {
+            let rows = columns[0].len();
+            let arguments = columns
+                .iter()
+                .map(EvaluatedArgument::Column)
+                .collect::<Vec<_>>();
+            let mapping = vec![0; rows];
+            let selection = Selection::all(rows);
+            if kernel.contract().phase().consumes_logical_arguments() {
+                let (args, order) =
+                    arguments.split_at(kernel.contract().call().logical_argument_count());
+                let input = SelectedAggregateUpdateInput::try_new(
+                    kernel.contract(),
+                    selection,
+                    args,
+                    order,
+                    &control,
+                )?;
+                groups
+                    .prepare_update_batch_evaluation(&mapping, input, &control)?
+                    .run(&control)?;
+            } else {
+                let input = SelectedAggregateMergeInput::try_new(
+                    kernel.contract(),
+                    selection,
+                    arguments[0],
+                    &control,
+                )?;
+                groups
+                    .prepare_merge_batch_evaluation(&mapping, input, &control)?
+                    .run(&control)?;
+            }
+            let allocated = host
+                .ledger
+                .lock()
+                .unwrap()
+                .blocks
+                .iter()
+                .map(|(_, layout)| layout.size())
+                .sum::<usize>();
+            assert_eq!(
+                allocated,
+                groups.backing_bytes() + groups.retained_heap_bytes()
+            );
+        }
+        groups.emit_evaluation(&[0], 1, &control)
+    })();
+    drop(groups);
+    // The emitted buffers retain their allocation grant until their last
+    // reader drops them. Keep only a test-owned copy for the next stage.
+    let result = result.map(|output| {
+        let detached = binary(&output).iter().collect::<BinaryArray>();
+        Arc::new(detached) as ArrayRef
+    });
+    clean(&host);
+    result
+}
+
+fn reject_truncated_phase(kernel: &PreparedAggregateHandle, partial: &ArrayRef) {
+    let truncated = &binary(partial).value(0)[..3];
+    let column = Arc::new(BinaryArray::from(vec![truncated])) as ArrayRef;
+    assert!(matches!(
+        run(kernel, &[vec![column]]),
+        Err(EvaluationFailure::Kernel(KernelFailure::Internal(_)))
+    ));
+}
+
+#[test]
+fn nine_builds_and_one_generic_merge_preserve_domain_and_reject_foreign_stage_tags() {
+    let mut builds = std::collections::HashSet::new();
+    let mut merges = std::collections::HashSet::new();
+    let mut tags = std::collections::HashSet::new();
+    let mut previous = None;
+    for (domain, array) in [
+        (
+            ValueLogicalType::QDigestBigint,
+            Arc::new(Int64Array::from(vec![2, 9])) as ArrayRef,
+        ),
+        (
+            ValueLogicalType::QDigestReal,
+            Arc::new(Float32Array::from(vec![2.0, 9.0])) as ArrayRef,
+        ),
+        (
+            ValueLogicalType::QDigestDouble,
+            Arc::new(Float64Array::from(vec![2.0, 9.0])) as ArrayRef,
+        ),
+    ] {
+        let columns: [ArrayRef; 3] = [
+            array,
+            Arc::new(Int64Array::from(vec![2, 1])),
+            Arc::new(Float64Array::from(vec![0.1, 0.1])),
+        ];
+        for arity in 1..=3 {
+            let types = columns[..arity]
+                .iter()
+                .map(|a| numeric(a.data_type().clone()))
+                .collect::<Vec<_>>();
+            let build = grouped(prepare("qdigest_agg", &types, false, false));
+            assert_eq!(build.contract().final_type().logical_type(), domain);
+            assert!(builds.insert(build.contract().call().selected().overload.clone()));
+            let stages = build.local_stages().unwrap();
+            let partial = run(stages.partial(), &[columns[..arity].to_vec()]).unwrap();
+            assert!(tags.insert(binary(&partial).value(0)[0]));
+            if let Some(other) = previous.take() {
+                assert!(run(stages.final_stage(), &[vec![other]]).is_err());
+            }
+            reject_truncated_phase(stages.final_stage(), &partial);
+            previous = Some(partial.clone());
+            let result = run(stages.final_stage(), &[vec![partial]]).unwrap();
+            let direct = run(&build, &[columns[..arity].to_vec()]).unwrap();
+            assert_eq!(binary(&result), binary(&direct));
+            let merge = grouped(prepare("merge", &[digest(domain)], false, false));
+            assert_eq!(merge.contract().final_type().logical_type(), domain);
+            merges.insert(merge.contract().call().selected().overload.clone());
+            let stages = merge.local_stages().unwrap();
+            let part = run(stages.partial(), &[vec![result]]).unwrap();
+            if arity == 1 {
+                assert!(tags.insert(binary(&part).value(0)[0]));
+            }
+            reject_truncated_phase(stages.final_stage(), &part);
+            let merged = run(stages.final_stage(), &[vec![part]]).unwrap();
+            assert_eq!(binary(&merged), binary(&direct));
+        }
+    }
+    assert_eq!((builds.len(), merges.len(), tags.len()), (9, 1, 12));
+}
+
+#[test]
+fn ordered_group_chooses_first_participating_accuracy_across_batches() {
+    let types = [
+        numeric(DataType::Float32),
+        numeric(DataType::Int64),
+        numeric(DataType::Float64),
+    ];
+    let build = grouped(ordered("qdigest_agg", &types, false, false));
+    assert!(build.local_stages().is_none());
+    assert!(build.contract().merge_state().is_none());
+    let batch = |key: &str, value: f32, accuracy: f64| -> Vec<ArrayRef> {
+        vec![
+            Arc::new(Float32Array::from(vec![value])),
+            Arc::new(Int64Array::from(vec![1])),
+            Arc::new(Float64Array::from(vec![accuracy])),
+            Arc::new(StringArray::from(vec![key])),
+        ]
+    };
+    let result = run(&build, &[batch("z", 9.0, 0.1), batch("a", 2.0, 0.2)]).unwrap();
+    let bytes = binary(&result).value(0);
+    assert_eq!(f64::from_le_bytes(bytes[1..9].try_into().unwrap()), 0.2);
+    let merge = grouped(ordered(
+        "merge",
+        &[digest(ValueLogicalType::QDigestReal)],
+        false,
+        false,
+    ));
+    let output = run(
+        &merge,
+        &[vec![result.clone(), Arc::new(StringArray::from(vec!["x"]))]],
+    )
+    .unwrap();
+    assert_eq!(binary(&output), binary(&result));
+}
+
+#[test]
+fn distinct_tracks_the_entire_sample_and_preserves_the_first_signed_zero() {
+    let types = [numeric(DataType::Float64), numeric(DataType::Int64)];
+    let build = grouped(prepare("qdigest_agg", &types, true, false));
+    let batch = |value, weight| -> Vec<ArrayRef> {
+        vec![
+            Arc::new(Float64Array::from(vec![value])),
+            Arc::new(Int64Array::from(vec![weight])),
+        ]
+    };
+    let out = run(&build, &[batch(-0.0, 1), batch(0.0, 1), batch(-0.0, 2)]).unwrap();
+    let bytes = binary(&out).value(0);
+    assert_eq!(i64::from_le_bytes(bytes[25..33].try_into().unwrap()), -1);
+    assert_eq!(i64::from_le_bytes(bytes[33..41].try_into().unwrap()), -1);
+    assert_eq!(f64::from_le_bytes(bytes[46..54].try_into().unwrap()), 3.0);
+    let plain = grouped(prepare("qdigest_agg", &types, false, false));
+    let all_null: Vec<ArrayRef> = vec![
+        Arc::new(Float64Array::from(vec![None])),
+        Arc::new(Int64Array::from(vec![0])),
+    ];
+    let stages = plain.local_stages().unwrap();
+    let empty = run(stages.partial(), &[all_null]).unwrap();
+    assert_eq!(binary(&empty).value(0)[1..], [0]);
+    assert!(
+        run(stages.final_stage(), &[vec![empty]])
+            .unwrap()
+            .is_null(0)
+    );
+}
+
+#[derive(Default)]
+struct Clock {
+    seconds: AtomicI64,
+    reads: AtomicUsize,
+}
+
+impl KernelEvaluationControl for Clock {
+    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+        assert!(units <= MAX_UNOBSERVED_KERNEL_WORK);
+        Ok(())
+    }
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        panic!("QDigest window never waits")
+    }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.seconds.load(Ordering::SeqCst))
+    }
+}
+
+#[test]
+fn ordered_decaying_window_reuses_measured_bytes_after_the_clock_advances() {
+    let PreparedPureKernel::Window(window) = ordered(
+        "merge",
+        &[digest(ValueLogicalType::QDigestBigint)],
+        false,
+        true,
+    ) else {
+        panic!("expected window")
+    };
+    let host = Arc::new(Host::default());
+    let clock = Clock::default();
+    clock.seconds.store(160, Ordering::SeqCst);
+    let mut payloads = Vec::new();
+    for number in [9, 2, 7] {
+        let mut slot = None;
+        PublicQDigest::update(&mut slot, number, 1, 0.1, host.clone(), &clock).unwrap();
+        let mut bytes = slot.unwrap().serialize(&clock).unwrap().to_vec();
+        bytes[9..17].copy_from_slice(&0.01_f64.to_le_bytes());
+        bytes[17..25].copy_from_slice(&100_i64.to_le_bytes());
+        payloads.push(bytes);
+    }
+    let input: ArrayRef = Arc::new(BinaryArray::from_iter_values(
+        payloads.iter().map(Vec::as_slice),
+    ));
+    let order: ArrayRef = Arc::new(StringArray::from(vec!["z", "a", "c"]));
+    let logical = [EvaluatedArgument::Column(&input)];
+    let keys = [EvaluatedArgument::Column(&order)];
+    let full =
+        FullPartitionWindowInput::try_new(window.contract(), 3, &logical, &keys, &clock).unwrap();
+    let peers = [WindowRowRange { start: 0, end: 3 }];
+    let frames = [(0, 2), (0, 3), (1, 3)].map(|(start, end)| WindowRowRange { start, end });
+    let input = WindowPartitionInput::try_new(full, &peers, &frames, &clock).unwrap();
+    let mut partition = window
+        .clone()
+        .begin_owned_partition_evaluated(
+            input,
+            WindowInvocationContext::partition(0, 0),
+            host.clone(),
+            &clock,
+        )
+        .unwrap();
+    let reads = clock.reads.load(Ordering::SeqCst);
+    assert!(reads > 0);
+    clock.seconds.store(230, Ordering::SeqCst);
+    for selected in [&[0, 1][..], &[2][..]] {
+        let (_, out, _) = partition
+            .evaluate(
+                Selection::try_sparse(3, selected).unwrap(),
+                selected.len(),
+                &clock,
+            )
+            .unwrap()
+            .into_parts();
+        for bytes in binary(&out).iter().flatten() {
+            assert_eq!(i64::from_le_bytes(bytes[17..25].try_into().unwrap()), 160);
+        }
+        assert_eq!(out.null_count(), 0);
+    }
+    assert_eq!(clock.reads.load(Ordering::SeqCst), reads);
+    partition.finish(&clock).unwrap();
+    drop(partition);
+    clean(&host);
+}
+
+#[test]
+fn qdigest_grouped_order_compares_retained_uuid_and_list_keys_in_their_sql_domains() {
+    use arrow_array::{FixedSizeBinaryArray, ListArray, types::Int64Type};
+    let types = [
+        numeric(DataType::Int64),
+        numeric(DataType::Int64),
+        numeric(DataType::Float64),
+    ];
+    let uuid = FixedSizeBinaryArray::try_from_iter([[0xff; 16], [0x00; 16]].into_iter()).unwrap();
+    let array = ListArray::from_iter_primitive::<Int64Type, _, _>([
+        Some(vec![Some(2), None]),
+        Some(vec![Some(2), Some(3)]),
+    ]);
+    let uuid_type = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        true,
+        ValueLogicalType::Uuid,
+    )
+    .unwrap();
+    for (ty, column) in [
+        (uuid_type, Arc::new(uuid) as ArrayRef),
+        (
+            numeric(array.data_type().clone()),
+            Arc::new(array) as ArrayRef,
+        ),
+    ] {
+        let kernel = grouped(ordered_by("qdigest_agg", &types, false, false, ty));
+        let result = run(
+            &kernel,
+            &[vec![
+                Arc::new(Int64Array::from(vec![7, 8])),
+                Arc::new(Int64Array::from(vec![1, 1])),
+                Arc::new(Float64Array::from(vec![0.1, 0.2])),
+                column,
+            ]],
+        )
+        .unwrap();
+        assert_eq!(
+            f64::from_le_bytes(binary(&result).value(0)[1..9].try_into().unwrap()),
+            0.2
+        );
+    }
+}

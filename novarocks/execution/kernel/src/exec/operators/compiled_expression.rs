@@ -271,6 +271,11 @@ impl KernelEvaluationControl for RuntimeKernelControl {
         self.observe_regexp(novarocks_observation_markers::REGEXP_SEARCH_STOPPED, offset);
     }
 
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.checkpoint(0)?;
+        crate::runtime::host_clock::monotonic_seconds()
+    }
+
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure> {
         if self.error.wait_until_stopped(duration) {
             self.observe_stop_cause();
@@ -1494,6 +1499,24 @@ mod controlled_wait_tests {
 #[cfg(test)]
 mod runtime_stop_source_tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn host_clock_reads_observe_the_runtime_stop_cause() {
+        let state = Arc::new(RuntimeErrorState::default());
+        let control = RuntimeKernelControl::new(state.clone());
+        let first = control.monotonic_host_seconds().unwrap();
+        assert!(control.monotonic_host_seconds().unwrap() >= first);
+        let original = ExecutionFailure::from(KernelFailure::ResourceExhausted);
+        state.set_error(original.clone());
+        let signal = control.monotonic_host_seconds().unwrap_err();
+        assert_eq!(signal, KernelFailure::Cancelled);
+        assert!(
+            control
+                .project_required_failure(signal.into())
+                .same_occurrence(&original)
+        );
+    }
 
     #[test]
     fn required_stop_projection_keeps_only_the_cause_observed_by_its_control_port() {

@@ -58,6 +58,7 @@ mod aggregate_state_column;
 
 pub mod aggregate_values;
 pub use aggregate_values::public_hll;
+pub use aggregate_values::public_qdigest;
 pub mod allocation_failure;
 pub mod approx_percentile_aggregate_core;
 pub mod approx_percentile_core;

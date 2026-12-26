@@ -78,10 +78,12 @@ mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
 
+mod aggregate_digest_emit;
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;
 mod aggregate_public_hll;
-mod public_hll_registration;
+mod aggregate_public_qdigest;
+mod public_digest_registration;
 
 mod aggregate_map;
 mod aggregate_map_owner;
@@ -115,7 +117,7 @@ impl novarocks_functions::FunctionBundleContributor for AggregateFunctions {
         aggregate_n_owner::register(builder)?;
         aggregate_sum_owner::register(builder)?;
         aggregate_top_k_owner::register(builder)?;
-        public_hll_registration::register(builder)?;
+        public_digest_registration::register(builder)?;
 
         Ok(())
     }

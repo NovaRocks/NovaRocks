@@ -128,7 +128,7 @@ pub(super) fn cast_with_trino_mode(
     use novarocks_scalar_types::TrinoCastMode;
     let safe = mode == TrinoCastMode::Try;
     if matches!(mode, TrinoCastMode::Explicit | TrinoCastMode::Try)
-        && let Some(op) = Conversion::hyperloglog(&source.value_type, &target, safe)
+        && let Some(op) = Conversion::sketch(&source.value_type, &target, safe)
     {
         let target = target
             .with_nullable(safe || source.value_type.nullable())

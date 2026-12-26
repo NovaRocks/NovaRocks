@@ -277,6 +277,53 @@ SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) FROM daily;
 
 在 Iceberg 中用 VARBINARY 列保存示例中的 `sketch`。读回时要显式转换为 HyperLogLog。转换只传递字节，损坏的摘要可能在 `cardinality` 或 `merge` 读取时才报错。直接输出摘要时，Trino HTTP 客户端收到的是 Base64 编码的值。摘要不能用作分组、去重或排序键。
 
+用 `merge(qdigest(V)) → qdigest(V)` 合并相同参数类型的分位摘要。所有输入应使用相同的精度和衰减率。没有非空输入时返回 NULL。可以按天保存分位摘要，再按周合并并求中位数。这样每条原始记录仍按自己的权重参与计算。
+
+### `qdigest_agg`
+
+<!-- doc:function -->
+
+`qdigest_agg(x[, weight[, accuracy]]) → qdigest(V)`
+
+输入类型 V 支持 BIGINT、REAL 和 DOUBLE。整数输入可提升为 BIGINT，DECIMAL 输入会转成 REAL。需要保留大整数精度时应直接用 BIGINT。权重为正 BIGINT，默认 1。误差上限为大于 0 且小于 1 的 DOUBLE，默认 0.01，同一组内应保持一致。任一参数为 NULL 时跳过该行。没有有效行时返回 NULL。
+
+```sql
+WITH sample(x, w) AS (VALUES (2, 1), (7, 1), (9, 3)),
+     summary AS (SELECT qdigest_agg(x, w) AS d FROM sample)
+SELECT value_at_quantile(d, 0.5e0) AS median,
+       values_at_quantiles(d, ARRAY[1e0, 0e0, 0.5e0]) AS quantiles,
+       quantile_at_value(d, BIGINT '7') AS below_seven
+FROM summary;
+```
+
+按权重展开，这组数据为 2、7、9、9、9。上面的查询返回 9、`[9,2,9]` 和 0.2。大样本经过压缩后，结果允许在指定的秩误差内变化。
+
+跨查询保存时用 `CAST(d AS VARBINARY)` 写入 Iceberg，读取时用 `CAST(sketch AS qdigest(bigint))` 恢复原类型。三个域的字节不记录参数类型，写入方要保留该信息。显式转换保留字节，合并或查询时才检查摘要内容。直接投影时，HTTP 结果保留参数类型并以 Base64 传输字节。摘要不能作分组、去重或排序键。
+
+### `value_at_quantile`
+
+<!-- doc:function -->
+
+`value_at_quantile(qdigest(V), double) → V`
+
+按给定分位查找近似值。分位须在闭区间 [0, 1] 内。NaN 和越界值都会报错。`TRY` 不会屏蔽分位越界或摘要解码失败。
+
+### `values_at_quantiles`
+
+<!-- doc:function -->
+
+`values_at_quantiles(qdigest(V), array(double)) → array(V)`
+
+按数组顺序查找多个分位。允许降序和重复，保持原位置。数组中单个 NULL 按分位 0 查询。整个数组为 NULL 时返回 NULL。空数组仍会检查摘要能否解码。
+
+### `quantile_at_value`
+
+<!-- doc:function -->
+
+`quantile_at_value(qdigest(V), V) → double`
+
+估算严格低于给定值的权重占比。上例中只有 2 小于 7，计入的权重为 1，总权重为 5。查询值超出摘要范围或摘要为空时返回 NULL。
+
 ### `approx_most_frequent`
 
 <!-- doc:function -->

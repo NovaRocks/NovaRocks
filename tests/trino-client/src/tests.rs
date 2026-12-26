@@ -717,6 +717,29 @@ fn map_decoding_preserves_document_order_and_typed_keys() {
     );
 }
 #[test]
+fn qdigest_decodes_base64_with_exactly_one_supported_type_argument() {
+    let digest = |arguments| TypeSignature {
+        raw_type: "qdigest".into(),
+        arguments,
+    };
+    let domain = |name| TypeArgument::Type(TypeSignature::simple(name));
+    for name in ["bigint", "real", "double"] {
+        let ty = digest(vec![domain(name)]);
+        assert_eq!(ty.type_argument(0).unwrap().raw_type, name);
+        assert_eq!(cell(&ty, r#""AA==""#), TrinoValue::Binary(vec![0]));
+        assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+    }
+    for args in [
+        vec![],
+        vec![TypeArgument::Long(1)],
+        vec![domain("integer")],
+        vec![domain("double"), domain("real")],
+    ] {
+        assert!(digest(args).validate().is_err());
+    }
+}
+
+#[test]
 fn hyperloglog_keeps_the_public_type_and_decodes_base64_only() {
     let ty = sig(r#"{"rawType":"HyperLogLog","arguments":[]}"#);
     assert_ne!(ty, TypeSignature::simple("varbinary"));

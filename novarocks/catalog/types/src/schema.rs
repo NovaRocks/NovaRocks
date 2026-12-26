@@ -161,6 +161,9 @@ pub enum SqlType {
     Json,
     JsonPath,
     HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
     Binary,
     /// Internal opaque value facts. These do not admit public SQL type names.
     Object,
