@@ -83,6 +83,12 @@ pub struct QuotedMetadataTable {
 /// must return the neutral schema and planner binding from one authoritative
 /// resolution.
 pub trait PlannerTableProvider {
+    /// Policy subqueries use the completed statement catalog, even inside
+    /// the closed body of a connector-generated view.
+    fn policy_catalog(&self) -> Option<&dyn PlannerTableProvider> {
+        None
+    }
+
     fn policy_bindings(&self) -> Option<&crate::compiler::PolicyBindings> {
         None
     }

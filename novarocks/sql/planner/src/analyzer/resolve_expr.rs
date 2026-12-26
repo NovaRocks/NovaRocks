@@ -1928,7 +1928,17 @@ impl<'a> super::AnalyzerContext<'a> {
         predicate: &ast::Expr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
+        self.validate_scalar(predicate, true)?;
+        self.analyze_filter_predicate(predicate, scope)
+    }
+
+    pub(super) fn validate_scalar(
+        &self,
+        predicate: &ast::Expr,
+        aggregate_filter: bool,
+    ) -> Result<(), AnalyzeError> {
         struct ScalarCheck<'a, 'catalog> {
+            aggregate_filter: bool,
             analyzer: &'a super::AnalyzerContext<'catalog>,
             error: Option<AnalyzeError>,
         }
@@ -1952,7 +1962,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     ),
                     _ => false,
                 };
-                if relation_predicate {
+                if self.aggregate_filter && relation_predicate {
                     self.error = Some(AnalyzeError::unsupported_expression(
                         "Relational EXISTS and IN subqueries are not supported in aggregate FILTER",
                         expression.span(),
@@ -1973,7 +1983,11 @@ impl<'a> super::AnalyzerContext<'a> {
                 if non_scalar {
                     self.error = Some(AnalyzeError::at(
                         AnalyzeErrorKind::ExpressionNotScalar,
-                        "Aggregate FILTER must contain only scalar expressions",
+                        if self.aggregate_filter {
+                            "Aggregate FILTER must contain only scalar expressions"
+                        } else {
+                            "Policy must contain only scalar expressions"
+                        },
                         expression.span(),
                     ));
                 } else {
@@ -1982,6 +1996,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         }
         let mut check = ScalarCheck {
+            aggregate_filter,
             analyzer: self,
             error: None,
         };
@@ -1989,6 +2004,14 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(error) = check.error {
             return Err(error);
         }
+        Ok(())
+    }
+
+    fn analyze_filter_predicate(
+        &self,
+        predicate: &ast::Expr,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
         let typed = self.analyze_expr(predicate, scope)?;
         self.require_boolean(
             typed,

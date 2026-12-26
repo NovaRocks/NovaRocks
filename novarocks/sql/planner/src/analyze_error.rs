@@ -538,9 +538,37 @@ pub struct AnalyzeError {
     control: Option<novarocks_scalar_types::CompileControlError>,
     source: Option<novarocks_failure_types::SharedFailureCause>,
     view_cause: Option<Box<StoredDefinitionCause>>,
+    policy: bool,
 }
 
 impl AnalyzeError {
+    pub(crate) fn at_policy_reference(
+        mut self,
+        relation: &str,
+        column: Option<&str>,
+        span: Span,
+    ) -> Self {
+        if self.control.is_some() || self.source.is_some() {
+            return self;
+        }
+        if !self.policy {
+            self.message = match column {
+                Some(name) => format!(
+                    "Invalid column mask for '{relation}.{name}': {}",
+                    self.message
+                ),
+                None => format!("Invalid row filter for '{relation}': {}", self.message),
+            };
+        }
+        self.policy = true;
+        self.source_sql = None;
+        self.span = (!span.is_empty()).then_some(span);
+        self
+    }
+    pub(crate) fn is_policy_error(&self) -> bool {
+        self.policy
+    }
+
     pub fn invalid_policy(mask: bool, message: impl Into<String>, span: Span) -> Self {
         let kind = if mask {
             AnalyzeErrorKind::InvalidColumnMask
@@ -563,6 +591,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -883,6 +912,7 @@ impl AnalyzeError {
             control: None,
             source: Some(source),
             view_cause: None,
+            policy: false,
         }
     }
     pub fn source_failure(&self) -> Option<&novarocks_failure_types::SharedFailureCause> {
@@ -951,6 +981,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -975,6 +1006,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -989,6 +1021,7 @@ impl AnalyzeError {
             control: Some(error),
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -1019,6 +1052,7 @@ impl AnalyzeError {
                     control: None,
                     source: Some(source),
                     view_cause: None,
+                    policy: false,
                 }
             }
             novarocks_functions::FunctionBindingError::ValueType(
@@ -1044,6 +1078,7 @@ impl AnalyzeError {
                     control: None,
                     source: None,
                     view_cause: None,
+                    policy: false,
                 }
             }
             error @ novarocks_functions::FunctionBindingError::OperatorNotFound => Self {
@@ -1054,6 +1089,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error @ (novarocks_functions::FunctionBindingError::UnknownFunction
             | novarocks_functions::FunctionBindingError::HiddenFunction
@@ -1073,6 +1109,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error => Self::internal(error.to_string()),
         }

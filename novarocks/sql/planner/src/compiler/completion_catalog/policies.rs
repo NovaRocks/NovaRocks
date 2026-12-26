@@ -122,6 +122,47 @@ pub(crate) struct Reference {
 }
 
 impl PolicyBindings {
+    pub fn applied(&self) -> bool {
+        self.occurrences
+            .iter()
+            .any(|site| !site.expressions.is_empty())
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        parent: &PolicyParent,
+        relation: &TableIdentity,
+        span: Span,
+        context: &CheckContext,
+    ) -> Result<Option<&PolicyOccurrence>, AnalyzeError> {
+        if self.occurrences.is_empty() {
+            return Ok(None);
+        }
+        let mut sites = self.occurrences.iter().filter(|site| {
+            let request = &site.request;
+            &request.parent == parent
+                && &request.relation == relation
+                && &request.context == context
+        });
+        let first = sites.next();
+        // The generated $partitions body uses its own parser coordinates.
+        // Its single $files dependency is identified by the expansion.
+        if let Some(site) = first {
+            if site.request.span == span
+                || matches!(parent, PolicyParent::View(_)) && sites.clone().next().is_none()
+            {
+                return Ok(Some(site));
+            }
+            if let Some(site) = sites.find(|s| s.request.span == span) {
+                return Ok(Some(site));
+            }
+        }
+        Err(AnalyzeError::internal(format!(
+            "Missing completed policy binding for '{}'",
+            relation.fqn()
+        )))
+    }
+
     fn ancestor(&self, id: CompileNeedId) -> &PolicyOccurrence {
         &self.occurrences[self
             .occurrences

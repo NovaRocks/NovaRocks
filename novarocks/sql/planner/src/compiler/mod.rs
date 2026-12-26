@@ -2336,6 +2336,7 @@ pub struct SqlBoundQuery {
     consumer_requires_semantic_snapshot: bool,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     reads_ordinary_table: bool,
+    policy_applied: bool,
 }
 
 enum BoundBody {
@@ -2362,6 +2363,10 @@ impl SqlBoundQuery {
     /// Whether binding met a table scan that workers execute, directly or
     /// inside a view, a CTE or a subquery. System and metadata relations alone
     /// answer `false`.
+    pub fn policy_applied(&self) -> bool {
+        self.policy_applied
+    }
+
     pub fn reads_ordinary_table(&self) -> bool {
         self.reads_ordinary_table
     }
@@ -2494,6 +2499,7 @@ impl SqlCompiler {
 
         Ok(Some(SqlBoundQuery {
             reads_ordinary_table: factory.access.reads_ordinary_table(),
+            policy_applied: factory.access.policy_applied(),
             body,
             factory,
             intent: request.intent,

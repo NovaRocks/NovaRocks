@@ -171,6 +171,20 @@ impl SqlCapturedCatalogPreparation {
         })
     }
 
+    /// Select policies for the identity frozen by the original operation.
+    pub fn with_policy_subject(mut self, subject: super::CheckSubject) -> Self {
+        self.catalog.policy_root.subject = subject;
+        self
+    }
+
+    /// The original MV declaration owns lineage and shape, independent of
+    /// the identities used to evaluate its inputs in this operation.
+    pub fn capture_definition(&self) -> Result<SqlCapturedCatalog, SqlCompileError> {
+        let mut result = self.capture(&[])?;
+        result.catalog.policies = Default::default();
+        Ok(result)
+    }
+
     pub fn continue_catalog(
         mut self,
         facts: Box<[CatalogRelationFact]>,
@@ -419,6 +433,10 @@ pub struct SqlCapturedCatalog {
 }
 
 impl SqlCapturedCatalog {
+    pub fn policy_applied(&self) -> bool {
+        self.catalog.policies.applied()
+    }
+
     pub fn provider(&self) -> &dyn PlannerTableProvider {
         &self.catalog
     }
