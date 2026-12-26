@@ -211,7 +211,6 @@ pub(super) enum ControlRpcAction<'a> {
 
 #[derive(Clone, Copy)]
 enum StatementRefinement<'a> {
-    Receive(&'a super::direct_execution_controls::DirectIntentOwner),
     Memory(
         &'a MemorySchedule,
         Option<&'a super::direct_execution_controls::DirectIntentOwner>,
@@ -497,22 +496,6 @@ impl SqlIntentOwner {
             "Selected submission has no statement hold"
         );
         Ok(directory)
-    }
-
-    pub(super) fn freeze_with_receivers(
-        &self,
-        specs: Vec<StatementSpec>,
-        receivers: &super::direct_execution_controls::DirectIntentOwner,
-        size: usize,
-        deadline: Instant,
-    ) -> Result<ClusterTestSessionPlan> {
-        self.freeze_internal(
-            specs,
-            &[],
-            size,
-            deadline,
-            Some(StatementRefinement::Receive(receivers)),
-        )
     }
 
     pub(super) fn freeze_memory(
@@ -924,11 +907,7 @@ impl SqlIntentOwner {
                 windows.push(window);
             }
         }
-        if let Some(
-            StatementRefinement::Receive(receivers)
-            | StatementRefinement::Memory(_, Some(receivers)),
-        ) = refinement
-        {
+        if let Some(StatementRefinement::Memory(_, Some(receivers))) = refinement {
             let target = launches
                 .get_mut(&RoleSlot::Backend(0))
                 .context("original receiver missing")?;

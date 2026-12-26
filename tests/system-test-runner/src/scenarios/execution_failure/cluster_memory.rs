@@ -590,7 +590,7 @@ fn query_key(query: QueryId) -> Value {
 
 fn rounds(context: &mut ScenarioContext) -> Result<Vec<Value>> {
     let log = context.handle().fe_log_contents()?;
-    observations(&log, CLUSTER_MEMORY_ROUND)
+    observations(probe::stream(&log, false)?, CLUSTER_MEMORY_ROUND)
 }
 fn observations(log: &str, marker: &str) -> Result<Vec<Value>> {
     let mut rounds = Vec::new();

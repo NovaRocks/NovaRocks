@@ -139,9 +139,26 @@ pub(super) fn id(context: &mut ScenarioContext, client: &Client, node: usize) ->
     Ok(binding.execution()?.query_id())
 }
 
+fn recovery_margin(cycles: &[Value]) -> Result<()> {
+    for cycle in cycles {
+        ensure!(
+            probe::num(cycle, "capacity")? > 6 * UNIT_BYTES,
+            "effective pool can no longer cover the remaining reservations and work: {cycle}"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn growth_events(log: &str, initial: &str) -> Result<Vec<Value>> {
+    let current = probe::since(log, initial, true)?;
+    let cycles = observations(current, novarocks_observation_markers::WORKER_MEMORY_CYCLE)?;
+    recovery_margin(&cycles)?;
+    Ok(probe::lines(current))
+}
+
 pub(super) fn fresh_events(context: &mut ScenarioContext, initial: &str) -> Result<Vec<Value>> {
     let log = context.handle().be_current_log_contents(0)?;
-    Ok(probe::lines(probe::since(&log, initial, true)?))
+    growth_events(&log, initial)
 }
 
 pub(super) fn wait_park(
@@ -316,7 +333,10 @@ pub(super) fn pair_active(
     let node = held.first().context("no held Task")?.node;
     let read_cycle = |context: &mut ScenarioContext| -> Result<Option<u64>> {
         let log = context.handle().be_current_log_contents(node)?;
-        let reports = observations(&log, novarocks_observation_markers::WORKER_MEMORY_CYCLE)?;
+        let reports = observations(
+            probe::stream(&log, true)?,
+            novarocks_observation_markers::WORKER_MEMORY_CYCLE,
+        )?;
         reports.last().map(|c| probe::num(c, "cycle")).transpose()
     };
     let initial = read_cycle(context)?;
@@ -394,6 +414,13 @@ impl Check {
             };
             if case == Case::Pressure {
                 sample(context, &mut samples, "prepare")?;
+                ensure!(
+                    probe::num(
+                        &samples.last().context("missing preflight sample")?["nodes"][0],
+                        "capacity"
+                    )? > 6 * UNIT_BYTES,
+                    "insufficient Worker A recovery margin before filling the pool"
+                );
                 decisions = step(context, &window, window_index, ProbeStep::Prepare)?;
                 self.prepared(&ids, &samples, &decisions)?;
                 pair_active(context, "pressure", &held, &clients)?;
@@ -413,12 +440,16 @@ impl Check {
             decisions = step(context, &window, window_index, ProbeStep::Trigger)?;
             victim = self.verify(case, &ids, &samples, &decisions)?;
             if let Some(index) = victim {
-                await_fact(context, "await original FE request on Worker", |_| {
-                    Ok(held
-                        .iter()
-                        .filter(|p| p.index == index)
-                        .all(|p| p.signals.received(Signal::Released).unwrap_or(false))
-                        .then_some(()))
+                await_fact(context, "await original FE request on Worker", |context| {
+                    if case == Case::Pressure {
+                        fresh_events(context, &initial)?;
+                    }
+                    for p in held.iter().filter(|p| p.index == index) {
+                        if !p.signals.received(Signal::Released)? {
+                            return Ok(None);
+                        }
+                    }
+                    Ok(Some(()))
                 })?;
                 for (i, park) in parks.iter().enumerate() {
                     wait_end(context, &initial, park, i != index)?;
@@ -449,7 +480,7 @@ impl Check {
             result = combine(result, finished);
         }
         let conclusions = observations(
-            &context.handle().fe_log_contents()?,
+            probe::stream(&context.handle().fe_log_contents()?, false)?,
             novarocks_observation_markers::CLUSTER_MEMORY_CONCLUSION,
         )?;
         if result.is_ok() {
@@ -461,5 +492,17 @@ impl Check {
             result,
             write_artifact(context, &format!("memory-{case:?}.json"), &output),
         )
+    }
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+    #[test]
+    fn a_later_recovery_cannot_hide_one_bad_cycle() {
+        let good = json!({"capacity":6*UNIT_BYTES+1});
+        let bad = json!({"capacity":6*UNIT_BYTES});
+        recovery_margin(std::slice::from_ref(&good)).unwrap();
+        assert!(recovery_margin(&[good.clone(), bad, good]).is_err());
     }
 }

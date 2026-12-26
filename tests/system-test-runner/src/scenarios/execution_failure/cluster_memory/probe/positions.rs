@@ -158,7 +158,7 @@ fn drain(
             let log = context.handle().be_current_log_contents(0)?;
             // Delimit only stdout with the earlier cursor. The original
             // Task's publication receipt is on the independent stderr stream.
-            let mut events = lines(since(&log, initial, true)?);
+            let mut events = control::growth_events(&log, initial)?;
             events.extend(lines(since(&log, initial, false)?));
             let process = process.to_string();
             ensure!(
@@ -185,24 +185,22 @@ fn arbitration(
     h: &mut History,
     initial: &str,
     held: &mut [Participant],
+    ids: &[Value; 2],
 ) -> Result<()> {
-    let victim = await_fact(context, "await original arbitration victim", |_| {
-        let a = held[0].signals.received(Signal::Released)?;
-        let b = held[1].signals.received(Signal::Released)?;
-        ensure!(!(a && b), "both reservations lost after arbitration");
-        Ok((a || b).then_some(usize::from(b)))
-    })?;
-    // Natural completion can beat this reader. Use the Worker clock to
-    // verify custody through the original growth disposition in either case.
-    let events = await_fact(context, "await original survivor growth", |context| {
+    let (index, observed) = await_fact(context, "await original growth dispositions", |context| {
         let events = control::fresh_events(context, initial)?;
-        Ok((events.iter().any(|e| e["event"] == "growth_allowed")
-            && events.iter().any(|e| e["event"] == "growth_abandoned"))
-        .then_some(events))
+        Ok(pool_arbitration::survivor(&events, ids)?.map(|i| (i, events.len())))
     })?;
-    h.timeline
-        .push(json!({"event":"release","index":1-victim,"observed":events.len(),"token":held[1-victim].token}));
-    held[1 - victim].release(context)
+    await_fact(context, "await actual victim withdrawal", |_| {
+        Ok(held[1 - index]
+            .signals
+            .received(Signal::Released)?
+            .then_some(()))
+    })?;
+    h.timeline.push(
+        json!({"event":"release","index":index,"observed":observed,"token":held[index].token}),
+    );
+    held[index].release(context)
 }
 
 pub(super) struct Round<'a> {
@@ -322,6 +320,17 @@ impl Probe {
                 );
             }
         }
+        let originals = matches!(self, Self::Arbitration { .. })
+            .then(|| -> Result<_> {
+                Ok([
+                    query_key(control::id(context, &clients[0], 0)?),
+                    query_key(control::id(context, &clients[1], 0)?),
+                ])
+            })
+            .transpose()?;
+        if draining || originals.is_some() {
+            control::fresh_events(context, initial)?;
+        }
         if let Some(dispatch) = stream {
             drain(context, check, h, initial, clients, held, &dispatch)?;
             if let Some(close) = drain_streams.take() {
@@ -341,8 +350,8 @@ impl Probe {
             let page = intent.page_window(if correction { 0 } else { trial })?;
             pages(context, &page, h, initial)?;
         }
-        if matches!(self, Self::Arbitration { .. }) {
-            arbitration(context, h, initial, held)?;
+        if let Some(ids) = originals {
+            arbitration(context, h, initial, held, &ids)?;
         }
         control::finish(context, held)?;
         if let Some(w) = &window {

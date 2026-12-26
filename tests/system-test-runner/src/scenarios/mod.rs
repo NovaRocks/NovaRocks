@@ -116,6 +116,7 @@ pub(super) fn warm_memory(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn all() -> Vec<Box<dyn Scenario>> {
     for_memory(Default::default())
 }

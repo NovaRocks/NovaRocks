@@ -36,6 +36,54 @@ fn observed<'a>(h: &'a History, event: &Value) -> Result<&'a [Value]> {
         .context("incomplete Worker evidence")
 }
 
+// Both Tasks may have retired by the time the runner is scheduled.
+// Decide which balance can be released from the original registrations,
+// independently of the order in which the observer saw Task exits.
+pub(super) fn survivor(events: &[Value], ids: &[Value; 2]) -> Result<Option<usize>> {
+    let mut allowed = None;
+    let mut complete = 0;
+    for (index, id) in ids.iter().enumerate() {
+        let Some(first) = events.iter().find(|event| {
+            event["event"] == "growth_park"
+                && event["parks"] == "1"
+                && event["query_high"] == id[0].to_string()
+                && event["query_low"] == id[1].to_string()
+        }) else {
+            continue;
+        };
+        let growth = num(first, "growth_id")?;
+        let Some(end) = events.iter().find(|event| {
+            (event["event"] == "growth_allowed" || event["event"] == "growth_abandoned")
+                && num(event, "growth_id").ok() == Some(growth)
+                && [
+                    "query_high",
+                    "query_low",
+                    "process",
+                    "attempt",
+                    "stage",
+                    "task",
+                    "operator",
+                ]
+                .iter()
+                .all(|key| !first[*key].is_null() && first[*key] == event[*key])
+        }) else {
+            continue;
+        };
+        complete += 1;
+        if end["event"] == "growth_allowed" {
+            ensure!(
+                allowed.replace(index).is_none(),
+                "both original growths resumed"
+            );
+        }
+    }
+    if complete != 2 {
+        return Ok(None);
+    }
+    ensure!(allowed.is_some(), "both original growths were abandoned");
+    Ok(allowed)
+}
+
 // The runner's pre-permit prefix establishes causality across processes.
 // Only Worker A's monotonic clock is used to compare growth intervals.
 fn waiting(h: &History, winner: usize, controlled: bool) -> Result<(u64, u64)> {
@@ -224,6 +272,21 @@ mod tests {
                 json!({"event":"release","index":1,"observed":4,"token":"second"}),
             ],
         }
+    }
+
+    #[test]
+    fn a_late_reader_uses_the_original_growth_dispositions() {
+        let mut h = history();
+        let ids = [h.id(0).clone(), h.id(1).clone()];
+        assert_eq!(survivor(&h.events[..3], &ids).unwrap(), None);
+        assert_eq!(survivor(&h.events, &ids).unwrap(), Some(1));
+        h.events.swap(2, 3);
+        assert_eq!(survivor(&h.events, &ids).unwrap(), Some(1));
+        h.events[2]["operator"] = json!("another");
+        assert_eq!(survivor(&h.events, &ids).unwrap(), None);
+        h.events[2]["operator"] = json!("7");
+        h.events[2]["event"] = json!("growth_abandoned");
+        assert!(survivor(&h.events, &ids).is_err());
     }
 
     #[test]

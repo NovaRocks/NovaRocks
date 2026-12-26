@@ -301,11 +301,14 @@ pub(super) struct History {
 
 // Managed snapshots concatenate the two streams. Appending to stdout
 // moves the stderr delimiter without removing any previous event.
-fn stream(log: &str, stdout: bool) -> Result<&str> {
+pub(super) fn stream(log: &str, stdout: bool) -> Result<&str> {
     let (out, err) = log
         .split_once("\n[stderr]\n")
         .context("missing managed log streams")?;
-    Ok(if stdout { out } else { err })
+    // A concurrent snapshot can end inside an event. Only a newline
+    // authored by that same stream commits the record to the cursor.
+    let bytes = if stdout { out } else { err };
+    Ok(&bytes[..bytes.rfind('\n').map_or(0, |i| i + 1)])
 }
 pub(super) fn since<'a>(snapshot: &'a str, earlier: &str, stdout: bool) -> Result<&'a str> {
     let current = stream(snapshot, stdout)?;
@@ -394,7 +397,7 @@ impl Probe {
         }
         let aborting = result.is_err();
         for (index, client) in clients.into_iter().enumerate() {
-            let mut record = json!({"sql":client.selected.sql,"client":client.detail.query_id()});
+            let mut record = json!({"sql":client.selected.sql,"client":client.detail.query_id(),"token":client.selected.token});
             let finished = client.collect(context, &load.queries[index], aborting, &mut record);
             h.clients.push(record);
             result = combine(result, finished);
@@ -726,5 +729,18 @@ impl History {
             previous = Some(t);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    #[test]
+    fn snapshots_commit_only_complete_records_in_each_stream() {
+        let before = "[stdout]\nfirst\nseco\n[stderr]\nold\nrece";
+        let after = "[stdout]\nfirst\nsecond\nthird\n[stderr]\nold\nreceipt\n";
+        assert_eq!(since(after, before, true).unwrap(), "second\n");
+        assert_eq!(since(after, before, false).unwrap(), "receipt\n");
+        assert!(since(before, after, true).is_err());
     }
 }

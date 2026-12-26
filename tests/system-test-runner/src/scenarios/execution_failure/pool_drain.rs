@@ -3,7 +3,7 @@
 //! same growth wait. Successful paging or a replay alone proves neither.
 use super::{probe::*, *};
 use novarocks_observation_markers::{
-    EXCHANGE_CREDIT_ADVANCED, EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_UNIT_APPLIED,
+    EXCHANGE_CREDIT_ADVANCED, EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_SNAPSHOT, EXCHANGE_UNIT_APPLIED,
     EXCHANGE_WINDOW_OPENED, ROOT_QUEUE_PROGRESS, TASK_PREPARED_DOP,
 };
 
@@ -283,9 +283,42 @@ pub(super) fn verify(h: &History) -> Result<()> {
         "held stream already progressed"
     );
 
+    let holder = &h.clients[1];
+    let by_holder = |event: &&Value| {
+        event["marker"] == novarocks_observation_markers::TASK_MEMORY_HOLD
+            && event["process"] == process
+            && event["token"] == holder["token"]
+            && !holder["token"].is_null()
+            && event["execution_id"] == holder["terminal"]["execution_id"]
+    };
+    let reserved = h
+        .events
+        .iter()
+        .filter(by_holder)
+        .find(|r| r["phase"] == "reserved")
+        .context("missing independent holder reservation")?;
+    let withdrawal = h
+        .events
+        .iter()
+        .filter(by_holder)
+        .find(|r| r["phase"] == "withdrawing")
+        .context("missing independent holder withdrawal")?;
+    let release = num(withdrawal, "at_ns")?;
     ensure!(
-        progress(after, stream, process, start, end)?,
-        "missing original grant, receipt or Root acknowledgement in {park}"
+        num(reserved, "at_ns")? <= start && start < release && release <= end,
+        "holder was not released during the original wait"
+    );
+    for event in [reserved, withdrawal] {
+        ensure!(
+            num(event, "bytes")? == 8 * UNIT_BYTES
+                && num(event, "query_growth")? >= 8 * UNIT_BYTES
+                && num(event, "e")? > 6 * UNIT_BYTES,
+            "holder lost its reservation or the recovery margin: {event}"
+        );
+    }
+    ensure!(
+        progress(after, stream, process, start, release)?,
+        "missing original grant, receipt or Root acknowledgement before withdrawal in {park}"
     );
     Ok(())
 }
@@ -483,10 +516,14 @@ mod tests {
         published["phase"] = json!("published");
         published["sequence"] = json!("2");
         published["at_ns"] = json!("16");
+        let reserved = json!({"marker":novarocks_observation_markers::TASK_MEMORY_HOLD,"token":"holder","execution_id":"1:3:1","process":"a","bytes":8*UNIT_BYTES,"query_growth":8*UNIT_BYTES,"e":12*UNIT_BYTES,"at_ns":9,"phase":"reserved"});
+        let mut withdrawal = reserved.clone();
+        withdrawal["at_ns"] = json!(19);
+        withdrawal["phase"] = json!("withdrawing");
         History {
             clients: vec![
                 json!({"terminal":{"execution_id":"1:2:1"}}),
-                json!({}),
+                json!({"token":"holder","terminal":{"execution_id":"1:3:1"}}),
                 json!({"id":[1,4]}),
             ],
             cycles: vec![json!({"process":"a"})],
@@ -498,7 +535,9 @@ mod tests {
                 json!({"event":"paused","rows":1}),
                 json!({"event":"resume","observed":1,"park":park}),
             ],
-            events: vec![park, grant, applied, publish, ack, end, advanced, published],
+            events: vec![
+                park, grant, applied, publish, ack, end, advanced, published, reserved, withdrawal,
+            ],
         }
     }
 
@@ -563,6 +602,10 @@ mod tests {
         for (index, key, value) in [
             (0, "task_restricted", "false"),
             (0, "step_growth", "0"),
+            (8, "token", "other"),
+            (9, "query_growth", "0"),
+            (9, "at_ns", "17"),
+            (9, "at_ns", "21"),
             (6, "restricted", "false"),
             (7, "sequence", "3"),
             (1, "source_task_key", "other"),
