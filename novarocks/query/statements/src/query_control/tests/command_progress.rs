@@ -161,6 +161,10 @@ impl Command {
     }
 
     async fn deliver(&mut self) {
+        self.finish_protocol(false).await;
+    }
+
+    async fn finish_protocol(&mut self, fail_delivery: bool) {
         let receipt = (&mut self.waiter).await.unwrap();
         let mut ready = None;
         receipt
@@ -175,6 +179,12 @@ impl Command {
         assert_eq!(value.count(), Some(3));
         drop(self.returned.take());
         self.service.command_joined(&self.decision);
+        if fail_delivery {
+            assert!(self.decision.protocol_fail(QueryServiceError::new(
+                QueryServiceErrorKind::Internal,
+                "failed to publish the count",
+            )));
+        }
         ready.owner.finish();
         assert_eq!(self.workload.snapshot().admitted_queries, 0);
         assert_eq!(self.workload.snapshot().root_responsibilities, 1);
@@ -389,6 +399,31 @@ async fn cut_can_acquire_a_command_during_the_last_business_turn() {
     drop(command.returned.take());
     command.service.command_joined(&command.decision);
     assert_eq!(cleanup.await.ok(), Some("retired"));
+    assert_eq!(command.workload.snapshot().root_responsibilities, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_delivery_uses_the_shorter_cut_even_during_a_remote_wait() {
+    let gate = Arc::new(Gate::default());
+    let mut command = Command::new(Action(gate.clone()));
+    command.finish_protocol(true).await;
+    let first = command.decision.first().unwrap();
+    let mut observer = Box::pin(command.waiter.monitor());
+    let mut driver = Box::pin(command.waiter.residual_driver().unwrap());
+    assert!(futures::poll!(&mut driver).is_pending());
+    assert!(futures::poll!(&mut observer).is_pending());
+    command
+        .decision
+        .shorten_cleanup(tokio::time::Instant::now());
+    observer.await;
+    assert!(!command.slot.has_sources());
+    command.slot.close();
+    assert!(!command.slot.has_sources());
+    driver.await;
+    gate.set(Phase::Done);
+    let work = command.receiver.cleanup.lock().unwrap().pop().unwrap();
+    assert_eq!(work.await.ok(), Some("retired"));
+    assert_eq!(command.decision.first().unwrap(), first);
     assert_eq!(command.workload.snapshot().root_responsibilities, 0);
 }
 

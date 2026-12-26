@@ -142,6 +142,33 @@ impl<T> PhaseSlot<T> {
             .expect("settled original CTAS phase result")
     }
 }
+
+impl PhaseSlot<Result<ConnectorMetadataCleanupResponsibility, CtasFailure>> {
+    /// Once started, the original cleanup must return even if the Connector
+    /// has already marked its inventory disposed. A snapshot cannot join it.
+    fn poll_target_cleanup<F>(
+        &mut self,
+        cx: &mut Context<'_>,
+        observe: impl FnOnce() -> Result<ConnectorMetadataCleanupResponsibility, CtasFailure>,
+        settle: impl FnOnce() -> F,
+    ) -> Poll<Result<bool, CtasFailure>>
+    where
+        F: Future<Output = Result<ConnectorMetadataCleanupResponsibility, CtasFailure>>
+            + Send
+            + 'static,
+    {
+        use ConnectorMetadataCleanupResponsibility::Disposed;
+        if !self.started {
+            if observe()? == Disposed {
+                return Poll::Ready(Ok(true));
+            }
+            self.start(settle());
+        }
+        std::task::ready!(self.poll_settled(cx));
+        Poll::Ready(Ok(matches!(self.result, Some(Ok(Disposed)))))
+    }
+}
+
 struct CatalogInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     action: Arc<dyn CtasPreparedCatalogAction>,
@@ -1616,37 +1643,21 @@ impl GovernedStatementResidual for CtasResidual {
                     return Poll::Pending;
                 }
                 if !source.target_disposal_observed {
-                    let may_settle =
-                        match governed_ctas_target_cleanup_responsibility(target.handle.as_ref()) {
-                            Ok(ConnectorMetadataCleanupResponsibility::Disposed) => {
-                                source.target_disposal_observed = true;
-                                false
-                            }
-                            Ok(ConnectorMetadataCleanupResponsibility::Retained) => true,
-                            Err(error) => {
-                                if source.cleanup_refusal.is_none() {
-                                    source.cleanup_refusal = Some(error);
-                                }
-                                false
-                            }
-                        };
-                    if !source.target_disposal_observed
-                        && (may_settle || source.target_cleanup.started)
-                    {
-                        if !source.target_cleanup.started {
-                            source
-                                .target_cleanup
-                                .start(settle_governed_ctas_target_cleanup(
-                                    target.handle.clone(),
-                                    source.controls.clone(),
-                                ));
+                    match source.target_cleanup.poll_target_cleanup(
+                        cx,
+                        || governed_ctas_target_cleanup_responsibility(target.handle.as_ref()),
+                        || {
+                            settle_governed_ctas_target_cleanup(
+                                target.handle.clone(),
+                                source.controls.clone(),
+                            )
+                        },
+                    ) {
+                        Poll::Ready(Ok(disposed)) => source.target_disposal_observed = disposed,
+                        Poll::Ready(Err(error)) => {
+                            source.cleanup_refusal.get_or_insert(error);
                         }
-                        if source.target_cleanup.poll_settled(cx).is_ready() {
-                            source.target_disposal_observed = matches!(
-                                source.target_cleanup.result,
-                                Some(Ok(ConnectorMetadataCleanupResponsibility::Disposed))
-                            );
-                        } else {
+                        Poll::Pending => {
                             self.local_pending = true;
                             physical_pending = true;
                         }
@@ -1739,6 +1750,42 @@ mod tests {
     use super::*;
     use novarocks_connector_api::connector::ExternalMutationOutcome;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[test]
+    fn target_cleanup_waits_for_its_original_result_before_acknowledgement() {
+        use ConnectorMetadataCleanupResponsibility::{Disposed, Retained};
+        for outcome in [Disposed, Retained] {
+            let mut cleanup = PhaseSlot::default();
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(
+                cleanup
+                    .poll_target_cleanup(
+                        &mut cx,
+                        || Ok(Retained),
+                        || async move { Ok(receive.await.unwrap()) }
+                    )
+                    .is_pending()
+            );
+            let no_restart = || std::future::ready(Ok(Disposed));
+            assert!(
+                cleanup
+                    .poll_target_cleanup(&mut cx, || Ok(Disposed), no_restart)
+                    .is_pending()
+            );
+            send.send(outcome).unwrap();
+            let Poll::Ready(Ok(acknowledge)) = cleanup.poll_target_cleanup(
+                &mut cx,
+                || panic!("the original cleanup owns the verdict"),
+                no_restart,
+            ) else {
+                panic!("missing target cleanup result");
+            };
+            assert_eq!(acknowledge, outcome == Disposed);
+            assert!(cleanup.settled);
+            assert_eq!(cleanup.result.unwrap().ok(), Some(outcome));
+        }
+    }
+
     #[test]
     fn original_connector_cause_reaches_actual_statement_terminal_projection() {
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};

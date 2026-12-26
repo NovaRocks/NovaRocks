@@ -302,8 +302,6 @@ impl StatementDecision {
             .unwrap_or(crate::reclaim::QueryWorkKind::Statement)
     }
 
-    /// Only the original task publishes its return. Arrival at a deadline
-    /// and return use the same lock, independently of when the join wakes.
     pub(crate) fn command_pending(&self) -> bool {
         self.state.lock().unwrap().join_pending
     }
@@ -312,6 +310,8 @@ impl StatementDecision {
         let _ = self.requester.request(CancellationReason::OwnerDropped);
     }
 
+    /// Only the original task publishes its return. Arrival at a deadline
+    /// and return use the same lock, independently of when the join wakes.
     pub fn start_command(self: &Arc<Self>) -> CommandReturn {
         self.state.lock().unwrap().join_pending = true;
         CommandReturn(self.clone())

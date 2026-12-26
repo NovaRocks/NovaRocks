@@ -938,6 +938,25 @@ pub(crate) fn prepare(
 }
 
 #[cfg(test)]
+pub(super) fn cleanup_for_test(
+    session: Arc<ConnectorWriteSession>,
+    publication: StatementPublication,
+) -> Box<dyn GovernedStatementResidual> {
+    Box::new(MutationResidual {
+        local_pending: false,
+        inline_tail: None,
+        session: Some(session),
+        publication: Some(publication),
+        io: None,
+        continuation_error: None,
+        cleanup_refusal: None,
+        failure: None,
+        health: health(),
+        busy: false,
+    })
+}
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -963,23 +982,4 @@ mod affected_count_tests {
         assert_eq!(rows.get(), Some(19));
         assert_eq!(fixture.session.finish_invocations(), 0);
     }
-}
-
-#[cfg(test)]
-pub(super) fn cleanup_for_test(
-    session: Arc<ConnectorWriteSession>,
-    publication: StatementPublication,
-) -> Box<dyn GovernedStatementResidual> {
-    Box::new(MutationResidual {
-        local_pending: false,
-        inline_tail: None,
-        session: Some(session),
-        publication: Some(publication),
-        io: None,
-        continuation_error: None,
-        cleanup_refusal: None,
-        failure: None,
-        health: health(),
-        busy: false,
-    })
 }
