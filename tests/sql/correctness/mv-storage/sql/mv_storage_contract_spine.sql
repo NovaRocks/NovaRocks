@@ -149,13 +149,13 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orde
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" capture '${iceberg_rest_uri}' 'ns_${uuid0}' orders_rollup "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/orders_rollup"
 
 -- query 20
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 ALTER MATERIALIZED VIEW orders_rollup EXECUTE rebuild;
 
 -- query 21
 -- @skip_result_check=true
 -- @result_contains=MANAGEABLE
--- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,slot-changes=0,table-commits=2,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,slot-changes=0,table-commits=3,full-refreshes=1
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 22
@@ -166,7 +166,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 -- query 23
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=4
+-- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=4
 REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 24
@@ -183,7 +183,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 -- query 26
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=4
+-- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=4
 REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 27
@@ -205,7 +205,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 -- query 30
 -- @skip_result_check=true
 -- @expect_update_count=4
--- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,view=true,table-commits=3,full-refreshes=2,source=orders,logical-rows=4,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,view=true,table-commits=4,full-refreshes=2,source=orders,logical-rows=4,full-refresh-last=true
 REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 31
@@ -225,7 +225,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 -- query 34
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,view=true,table-commits=3,full-refreshes=2,source=orders,logical-rows=4,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,view=true,table-commits=4,full-refreshes=2,source=orders,logical-rows=4,full-refresh-last=true
 REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 35

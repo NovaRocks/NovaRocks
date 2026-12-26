@@ -77,7 +77,7 @@ pub(super) fn prepare_trino_table_execute(
     Ok(match prepared {
         PreparedTableExecute::Action(action) => PreparedTrinoTableExecute::Action(action),
         PreparedTableExecute::Metadata(call) => PreparedTrinoTableExecute::Action(
-            prepare_metadata_action(context, command_context, family, || Ok(call))?,
+            prepare_metadata_action(context, command_context, family, None, || Ok(call))?,
         ),
         PreparedTableExecute::AddFiles(add_files) => PreparedTrinoTableExecute::AddFiles(add_files),
         PreparedTableExecute::Mutation(mutation) => PreparedTrinoTableExecute::Mutation(mutation),
@@ -88,10 +88,11 @@ pub(super) fn prepare_trino_table_execute(
     })
 }
 
-fn prepare_metadata_action(
+pub(super) fn prepare_metadata_action(
     context: &RequestContext,
     command_context: &CommandContext,
     family: novarocks_result_types::ClientPresentationFamily,
+    output: Option<crate::table_maintenance::result::StepOutput>,
     prepare_call: impl FnOnce() -> Result<MaintenanceCommandCall, CommandError>,
 ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
     let capacity = context.execution().result_capacity().ok_or_else(|| {
@@ -114,6 +115,7 @@ fn prepare_metadata_action(
     }
     let call = prepare_call()?;
     Ok(Box::new(MetadataMaintenanceAction {
+        output,
         family,
         call,
         origin,
@@ -123,6 +125,7 @@ fn prepare_metadata_action(
 }
 
 struct MetadataMaintenanceAction {
+    output: Option<crate::table_maintenance::result::StepOutput>,
     family: novarocks_result_types::ClientPresentationFamily,
     call: MaintenanceCommandCall,
     origin: novarocks_workload_control::ResultWindowAlias,
@@ -199,6 +202,13 @@ impl MetadataMaintenanceAction {
                 novarocks_query::session_control::StatementCommandCompletion::empty(),
             )),
             MaintenanceStatementResult::Procedure(metrics) => {
+                if let Some(output) = &self.output {
+                    return Poll::Ready(output.complete(
+                        novarocks_table_maintenance::MaintenanceActionOutcome::Procedure {
+                            metrics,
+                        },
+                    ));
+                }
                 let window = match owner.result_window_alias() {
                     Some(window) => window,
                     None => {

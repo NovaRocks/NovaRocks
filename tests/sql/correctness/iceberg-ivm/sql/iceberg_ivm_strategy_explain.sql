@@ -43,7 +43,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 -- query 3
 -- @skip_result_check=true
 -- @expect_update_count=4
--- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=1,view=true,table-commits=2,full-refreshes=1,source=source_rows,logical-rows=4
+-- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=1,view=true,table-commits=3,full-refreshes=1,source=source_rows,logical-rows=4
 REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 4
@@ -54,7 +54,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 -- query 5
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=1,view=true,table-commits=2,full-refreshes=1,source=source_rows,logical-rows=4
+-- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=1,view=true,table-commits=3,full-refreshes=1,source=source_rows,logical-rows=4
 REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 6
@@ -82,7 +82,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 10
 -- @expect_update_count=3
--- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=2,view=true,table-commits=3,full-refreshes=1,source=source_rows,logical-rows=3
+-- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=2,view=true,table-commits=4,full-refreshes=1,source=source_rows,logical-rows=3
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW projected_rows;
 

@@ -82,6 +82,20 @@ fn explicit_maintenance_keeps_metric_schema_without_rows() {
 
 #[test]
 fn maximum_cleanup_shape_refunds_unused_backing_when_no_snapshot_exists() {
+    with_report(MaintenanceReportShape::OrphanCleanup, |report, window| {
+        let before = window.retained_payload_bytes();
+        let result = report.finish_procedure(None).unwrap();
+        assert_eq!(result.row_count(), 0);
+        assert_eq!(result.columns().len(), 2);
+        assert!(window.retained_payload_bytes() < before);
+        drop(result);
+    });
+}
+
+fn with_report(
+    shape: MaintenanceReportShape,
+    test: impl FnOnce(PreparedMaintenanceReport, &novarocks_workload_control::ResultWindowAlias),
+) {
     use novarocks_result_types::ClientPresentationFamily;
     use novarocks_workload_control::{
         ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -112,17 +126,138 @@ fn maximum_cleanup_shape_refunds_unused_backing_when_no_snapshot_exists() {
         ClientPresentationFamily::TrinoJson(Default::default()),
     )
     .unwrap();
-    let report =
-        PreparedMaintenanceReport::prepare(producer, MaintenanceReportShape::OrphanCleanup)
-            .unwrap();
-    let before = window.retained_payload_bytes();
-    let result = report.finish_procedure(None).unwrap();
-    assert_eq!(result.row_count(), 0);
-    assert_eq!(result.columns().len(), 2);
-    assert!(window.retained_payload_bytes() < before);
-    drop(result);
+    test(
+        PreparedMaintenanceReport::prepare(producer, shape).unwrap(),
+        &window,
+    );
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((grant, window));
     root.owner.complete();
     root.business.release();
+}
+
+fn optimize(rewritten: i32, removed: i32, added: Option<i32>) -> MaintenanceActionOutcome {
+    MaintenanceActionOutcome::RewriteDataFiles {
+        target_snapshot_id: None,
+        rewritten_data_files_count: rewritten,
+        removed_delete_files_count: removed,
+        added_data_files_count: added,
+        added_delete_files_count: None,
+        rewritten_bytes_count: 0,
+        failed_data_files_count: 0,
+        output_record_count: None,
+    }
+}
+
+#[test]
+fn optimize_sums_as_bigint_and_keeps_an_unknown_output_count_null() {
+    for (s, t, total) in [
+        (Some(2), Some(1), Some(3)),
+        (None, Some(1), None),
+        (Some(2), None, None),
+    ] {
+        with_report(MaintenanceReportShape::Optimize, |mut report, _| {
+            report.merge(optimize(4, 1, s)).unwrap();
+            report.merge(optimize(3, 0, t)).unwrap();
+            let valid = report.validity.as_mut().unwrap().0.as_mut_slice()[0];
+            let values = report.values.as_mut_slice();
+            let rows: [_; 3] =
+                std::array::from_fn(|i| (valid & (1 << i) != 0).then_some(values[i]));
+            assert_eq!(rows, [Some(7), Some(1), total]);
+            let result = report.finish().unwrap();
+            assert_eq!(result.row_count(), 3);
+            assert!(result.columns().nth(1).unwrap().nullable);
+        });
+    }
+    with_report(MaintenanceReportShape::Optimize, |mut report, _| {
+        report.merge(optimize(0, 0, Some(0))).unwrap();
+        assert_eq!(report.values.as_mut_slice(), &[0, 0, 0]);
+        assert_eq!(report.validity.as_mut().unwrap().0.as_mut_slice()[0], 7);
+        assert_eq!(report.finish().unwrap().row_count(), 3);
+    });
+    with_report(MaintenanceReportShape::Optimize, |mut report, _| {
+        report.merge(optimize(i32::MAX, 0, Some(0))).unwrap();
+        report.merge(optimize(1, 0, Some(0))).unwrap();
+        assert_eq!(report.values.as_mut_slice()[0], i64::from(i32::MAX) + 1);
+    });
+}
+
+#[test]
+fn successful_procedures_without_metrics_do_not_synthesize_rows() {
+    for shape in [
+        MaintenanceReportShape::ExpireSnapshots,
+        MaintenanceReportShape::OptimizeManifests,
+        MaintenanceReportShape::OrphanCleanup,
+    ] {
+        with_report(shape, |mut report, _| {
+            report
+                .merge(MaintenanceActionOutcome::Procedure { metrics: None })
+                .unwrap();
+            report
+                .merge(MaintenanceActionOutcome::Procedure { metrics: None })
+                .unwrap();
+            let result = report.finish().unwrap();
+            assert_eq!(result.row_count(), 0);
+            assert_eq!(
+                result.columns().map(|c| c.name).collect::<Vec<_>>(),
+                ["metric_name", "metric_value"]
+            );
+        });
+    }
+}
+
+#[test]
+fn cleanup_and_manifest_metrics_add_only_tables_with_rows_and_reject_overflow() {
+    let cleanup = |deleted| MaintenanceActionOutcome::Procedure {
+        metrics: Some(
+            ProcedureMetrics::from_counts([
+                ("processed_manifests_count", 1),
+                ("active_files_count", 2),
+                ("scanned_files_count", 3),
+                ("deleted_files_count", 1),
+                ("deleted_bytes", deleted),
+            ])
+            .unwrap(),
+        ),
+    };
+    with_report(MaintenanceReportShape::OrphanCleanup, |mut report, _| {
+        report.merge(cleanup(12)).unwrap();
+        report.merge(cleanup(8)).unwrap();
+        assert_eq!(report.values.as_mut_slice(), &[2, 4, 6, 2, 20]);
+        assert_eq!(report.finish().unwrap().row_count(), 5);
+    });
+    with_report(MaintenanceReportShape::OrphanCleanup, |mut report, _| {
+        report.merge(cleanup(i64::MAX as u64)).unwrap();
+        let error = report.merge(cleanup(1)).unwrap_err();
+        assert!(error.to_string().contains("deleted_bytes exceeds bigint"));
+    });
+    let manifests = || MaintenanceActionOutcome::Procedure {
+        metrics: Some(
+            ProcedureMetrics::from_counts([
+                ("rewritten_manifests_count", 4),
+                ("added_manifests_count", 1),
+                ("kept_manifests_count", 2),
+                ("processed_manifest_entries_count", 10),
+            ])
+            .unwrap(),
+        ),
+    };
+    for first_has_rows in [true, false] {
+        with_report(
+            MaintenanceReportShape::OptimizeManifests,
+            |mut report, _| {
+                for contributes in [first_has_rows, !first_has_rows] {
+                    report
+                        .merge(if contributes {
+                            manifests()
+                        } else {
+                            MaintenanceActionOutcome::Procedure { metrics: None }
+                        })
+                        .unwrap();
+                }
+                assert_eq!(report.values.as_mut_slice(), &[4, 1, 2, 10]);
+                assert_eq!(report.finish().unwrap().row_count(), 4);
+            },
+        );
+    }
 }

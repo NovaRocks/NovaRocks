@@ -290,7 +290,9 @@ pub(crate) async fn observe_public_view_storage(
         .await
 }
 
-pub(crate) async fn observe_drop_storage(
+/// DROP and maintenance both need the current ownership graph. Neither
+/// follows the ancestry of a record-free compaction to find a publication.
+pub(crate) async fn observe_storage_ownership(
     planning: &ConnectorControlPlanningPin,
     view: &ConnectorCurrentView,
     context: ConnectorRequestContext,

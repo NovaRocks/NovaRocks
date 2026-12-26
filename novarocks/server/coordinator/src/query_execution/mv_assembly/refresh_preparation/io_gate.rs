@@ -105,6 +105,10 @@ enum Request {
         context: ConnectorRequestContext,
     },
     CreateResetState {
+        locations: (
+            novarocks_connector_api::connector::ConnectorMvStorageLocations,
+            novarocks_connector_types::ConnectorStorageLocation,
+        ),
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
         table: novarocks_connector_types::ConnectorTableIdentity,
@@ -465,6 +469,10 @@ impl MvRefreshPreparationIo {
         source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
         view: &novarocks_connector_api::connector::KeyedDocumentView,
+        locations: (
+            novarocks_connector_api::connector::ConnectorMvStorageLocations,
+            novarocks_connector_types::ConnectorStorageLocation,
+        ),
         layout: &novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
         operation: novarocks_connector_types::ConnectorMutationOperationId,
         properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
@@ -475,6 +483,7 @@ impl MvRefreshPreparationIo {
                 .map_err(connector_error)?;
         let Response::CreateResetState(result) = self
             .exchange(Request::CreateResetState {
+                locations,
                 source: source.clone(),
                 planning: planning.clone(),
                 table: view.table.clone(),
@@ -696,6 +705,7 @@ impl MvRefreshPreparationIo {
                         )
                     }
                     Request::CreateResetState {
+                        locations,
                         source,
                         planning,
                         table,
@@ -742,6 +752,8 @@ impl MvRefreshPreparationIo {
                                         context: &context,
                                         result_table: &table,
                                         result_object: &object,
+                                        result_locations: &locations.0,
+                                        view_metadata: Some(&locations.1),
                                     },
                                     staged,
                                     &documents,

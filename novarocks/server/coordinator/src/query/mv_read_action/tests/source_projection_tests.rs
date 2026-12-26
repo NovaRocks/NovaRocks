@@ -537,6 +537,8 @@ impl SourceFixture {
             version,
             version_timestamp_ms: None,
             kind: ConnectorObjectKind::View,
+            creation_operation: None,
+            metadata_location: None,
             storage_catalog_present: false,
             metadata: Ok(ConnectorViewMetadataValue {
                 execution_mode: ViewExecutionMode::Definer {

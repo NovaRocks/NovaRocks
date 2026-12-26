@@ -183,7 +183,7 @@ pub(crate) async fn execute_action_with_ports(
                     spec_id: None,
                     target,
                 },
-                MetadataMaintenanceIntent::TrinoOptimizeManifests,
+                MetadataMaintenanceIntent::TrinoOptimizeManifests { .. },
             )
             | (
                 MaintenanceActionRequest::ExpireSnapshots { target, .. },
@@ -314,6 +314,14 @@ async fn run_trino_metadata_procedure(
             ));
         }
     };
+    let summary = completed.receipt.summary();
+    tracing::info!(
+        operation=?call.operation_id(),effect=?completed.effect,
+        finalization_failed=matches!(completed.finalization,ExternalMutationFinalization::Failed(_)),
+        cleanup_incomplete=summary.cleanup_failed>0 || matches!(completed.cleanup,ExternalMutationFinalization::Failed(_)),
+        cleanup_failed=summary.cleanup_failed,cleanup_succeeded=summary.cleanup_succeeded,affected_versions=summary.affected_versions,
+        "Finished metadata maintenance procedure"
+    );
     if let ExternalMutationFinalization::Failed(failure) = completed.finalization {
         let detail = failure.to_string();
         return Err(procedure_mutation_terminal(

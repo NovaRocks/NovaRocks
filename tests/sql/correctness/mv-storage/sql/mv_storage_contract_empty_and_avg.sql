@@ -39,7 +39,7 @@ CREATE MATERIALIZED VIEW readings_projection AS SELECT sensor, value FROM readin
 SET SESSION ice_rest.incremental_refresh_enabled = true;
 
 -- query 4
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=1,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
 -- @skip_result_check=true
 -- @result_contains=MV refresh: SkipEmpty
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
@@ -47,7 +47,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 -- query 5
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=1,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 6
@@ -66,7 +66,7 @@ REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 9
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=1,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
 RESET SESSION ice_rest.incremental_refresh_enabled;
 
 -- query 10
@@ -89,7 +89,7 @@ DELETE FROM ice_rest.ns_${uuid0}.readings WHERE sensor = 'seed';
 SELECT sensor, value FROM readings ORDER BY sensor;
 
 -- query 13
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=1,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FirstRefresh
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
@@ -97,14 +97,14 @@ EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 -- query 14
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=2,full-refreshes=1,source=readings,logical-rows=0,total-records=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1,source=readings,logical-rows=0,total-records=0
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 15
 SELECT sensor, value FROM readings_projection ORDER BY sensor;
 
 -- query 16
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=2,full-refreshes=1,source=readings,logical-rows=0,total-records=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1,source=readings,logical-rows=0,total-records=0
 -- @skip_result_check=true
 -- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
@@ -112,7 +112,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=2,full-refreshes=1,source=readings,logical-rows=0,total-records=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1,source=readings,logical-rows=0,total-records=0
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 18

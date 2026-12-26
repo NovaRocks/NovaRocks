@@ -92,6 +92,9 @@ pub(crate) struct PrivateAggregateCreateInput<'a> {
     pub(crate) planning: &'a ConnectorControlPlanningPin,
     pub(crate) origin: LakePublicationId,
     pub(crate) context: &'a ConnectorRequestContext,
+    pub(crate) result_locations:
+        &'a novarocks_connector_api::connector::ConnectorMvStorageLocations,
+    pub(crate) view_metadata: Option<&'a novarocks_connector_types::ConnectorStorageLocation>,
     pub(crate) result_table: &'a ConnectorTableIdentity,
     pub(crate) result_object: &'a ConnectorTableObjectId,
 }
@@ -243,6 +246,16 @@ impl PrivateAggregateCreate {
             &table,
             target.object_id(),
         );
+        let locations = target
+            .locations()
+            .ok_or_else(|| invalid("Aggregate state stage has no storage locations"))?;
+        staged
+            .validate_mv_storage_locations(
+                input.result_locations,
+                Some(locations),
+                input.view_metadata,
+            )
+            .map_err(connector)?;
         let version = bind_layout(layout, target)?;
         let binding = AggregateStateBinding {
             table_name,

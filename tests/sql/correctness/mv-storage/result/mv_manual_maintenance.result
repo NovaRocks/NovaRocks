@@ -1,0 +1,70 @@
+-- query 2
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	0
+removed_delete_files_count	0
+added_data_files_count	0
+
+-- query 3
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	0
+removed_delete_files_count	0
+added_data_files_count	0
+
+-- query 4
+-- types	varchar	bigint
+metric_name	metric_value
+
+-- query 5
+-- types	varchar	bigint
+metric_name	metric_value
+
+-- query 6
+-- types	varchar	bigint
+metric_name	metric_value
+
+-- query 8
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	0
+removed_delete_files_count	0
+added_data_files_count	0
+
+-- query 9
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	0
+removed_delete_files_count	0
+added_data_files_count	0
+
+-- query 10
+-- types	varchar	bigint
+metric_name	metric_value
+
+-- query 11
+-- types	varchar	bigint
+metric_name	metric_value
+
+-- query 15
+-- types	varchar	bigint
+metric_name	metric_value
+
+-- query 33
+-- types	bigint	bigint
+id	amount
+1	10
+2	20
+3	7
+
+-- query 34
+-- types	varchar	bigint
+region	amount
+east	30
+west	7
+
+-- query 36
+-- types	varchar	bigint
+region	amount
+east	30
+west	7

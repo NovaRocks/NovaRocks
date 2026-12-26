@@ -883,7 +883,7 @@ struct TableHandlePayload {
     table_info: Option<IcebergTableInfo>,
 }
 
-fn decoded_table(
+pub(crate) fn decoded_table(
     exact_lease: &ConnectorControlPlanningPin,
     metadata: &ConnectorTableMetadata,
     context: &ConnectorRequestContext,

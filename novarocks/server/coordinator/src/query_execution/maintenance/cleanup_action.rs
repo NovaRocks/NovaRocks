@@ -100,6 +100,7 @@ struct Body {
     session: Option<ConnectorCleanupAsyncExecution>,
 }
 struct State {
+    output: Option<crate::table_maintenance::result::StepOutput>,
     family: novarocks_result_types::ClientPresentationFamily,
     body: Arc<tokio::sync::Mutex<Body>>,
     dependencies: Vec<SharedDependency>,
@@ -146,6 +147,7 @@ pub(super) fn prepare(
     execution: &QueryExecutionContext,
     connector: &ConnectorRequestContext,
     family: novarocks_result_types::ClientPresentationFamily,
+    mv_step: Option<super::MvMaintenanceStep>,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     let capacity = execution.result_capacity().ok_or_else(|| {
         TerminalError::pre_effect_failed("cleanup has no original result capacity")
@@ -178,12 +180,14 @@ pub(super) fn prepare(
         .map_err(TerminalError::pre_effect_failed)?
         .product;
     let wake = Arc::new(Wake::default());
+    let output = mv_step.as_ref().map(|s| s.output.clone());
     let body = Arc::new(tokio::sync::Mutex::new(Body {
         engine: RequestScopedMaintenanceEngine::new(
             kernel.clone(),
             execution.clone(),
             connector.clone(),
-        ),
+        )
+        .with_mv_step(mv_step),
         product,
         target,
         older_than,
@@ -200,6 +204,7 @@ pub(super) fn prepare(
     }));
     Ok(Box::new(Action {
         state: Some(State {
+            output,
             family,
             body,
             dependencies,
@@ -253,7 +258,7 @@ impl State {
         // Freeze the original Local delivery allowance before the first
         // Connector effect; an observed successful terminal is not cancelled by
         // trying to acquire a fresh ticket after the commit.
-        if self.local.is_none() {
+        if self.local.is_none() && self.output.is_none() {
             let window = owner
                 .result_window_alias()
                 .ok_or_else(|| service("cleanup original Local result window is absent"))?;
@@ -300,11 +305,8 @@ impl State {
                 .execution
                 .for_statement_retention(capacity.clone())
                 .map_err(original_service)?;
-            body.engine = RequestScopedMaintenanceEngine::new(
-                body.engine.kernel.clone(),
-                execution,
-                body.context.clone(),
-            );
+            body.engine.execution = execution;
+            body.engine.connector_context = body.context.clone();
             let cpu = runtime
                 .execution
                 .0
@@ -365,6 +367,9 @@ impl State {
                 None => error,
             }
         })?;
+        if let Some(output) = &self.output {
+            return Poll::Ready(output.complete(outcome));
+        }
         let report = self
             .local
             .take()
@@ -568,6 +573,15 @@ async fn reject_mv(
     target: &MaintenanceTarget,
 ) -> Result<(), TerminalError> {
     let mut body = original.lock().await;
+    if let Some(step) = &body.engine.mv_step {
+        if step.target.table() != &RequestScopedMaintenanceEngine::target_identity(target)? {
+            return Err(TerminalError::pre_effect_failed(
+                "MV cleanup target changed",
+            ));
+        }
+        body.guarded_object = Some(step.target.object().clone());
+        return Ok(());
+    }
     let route = crate::catalog_application::resolver::ResolvedTableTarget {
         connector_name: body.cleanup_session.descriptor().connector_name.clone(),
         catalog: target.catalog.clone(),
@@ -604,6 +618,13 @@ async fn execute_cleanup(
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     let mut body = original.lock().await;
     let cancellation = body.engine.execution.cancellation().clone();
+    let operation_id = ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+    body.engine.trace_mv_operation(operation_id);
+    let mv_scope = body
+        .engine
+        .mv_step
+        .as_ref()
+        .and_then(|step| step.scope.clone());
     let Body {
         context,
         target,
@@ -620,11 +641,12 @@ async fn execute_cleanup(
     } = &mut *body;
     // The Product has admitted this exact target and run the MV guard.
     *start = Some(ConnectorCleanupAsyncStart {
+        mv_scope,
         table: RequestScopedMaintenanceEngine::target_identity(target)?,
         expected_object: guarded_object.take().ok_or_else(|| {
             TerminalError::pre_effect_failed("cleanup requires the original guarded table object")
         })?,
-        operation_id: ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+        operation_id,
         older_than_ms: *older_than,
         retention: *retention,
         context: context.clone(),

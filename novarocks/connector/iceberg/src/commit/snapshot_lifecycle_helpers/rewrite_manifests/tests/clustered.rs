@@ -461,6 +461,7 @@ async fn execute_keeps_delete_manifest_descriptors_and_reports_kept_count() {
         .stage(&RewriteManifestsPreparer {
             request: None,
             sql_execute: true,
+            result_maintenance: false,
         })
         .await
         .unwrap();

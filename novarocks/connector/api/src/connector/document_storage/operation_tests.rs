@@ -721,3 +721,93 @@ async fn async_keyed_lease_rejects_foreign_request_before_connector_poll() {
     assert!(lease.observe_keyed_documents_async(foreign).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn creation_binding_requires_the_original_operation_and_storage_object() {
+    use crate::connector::{
+        ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding,
+        ConnectorSourceType, IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode,
+    };
+    let management = Arc::new(Management {
+        descriptor: descriptor(),
+        incarnation: request().owner.incarnation,
+        calls: Default::default(),
+    });
+    let lease = lease_with(None, Some(management), Default::default());
+    let admission = lease.admit_management(admission_request()).unwrap();
+    let create = ConnectorMutationOperationId::from_bytes([3; 16]);
+    let version = |content| {
+        ConnectorDocumentVersion::try_new(
+            MV_RESULT_DOCUMENT_OWNER,
+            "binding",
+            novarocks_connector_types::ConnectorDocumentFormat::try_new(
+                MV_RESULT_DOCUMENT_OWNER,
+                "binding",
+                1,
+            )
+            .unwrap(),
+            vec![],
+            Bytes::from_static(content),
+        )
+        .unwrap()
+    };
+    let make = |id, object| {
+        let r = request();
+        let token = Bytes::from_static(b"version");
+        let field = ConnectorPreparedCreateFieldBinding::try_new(
+            0,
+            token.clone(),
+            "field".into(),
+            ConnectorSourceType::Iceberg(
+                IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(
+                    IcebergSourcePrimitive::Int,
+                )])
+                .unwrap(),
+            ),
+            false,
+        )
+        .unwrap();
+        let target = ConnectorPreparedCreateDocumentTarget::try_new(
+            r.owner,
+            r.catalog_handle,
+            id,
+            r.target,
+            object,
+            token.clone(),
+            token.clone(),
+            token.clone(),
+            vec![field],
+            vec![],
+            token.clone(),
+        )
+        .unwrap();
+        KeyedMutationIntent {
+            admission: admission.clone(),
+            expected_metadata: crate::connector::ConnectorCommittedVersion::try_new(token, None)
+                .unwrap(),
+            expected_snapshot: None,
+            mutation: KeyedMutation::BindMvCreate(Box::new(KeyedMvCreateBinding {
+                target,
+                create_operation: create,
+                initial: version(b"initial"),
+                bound: version(b"bound"),
+            })),
+        }
+        .validate_for(lease.owner(), admission.operation_id())
+    };
+    make(create, request().object_id).unwrap();
+    assert!(
+        make(
+            ConnectorMutationOperationId::from_bytes([5; 16]),
+            request().object_id
+        )
+        .is_err()
+    );
+    assert!(
+        make(
+            create,
+            ConnectorTableObjectId::try_new(Bytes::from_static(b"foreign")).unwrap()
+        )
+        .is_err()
+    );
+}
