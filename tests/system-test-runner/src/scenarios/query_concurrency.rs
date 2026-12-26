@@ -1613,6 +1613,14 @@ fn check_priority_refusal(
         let nova = &info["nova"];
         if expected.1 == "INVALID_SESSION_PROPERTY" {
             ensure!(
+                page["error"]["message"].as_str().is_some_and(|message| {
+                    message.contains(
+                        "Session property 'required_workers_count' value must not be null",
+                    )
+                }),
+                "the second assignment should have failed: {page}"
+            );
+            ensure!(
                 info.get("resourceGroupId").is_none()
                     && nova.get("resourceGroupWaitMillis").is_none(),
                 "invalid properties reached resource admission: {info}"
