@@ -32,12 +32,50 @@ use std::{alloc::Layout, sync::Arc};
 
 use novarocks_table_maintenance::{MaintenanceActionOutcome, ProcedureMetrics};
 
+/// One writer and one reader, both polled under the original statement.
+#[derive(Clone, Default)]
+pub(crate) struct StepOutput(Arc<std::sync::Mutex<Option<MaintenanceActionOutcome>>>);
+
+impl StepOutput {
+    pub(crate) fn complete(
+        &self,
+        outcome: MaintenanceActionOutcome,
+    ) -> Result<novarocks_query::session_control::StatementActionValue, QueryServiceError> {
+        let mut slot = self
+            .0
+            .lock()
+            .map_err(|_| report_error("maintenance step result lock poisoned"))?;
+        if slot.is_some() {
+            return Err(report_error("maintenance step completed twice"));
+        }
+        *slot = Some(outcome);
+        Ok(novarocks_query::session_control::StatementActionValue::Ok(
+            novarocks_query::session_control::StatementCommandCompletion::empty(),
+        ))
+    }
+
+    pub(crate) fn take(&self) -> Result<MaintenanceActionOutcome, QueryServiceError> {
+        self.0
+            .lock()
+            .map_err(|_| report_error("maintenance step result lock poisoned"))?
+            .take()
+            .ok_or_else(|| report_error("maintenance step is missing its outcome"))
+    }
+}
+
 pub(crate) const ORPHAN_METRIC_NAMES: [&str; 5] = [
     "processed_manifests_count",
     "active_files_count",
     "scanned_files_count",
     "deleted_files_count",
     "deleted_bytes",
+];
+
+const MANIFEST_METRIC_NAMES: [&str; 4] = [
+    "rewritten_manifests_count",
+    "added_manifests_count",
+    "kept_manifests_count",
+    "processed_manifest_entries_count",
 ];
 
 const OPTIMIZE_METRIC_NAMES: [&str; 3] = [
@@ -70,10 +108,12 @@ pub(crate) fn optimize_result(outcome: MaintenanceActionOutcome) -> Result<Query
     table_execute_metrics(&rows, "build Iceberg optimize metrics")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MaintenanceReportShape {
     OrphanCleanup,
     Optimize,
+    OptimizeManifests,
+    ExpireSnapshots,
     AddFiles,
 }
 
@@ -82,6 +122,8 @@ impl MaintenanceReportShape {
         match self {
             Self::OrphanCleanup => &ORPHAN_METRIC_NAMES,
             Self::Optimize => &OPTIMIZE_METRIC_NAMES,
+            Self::OptimizeManifests => &MANIFEST_METRIC_NAMES,
+            Self::ExpireSnapshots => &[],
             Self::AddFiles => &["added_data_files"],
         }
     }
@@ -91,6 +133,7 @@ impl MaintenanceReportShape {
 /// effect. Final counts fill the prepared slots and reuse the declaration.
 pub(crate) struct PreparedMaintenanceReport {
     names: StringArray,
+    // Kept until the first table contributes rows, including an all-zero report.
     empty: Option<(StringArray, Int64Array)>,
     values: LocalResultBuffer<i64>,
     values_owner: PreparedLocalArrow<i64>,
@@ -116,9 +159,13 @@ impl PreparedMaintenanceReport {
             ("metric_name", Layout::new::<StringArray>()),
             ("metric_value", Layout::new::<Int64Array>()),
         ])?;
-        let conversion = if matches!(shape, MaintenanceReportShape::OrphanCleanup) {
+        let optional_rows = matches!(
+            shape,
+            MaintenanceReportShape::OrphanCleanup | MaintenanceReportShape::OptimizeManifests
+        );
+        let conversion = if optional_rows {
             let layout = Layout::array::<(&'static str, i64)>(rows)
-                .map_err(|_| report_error("cleanup metric conversion layout overflows"))?;
+                .map_err(|_| report_error("maintenance metric conversion layout overflows"))?;
             Some(producer.reserve(layout.size())?)
         } else {
             None
@@ -146,13 +193,20 @@ impl PreparedMaintenanceReport {
         let validity = if nullable {
             let mut bitmap = LocalResultBuffer::new();
             bitmap.reserve_exact(&producer, 1)?;
-            bitmap.extend(&producer, &[0])?;
+            // Start OPTIMIZE at three known zeros. An unknown count from
+            // any participating table clears its bit for the whole statement.
+            let initial = if shape == MaintenanceReportShape::Optimize {
+                (1_u8 << rows) - 1
+            } else {
+                0
+            };
+            bitmap.extend(&producer, &[initial])?;
             let owner = bitmap.prepare_arrow(&producer)?;
             Some((bitmap, owner))
         } else {
             None
         };
-        let empty = if matches!(shape, MaintenanceReportShape::OrphanCleanup) {
+        let empty = if optional_rows {
             let names = LocalUtf8Column::new(&producer, 0, false)?.finish(&producer)?;
             let values = Int64Array::new(ScalarBuffer::from(Vec::<i64>::new()), None);
             Some((names, values))
@@ -178,49 +232,77 @@ impl PreparedMaintenanceReport {
         })
     }
 
+    /// Accumulate only successful table outcomes in the original result
+    /// allocation. The caller discards the report on any statement error.
+    pub(crate) fn merge(
+        &mut self,
+        outcome: MaintenanceActionOutcome,
+    ) -> Result<(), QueryServiceError> {
+        let names = self.shape.names();
+        let totals = self.values.as_mut_slice();
+        let add = |index: usize, total: &mut i64, value: i64| -> Result<(), QueryServiceError> {
+            *total = total.checked_add(value).ok_or_else(|| {
+                report_error(format!(
+                    "Table procedure metric {} exceeds bigint",
+                    names[index]
+                ))
+            })?;
+            Ok(())
+        };
+        match (self.shape, outcome) {
+            (MaintenanceReportShape::Optimize, outcome) => {
+                let values = optimize_values(outcome).map_err(report_error)?;
+                let (bitmap, _) = self.validity.as_mut().expect("prepared nullable metrics");
+                for (index, value) in values.into_iter().enumerate() {
+                    if let Some(value) = value {
+                        add(index, &mut totals[index], value)?;
+                    } else {
+                        bitmap.as_mut_slice()[0] &= !(1 << index);
+                    }
+                }
+            }
+            (
+                MaintenanceReportShape::OrphanCleanup
+                | MaintenanceReportShape::OptimizeManifests
+                | MaintenanceReportShape::ExpireSnapshots,
+                MaintenanceActionOutcome::Procedure { metrics: None },
+            ) => {}
+            (
+                MaintenanceReportShape::OrphanCleanup | MaintenanceReportShape::OptimizeManifests,
+                MaintenanceActionOutcome::Procedure {
+                    metrics: Some(metrics),
+                },
+            ) => {
+                let rows = metrics.into_rows();
+                if rows.len() != names.len() {
+                    return Err(report_error(
+                        "procedure metrics differ from their prepared shape",
+                    ));
+                }
+                for (index, (name, value)) in rows.into_iter().enumerate() {
+                    if name != names[index] {
+                        return Err(report_error(
+                            "procedure metric order differs from its declaration",
+                        ));
+                    }
+                    add(index, &mut totals[index], value)?;
+                }
+                self.empty = None;
+            }
+            _ => {
+                return Err(report_error(
+                    "maintenance outcome differs from its prepared report",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish_procedure(
         mut self,
         metrics: Option<ProcedureMetrics>,
     ) -> Result<OwnedLocalResult, QueryServiceError> {
-        match (self.shape, metrics) {
-            (MaintenanceReportShape::OrphanCleanup, None) => {
-                let Self {
-                    empty,
-                    local,
-                    names,
-                    values,
-                    values_owner,
-                    conversion,
-                    ..
-                } = self;
-                let (empty_names, empty_values) =
-                    empty.ok_or_else(|| report_error("cleanup empty report backing is absent"))?;
-                drop((names, values, values_owner, conversion));
-                return local.finish(vec![Arc::new(empty_names), Arc::new(empty_values)]);
-            }
-            (MaintenanceReportShape::OrphanCleanup, Some(metrics)) => {
-                let rows = metrics.into_rows();
-                if rows.len() != ORPHAN_METRIC_NAMES.len() {
-                    return Err(report_error(
-                        "cleanup metrics differ from their prepared shape",
-                    ));
-                }
-                for (index, (name, value)) in rows.into_iter().enumerate() {
-                    if name != ORPHAN_METRIC_NAMES[index] {
-                        return Err(report_error(
-                            "cleanup metric order differs from its declaration",
-                        ));
-                    }
-                    self.values.as_mut_slice()[index] = value;
-                }
-            }
-            _ => {
-                return Err(report_error(
-                    "cleanup metrics differ from their observed snapshot",
-                ));
-            }
-        }
-        drop(self.conversion.take());
+        self.merge(MaintenanceActionOutcome::Procedure { metrics })?;
         self.finish()
     }
 
@@ -228,17 +310,7 @@ impl PreparedMaintenanceReport {
         mut self,
         outcome: MaintenanceActionOutcome,
     ) -> Result<OwnedLocalResult, QueryServiceError> {
-        if !matches!(self.shape, MaintenanceReportShape::Optimize) {
-            return Err(report_error("OPTIMIZE report declaration is absent"));
-        }
-        let values = optimize_values(outcome).map_err(report_error)?;
-        let (bitmap, _) = self.validity.as_mut().expect("prepared nullable metrics");
-        for (index, value) in values.into_iter().enumerate() {
-            if let Some(value) = value {
-                self.values.as_mut_slice()[index] = value;
-                bitmap.as_mut_slice()[0] |= 1 << index;
-            }
-        }
+        self.merge(outcome)?;
         self.finish()
     }
 
@@ -255,7 +327,12 @@ impl PreparedMaintenanceReport {
         self.finish()
     }
 
-    fn finish(self) -> Result<OwnedLocalResult, QueryServiceError> {
+    pub(crate) fn finish(mut self) -> Result<OwnedLocalResult, QueryServiceError> {
+        drop(self.conversion.take());
+        if let Some((names, values)) = self.empty {
+            drop((self.names, self.values, self.values_owner));
+            return self.local.finish(vec![Arc::new(names), Arc::new(values)]);
+        }
         let producer = self.local.producer();
         let rows = self.values.len();
         let values = self

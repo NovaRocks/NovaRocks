@@ -41,6 +41,8 @@ struct Counts {
     acquired: AtomicUsize,
     table_load: AtomicUsize,
     table_prepare: AtomicUsize,
+    public_mv: Mutex<Option<ConnectorCurrentView>>,
+    completions: AtomicUsize,
     source_prepare: AtomicUsize,
     table_create: AtomicUsize,
     view_load: AtomicUsize,
@@ -95,7 +97,7 @@ impl ObservedMetadata {
             values,
             creation,
         )?;
-        if full {
+        if full || self.counts.public_mv.lock().unwrap().is_some() {
             Ok(
                 observation.with_source_read_facts(ConnectorProcessLocalPayload::new(
                     LocalConnectorBindingKey {
@@ -245,7 +247,21 @@ impl ConnectorMetadata for ObservedMetadata {
             table: original.identity.clone(),
             context: context.clone(),
         })?;
-        Ok((facts, original.source_read_facts().is_some()))
+        let complete = original.source_read_facts().is_some()
+            && self.counts.public_mv.lock().unwrap().is_none();
+        Ok((facts, complete))
+    }
+    fn complete_table_observation<'a>(
+        &'a self,
+        original: &'a ConnectorTableMetadata,
+        context: ConnectorRequestContext,
+    ) -> ConnectorTablePreparationFuture<'a> {
+        self.counts.completions.fetch_add(1, Ordering::Relaxed);
+        self.prepare_source_table(ConnectorTableRequest {
+            table: original.identity.clone(),
+            resolution: ConnectorTableResolution::StrictBaseTable,
+            context,
+        })
     }
     fn create_observed_snapshot(
         &self,
@@ -334,6 +350,10 @@ impl ConnectorViewMetadata for ObservedView {
         request: ConnectorViewRequest,
     ) -> futures::future::BoxFuture<'_, Result<Option<ConnectorCurrentView>, ConnectorError>> {
         Box::pin(async move {
+            if let Some(public) = self.counts.public_mv.lock().unwrap().as_ref() {
+                assert_eq!(public.identity, request.view);
+                return Ok(Some(public.clone()));
+            }
             if !self.counts.expose_current_view.load(Ordering::Relaxed) {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
@@ -353,6 +373,8 @@ impl ConnectorViewMetadata for ObservedView {
                         catalog: None,
                     },
                 },
+                creation_operation: None,
+                metadata_location: None,
                 storage_catalog_present: false,
                 metadata: Ok(metadata),
             }))
@@ -986,4 +1008,5 @@ fn a_connector_table_from_another_relation_cannot_be_relabelled_as_the_requested
     }
 }
 
+mod ownership;
 mod row_mutation_current;

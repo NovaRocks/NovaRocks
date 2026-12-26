@@ -193,6 +193,8 @@ impl StatementSystemTableSource for Source {
             },
             version_timestamp_ms: Some(4),
             kind,
+            creation_operation: None,
+            metadata_location: None,
             storage_catalog_present: false,
             metadata: Err(unavailable()),
         }))

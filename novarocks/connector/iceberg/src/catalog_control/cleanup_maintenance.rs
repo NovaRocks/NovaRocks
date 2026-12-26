@@ -24,6 +24,7 @@ use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey,
 };
 
+pub use super::orphan_files::validate_mv_storage_locations;
 use crate::metadata_context::IcebergMetadataContext;
 
 #[derive(Clone)]

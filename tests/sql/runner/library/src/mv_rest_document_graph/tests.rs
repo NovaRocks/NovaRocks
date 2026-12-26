@@ -260,6 +260,8 @@ fn new_publication_must_not_be_replace() {
 fn directives_reject_retired_and_duplicate_options() {
     assert!(parse_expectation("ns.mv,publications=2,deferred-sidecars-min=1").is_err());
     assert!(parse_expectation("ns.mv,publications=1,slot-changes=1,slot-changes=1").is_err());
+    assert!(parse_expectation("ns.mv,publications=0,view=true,table-commits=1").is_err());
+    assert!(parse_expectation("ns.mv,publications=0,view=true,table-commits=2").is_ok());
     assert!(parse_expectation("ns.mv,publications=1,slot-changes=2,table-commits=3").is_err());
     assert_eq!(
         parse_expectation("ns.mv,publications=1,slot-changes=2,table-commits=4")

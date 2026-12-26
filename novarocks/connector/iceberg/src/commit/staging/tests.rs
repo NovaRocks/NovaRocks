@@ -969,6 +969,7 @@ async fn frozen_requests_match_stable_rest_goldens() {
             RequestShape::MetadataOnly => ("metadata", include_str!("golden/metadata.json")),
             RequestShape::Create => ("create", include_str!("golden/create.json")),
             RequestShape::DocumentExpiry => unreachable!("expiry has a separate golden"),
+            RequestShape::MvCreateBinding => unreachable!("binding requires an empty main"),
             RequestShape::RefRetention => {
                 ("ref-retention", include_str!("golden/ref-retention.json"))
             }

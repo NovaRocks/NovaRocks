@@ -128,6 +128,7 @@ impl RetentionPlan {
             older_than_ms,
             retain_last,
             false,
+            BTreeSet::new(),
         )
     }
 
@@ -136,6 +137,7 @@ impl RetentionPlan {
         evaluation_time_ms: i64,
         older_than_ms: i64,
         retain_last: u32,
+        protected: BTreeSet<i64>,
     ) -> Result<Self> {
         Self::compute_in(
             metadata,
@@ -143,6 +145,7 @@ impl RetentionPlan {
             Some(older_than_ms),
             Some(retain_last),
             true,
+            protected,
         )
     }
 
@@ -152,6 +155,7 @@ impl RetentionPlan {
         older_than_ms: Option<i64>,
         retain_last: Option<u32>,
         prefix_only: bool,
+        mut protected: BTreeSet<i64>,
     ) -> Result<Self> {
         if evaluation_time_ms <= 0 || older_than_ms.is_some_and(|time| time < 0) {
             return Err(invalid(
@@ -173,7 +177,6 @@ impl RetentionPlan {
         let cutoff =
             older_than_ms.unwrap_or_else(|| evaluation_time_ms.saturating_sub(snapshot_age));
         let mut removed_refs = BTreeSet::new();
-        let mut protected = BTreeSet::new();
         let mut referenced = HashSet::new();
         let mut branches = Vec::new();
         let mut requirements = Vec::new();

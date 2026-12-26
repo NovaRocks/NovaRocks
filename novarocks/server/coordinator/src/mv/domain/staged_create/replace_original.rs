@@ -37,6 +37,23 @@ impl Body {
         replacement: &ObservedMvReplacement,
     ) -> Result<(), CreatePhaseFailure> {
         let current = &replacement.current;
+        let (_, root) = novarocks_mv::persistence::keyed_documents::decode_view_keyed_versions(
+            &current.view,
+            current.public_view.root_binding,
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+        if root
+            .binding_document
+            .view
+            .as_ref()
+            .and_then(|view| view.view_uuid)
+            != Some(current.public_view.version.uuid)
+        {
+            return Err(invalid(
+                "MV replacement requires storage bound to the original public UUID",
+            )
+            .into());
+        }
         let original = ConnectorDocumentManagementOperation::Publication;
         self.input
             .activity
@@ -93,6 +110,22 @@ impl Body {
                 true,
                 &self.input.context,
             )?;
+        let result_locations = self
+            .staged_session
+            .mv_storage_locations(
+                &self.input.planning,
+                &replacement.storage,
+                &self.input.context,
+            )
+            .map_err(connector)?;
+        let view_metadata = replacement
+            .public
+            .metadata_location
+            .as_ref()
+            .ok_or_else(|| invalid("MV replacement lacks the public metadata location"))?;
+        self.staged_session
+            .validate_mv_storage_locations(&result_locations, None, Some(view_metadata))
+            .map_err(connector)?;
         let prior_state = current
             .root_aggregate_state_binding()
             .map_err(|error| invalid(error.to_string()))?;
@@ -116,6 +149,8 @@ impl Body {
                             origin: LakePublicationId::try_from_uuid(self.input.operation_id)
                                 .map_err(|error| invalid(error.to_string()))?,
                             context: &self.input.context,
+                            result_locations: &result_locations,
+                            view_metadata: Some(view_metadata),
                             result_table: &current.view.table,
                             result_object: &current.view.object_id,
                         },
@@ -167,6 +202,21 @@ impl Body {
             .project_keyed_documents_from_observed(&original, self.input.context.clone())
             .map_err(|error| invalid(error.to_string()))?;
         self.input.activity.protect(&view.table, &view.object_id);
+        let result = self
+            .staged_session
+            .mv_storage_locations(planning, &replacement.storage, &self.input.context)
+            .map_err(connector)?;
+        let peer = self
+            .staged_session
+            .mv_storage_locations(planning, &original, &self.input.context)
+            .map_err(connector)?;
+        self.staged_session
+            .validate_mv_storage_locations(
+                &result,
+                Some(&peer),
+                replacement.public.metadata_location.as_ref(),
+            )
+            .map_err(connector)?;
         let owner = novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
             .map_err(connector)?;
         if !owner.as_ref().is_some_and(|owner| {

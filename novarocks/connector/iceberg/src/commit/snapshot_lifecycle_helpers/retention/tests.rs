@@ -267,8 +267,13 @@ fn execute_keeps_branch_ancestry_out_of_global_fallback_after_prefix_stops() {
             ),
         ],
     );
-    let plan = RetentionPlan::compute_execute(&metadata, 10000, 500, 1).unwrap();
+    let plan =
+        RetentionPlan::compute_execute(&metadata, 10000, 500, 1, Default::default()).unwrap();
     assert_eq!(removed(&plan), vec![1, 2]);
+    let protected =
+        RetentionPlan::compute_execute(&metadata, 10000, 500, 1, BTreeSet::from([2, 3])).unwrap();
+    assert_eq!(removed(&protected), vec![1]);
+    assert_eq!(protected.removed_refs, plan.removed_refs);
     assert_eq!(
         plan.removed_refs,
         BTreeSet::from(["expired_tag".to_owned()])
@@ -285,7 +290,8 @@ fn execute_branch_count_overrides_frozen_default() {
             ("dev", 3, SnapshotRetention::branch(Some(3), Some(1), None)),
         ],
     );
-    let plan = RetentionPlan::compute_execute(&metadata, 10000, 9000, 1).unwrap();
+    let plan =
+        RetentionPlan::compute_execute(&metadata, 10000, 9000, 1, Default::default()).unwrap();
     assert_eq!(removed(&plan), vec![6]);
     assert_eq!(plan.protected_snapshots, BTreeSet::from([1, 2, 3, 4, 5]));
 }
@@ -311,7 +317,8 @@ fn execute_stops_at_first_expirable_ancestor_even_if_older_ancestor_timestamp_is
         .unwrap();
     ancestor["timestamp-ms"] = 2900.into();
     let metadata = serde_json::from_value(raw).unwrap();
-    let explicit = RetentionPlan::compute_execute(&metadata, 10_000, 500, 1).unwrap();
+    let explicit =
+        RetentionPlan::compute_execute(&metadata, 10_000, 500, 1, Default::default()).unwrap();
     assert_eq!(removed(&explicit), vec![1, 2]);
     let legacy = RetentionPlan::compute(&metadata, 10_000, Some(500), Some(1)).unwrap();
     assert_eq!(removed(&legacy), vec![2]);

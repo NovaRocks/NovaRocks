@@ -237,10 +237,24 @@ impl Drop for CleanupRelease {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvPeer {
+    pub table: super::ConnectorTableIdentity,
+    pub object: super::ConnectorTableObjectId,
+}
+
+/// Other objects whose files must remain outside this table's cleanup root.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvStorageScope {
+    pub view_metadata: super::ConnectorStorageLocation,
+    pub peer: Option<ConnectorMvPeer>,
+}
+
 /// Frozen request from the statement's original authority.
 pub struct ConnectorCleanupAsyncStart {
     pub original: super::ConnectorOriginalResultScope,
     pub table: super::ConnectorTableIdentity,
+    pub mv_scope: Option<ConnectorMvStorageScope>,
     pub expected_object: super::ConnectorTableObjectId,
     pub operation_id: ConnectorCleanupOperationId,
     pub older_than_ms: i64,

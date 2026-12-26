@@ -339,11 +339,11 @@ impl RewriteDomain {
                     execution.test_statement_nomination(),
                 )
                 .map_err(service)?;
-            call.engine = Some(RequestScopedMaintenanceEngine::new(
-                self.engine.kernel.clone(),
+            call.engine = Some(RequestScopedMaintenanceEngine {
                 execution,
-                context,
-            ));
+                connector_context: context,
+                ..self.engine.clone()
+            });
             call.phase = CohortPhase::Admitted;
             cx.waker().wake_by_ref();
             return Poll::Ready(Ok(()));
@@ -678,11 +678,11 @@ fn form_original_domain(
         .connector_context
         .clone()
         .with_io_admission(io.clone());
-    let engine = RequestScopedMaintenanceEngine::new(
-        engine.kernel.clone(),
-        execution.clone(),
-        context.clone(),
-    );
+    let engine = RequestScopedMaintenanceEngine {
+        execution: execution.clone(),
+        connector_context: context.clone(),
+        ..engine
+    };
     let wake = Arc::new(RewriteWake::default());
     let cpu = runtime
         .execution
@@ -812,6 +812,7 @@ async fn begin_original(
             file_size_threshold_bytes,
         },
     };
+    original.engine.trace_mv_operation(operation_id);
     let mut request = Some(ConnectorRewriteSourceRequest {
         operation_id,
         table: identity,

@@ -29,14 +29,14 @@ use super::{ExpiredFiles, FormatHint};
 use crate::opendal::raw::normalize_path;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum ObjectKey {
+pub(crate) enum ObjectKey {
     Local(PathBuf),
     ObjectStore(String, String),
     Hdfs(String, String),
 }
 
 impl ObjectKey {
-    pub(super) fn parse(uri: &str) -> Result<Self, ConnectorError> {
+    pub(crate) fn parse(uri: &str) -> Result<Self, ConnectorError> {
         let location = FsLocation::parse(uri).map_err(ConnectorError::from)?;
         let invalid = || {
             ConnectorError::new(

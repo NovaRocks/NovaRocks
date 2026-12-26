@@ -29,6 +29,8 @@ use novarocks_connector_types::{
     ConnectorViewListPage,
 };
 
+pub(in crate::catalog_control) const MV_CREATE_OPERATION: &str = "novarocks.mv.create-operation";
+
 pub(super) async fn capabilities(
     connector: &IcebergMetadata,
     context: ConnectorRequestContext,
@@ -89,6 +91,8 @@ pub(in crate::catalog_control) fn project_document(
                 version: identity.version,
                 version_timestamp_ms: None,
                 kind: connector_object_kind(identity.kind),
+                creation_operation: None,
+                metadata_location: None,
                 storage_catalog_present: identity.storage_catalog_present,
                 metadata: Err(error),
             })
@@ -119,6 +123,14 @@ pub(in crate::catalog_control) fn project(
         },
         version_timestamp_ms: Some(version.timestamp_ms()),
         kind,
+        creation_operation: metadata
+            .properties()
+            .get(MV_CREATE_OPERATION)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| {
+                novarocks_connector_types::ConnectorMutationOperationId::from_bytes(*id.as_bytes())
+            }),
+        metadata_location: Some(metadata.metadata_location.clone()),
         storage_catalog_present: version.storage_catalog_present(),
         metadata: definition,
     })

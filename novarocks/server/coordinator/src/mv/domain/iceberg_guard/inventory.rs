@@ -31,6 +31,7 @@ use novarocks_connector_types::{
 };
 use novarocks_mv::persistence::{
     aggregate_state::AggregateStateBinding,
+    codec::BindingDocument,
     keyed_documents::{MV_DOCUMENT_OWNER, decode_view_keyed_versions},
 };
 
@@ -44,32 +45,56 @@ pub(crate) enum StorageRole {
     },
 }
 
+/// Decode only the current result root. A publication may name a different
+/// binding and cannot establish the current storage owner.
+pub(crate) fn qualified_result_binding(
+    view: &KeyedDocumentView,
+) -> Result<BindingDocument, ConnectorError> {
+    let Some(root) = view
+        .roots
+        .get(MV_DOCUMENT_OWNER)
+        .filter(|root| !root.dangling)
+    else {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "MV result storage has an absent or dangling binding root",
+        ));
+    };
+    if !is_mv_storage_table_name(&view.table.table)
+        || aggregate_state_storage_owner(&view.slots)?.is_some()
+    {
+        return Err(inconsistent_ownership());
+    }
+    let (_, versions) = decode_view_keyed_versions(view, root.identity)
+        .map_err(|error| ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()))?;
+    Ok(versions.binding_document)
+}
+
+fn inconsistent_ownership() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::CorruptData,
+        "Iceberg private MV table has inconsistent ownership facts",
+    )
+}
+
 pub(crate) fn qualified_private_role(
     view: &KeyedDocumentView,
 ) -> Result<Option<StorageRole>, ConnectorError> {
-    let oid = aggregate_state_storage_owner(&view.slots)?;
-    match (view.roots.get(MV_DOCUMENT_OWNER), oid) {
-        (Some(root), None) if is_mv_storage_table_name(&view.table.table) && !root.dangling => {
-            let (_, versions) =
-                decode_view_keyed_versions(view, root.identity).map_err(|error| {
-                    ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string())
-                })?;
-            Ok(Some(StorageRole::Result {
-                bound_state: versions.binding_document.aggregate_state,
-            }))
-        }
-        (None, Some(owner))
+    if view.roots.contains_key(MV_DOCUMENT_OWNER) {
+        return Ok(Some(StorageRole::Result {
+            bound_state: qualified_result_binding(view)?.aggregate_state,
+        }));
+    }
+    match aggregate_state_storage_owner(&view.slots)? {
+        Some(owner)
             if is_aggregate_state_table_name(&view.table.table)
                 && owner != view.object_id
                 && canonical_iceberg_uuid(&owner) =>
         {
             Ok(Some(StorageRole::State { owner }))
         }
-        (None, None) => Ok(None),
-        _ => Err(ConnectorError::new(
-            ConnectorErrorKind::CorruptData,
-            "Iceberg private MV table has inconsistent ownership facts",
-        )),
+        None => Ok(None),
+        Some(_) => Err(inconsistent_ownership()),
     }
 }
 

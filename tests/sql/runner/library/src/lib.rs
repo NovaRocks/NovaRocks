@@ -3080,7 +3080,11 @@ fn run_successful_step_domain_oracles(
                     );
                     let counts = control.mutation_counts(namespace, table);
                     let expected_commits = expectation.table_commits.unwrap_or(
-                        publications + expectation.slot_changes + expectation.storage_resets + 1,
+                        publications
+                            + expectation.slot_changes
+                            + expectation.storage_resets
+                            + 1
+                            + usize::from(expectation.view),
                     );
                     anyhow::ensure!(
                         counts.stage_create_forwarded == 1

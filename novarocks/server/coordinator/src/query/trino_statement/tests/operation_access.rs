@@ -49,6 +49,19 @@ async fn each_declared_write_requires_its_own_target_permission() {
         branch: None,
         columns: ["v".to_string()].into(),
     };
+    let maintain = |procedure: &str| {
+        vec![
+            Action::ExecuteTableProcedure {
+                table: t(),
+                procedure: procedure.into(),
+            },
+            Action::SelectFromColumns {
+                table: t(),
+                branch: None,
+                columns: Names::default(),
+            },
+        ]
+    };
     for (sql, expected) in [
         ("INSERT INTO lake.db.t SELECT 1", vec![insert()]),
         ("DELETE FROM lake.db.t WHERE id=1", vec![delete()]),
@@ -81,6 +94,22 @@ async fn each_declared_write_requires_its_own_target_permission() {
                 from: t(),
                 to: TableName::new("db", "t2"),
             }],
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE optimize",
+            maintain("optimize"),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE optimize_manifests",
+            maintain("optimize_manifests"),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE expire_snapshots",
+            maintain("expire_snapshots"),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE remove_orphan_files",
+            maintain("remove_orphan_files"),
         ),
         ("TRUNCATE TABLE lake.db.t", vec![Action::TruncateTable(t())]),
         (
@@ -600,6 +629,8 @@ mod materialized_view_transfer {
                     },
                     version_timestamp_ms: Some(1),
                     kind,
+                    creation_operation: None,
+                    metadata_location: None,
                     storage_catalog_present: false,
                     // Another engine's definition does not affect a transfer.
                     metadata: Err(unused()),

@@ -129,7 +129,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "29" => "SET AUTHORIZATION",
         "31" => "MATERIALIZED VIEW",
         "32" => "CREATE VIEW",
-        "37" => "ALTER MATERIALIZED VIEW EXECUTE",
         "39" => "ALTER VIEW RENAME",
         "40" => "REFRESH VIEW",
         "42" => "CREATE FUNCTION",
@@ -285,7 +284,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 205,
+        exercised, 196,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -382,6 +381,30 @@ fn view_ownership_transfer_admission_keeps_the_original_principal() {
         assert_eq!(materialized.principal.kind, view.principal.kind);
         assert_eq!(materialized.principal.name.value, "Reader");
     }
+}
+
+#[test]
+fn mv_execute_witnesses_preserve_arguments_and_predicate_until_binding() {
+    let mut count = 0;
+    for row in COVERAGE
+        .lines()
+        .filter(|row| row.contains("\tstatement\t37\t"))
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields[6], "supported");
+        let source = fields[5];
+        let TrinoStatementAction::Prepare(TrinoStatementPreparation::MaterializedViewExecute(node)) =
+            admit_trino_statement(source, parse_statement(source).unwrap()).unwrap()
+        else {
+            panic!("{row}")
+        };
+        assert_eq!(node.procedure_name.value, "p");
+        assert_eq!(node.arguments.len(), 2);
+        let predicate = node.selection.as_ref().unwrap().span();
+        assert_eq!(&source[predicate.start()..predicate.end()], "id > 0");
+        count += 1;
+    }
+    assert_eq!(count, 9);
 }
 
 #[test]

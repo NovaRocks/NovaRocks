@@ -179,13 +179,51 @@ pub(crate) struct RequestScopedMaintenanceEngine {
     kernel: crate::query_execution::kernels::MaintenanceExecutionKernel,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
+    mv_step: Option<MvMaintenanceStep>,
     metadata_target: Option<(
         MaintenanceTarget,
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
     )>,
 }
 
+/// A child needs the original private object and a typed return channel.
+/// Only the enclosing MV action can finish the client report.
+#[derive(Clone)]
+pub(crate) struct MvMaintenanceStep {
+    pub(crate) target: crate::mv::domain::maintenance::OwnedTarget,
+    pub(crate) scope: Option<novarocks_connector_api::connector::ConnectorMvStorageScope>,
+    pub(crate) output: crate::table_maintenance::result::StepOutput,
+}
+
 impl RequestScopedMaintenanceEngine {
+    fn with_mv_step(mut self, step: Option<MvMaintenanceStep>) -> Self {
+        self.mv_step = step;
+        self
+    }
+
+    fn trace_mv_operation(&self, operation: impl std::fmt::Debug) {
+        if let Some(step) = &self.mv_step {
+            tracing::info!(query_id=?self.execution.cancellation().decision().map(|d|d.query_id()),storage=?step.target.role(),?operation,"Prepared MV maintenance operation");
+        }
+    }
+
+    fn owns_target(
+        &self,
+        target: &MaintenanceTarget,
+    ) -> Result<bool, novarocks_query::session_error::QueryServiceError> {
+        let Some(step) = &self.mv_step else {
+            return Ok(false);
+        };
+        let identity = Self::target_identity(target)
+            .map_err(crate::mv::domain::application::application_error)?;
+        if step.target.table() != &identity {
+            return Err(crate::mv::domain::application::application_error(
+                "MV maintenance changed its retained target".to_owned(),
+            ));
+        }
+        Ok(true)
+    }
+
     /// Retain the selected connector fact from the same original target gate.
     pub(crate) fn resolve_target_with_connector(
         &self,
@@ -245,6 +283,9 @@ impl RequestScopedMaintenanceEngine {
         exact_lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        if self.owns_target(target)? {
+            return Ok(());
+        }
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             self.kernel.mv_storage_observation().as_ref(),
             exact_lease,
@@ -270,6 +311,7 @@ impl RequestScopedMaintenanceEngine {
             kernel,
             execution,
             connector_context,
+            mv_step: None,
             metadata_target: None,
         }
     }
@@ -354,6 +396,9 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
                 return Err(crate::mv::domain::application::application_error(
                     "metadata guard changed its retained target".to_owned(),
                 ));
+            }
+            if self.owns_target(target)? {
+                return Ok(());
             }
             return self.reject_direct_rewrite_on_mv(target, planning).await;
         }

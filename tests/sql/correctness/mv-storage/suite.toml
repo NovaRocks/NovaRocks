@@ -51,6 +51,13 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 explicit_only = false
 catalogs = ["ice_rest", "ice_rest_mv"]
 
+[case_conditions.mv_manual_maintenance]
+explicit_only = false
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "Use the MV REST catalog and session retention overrides for one isolated namespace." }
+
 [case_conditions.mv_actual_storage_mapping]
 explicit_only = true
 real_backends = 3
@@ -463,6 +470,10 @@ iceberg_rest_mv_target_catalog = [{ schema = "default", view = "mv_bad_${uuid0}"
 
 [functional]
 primary = "mv.storage"
+
+[case_functions.mv_manual_maintenance]
+primary = "mv.admission"
+secondary = ["mv.storage", "mv.aggregate", "mv.rewrite", "table-maintenance"]
 
 [case_functions.iceberg_ivm_empty_delta_metadata_only]
 primary = "mv.publication"

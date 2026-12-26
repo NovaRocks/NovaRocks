@@ -158,7 +158,7 @@ impl FrozenPublicationFacts {
             attempt: request.artifacts().attempt().into(),
             shape: match request.shape() {
                 RequestShape::SnapshotProducing => Shape::SnapshotProducing,
-                RequestShape::MetadataOnly => Shape::MetadataOnly,
+                RequestShape::MetadataOnly | RequestShape::MvCreateBinding => Shape::MetadataOnly,
                 RequestShape::RefRetention => Shape::RefRetention,
                 RequestShape::DocumentExpiry => Shape::DocumentExpiry,
                 RequestShape::Create => Shape::Create,

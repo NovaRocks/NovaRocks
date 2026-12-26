@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
-use self::objects::{Candidate, Candidates, Category, ObjectKey, Paths};
+pub(crate) use self::objects::ObjectKey;
+use self::objects::{Candidate, Candidates, Category, Paths};
 use super::iceberg_error;
 use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{

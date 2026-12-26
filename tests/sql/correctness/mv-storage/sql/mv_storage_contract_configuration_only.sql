@@ -46,7 +46,7 @@ REFRESH MATERIALIZED VIEW mv_config;
 
 -- query 7
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=3
+-- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=4
 ALTER MATERIALIZED VIEW mv_config SET PROPERTIES gc_enabled = false;
 
 -- query 8
@@ -57,7 +57,7 @@ SHOW CREATE MATERIALIZED VIEW mv_config;
 -- query 9
 -- @expect_update_count=0
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=3
+-- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=4
 REFRESH MATERIALIZED VIEW mv_config;
 
 -- query 10

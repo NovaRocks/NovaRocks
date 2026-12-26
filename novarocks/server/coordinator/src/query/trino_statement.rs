@@ -429,6 +429,19 @@ fn preparation_plan(
         Prep::SetTableProperties { .. } => local(SetTableProperties),
         Prep::CommentTable(_) => local(CommentTable),
         Prep::CommentColumn(_) => local(CommentColumn),
+        Prep::MaterializedViewExecute(node) => CommandPlan {
+            admission: StatementAdmission {
+                kind: MaterializedViewExecute,
+                shape: ResultSet,
+            },
+            window_class: if declared_table_procedure_kind(&node.procedure_name)
+                == Some(Procedure::Optimize)
+            {
+                ResultWindowClass::Internal
+            } else {
+                ResultWindowClass::Local
+            },
+        },
         Prep::TableExecute(node) => match declared_table_procedure_kind(&node.procedure_name) {
             Some(Procedure::Optimize) => CommandPlan {
                 admission: StatementAdmission {
@@ -946,6 +959,11 @@ impl CoordinatorQuerySession {
             }
             Prep::CommentTable(node) => {
                 table::lower_trino_table_comment(&source, &node).map(catalog)
+            }
+            Prep::MaterializedViewExecute(node) => {
+                return self
+                    .execute_mv_procedure(source, node, CommandEntry { statement, input })
+                    .await;
             }
             Prep::TableExecute(node) => {
                 return self
@@ -1811,6 +1829,64 @@ impl CoordinatorQuerySession {
 }
 
 impl CoordinatorQuerySession {
+    async fn execute_mv_procedure(
+        &self,
+        source: Arc<str>,
+        node: ast::TrinoMaterializedViewExecute,
+        entry: CommandEntry,
+    ) -> Result<StatementResult, QueryServiceError> {
+        let CommandEntry {
+            mut statement,
+            input,
+        } = entry;
+        let Some(window) = input.command.result_window_alias() else {
+            return Ok(self.governed_typed_error(
+                internal_error("ALTER MATERIALIZED VIEW EXECUTE has no original result window"),
+                statement,
+            ));
+        };
+        let control = novarocks_sql::compiler::SqlCompileControl::new(
+            input.deadline,
+            crate::query_execution::planning::sql_cancellation_observation(
+                input.cancellation.clone(),
+            ),
+        );
+        let cpu_context = self.service.query_compiler.property_cpu_context(
+            input.request.session().current_database().to_owned(),
+            input.request.execution().sql_semantics().clone(),
+            self.service.required_constant_interpreter.clone(),
+            control,
+            input.command.scope().clone(),
+            window.clone(),
+        );
+        let maintenance = self.service.maintenance_command.clone();
+        let request = input.request.clone();
+        let command = input.command.clone();
+        let statement_started_at = input.statement_started_at;
+        let mv = self.service.command_executor.mv_call.clone();
+        #[cfg(novarocks_dev_controls)]
+        let observation = input.observation.clone();
+        let (result, _window) = self
+            .prepare_command_stage(&mut statement, window, move || {
+                super::mv_maintenance_action::prepare(
+                    maintenance,
+                    &mv,
+                    &source,
+                    &node,
+                    request,
+                    command,
+                    statement_started_at,
+                    &mut cpu_context.constant_port(),
+                    #[cfg(novarocks_dev_controls)]
+                    observation,
+                )
+                .map_err(product_command_error)
+            })
+            .await?;
+        self.run_trino_action(statement, result.map_err(routed_execution_service_error))
+            .await
+    }
+
     async fn execute_trino_table_procedure(
         &self,
         source: Arc<str>,
