@@ -35,7 +35,7 @@ use novarocks_proto::filter::RuntimeFilterEnvelopeResponse;
 use crate::rpc_client::PeerRpcFailure;
 use crate::{RpcClient, WorkerDataRuntime};
 use novarocks_rpc_codec::rpc::RpcMethod;
-use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendRemoteRoute};
+use novarocks_worker_execution::runtime_filter::domain::{BackendAcceptStatus, BackendRemoteRoute};
 use novarocks_worker_execution::runtime_filter_envelope::{
     WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope, decode_runtime_filter_envelope_response,
     encode_runtime_filter_envelope, runtime_filter_envelope_encoded_len,
@@ -247,7 +247,7 @@ impl PreparedRuntimeFilterSender for PreparedGrpcSender {
     fn start_with_memory(
         self: Box<Self>,
         launch: RuntimeFilterLaunch,
-        delivery: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
+        delivery: novarocks_worker_execution::runtime_filter::participant::RuntimeFilterMemoryDelivery,
     ) {
         self.transport
             .start_with_memory(self.runtime, launch, delivery);
@@ -264,7 +264,7 @@ impl PreparedRuntimeFilterTransport {
         self,
         runtime: WorkerDataRuntime,
         launch: RuntimeFilterLaunch,
-        delivery: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
+        delivery: novarocks_worker_execution::runtime_filter::participant::RuntimeFilterMemoryDelivery,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
         let sender = self.sender;
         let RuntimeFilterLaunch {

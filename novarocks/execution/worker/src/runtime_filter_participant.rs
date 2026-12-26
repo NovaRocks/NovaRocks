@@ -39,6 +39,25 @@ use novarocks_execution::runtime_filter::{
 };
 use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
 
+use crate::runtime_filter::domain::{
+    BackendChannelIdentity, BackendEnvelopeKind, BackendIngressResult, BackendMaterializedDelivery,
+    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRouteDecision,
+    BackendRoutingError, BackendTransportEventIdentity, BackendTransportEventKind,
+    BackendTransportFailOpenReason, WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent,
+    WorkerRuntimeFilterEventObserver,
+};
+use crate::runtime_filter::execution_session::RuntimeFilterParticipantOutbound;
+use crate::runtime_filter::observation::{
+    RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot,
+};
+use crate::runtime_filter::participant::{
+    RuntimeFilterMemoryDelivery, WorkerRuntimeFilterParticipant,
+};
+use crate::runtime_filter::participant_ingress;
+use crate::{
+    RuntimeFilterContractError, RuntimeFilterContractErrorCode,
+    runtime_filter::codec::producer as producer_codec,
+};
 use crate::{
     runtime_filter_envelope::{
         BackendRpcDeliveryRouteIdentity, BackendRpcProducerInstanceRouteIdentity,
@@ -52,25 +71,6 @@ use crate::{
         WorkerRuntimeFilterSinkCompletion, WorkerRuntimeFilterSinkSubmitOutcome,
         WorkerRuntimeFilterTransportFailureReason,
     },
-};
-use novarocks_worker::runtime_filter::domain::{
-    BackendChannelIdentity, BackendEnvelopeKind, BackendIngressResult, BackendMaterializedDelivery,
-    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRouteDecision,
-    BackendRoutingError, BackendTransportEventIdentity, BackendTransportEventKind,
-    BackendTransportFailOpenReason, WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent,
-    WorkerRuntimeFilterEventObserver,
-};
-use novarocks_worker::runtime_filter::execution_session::RuntimeFilterParticipantOutbound;
-use novarocks_worker::runtime_filter::observation::{
-    RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot,
-};
-use novarocks_worker::runtime_filter::participant::{
-    RuntimeFilterMemoryDelivery, WorkerRuntimeFilterParticipant,
-};
-use novarocks_worker::runtime_filter::participant_ingress;
-use novarocks_worker::{
-    RuntimeFilterContractError, RuntimeFilterContractErrorCode,
-    runtime_filter::codec::producer as producer_codec,
 };
 
 const QUERY_UNAVAILABLE_REJECTION: &str = "runtime filter ingress rejected [query-unavailable]: runtime filter query is not active or in delivery grace";
@@ -465,9 +465,7 @@ impl RuntimeFilterParticipant {
             | BackendEnvelopeKind::DegradedLogical => self.dispatch_delivery_envelope(envelope),
         };
         #[cfg(novarocks_dev_controls)]
-        if result.status()
-            == novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Duplicate
-        {
+        if result.status() == crate::runtime_filter::domain::BackendAcceptStatus::Duplicate {
             let receipt = self.retry.observe_duplicate(kind, channel_id, route);
             drop(closed);
             if let Some(receipt) = receipt {
@@ -718,12 +716,10 @@ impl BackendParticipantOutbound {
                 binding_id,
                 task_key,
                 partition,
-                novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(
-                    sequence.get(),
-                ),
+                crate::runtime_filter::domain::BackendTransportSequence::new(sequence.get()),
             )),
             Some(
-                novarocks_worker::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
+                crate::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
                     local_partition_count,
                 )
                 .map_err(outbound_domain_violation)?,
@@ -758,12 +754,10 @@ impl BackendParticipantOutbound {
                 binding_id,
                 task_key,
                 partition,
-                novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(
-                    sequence.get(),
-                ),
+                crate::runtime_filter::domain::BackendTransportSequence::new(sequence.get()),
             )),
             Some(
-                novarocks_worker::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
+                crate::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
                     local_partition_count,
                 )
                 .map_err(outbound_domain_violation)?,
@@ -857,8 +851,8 @@ impl BackendParticipantOutbound {
     fn delivery_envelope(
         &self,
         delivery: &BackendMaterializedDelivery,
-        route_edge_id: novarocks_worker::runtime_filter::domain::BackendRouteEdgeId,
-        sequence: novarocks_worker::runtime_filter::domain::BackendTransportSequence,
+        route_edge_id: crate::runtime_filter::domain::BackendRouteEdgeId,
+        sequence: crate::runtime_filter::domain::BackendTransportSequence,
     ) -> Result<WorkerRuntimeFilterEnvelope, RuntimeFilterContractViolation> {
         WorkerRuntimeFilterEnvelope::new(
             delivery.kind(),
@@ -876,10 +870,8 @@ impl BackendParticipantOutbound {
         .map_err(outbound_domain_violation)
     }
 
-    fn next_delivery_sequence(
-        &self,
-    ) -> novarocks_worker::runtime_filter::domain::BackendTransportSequence {
-        novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(
+    fn next_delivery_sequence(&self) -> crate::runtime_filter::domain::BackendTransportSequence {
+        crate::runtime_filter::domain::BackendTransportSequence::new(
             self.next_delivery_sequence.fetch_add(1, Ordering::Relaxed),
         )
     }
@@ -898,7 +890,7 @@ impl BackendParticipantOutbound {
 
     fn submit_remote(
         &self,
-        route: novarocks_worker::runtime_filter::domain::BackendRemoteRoute,
+        route: crate::runtime_filter::domain::BackendRemoteRoute,
         envelope: WorkerRuntimeFilterEnvelope,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
     ) -> Result<(), RuntimeFilterContractViolation> {

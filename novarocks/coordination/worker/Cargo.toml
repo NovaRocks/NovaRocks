@@ -15,12 +15,9 @@ novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
-novarocks-local-program.workspace = true
 novarocks-worker-decisions.workspace = true
 novarocks-process-stop.workspace = true
 novarocks-observation-markers.workspace = true
-arrow.workspace = true
-async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 novarocks-execution-types.workspace = true
@@ -29,8 +26,6 @@ novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
 novarocks-result-types.workspace = true
 novarocks-connector-api.workspace = true
-novarocks-scalar-types.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 
@@ -38,7 +33,6 @@ tracing.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 novarocks-execution-testkit.workspace = true
-novarocks-functions.workspace = true
 
 [package.metadata.novarocks.test]
 ignored = []

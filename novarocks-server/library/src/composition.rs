@@ -521,7 +521,7 @@ pub(crate) fn compose_worker_server_config(
         .map_err(|error| anyhow::anyhow!("resolve preparation limits: {error}"))?,
         execution_runtime_config: backend_execution_runtime_config(config),
         exchange_flow_limits: runtime_config.exchange_flow_limits()?,
-        scan_preparation_config: novarocks_worker::ScanPreparationConfig::try_new(
+        scan_preparation_config: novarocks_worker_execution::ScanPreparationConfig::try_new(
             runtime_config.prefetch_input_bytes_per_stream,
             runtime_config.prefetch_max_candidates,
             Duration::from_millis(runtime_config.prefetch_pause_release_ms),

@@ -224,7 +224,7 @@ impl ConnectorReservationBackend for WorkerConnectorReservation {
     }
 
     fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
-        crate::host::check_connector_memory(&self.context)?;
+        crate::scan_sources::check_connector_memory(&self.context)?;
         self.bytes = self.bytes.checked_add(additional).ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -248,7 +248,7 @@ impl ConnectorReservationBackend for WorkerConnectorReservation {
 
 impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
     fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {
-        crate::host::check_connector_memory(self.context()?)?;
+        crate::scan_sources::check_connector_memory(self.context()?)?;
         Ok(ConnectorResourceCheckpoint::new(
             self.checkpoint.fetch_add(1, Ordering::Relaxed),
         ))
@@ -260,7 +260,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         bytes: u64,
     ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
         let context = self.context()?;
-        crate::host::check_connector_memory(context)?;
+        crate::scan_sources::check_connector_memory(context)?;
         Ok(Box::new(WorkerConnectorReservation {
             context: context.clone(),
             bytes,
@@ -273,7 +273,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         allocate: &mut dyn FnMut() -> bool,
     ) -> Result<(), ConnectorError> {
         let context = self.context()?;
-        crate::host::check_connector_memory(context)?;
+        crate::scan_sources::check_connector_memory(context)?;
         let mut growth = context.growth();
         let bytes = u64::try_from(layout.size()).map_err(|_| {
             ConnectorError::new(
@@ -282,7 +282,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
             )
         })?;
         growth.set_bytes(bytes).map_err(|cause| {
-            if let Err(original) = crate::host::check_connector_memory(context) {
+            if let Err(original) = crate::scan_sources::check_connector_memory(context) {
                 return original;
             }
             let failure = novarocks_execution::runtime::task::ExecutionFailure::growth_refusal(
@@ -306,7 +306,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
                 )
             })?;
         drop(growth);
-        crate::host::check_connector_memory(context)?;
+        crate::scan_sources::check_connector_memory(context)?;
         allocated.map_err(|()| {
             ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
@@ -326,7 +326,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         _layout: std::alloc::Layout,
         allocate: &mut dyn FnMut() -> bool,
     ) -> Result<(), ConnectorError> {
-        crate::host::run_connector_memory_step(self.context()?, allocate)
+        crate::scan_sources::run_connector_memory_step(self.context()?, allocate)
     }
 }
 

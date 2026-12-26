@@ -15,150 +15,82 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The execution kernel proposes conclusions. Only the writer publishes one.
-use super::super::{
-    message::{NodeMessage, Sender},
-    preparation::Queue,
-};
-use super::{ExecutionFault, Stage};
-use crate::{WorkerLocalWork, task_conclusion::PreparedTaskConclusion};
-use novarocks_execution::runtime::task_control::{
-    AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
-};
-use novarocks_execution::runtime::{
-    observable::Observable, task::ExecutionFailure, task_control::TaskExecutionPort,
-    task_measurements::TaskExecutionMeasurements,
-};
-use novarocks_execution_types::{
-    AcceptedConclusion, TaskConclusion, TaskFailurePhase, TaskIdentity, TerminationDetail,
-    failure::{FailureEvidence, FailureProjection},
-};
+//! Worker stop, queue withdrawal and independently observed job exit.
+use super::{Queue, Stage};
+use crate::{TaskControl, TaskDisposal, WorkerLocalWork};
+use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
+use novarocks_execution_types::{AcceptedConclusion, TaskConclusion, TaskIdentity};
 use novarocks_resource_api::stop::StopSource;
-use novarocks_worker_decisions::proposal_summary::{
-    Diagnostic, Proposal, ProposalSummary, SourceId,
-};
+use novarocks_worker_decisions::proposal_summary::SourceId;
 use std::{
-    collections::BTreeMap,
     num::NonZeroU64,
-    sync::{
-        Arc, Condvar, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
 
-type Receipt = Arc<AcceptedTaskConclusion<ExecutionFailure>>;
-
 pub(crate) struct Control {
-    pub task: TaskIdentity,
-    pub local: WorkerLocalWork,
-    pub stop: StopSource,
+    pub signals: Arc<TaskSignals>,
+    pub port: Arc<dyn TaskControl>,
     pub measurements: Arc<TaskExecutionMeasurements>,
-    pub stage: Mutex<Stage>,
-    sender: Weak<Sender>,
-    queue: Arc<Queue>,
-    accepted: Mutex<Option<Receipt>>,
-    sources: Mutex<BTreeMap<SourceId, ExecutionFailure>>,
-    ids: Arc<AtomicU64>,
-    observable: Arc<Observable>,
-    changed: Condvar,
-    wait: Mutex<bool>,
 }
-
+impl std::ops::Deref for Control {
+    type Target = TaskSignals;
+    fn deref(&self) -> &TaskSignals {
+        &self.signals
+    }
+}
 impl Control {
-    pub fn new(
-        task: TaskIdentity,
-        local: WorkerLocalWork,
-        sender: &Arc<Sender>,
-        queue: Arc<Queue>,
-        ids: Arc<AtomicU64>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            task,
-            local,
-            queue,
-            ids,
-            sender: Arc::downgrade(sender),
-            stage: Mutex::new(Stage::Queued),
-            stop: StopSource::new(),
-            measurements: Arc::default(),
-            accepted: Mutex::default(),
-            sources: Mutex::default(),
-            observable: Arc::new(Observable::new()),
-            wait: Mutex::new(false),
-            changed: Condvar::new(),
-        })
-    }
-    pub fn enter(&self, stage: Stage) {
-        *self.stage.lock().expect("task stage") = stage;
-        tracing::trace!(task=%self.task, ?stage, "Task execution job entered stage");
-    }
-    pub fn retain(&self, source: SourceId, failure: ExecutionFailure) {
-        self.sources
-            .lock()
-            .expect("task causes")
-            .insert(source, failure);
-    }
-    pub fn take(&self, source: SourceId) -> ExecutionFailure {
-        self.sources
-            .lock()
-            .expect("task causes")
-            .remove(&source)
-            .expect("retained failure")
-    }
-    pub fn prepare(&self, proposal: TaskConclusionProposal<ExecutionFailure>) -> Proposal {
-        let (mut proposal, cause) = PreparedTaskConclusion::new(proposal).into_protocol();
-        if let Some(cause) = cause {
-            let source = SourceId(self.ids.fetch_add(1, Ordering::Relaxed));
-            self.retain(source, cause);
-            proposal.source = Some(source);
-        }
-        proposal
-    }
-    pub fn propose(&self, proposal: TaskConclusionProposal<ExecutionFailure>) -> (bool, bool) {
-        self.send(self.prepare(proposal))
-    }
-    fn send(&self, proposal: Proposal) -> (bool, bool) {
-        let Some(sender) = self.sender.upgrade() else {
-            if let Some(source) = proposal.source {
-                drop(self.take(source))
-            }
-            return (false, true);
-        };
-        let (sent, released) = match sender.propose(self.task, proposal) {
-            Ok(released) => (true, released),
-            Err(proposal) => (false, proposal.source),
-        };
-        if let Some(source) = released {
-            drop(self.take(source))
-        }
-        (sent, released.is_some())
-    }
     pub fn publish(
         &self,
         generation: u64,
         conclusion: TaskConclusion,
         source: Option<SourceId>,
-    ) -> Option<Receipt> {
-        let neutral = AcceptedConclusion::new(
-            self.task,
-            NonZeroU64::new(generation).expect("conclusion generation"),
-            conclusion,
-        );
-        let cause = source.map(|id| {
-            self.sources
-                .lock()
-                .expect("task causes")
-                .get(&id)
-                .expect("accepted source")
-                .clone()
-        });
-        let receipt = AcceptedTaskConclusion::new(neutral, cause)
-            .expect("original failure matches published conclusion");
-        self.accepted
-            .lock()
-            .expect("task receipt")
-            .replace(Arc::new(receipt))
+    ) -> Option<TaskDisposal> {
+        self.port.publish(
+            AcceptedConclusion::new(
+                self.task,
+                NonZeroU64::new(generation).expect("conclusion generation"),
+                conclusion,
+            ),
+            source,
+        )
+    }
+}
+
+pub struct TaskSignals {
+    pub task: TaskIdentity,
+    pub(crate) local: WorkerLocalWork,
+    stop: StopSource,
+    pub(crate) stage: Mutex<Stage>,
+    queue: Arc<Queue>,
+    changed: Condvar,
+    wait: Mutex<bool>,
+}
+
+impl TaskSignals {
+    pub(crate) fn new(task: TaskIdentity, local: WorkerLocalWork, queue: Arc<Queue>) -> Arc<Self> {
+        Arc::new(Self {
+            task,
+            local,
+            queue,
+            stop: StopSource::new(),
+            stage: Mutex::new(Stage::Queued),
+            changed: Condvar::new(),
+            wait: Mutex::new(false),
+        })
+    }
+    pub fn stop(&self) -> crate::StopToken {
+        self.stop.view()
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped()
+    }
+    pub fn enter(&self, stage: Stage) {
+        *self.stage.lock().expect("task stage") = stage;
+        tracing::trace!(task=%self.task, ?stage, "Task execution job entered stage");
+    }
+    pub fn begin_cleanup(&self) {
+        self.local.begin_cleanup();
     }
     pub fn signal(&self) {
         self.local.begin_cleanup();
@@ -167,75 +99,12 @@ impl Control {
         let _wait = self.wait.lock().expect("task wait");
         self.changed.notify_all();
     }
-    pub fn finished(&self) {
+    pub(crate) fn finished(&self) {
         *self.wait.lock().expect("task wait") = true;
         self.changed.notify_all();
         self.local.exited();
     }
-    pub fn cause(&self) -> Option<TerminationDetail> {
-        match self.accepted()?.neutral().conclusion() {
-            TaskConclusion::Terminated(cause) => Some(cause.clone()),
-            TaskConclusion::Succeeded => None,
-        }
-    }
-    pub fn fail(&self, phase: TaskFailurePhase, fault: ExecutionFault) {
-        self.submit(TaskConclusionProposal::Failed {
-            cause: ExecutionFailure::from_domain(fault),
-            phase,
-        });
-    }
-}
-impl TaskConclusionPort<ExecutionFailure> for Control {
-    fn identity(&self) -> TaskIdentity {
-        self.task
-    }
-    fn accepted(&self) -> Option<Receipt> {
-        self.accepted.lock().expect("task receipt").clone()
-    }
-    fn submit(&self, proposal: TaskConclusionProposal<ExecutionFailure>) {
-        self.propose(proposal);
-    }
-}
-impl TaskExecutionPort for Control {
-    fn execution_measurements(&self) -> Option<&TaskExecutionMeasurements> {
-        Some(&self.measurements)
-    }
-    fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
-        let fact = cause.failure_fact();
-        if fact.evidence() != FailureEvidence::StopObservation {
-            let mut proposal = self.prepare(TaskConclusionProposal::Failed {
-                cause: cause.clone(),
-                phase,
-            });
-            proposal.cleanup = true;
-            if let Some(diagnostic) = proposal.diagnostic.as_mut() {
-                diagnostic.cleanup = true;
-            }
-            self.send(proposal);
-            return;
-        }
-        // Cleanup observed this Task's own stop. It proposes no conclusion.
-        let mut batch = Box::<ProposalSummary>::default();
-        batch.cleanup(Diagnostic {
-            fact,
-            phase,
-            cleanup: true,
-            detail: cause.safe_detail_for_fact(fact),
-        });
-        if let Some(sender) = self.sender.upgrade() {
-            let _ = sender.send(NodeMessage::Proposals {
-                task: self.task,
-                batch,
-            });
-        }
-    }
-    fn is_stopped(&self) -> bool {
-        self.stop.is_stopped()
-    }
-    fn stop_observable(&self) -> Arc<Observable> {
-        self.observable.clone()
-    }
-    fn wait_until_stopped(&self, duration: Duration) -> bool {
+    pub fn wait_until_stopped(&self, duration: Duration) -> bool {
         let wait = self.wait.lock().expect("task wait");
         let (exited, _) = self
             .changed

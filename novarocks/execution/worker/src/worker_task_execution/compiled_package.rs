@@ -660,11 +660,11 @@ fn package_decode_failure(
 /// compilation unchanged; an observation never creates a cancellation intent.
 pub(crate) struct TaskPreparationControl {
     stop: StopToken,
-    original: novarocks_worker::TaskPreparationView,
+    original: crate::TaskPreparationView,
 }
 
 impl TaskPreparationControl {
-    pub(crate) fn new(stop: StopToken, original: novarocks_worker::TaskPreparationView) -> Self {
+    pub(crate) fn new(stop: StopToken, original: crate::TaskPreparationView) -> Self {
         Self { stop, original }
     }
 }

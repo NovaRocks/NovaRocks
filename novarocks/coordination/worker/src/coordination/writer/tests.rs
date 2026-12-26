@@ -16,27 +16,24 @@
 // under the License.
 
 use super::*;
+use crate::coordination::execution_job::tests::failure;
 use crate::{
     FilterSenders, FinalNodeExecutionEvidence, ManualClock, MonotonicInstant,
-    NodeExecutionHostInstance, NodeExecutionMaterializationControl, SharedFactsRequest,
-    TaskCreationProjection, TaskExecutionPorts, TaskPreparationLimits, WorkerIngressResponsibility,
+    NodeExecutionHostInstance, NodeExecutionMaterializationControl, NodeRejection,
+    SharedFactsRequest, TaskCreationProjection, TaskExecutionPorts, TaskPreparationLimits,
+    WorkerIngressResponsibility,
     coordination::{
         directory::Directory, execution_job::tests::Host, preparation::Pool, reply::ReplyWait,
     },
     root_result_channel::RootResultChannel,
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
-use novarocks_execution::runtime::task_control::TaskConclusionPort;
 use novarocks_execution::runtime::{
     exchange::{ExchangeReceiveEndpoint, ExchangeRefusal, TestEventObserver},
-    task::{
-        ExecutionFailure,
-        io::{
-            RootResultWriteSpec,
-            exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
-        },
+    task::io::{
+        RootResultWriteSpec,
+        exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
     },
-    task_control::TaskExecutionPort,
     termination::Termination,
 };
 use novarocks_execution_testkit::exchange::endpoint;
@@ -52,6 +49,9 @@ use novarocks_execution_types::{
 };
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
 use novarocks_worker_decisions::node_execution::RequestResult;
+use novarocks_worker_decisions::proposal_summary::{
+    Diagnostic, Proposal, ProposalSummary, SourceId,
+};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     time::Duration,
@@ -122,7 +122,7 @@ impl SharedHostFactory for Host {
         self: Arc<Self>,
         _: NodeExecutionRef,
         _: FilterSenders,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, NodeRejection> {
         Ok(self)
     }
 }
@@ -134,7 +134,7 @@ impl NodeExecutionHostInstance for Host {
         &self,
         _: SharedFactsRequest<'_>,
         stop: &dyn NodeExecutionMaterializationControl,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), NodeRejection> {
         if self.pause_materialization.load(Ordering::Acquire) {
             self.materializing.notify_one();
             self.materialize.block();
@@ -147,7 +147,7 @@ impl NodeExecutionHostInstance for Host {
         self.releases.fetch_add(1, Ordering::SeqCst);
         FinalNodeExecutionEvidence::none()
     }
-    fn advance_shared_domain(&self, _: &NodeExecutionDomainUpdate) -> Result<(), HostRejection> {
+    fn advance_shared_domain(&self, _: &NodeExecutionDomainUpdate) -> Result<(), NodeRejection> {
         Ok(())
     }
 }
@@ -191,7 +191,7 @@ impl Fixture {
         let pool = Pool::start(TaskPreparationLimits::try_new(2).unwrap()).unwrap();
         let execution = ExecutionService {
             queue: pool.queue.clone(),
-            preparer: host.clone(),
+            factory: Arc::new(host.clone()),
             ports,
             executor: executor.clone(),
             handoff: Arc::new(|_| panic!("outstanding steps")),
@@ -319,7 +319,6 @@ impl Fixture {
     }
     pub async fn running(&mut self) {
         self.host.prepare.release();
-        self.host.launch.release();
         let result = self.create(1, 200);
         self.until(|w| {
             w.core()
@@ -362,7 +361,6 @@ impl Fixture {
     }
     pub async fn shutdown(mut self) {
         self.host.prepare.release();
-        self.host.launch.release();
         self.host.apply.release();
         assert!(self.writer.inbox.sender.send(NodeMessage::Drain).is_ok());
         assert!(
@@ -433,7 +431,6 @@ async fn a_held_preparation_detaches_only_its_task_before_node_release() {
     let task = activity.detached_count(WorkKind::Task);
     let node = activity.detached_count(WorkKind::NodeExecution);
     f.host.prepare.release();
-    f.host.launch.release();
     result.unwrap();
     expect(create, OperationOutcome::Accepted).await;
     assert!(abort.await.is_ok());
@@ -613,10 +610,11 @@ async fn first_failure_wins_before_cancel_and_abort_but_a_late_failure_becomes_a
         let mut f = Fixture::active(false).await;
         f.running().await;
         let mut abort = abort_first.then(|| f.abort());
-        f.writer.tasks[&task(1)].execution.control.fail(
-            TaskFailurePhase::Execution,
-            ExecutionFault("injected scan failure"),
-        );
+        f.writer.tasks[&task(1)]
+            .execution
+            .control
+            .port
+            .submit(failure(TaskFailurePhase::Execution, SourceId(1)));
         let cancel = f.cancel();
         let abort = abort.take().unwrap_or_else(|| f.abort());
         f.host.finish();
@@ -671,20 +669,40 @@ async fn a_cleanup_error_decides_only_when_it_arrives_before_every_conclusion() 
         f.running().await;
         let control = f.writer.tasks[&task(1)].execution.control.clone();
         let abort = || {
-            control.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
+            control.port.submit(Proposal {
+                conclusion: novarocks_execution_types::TaskConclusion::Terminated(
+                    TerminationDetail::Aborted(AbortCause::PeerTaskFailed),
+                ),
+                evidence: None,
+                source: None,
+                cleanup: false,
+                diagnostic: None,
+            });
         };
-        // A stop observed during cleanup is diagnostic in either order.
-        control.report_cleanup(
-            &ExecutionFailure::from_domain(StoppedCleanup),
-            TaskFailurePhase::Execution,
+        let mut batch = Box::<ProposalSummary>::default();
+        batch.cleanup(Diagnostic {
+            fact: StoppedCleanup.failure_fact(),
+            phase: TaskFailurePhase::Execution,
+            cleanup: true,
+            detail: novarocks_execution_types::SafeDetail::truncating("observed stop"),
+        });
+        assert!(
+            f.writer
+                .inbox
+                .sender
+                .send(NodeMessage::Proposals {
+                    task: task(1),
+                    batch
+                })
+                .is_ok()
         );
         if abort_first {
             abort();
         }
-        control.report_cleanup(
-            &ExecutionFailure::from_domain(ExecutionFault("injected cleanup failure")),
-            TaskFailurePhase::Execution,
-        );
+        let mut cleanup = failure(TaskFailurePhase::Execution, SourceId(2));
+        cleanup.cleanup = true;
+        cleanup.diagnostic.as_mut().unwrap().cleanup = true;
+        control.port.submit(cleanup);
         if !abort_first {
             abort();
         }
@@ -816,7 +834,7 @@ async fn an_abort_stops_an_installed_input_after_publishing_why_its_task_ended()
     let explained = Arc::new(OnceLock::new());
     let seen = explained.clone();
     input.observable().add_observer(Arc::new(move || {
-        let _ = seen.set(control.accepted().is_some());
+        let _ = seen.set(control.port.has_conclusion());
     }));
     let abort = f.abort();
     f.writer.turn().unwrap();
@@ -903,5 +921,144 @@ async fn the_writer_closes_a_node_without_waiting_for_a_delivery_in_progress() {
         delivery.join().unwrap(),
         Err(ExchangeRefusal::FailureStopped)
     ));
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_batch_delivery_assigns_the_new_task_before_publishing_its_failure() {
+    let mut f = Fixture::active(false).await;
+    f.running().await;
+    let third = f.create(3, 200);
+    f.until(|w| {
+        w.core()
+            .status(task(3))
+            .is_some_and(|s| s.state() == TaskState::Running)
+    })
+    .await;
+    expect(third, OperationOutcome::Accepted).await;
+
+    let cancel = f.cancel();
+    let second = f.create(2, 200);
+    let source = SourceId(27);
+    assert!(
+        f.writer
+            .inbox
+            .sender
+            .send(NodeMessage::DeliveryFailed {
+                failure: Box::new(failure(TaskFailurePhase::Execution, source))
+            })
+            .is_ok()
+    );
+    f.writer.turn().unwrap();
+    assert!(cancel.await.is_ok());
+    expect(second, OperationOutcome::Accepted).await;
+    let assignments = f.host.assigned.lock().unwrap().clone();
+    assert_eq!(assignments.len(), 3);
+    for n in 1..=3 {
+        assert!(assignments.contains(&(task(n), source)));
+    }
+    assert_eq!(*f.host.released.lock().unwrap(), [source]);
+    assert_eq!(*f.host.discarded.lock().unwrap(), [(task(1), source)]);
+    assert!(matches!(
+        f.writer.core().status(task(1)).unwrap().termination(),
+        Some(TerminationDetail::Canceled(_))
+    ));
+    for (n, phase) in [
+        (2, TaskFailurePhase::Preparation),
+        (3, TaskFailurePhase::Execution),
+    ] {
+        let status = f.writer.core().status(task(n)).unwrap();
+        assert!(
+            matches!(status.termination(),Some(TerminationDetail::Failed(error)) if error.phase()==phase)
+        );
+    }
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn synchronous_exchange_failures_precede_cancellation_enqueued_during_application() {
+    for domain in [
+        TaskDomainUpdate::OpenExchangeEdges {
+            edges: vec![edge()],
+        },
+        TaskDomainUpdate::CloseExchangeDestination {
+            destinations: vec![(edge(), task(3))],
+        },
+    ] {
+        let mut f = Fixture::active(false).await;
+        f.running().await;
+        let route = f.writer.route.clone();
+        let op = task_operation_id();
+        let (slot, cancel) = ReplySlot::pair();
+        let request = NodeRequest::new(
+            f.clock.now(),
+            time(200),
+            op,
+            RequestKind::Cancel(CancelTask::new(
+                op,
+                task(1),
+                CancelReason::UpstreamNoLongerNeeded,
+            )),
+            slot,
+        );
+        *f.host.on_update.lock().unwrap() = Some(Box::new(move || {
+            assert!(route.request(Box::new(request)).is_ok())
+        }));
+        f.host.fail_update.store(true, Ordering::Release);
+        f.host.apply.release();
+        let answer = f.update(task_operation_id(), domain);
+        f.writer.turn().unwrap();
+        expect(answer, OperationOutcome::InvalidStateOrRequest).await;
+        let status = f.writer.core().status(task(1)).unwrap();
+        assert!(
+            matches!(status.termination(),Some(TerminationDetail::Failed(error)) if error.phase()==TaskFailurePhase::Execution)
+        );
+        assert!(f.host.discarded.lock().unwrap().is_empty());
+        f.until(|w| w.business.is_empty()).await;
+        assert!(cancel.await.is_ok());
+        assert_eq!(
+            f.writer.core().status(task(1)).unwrap().state(),
+            TaskState::Failed
+        );
+        f.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn asynchronous_split_failure_cannot_overtake_an_enqueued_cancel() {
+    let mut f = Fixture::active(false).await;
+    f.running().await;
+    f.host.fail_update.store(true, Ordering::Release);
+    let split = TaskDomainUpdate::SplitAssignment(SplitAssignmentIntent::new(
+        PlanNodeId::new(3).unwrap(),
+        SplitOffer::Batch {
+            first: SplitSequence::new(1).unwrap(),
+            last: SplitSequence::new(1).unwrap(),
+            no_more: false,
+        },
+        Arc::new(Bytes),
+    ));
+    let answer = f.update(task_operation_id(), split);
+    f.writer.turn().unwrap();
+    f.host.applying.notified().await;
+    let cancel = f.cancel();
+    f.host.apply.release();
+    f.until(|w| w.business.is_empty()).await;
+    assert!(cancel.await.is_ok());
+    expect(answer, OperationOutcome::InvalidStateOrRequest).await;
+    let snapshot = f
+        .writer
+        .route
+        .published
+        .binding(task(1))
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert!(matches!(
+        snapshot.status.termination(),
+        Some(TerminationDetail::Canceled(_))
+    ));
+    assert_eq!(snapshot.diagnostics.entries().count(), 1);
+    assert_eq!(*f.host.discarded.lock().unwrap(), [(task(1), SourceId(12))]);
     f.shutdown().await;
 }

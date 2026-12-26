@@ -827,7 +827,7 @@ fn default_prefetch_progress_bucket_ms() -> u64 {
 }
 
 fn validate_scan_io_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker::ScanPreparationConfig::try_new(
+    novarocks_worker_execution::ScanPreparationConfig::try_new(
         runtime.prefetch_input_bytes_per_stream,
         runtime.prefetch_max_candidates,
         std::time::Duration::from_millis(runtime.prefetch_pause_release_ms),

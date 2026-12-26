@@ -21,19 +21,10 @@ use std::num::NonZeroU16;
 #[derive(Clone, Copy)]
 #[repr(u16)]
 pub(crate) enum WorkerFailureReason {
-    ConnectorScopeRebound = 1,
     // 2 was the retired tracker installation race.
-    ConnectorBeforeAdmission = 3,
-    ConnectorWrongScope = 4,
-    ConnectorWrongExecution = 5,
-    ScanOutputSlots = 7,
-    ScanStreamReclaimed = 8,
     // 9 is retired and must not be reused (SinkCommitAlreadyRegistered).
     RootOutputRowCount = 10,
     // 11 retired with the Root encoder pool and must not be reused.
-    RuntimeFilterInvalidContract = 12,
-    RuntimeFilterParticipantMismatch = 13,
-    ScanMissingExecutionSource = 14,
     // 20..=23 retired with the private result queue.
     RootCapacity = 30,
     RootBackingReservation = 38,
@@ -43,11 +34,8 @@ pub(crate) enum WorkerFailureReason {
     RootReadIdentity = 43,
     // 44 and 45 are retired and must not be reused.
     RootChannelClosed = 46,
-    UnownedStopReport = 47,
     PreparedRootSink = 48,
     PreparedRootTask = 49,
-    DomainAfterSeal = 62,
-    CredentialLeaseRepeated = 65,
     // 74-76 and 78 retired with the inbound capability table.
     CatalogConfiguration = 80,
     CatalogPropertiesConflict = 81,
@@ -55,23 +43,8 @@ pub(crate) enum WorkerFailureReason {
     // 83–85 retired with the process-global QueryContext manager.
     // 86..=88 reserved.
     // 100 is retired with the unused runtime-filter retry table.
-    FilterTransportIdentityKindMismatch = 101,
-    FilterTransportPayloadRequired = 102,
-    FilterTransportPayloadForbidden = 103,
-    FilterTransportProducerOpenRequired = 104,
-    FilterTransportProducerOpenForbidden = 105,
-    FilterTransportAcceptStatusRequired = 106,
-    FilterTransportAcceptStatusForbidden = 107,
-    FilterTransportZeroLocalPartitionCount = 108,
-    FilterTransportEmptyRejectionReason = 109,
     // 110..=112 are retired with the unused runtime-filter retry table.
     // 120-124 are retired.
-    CatalogExecutionLeaseUnavailable = 140,
-    CatalogExecutionReadUnavailable = 141,
-    CatalogExecutionWriteUnavailable = 142,
-    ReadRegistrationPoisoned = 143,
-    ReadRegistrationDuplicate = 144,
-    PreparationOwnerUnavailable = 145,
     // 146 is retired and must not be reused (PreparationWorkerStart).
     // 147 and 149-162 are retired.
     // 163 and 164 are retired.

@@ -172,8 +172,18 @@ impl NodeTask {
                         snapshot.convergence = progress;
                         self.tasks[&task].binding.commit(snapshot);
                     }
+                    Effect::AssignDeliverySource { source, tasks } => {
+                        for task in tasks {
+                            self.tasks[&task]
+                                .execution
+                                .control
+                                .port
+                                .claim_delivery(source);
+                        }
+                        self.dispose(self.task_jobs.finish_delivery(source));
+                    }
                     Effect::DisposeSource { task, source } => {
-                        self.dispose(self.tasks[&task].execution.control.take(source))
+                        self.dispose(self.tasks[&task].execution.control.port.discard(source))
                     }
                     Effect::StopTask { task } => self.tasks[&task].execution.control.signal(),
                     Effect::ApplyTaskDomain {
@@ -241,7 +251,7 @@ impl NodeTask {
         let binding = Arc::new(TaskReadBinding::new(task));
         let execution = self.services.execution.accept(
             &self.inbox.sender,
-            self.ids.clone(),
+            self.task_jobs.as_ref(),
             &mut self.business,
             Accepted {
                 #[cfg(novarocks_dev_controls)]
@@ -251,7 +261,7 @@ impl NodeTask {
                 ingress,
                 bytes,
             },
-        );
+        )?;
         self.route
             .published
             .controls

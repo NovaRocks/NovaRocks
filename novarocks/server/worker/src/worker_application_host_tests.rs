@@ -94,7 +94,7 @@ fn worker_config(
         },
         catalog_manager_config: novarocks_worker::CatalogManagerConfig::default(),
         catalog_deployment: None,
-        scan_preparation_config: novarocks_worker::ScanPreparationConfig::default(),
+        scan_preparation_config: novarocks_worker_execution::ScanPreparationConfig::default(),
         scan_stream_runtime:
             novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
         execution_role_binding_factories: Vec::new(),

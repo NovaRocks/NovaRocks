@@ -18,8 +18,8 @@
 //! All decisions for an instance, including control, share one arrival order.
 use super::reply::ReplySlot;
 use crate::{
-    ExecutionOutcome, HostRejection, MonotonicInstant, PreparedTaskInstallation,
-    TaskCreationProjection, TaskEndpoints, WorkerControlReplyBody, WorkerIngressResponsibility,
+    ExecutionOutcome, MonotonicInstant, NodeRejection, PreparedTaskInstallation,
+    TaskCreationProjection, TaskUpdates, WorkerControlReplyBody, WorkerIngressResponsibility,
     WorkerNodeExecutionReplyBody, WorkerRequestError,
 };
 use novarocks_execution_types::{
@@ -100,10 +100,10 @@ pub(crate) enum StreamEvent {
 pub(crate) enum NodeMessage {
     Request(Box<NodeRequest>),
     Subscription(StreamEvent),
-    Materialized(Result<(), HostRejection>),
+    Materialized(Result<(), NodeRejection>),
     Installed {
         task: TaskIdentity,
-        endpoints: Arc<dyn TaskEndpoints>,
+        endpoints: Arc<dyn TaskUpdates>,
         installation: Box<PreparedTaskInstallation>,
     },
     ReadyToRun {
@@ -139,7 +139,7 @@ pub(crate) enum NodeMessage {
     },
     EvidenceSealed(crate::FinalNodeExecutionEvidence),
     DeliveryFailed {
-        failure: HostRejection,
+        failure: Box<Proposal>,
     },
     Drain,
     IngressClosed,

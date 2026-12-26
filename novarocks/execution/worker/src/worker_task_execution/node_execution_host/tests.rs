@@ -61,14 +61,14 @@ use crate::task_shared_facts::final_runtime_filter_telemetry;
 use crate::worker_task_execution::tests::node_fixture::{
     NodeExecutionContents, RpcNodePreparation,
 };
+use crate::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_worker::SharedFactsRequest;
 use novarocks_worker::{CatalogManager, ConnectorExecutionRoleBindingFactorySet};
 use novarocks_worker::{
-    HostRejection, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
+    NodeExecutionHostInstance, NodeExecutionMaterializationControl, NodeRejection,
     SharedHostFactory,
 };
-use novarocks_worker::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
 const ANNOUNCED_SCOPE: &str = "s3://bucket/a";
 const ROTATED_SCOPE: &str = "s3://bucket/b";
@@ -302,7 +302,7 @@ struct FilterLedger {
 struct RecordingFilterFactory {
     ledger: Arc<FilterLedger>,
     #[cfg(novarocks_dev_controls)]
-    inbound: Mutex<Option<novarocks_worker::runtime_filter::domain::BackendParticipantInstall>>,
+    inbound: Mutex<Option<crate::runtime_filter::domain::BackendParticipantInstall>>,
 }
 
 impl RecordingFilterFactory {
@@ -483,7 +483,7 @@ impl Fixture {
     fn create_instance(
         &self,
         node_execution: NodeExecutionRef,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, NodeRejection> {
         let senders = novarocks_worker::FilterSenders::for_test();
         let instance = self.host.clone().create(node_execution, senders.clone())?;
         if let Some(previous) = self.owners.lock().unwrap().insert(node_execution, senders) {
@@ -507,7 +507,7 @@ impl Fixture {
         &self,
         node_execution: NodeExecutionRef,
         domain: &NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), NodeRejection> {
         let instance = self.instances.lock().unwrap().get(&node_execution).cloned();
         instance
             .expect("the writer advances an established instance")
@@ -520,7 +520,7 @@ impl Fixture {
         catalogs: Vec<CatalogProperties>,
         contribution: proto::RuntimeFilterContribution,
         credential: &CredentialUpdate,
-    ) -> Result<(), super::HostRejection> {
+    ) -> Result<(), NodeRejection> {
         self.establish_with_options(
             node_execution,
             catalogs,
@@ -537,7 +537,7 @@ impl Fixture {
         contribution: proto::RuntimeFilterContribution,
         query_options: proto::QueryOptions,
         credential: &CredentialUpdate,
-    ) -> Result<(), super::HostRejection> {
+    ) -> Result<(), NodeRejection> {
         let catalog = catalog_payload(catalogs);
         let filter = filter_payload(contribution);
         let options: Arc<dyn CodecOwnedContent> =
@@ -602,7 +602,7 @@ fn materialize_instance(
     node_execution: NodeExecutionRef,
     catalogs: Vec<CatalogProperties>,
     credential: &CredentialUpdate,
-) -> Result<(), HostRejection> {
+) -> Result<(), NodeRejection> {
     materialize_instance_with_catalogs(
         instance,
         node_execution,
@@ -611,20 +611,21 @@ fn materialize_instance(
     )
 }
 
+struct Active;
+impl NodeExecutionMaterializationControl for Active {
+    fn is_stopped(&self) -> bool {
+        false
+    }
+}
+
 fn materialize_instance_with_catalogs(
     instance: &Arc<dyn NodeExecutionHostInstance>,
     node_execution: NodeExecutionRef,
     catalog: &Arc<dyn CodecOwnedContent>,
     credential: &CredentialUpdate,
-) -> Result<(), HostRejection> {
+) -> Result<(), NodeRejection> {
     let filter = filter_payload(no_contribution());
     let options = query_options_payload();
-    struct Active;
-    impl NodeExecutionMaterializationControl for Active {
-        fn is_stopped(&self) -> bool {
-            false
-        }
-    }
     instance.materialize(
         SharedFactsRequest::new(
             node_execution,
@@ -687,23 +688,42 @@ fn node_execution_refuses_unavailable_static_catalogs_before_connector_setup() {
     ];
     for (attempt, required, expected) in cases {
         let identity = node_execution(attempt);
-        let instance = fixture.create_instance(identity).unwrap();
+        let instance = fixture
+            .host
+            .clone()
+            .create_instance(identity, novarocks_worker::FilterSenders::for_test())
+            .unwrap();
         let catalog: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
             MANAGED_CATALOG_DOMAIN_TAG,
             NodeExecutionCatalogAssignment::Static(vec![required]).into_proto(),
         ));
-        let refusal =
-            materialize_instance_with_catalogs(&instance, identity, &catalog, &empty_credential())
-                .unwrap_err();
+        // Only the execution host can inspect the original catalog failure.
+        let original = instance
+            .install_facts(
+                SharedFactsRequest::new(
+                    identity,
+                    &catalog,
+                    &filter_payload(no_contribution()),
+                    &query_options_payload(),
+                    &empty_credential(),
+                    &crate::connector_scan_test_support::test_support::operation_identity(),
+                ),
+                &Active,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            crate::execution_test_support::find_source::<super::CatalogAuthorityFailure>(&original),
+            Some(super::CatalogAuthorityFailure::Static(error)) if error == &expected
+        ));
+        let detail = original.detail().clone();
+        let refusal = NodeRejection::from(original);
         assert_eq!(refusal.category(), TaskFailureCategory::Execution);
         assert_eq!(
             refusal.failure_fact(),
             FailureFact::new(FailureClass::Dependency, CATALOG_NOT_AVAILABLE_REASON),
         );
-        assert!(matches!(
-            crate::execution_test_support::find_source::<super::CatalogAuthorityFailure>(&refusal),
-            Some(super::CatalogAuthorityFailure::Static(error)) if error == &expected
-        ));
+        assert_eq!(refusal.detail(), &detail);
+        assert!(std::error::Error::source(&refusal).is_none());
         assert_eq!(fixture.query_leases(), 0);
         assert_eq!(fixture.catalog_factory.binds.load(Ordering::SeqCst), 0);
         assert!(
@@ -1509,7 +1529,7 @@ fn a_task_that_binds_a_filter_is_refused_when_its_node_execution_installed_none(
     {
         Err(refusal) => assert_eq!(
             refusal.code(),
-            novarocks_worker::RuntimeFilterContractErrorCode::InvalidContract
+            crate::RuntimeFilterContractErrorCode::InvalidContract
         ),
         Ok(_) => panic!("a task that binds a filter has nothing to bind to"),
     }
@@ -1594,7 +1614,7 @@ fn storage_credentials_are_refused_rather_than_defaulted() {
     let node_execution = node_execution(1);
     let execution = node_execution.query_execution_id();
 
-    let assert_refusal = |refusal: novarocks_worker::HostRejection| {
+    let assert_refusal = |refusal: crate::HostRejection| {
         use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureProjection, FailureReason, domain,
         };

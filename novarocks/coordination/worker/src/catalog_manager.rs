@@ -1184,22 +1184,6 @@ mod tests {
                 .kind(),
             ConnectorErrorKind::ResourceExhausted
         );
-        let host = crate::HostRejection::from_domain(
-            novarocks_execution_types::task_execution::status::TaskFailureCategory::ResourceExhausted,
-            error,
-        );
-        assert_eq!(host.failure_fact(), fact);
-        assert_eq!(host.failure_fact().class(), FailureClass::Resource);
-        assert!(!host.detail().as_str().contains("connector-owned"));
-        let failure = host.into_failure();
-        let catalog = failure
-            .source()
-            .unwrap()
-            .source()
-            .unwrap()
-            .downcast_ref::<CatalogManagerError>()
-            .unwrap();
-        assert_eq!(catalog.failure_fact(), fact);
         assert_eq!(
             super::cancelled_catalog_install_error()
                 .failure_fact()

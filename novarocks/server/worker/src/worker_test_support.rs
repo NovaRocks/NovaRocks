@@ -39,10 +39,10 @@ pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation 
 
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_worker::{
-    ManualClock, NodeExecutionConfig, PreparationFailure, PreparationWork, PreparedTask,
-    TaskPreparationLimits, TaskPreparer,
-    {StopToken, WorkerNodeConfig, WorkerNodeRuntime, WorkerTaskControl},
+    ManualClock, NodeExecutionConfig, StopToken, TaskPreparationLimits, WorkerNodeConfig,
+    WorkerNodeRuntime, WorkerTaskControl,
 };
+use novarocks_worker_execution::{PreparationFailure, PreparationWork, PreparedTask, TaskPreparer};
 use std::time::Duration;
 
 struct Unrouted;
@@ -51,7 +51,7 @@ impl novarocks_worker::SharedHostFactory for Unrouted {
         self: Arc<Self>,
         _: NodeExecutionRef,
         _: novarocks_worker::FilterSenders,
-    ) -> Result<Arc<dyn novarocks_worker::NodeExecutionHostInstance>, novarocks_worker::HostRejection>
+    ) -> Result<Arc<dyn novarocks_worker::NodeExecutionHostInstance>, novarocks_worker::NodeRejection>
     {
         unreachable!("empty Worker fixture must not materialize")
     }
@@ -88,7 +88,9 @@ pub fn preparation_owner() -> EmptyWorker {
         observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
         backend: novarocks_cluster_types::testkit::worker_process_id(),
         clock: clock.clone(),
-        execution: Arc::new(Unrouted),
+        execution: Arc::new(novarocks_worker_execution::WorkerTaskJobs::new(Arc::new(
+            Unrouted,
+        ))),
         node_execution_factory: Arc::new(Unrouted),
         execution_ports:
             novarocks_worker_execution::task_execution_observation::worker_task_execution_ports(

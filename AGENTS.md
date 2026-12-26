@@ -704,16 +704,18 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   每个算子的首个清理错误上报一次，其余写日志。清理错误只决定尚无结论的 Task。
   见 [ADR-0387](docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)。
 
-- `novarocks/coordination/worker/src/coordination/execution_job.rs` 的原执行作业持有 Task，
-  在 `preparation.rs` 排队，等待写者许可，接收 Driver 组停止，退休资源并移除接收端。
-  准备失败、启动前停止或提交被拒绝时，它推进没有启动的 Runner 退出，见 ADR-0387。
+- `novarocks/coordination/worker/src/coordination/execution_job.rs` 先登记原作业，再向
+  `preparation.rs` 提交一次性准备项。写者决定启动、确认 Driver 组停止并指示退役。
+  `novarocks/execution/worker/src/task_job.rs` 持有原 Task、准备结果和回滚材料。
+  它在启动前复查停止，推进未提交的 Runner 退出，按写者答复清理与移除接收端，见 ADR-0387。
+  `task_job/control.rs` 按来源保管原错。同批投递失败先按决定库交出的名册分配引用，再逐 Task 结算。
   `shared.rs` 的 `FilterSenders` 在实际数据运行时登记发送作业，节点释放时收取。
   作业由 `novarocks/coordination/runtime/src/scope.rs` 登记并观察真实退出。
   见 [ADR-0378](docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
 
-- `novarocks/coordination/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
-  与 `PreparationControlLoan` 从原 Task 提供控制访问及 scan 工作的作用域。
-  Execution 与 RPC 适配器消费签发结果，身份和启动入口由原工作持有者提供。
+- `novarocks/coordination/worker/src/host.rs` 的 `TaskScanSourceIssuer` 从接管记录签发扫描范围。
+  `novarocks/execution/worker/src/scan_sources.rs` 按冻结的队列和扫描节点绑定查询内存。
+  同包的 `host.rs` 用 `TaskPreparationView` 和 `PreparationControlLoan` 短暂取得原 Task 的控制。
   其他工作凭证与服务移交见 [ADR-0218](docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/dependency.rs`
@@ -773,9 +775,6 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/coordination/worker/src/local_activity.rs` 在本地观察 Task 和节点执行。超期只结束等待，不生成退休回执。
   `novarocks/execution/kernel/src/runtime/termination.rs` 定义两端的分离指标与迟到退出记录。
-
-- `novarocks/coordination/worker/src/result_buffer.rs`
-  BE-local result buffering, retained budget and fetch behavior.
 
 - `novarocks/execution/worker/src/{query_resources.rs,worker_task_execution/node_execution_host.rs}`
   `InstalledNodeExecution` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
@@ -1576,7 +1575,7 @@ the guide differ.
 
 - **工作签发、退出与启动入口** 见 ADR-0218 和 ADR-0378。
   先看 `novarocks/coordination/worker/src/coordination/{ports,execution_job,shared}.rs`、
-  `novarocks/coordination/worker/src/host.rs` 和
+  `novarocks/execution/worker/src/{host,task_job}.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   算子退出和未启动 Runner 的收尾见 [ADR-0387](docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)；
@@ -1709,7 +1708,7 @@ the guide differ.
   or runtime fallback.
 - **Connector scan execution**：从
   `novarocks/connector/api/src/connector/read_stack/page_stream.rs` 查看流契约和 `ConnectorTurn`。
-  `novarocks/coordination/worker/src/connector_scan_source/stream.rs` 在同一流内管理 split 领取、
+  `novarocks/execution/worker/src/connector_scan_source/stream.rs` 在同一流内管理 split 领取、
   后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
   在 scan 分支内装配，close 返回即退出。

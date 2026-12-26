@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution::runtime::task_control::TaskConclusionPort;
+
 use novarocks_execution_types::ExchangeDeliveryRequirement;
 
 impl RequestKind {
@@ -244,9 +244,9 @@ impl NodeTask {
         let control = target.execution.control.clone();
         let result = match change {
             TaskDomainInput::Open { edges } => {
-                endpoints.open_edges(&TaskDomainUpdate::OpenExchangeEdges { edges }, operation)
+                endpoints.apply(&TaskDomainUpdate::OpenExchangeEdges { edges }, operation)
             }
-            TaskDomainInput::Close { destinations } => endpoints.withdraw(
+            TaskDomainInput::Close { destinations } => endpoints.apply(
                 &TaskDomainUpdate::CloseExchangeDestination { destinations },
                 operation,
             ),
@@ -261,19 +261,10 @@ impl NodeTask {
                     let result = if binding.snapshot().is_ok_and(|row| row.status.is_terminal()) {
                         Err(TaskUpdateRefusal::Terminal)
                     } else {
-                        let result = match change {
-                            TaskDomainInput::Filter { .. } => {
-                                endpoints.apply_filter(&domain, operation)
-                            }
-                            _ => endpoints.apply_splits(&domain, operation),
-                        };
-                        result.map_err(|failure| {
-                            let refusal = refusal(&failure);
-                            control.submit(TaskConclusionProposal::Failed {
-                                phase: TaskFailurePhase::Execution,
-                                cause: failure.into_failure(),
-                            });
-                            refusal
+                        endpoints.apply(&domain, operation).map_err(|failure| {
+                            // Keep this report behind any earlier enqueued cancel.
+                            control.port.submit(failure.proposal);
+                            failure.refusal
                         })
                     };
                     let _ = sender.send(NodeMessage::UpdateApplied {
@@ -288,11 +279,9 @@ impl NodeTask {
         let result = match result {
             Ok(value) => Ok(value),
             Err(failure) => {
-                let refusal = refusal(&failure);
-                let proposal = control.prepare(TaskConclusionProposal::Failed {
-                    cause: failure.into_failure(),
-                    phase: TaskFailurePhase::Execution,
-                });
+                // Synchronous failures are decided in this turn, before the
+                // update reply and before the next inbox batch.
+                let crate::TaskUpdateFailure { refusal, proposal } = *failure;
                 let mut batch =
                     Box::<novarocks_worker_decisions::proposal_summary::ProposalSummary>::default();
                 batch.push(proposal);
@@ -324,12 +313,6 @@ impl NodeTask {
         self.blocking(NodeJob::ApplyShared, move || shared.apply(token, &domain));
         Ok(())
     }
-}
-fn refusal(failure: &HostRejection) -> TaskUpdateRefusal {
-    TaskUpdateRefusal::Domain(Box::new(DomainRefusal {
-        outcome: crate::task_domain_execution::failure_outcome(failure),
-        failure: failure.operation_failure(),
-    }))
 }
 pub(super) fn task_input(update: &TaskDomainUpdate) -> TaskDomainInput {
     match update {

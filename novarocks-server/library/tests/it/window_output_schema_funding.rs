@@ -353,7 +353,7 @@ fn construction_tracker() -> Arc<novarocks_execution::runtime::layout_probe::Lay
 fn compile(
     bytes: &[u8],
     binding: &QueryMemoryBinding,
-    preparation: &novarocks_worker::PreparationControlLoan<'_>,
+    preparation: &novarocks_worker_execution::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
     let mut types = TypeMaterializationJournal::default();

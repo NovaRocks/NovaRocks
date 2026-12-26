@@ -26,8 +26,6 @@ use super::{
 };
 use crate::{TaskIngressRetirement, WorkerRequestError};
 use futures::FutureExt;
-use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
 use novarocks_execution_types::{
     AbortCause, TaskConclusion, TaskFailurePhase, TaskState, TaskStatus, failure::FailureFact,
     root_lifetime::RootRetentionClose,
@@ -100,7 +98,7 @@ impl Drop for Guard {
 }
 
 #[derive(Debug)]
-struct ProtocolOwnerFailed;
+pub struct ProtocolOwnerFailed;
 impl std::fmt::Display for ProtocolOwnerFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Task protocol owner failed")
@@ -121,6 +119,7 @@ impl NodeTask {
     async fn take_over(&mut self) {
         self.core.take();
         self.inbox.close();
+        self.dispose(self.task_jobs.abandon_deliveries());
         self.route.published.failed.store(true, Ordering::Release);
         self.report(Report::WriterFailed);
         tracing::error!(node=?self.instance.node, business_jobs=self.business.len(), cleanup_jobs=self.cleanup.len(), "Supervisor took over failed node execution");
@@ -206,7 +205,7 @@ impl NodeTask {
     fn publish_failure(&mut self) {
         for (&task, row) in &self.tasks {
             let control = &row.execution.control;
-            if control.accepted().is_some() {
+            if control.port.has_conclusion() {
                 continue;
             }
             let mut snapshot = row
@@ -225,10 +224,7 @@ impl NodeTask {
             } else {
                 TaskFailurePhase::Preparation
             };
-            let candidate = control.prepare(TaskConclusionProposal::Failed {
-                cause: ExecutionFailure::from_domain(ProtocolOwnerFailed),
-                phase,
-            });
+            let candidate = control.port.owner_failed(phase);
             let TaskConclusion::Terminated(termination) = &candidate.conclusion else {
                 unreachable!()
             };

@@ -20,6 +20,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::connector_write_runtime::{
+    ConnectorWriteObservation, ConnectorWriteObservationPort, ConnectorWriterAbortOutcome,
+    ConnectorWriterObservation,
+};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
 use novarocks_connector_api::connector::write_stack::ConnectorCommitFragment;
@@ -37,10 +41,6 @@ use novarocks_proto::connector_write as dto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_write::{
     ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
-};
-use novarocks_worker::connector_write_runtime::{
-    ConnectorWriteObservation, ConnectorWriteObservationPort, ConnectorWriterAbortOutcome,
-    ConnectorWriterObservation,
 };
 use prost::Message;
 
@@ -215,10 +215,7 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
     fn hold_append(
         &self,
         writer: ConnectorWriterObservation,
-    ) -> Result<
-        Option<novarocks_worker::connector_write_runtime::ConnectorAppendHold>,
-        ConnectorError,
-    > {
+    ) -> Result<Option<crate::connector_write_runtime::ConnectorAppendHold>, ConnectorError> {
         let Some(scope) = self.claim_append_hold(writer.execution_id())? else {
             return Ok(None);
         };
@@ -604,6 +601,7 @@ mod tests {
     #[cfg(novarocks_dev_controls)]
     mod append_hold_exit_tests {
         use super::*;
+        use crate::connector_write_runtime::ObservedConnectorWriteExecution;
         use arrow::{
             array::{Array, Int64Array, RecordBatch},
             datatypes::{DataType, Field, Schema},
@@ -615,7 +613,6 @@ mod tests {
         };
         use novarocks_connector_types::CatalogHandle;
         use novarocks_resource_api::stop::StopSource;
-        use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
         use std::{
             future::Future,
             sync::atomic::{AtomicBool, AtomicUsize},

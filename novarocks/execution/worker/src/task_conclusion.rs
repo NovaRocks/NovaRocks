@@ -19,14 +19,13 @@
 //! The original prepaid Source retains each rich cause through actual exit.
 
 use crate::failure_reason::WorkerFailureReason;
-use crate::task_diagnostics::TaskSecondaryDiagnostic;
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task_control::TaskConclusionProposal;
 use novarocks_execution_types::{
     TaskConclusion, TaskFailure, TerminationDetail,
     failure::{FailureClass, FailureEvidence, FailureFact, FailureProjection},
 };
-use std::sync::Arc;
+use novarocks_worker_decisions::proposal_summary::Diagnostic;
 
 #[derive(Debug)]
 struct UnownedStopReport(ExecutionFailure);
@@ -55,7 +54,7 @@ pub(crate) struct PreparedTaskConclusion {
     conclusion: TaskConclusion,
     origin: Option<ExecutionFailure>,
     reported_evidence: Option<FailureEvidence>,
-    late_diagnostic: Option<Arc<TaskSecondaryDiagnostic>>,
+    late_diagnostic: Option<Diagnostic>,
 }
 impl PreparedTaskConclusion {
     pub(crate) fn new(proposal: TaskConclusionProposal<ExecutionFailure>) -> Self {
@@ -76,8 +75,12 @@ impl PreparedTaskConclusion {
                 let evidence = fact.evidence();
                 reported_evidence = Some(evidence);
                 if evidence == FailureEvidence::Originating {
-                    late_diagnostic =
-                        Some(TaskSecondaryDiagnostic::late_failure(&cause, phase, fact));
+                    late_diagnostic = Some(Diagnostic {
+                        phase,
+                        fact,
+                        detail: cause.safe_detail_for_fact(fact),
+                        cleanup: false,
+                    });
                 }
                 // If another cause has already won this prepared candidate
                 // loses. Otherwise it describes the reporting contract breach,
@@ -114,14 +117,7 @@ impl PreparedTaskConclusion {
         novarocks_worker_decisions::proposal_summary::Proposal,
         Option<ExecutionFailure>,
     ) {
-        let diagnostic = self.late_diagnostic.as_ref().map(|record| {
-            novarocks_worker_decisions::proposal_summary::Diagnostic {
-                phase: record.phase(),
-                fact: record.fact(),
-                detail: novarocks_execution_types::SafeDetail::truncating(record.detail()),
-                cleanup: false,
-            }
-        });
+        let diagnostic = self.late_diagnostic;
         (
             novarocks_worker_decisions::proposal_summary::Proposal {
                 conclusion: self.conclusion,

@@ -431,7 +431,7 @@ pub fn hold_task_preparation(
 pub(crate) fn connector_reader_close_hold(
     controls: std::sync::Arc<RpcTestControls>,
     identity: TaskIdentity,
-) -> novarocks_worker::connector_scan_source::ReaderCloseHold {
+) -> crate::connector_scan_source::ReaderCloseHold {
     std::sync::Arc::new(move |plan_node, split_sequence| {
         let controls = std::sync::Arc::clone(&controls);
         Box::pin(async move {

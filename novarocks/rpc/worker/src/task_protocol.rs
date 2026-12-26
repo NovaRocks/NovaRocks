@@ -50,7 +50,8 @@ use tokio_stream::Stream;
 
 use crate::rpc_ingress::RpcIngressOwnership;
 use crate::static_package_admission::StaticPackageAdmission;
-use novarocks_worker::{HostRejection, OperationReceipt, TaskDynamicFilterRead};
+use novarocks_worker::{OperationReceipt, TaskDynamicFilterRead};
+use novarocks_worker_execution::HostRejection;
 
 /// The Tower-owned request clock carried into task operation dispatch.
 #[derive(Clone, Copy, Debug)]

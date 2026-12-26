@@ -17,33 +17,31 @@
 
 //! Admission order is process-wide. Taking an entry for compilation and
 //! withdrawing it are mutually exclusive operations on the same queue.
-use super::ports::{PreparationFailure, PreparationRollback, PreparedTask};
 use crate::TaskPreparationLimits;
 use novarocks_execution_types::TaskIdentity;
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex},
-    task::{Context, Poll},
     thread,
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
 
-type Compile = Box<dyn FnOnce() -> Result<Arc<dyn PreparedTask>, PreparationFailure> + Send>;
-pub(super) enum Preparation {
-    Ready(Arc<dyn PreparedTask>),
-    Failed(Box<PreparationFailure>),
-    Withdrawn(Compile),
-    Closed(Compile),
-    Panicked,
+/// Exactly one disposition of an admitted preparation. Only Run executes a
+/// compiler. The other dispositions return the captured input to its job.
+pub enum PreparationDispatch {
+    Run(RunningPreparation),
+    Withdrawn,
+    Closed,
 }
+
+pub type QueuedPreparation = Box<dyn FnOnce(PreparationDispatch) + Send>;
+
 struct Entry {
     task: TaskIdentity,
     queued: Instant,
     bytes: u64,
-    compile: Compile,
-    reply: oneshot::Sender<Preparation>,
+    dispatch: QueuedPreparation,
 }
 
 #[derive(Default)]
@@ -66,7 +64,7 @@ pub(crate) struct Queue {
     changed: Condvar,
 }
 #[derive(Default, Debug, Clone, Copy)]
-pub(crate) struct Usage {
+pub struct Usage {
     pub waiting: usize,
     pub waiting_bytes: u64,
     pub running: usize,
@@ -77,52 +75,58 @@ pub(crate) struct Usage {
     pub oldest: Duration,
 }
 
-// Failed installation can still own a kernel. Count it until the job
-// finishes rollback, independently of the thread available for another Task.
-struct PendingRollback {
+/// The queue owns the accounting. The execution host holds the charge only
+/// while compiling or disposing of resources from a failed installation.
+pub struct RunningPreparation {
     queue: Arc<Queue>,
     bytes: u64,
+    disposing: bool,
 }
-impl Drop for PendingRollback {
+
+impl RunningPreparation {
+    /// Return the thread immediately. Bytes remain charged until rollback ends.
+    pub fn pending_rollback(mut self) -> PendingRollback {
+        {
+            let mut state = self.queue.state.lock().expect("preparation queue");
+            state.running -= 1;
+            state.disposing += 1;
+            self.disposing = true;
+        }
+        PendingRollback { _charge: self }
+    }
+}
+
+impl Drop for RunningPreparation {
     fn drop(&mut self) {
         let mut state = self.queue.state.lock().expect("preparation queue");
-        state.disposing -= 1;
+        if self.disposing {
+            state.disposing -= 1;
+        } else {
+            state.running -= 1;
+        }
         state.retained_bytes -= self.bytes;
         state.exited += 1;
     }
 }
 
-/// The bytes return after the rolled-back resources are gone.
-struct HeldRollback {
-    rollback: Box<dyn PreparationRollback>,
-    _held: PendingRollback,
-}
-impl PreparationRollback for HeldRollback {
-    fn poll_rollback(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.rollback.poll_rollback(cx)
-    }
+/// Held by the execution job until after the rollback body has been dropped.
+pub struct PendingRollback {
+    _charge: RunningPreparation,
 }
 
 impl Queue {
-    pub(super) fn enqueue(
-        &self,
-        task: TaskIdentity,
-        bytes: u64,
-        compile: Compile,
-        reply: oneshot::Sender<Preparation>,
-    ) {
+    pub(super) fn enqueue(&self, task: TaskIdentity, bytes: u64, dispatch: QueuedPreparation) {
         let mut state = self.state.lock().expect("preparation queue");
         if state.closed {
             drop(state);
-            let _ = reply.send(Preparation::Closed(compile));
+            dispatch(PreparationDispatch::Closed);
             return;
         }
         state.waiting.push_back(Entry {
             task,
             queued: Instant::now(),
             bytes,
-            compile,
-            reply,
+            dispatch,
         });
         state.waiting_bytes += bytes;
         drop(state);
@@ -132,15 +136,12 @@ impl Queue {
         let mut state = self.state.lock().expect("preparation queue");
         if let Some(i) = state.waiting.iter().position(|e| e.task == task) {
             let Entry {
-                bytes,
-                compile,
-                reply,
-                ..
+                bytes, dispatch, ..
             } = state.waiting.remove(i).expect("waiting task");
             state.waiting_bytes -= bytes;
             state.withdrawn += 1;
             drop(state);
-            let _ = reply.send(Preparation::Withdrawn(compile));
+            dispatch(PreparationDispatch::Withdrawn);
         }
     }
     pub fn usage(&self) -> Usage {
@@ -185,37 +186,19 @@ impl Queue {
     }
     fn serve(self: Arc<Self>) {
         while let Some(Entry {
-            compile,
-            reply,
-            bytes,
-            ..
+            dispatch, bytes, ..
         }) = self.take()
         {
-            let mut result = match catch_unwind(AssertUnwindSafe(compile)) {
-                Ok(Ok(prepared)) => Preparation::Ready(prepared),
-                Ok(Err(error)) => Preparation::Failed(Box::new(error)),
-                Err(_) => Preparation::Panicked,
+            let charge = RunningPreparation {
+                queue: self.clone(),
+                bytes,
+                disposing: false,
             };
-            let mut state = self.state.lock().expect("preparation queue");
-            state.running -= 1;
-            if let Preparation::Failed(failure) = &mut result
-                && let Some(rollback) = failure.rollback.take()
-            {
-                state.disposing += 1;
-                let held = PendingRollback {
-                    queue: self.clone(),
-                    bytes,
-                };
-                failure.rollback = Some(Box::new(HeldRollback {
-                    rollback,
-                    _held: held,
-                }));
-            } else {
-                state.exited += 1;
-                state.retained_bytes -= bytes;
-            }
-            drop(state);
-            let _ = reply.send(result);
+            // A panicking preparation drops the private reply sender. Its job
+            // reports the failure, and this thread can take the next Task.
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                dispatch(PreparationDispatch::Run(charge))
+            }));
         }
     }
     fn close(&self) {

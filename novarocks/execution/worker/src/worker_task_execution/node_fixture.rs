@@ -20,6 +20,10 @@
 //! The metadata fixture pauses the real preparation callback. Its weak view
 //! neither accepts a conclusion nor creates replacement preparation authority.
 
+use crate::{
+    HostRejection, PreparationControlLoan, PreparationFailure, PreparationWork, PreparedTask,
+    TaskPreparationView, TaskPreparer,
+};
 use novarocks_execution::runtime::{task::ExecutionFailure, task_control::TaskExecutionControl};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, CancelReason, CancelTask, CodecOwnedContent,
@@ -28,11 +32,10 @@ use novarocks_execution_types::{
     OperationOutcome, TaskCreationInput, TaskDescriptor, TaskFailureCategory, TaskIdentity,
 };
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, HostRejection, ManualClock, NodeExecutionConfig,
-    NodeExecutionHostInstance, PreparationControlLoan, PreparationFailure, PreparationWork,
-    PreparedTask, PreparedTaskInstallation, SharedFactsRequest, SharedHostFactory,
-    TaskPreparationView, TaskPreparer, WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig,
-    WorkerNodeExecutionReplyBody, WorkerNodeRuntime, WorkerTaskControl,
+    FinalNodeExecutionEvidence, ManualClock, NodeExecutionConfig, NodeExecutionHostInstance,
+    PreparedTaskInstallation, SharedFactsRequest, SharedHostFactory, WorkerControlReplyBody,
+    WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody, WorkerNodeRuntime,
+    WorkerTaskControl,
 };
 use std::{
     collections::BTreeMap,
@@ -121,7 +124,7 @@ impl RpcNodeFixture {
             backend,
             clock: clock.clone(),
             node_execution_factory: factory,
-            execution,
+            execution: Arc::new(crate::WorkerTaskJobs::new(execution)),
             execution_ports: crate::task_execution_observation::worker_task_execution_ports(
                 novarocks_execution::runtime::termination::Termination::worker(
                     novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
@@ -353,7 +356,7 @@ pub fn factory_from_host(host: Arc<dyn FixtureFacts>) -> Arc<dyn SharedHostFacto
             self: Arc<Self>,
             node_execution: NodeExecutionRef,
             _: novarocks_worker::FilterSenders,
-        ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+        ) -> Result<Arc<dyn NodeExecutionHostInstance>, novarocks_worker::NodeRejection> {
             Ok(Arc::new(Instance {
                 node_execution,
                 original: self.0.clone(),
@@ -368,9 +371,9 @@ pub fn factory_from_host(host: Arc<dyn FixtureFacts>) -> Arc<dyn SharedHostFacto
             &self,
             request: SharedFactsRequest<'_>,
             _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
-        ) -> Result<(), HostRejection> {
+        ) -> Result<(), novarocks_worker::NodeRejection> {
             assert_eq!(request.node_execution(), self.node_execution);
-            self.original.materialize(request)
+            self.original.materialize(request).map_err(Into::into)
         }
         fn release(&self) -> FinalNodeExecutionEvidence {
             self.original.release(self.node_execution)
@@ -378,9 +381,10 @@ pub fn factory_from_host(host: Arc<dyn FixtureFacts>) -> Arc<dyn SharedHostFacto
         fn advance_shared_domain(
             &self,
             domain: &novarocks_execution_types::NodeExecutionDomainUpdate,
-        ) -> Result<(), HostRejection> {
+        ) -> Result<(), novarocks_worker::NodeRejection> {
             self.original
                 .advance_shared_domain(self.node_execution, domain)
+                .map_err(Into::into)
         }
     }
     Arc::new(Factory(host))
@@ -393,7 +397,7 @@ impl SharedHostFactory for MetadataFactory {
         self: Arc<Self>,
         node_execution: NodeExecutionRef,
         _: novarocks_worker::FilterSenders,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, novarocks_worker::NodeRejection> {
         Ok(Arc::new(MetadataNodeExecutionHost(node_execution)))
     }
 }
@@ -405,7 +409,7 @@ impl NodeExecutionHostInstance for MetadataNodeExecutionHost {
         &self,
         request: SharedFactsRequest<'_>,
         _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), novarocks_worker::NodeRejection> {
         assert_eq!(request.node_execution(), self.0);
         Ok(())
     }
@@ -415,7 +419,7 @@ impl NodeExecutionHostInstance for MetadataNodeExecutionHost {
     fn advance_shared_domain(
         &self,
         _: &novarocks_execution_types::NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), novarocks_worker::NodeRejection> {
         unreachable!("metadata fixture has no domain update")
     }
 }
@@ -877,7 +881,7 @@ fn fact_bytes(fact: &Fact) -> Result<usize, ObservationProjectionError> {
 #[cfg(test)]
 pub fn run_compiled(
     host: Arc<dyn FixtureFacts>,
-    execution: Arc<dyn novarocks_worker::TaskPreparer>,
+    execution: Arc<dyn crate::TaskPreparer>,
     descriptor: TaskDescriptor,
     input: TaskCreationInput,
 ) {
@@ -902,7 +906,7 @@ pub fn run_compiled(
         backend: task.worker_process_id(),
         clock: Arc::new(ManualClock::new()),
         node_execution_factory: factory_from_host(host),
-        execution,
+        execution: Arc::new(crate::WorkerTaskJobs::new(execution)),
         execution_ports: ports,
         node_execution: NodeExecutionConfig {
             client_timeout: Duration::from_secs(120),

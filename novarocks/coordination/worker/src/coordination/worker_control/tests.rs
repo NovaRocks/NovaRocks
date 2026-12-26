@@ -46,7 +46,7 @@ fn start() -> (WorkerNodeRuntime, Arc<Host>) {
         backend: node().worker_process_id(),
         clock: Arc::new(ManualClock::new()),
         node_execution_factory: host.clone(),
-        execution: host.clone(),
+        execution: Arc::new(host.clone()),
         execution_ports: TaskExecutionPorts::new(
             Termination::worker(Duration::from_secs(5)),
             host.clone(),

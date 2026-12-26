@@ -323,7 +323,7 @@ impl TaskStatisticsFinalizer {
 pub struct TaskMemorySampler(Weak<Producer>);
 
 impl TaskMemorySampler {
-    pub(crate) fn sample(&self) {
+    pub fn sample(&self) {
         if let Some(producer) = self.0.upgrade() {
             TaskStatisticsProducer(producer).sample_execution(None);
         }

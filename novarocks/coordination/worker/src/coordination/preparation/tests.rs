@@ -21,6 +21,7 @@ use std::sync::{
     Barrier,
     atomic::{AtomicUsize, Ordering},
 };
+use tokio::sync::oneshot;
 
 #[test]
 fn withdrawal_and_dequeue_transfer_one_input_and_preserve_the_successor() {
@@ -34,13 +35,24 @@ fn withdrawal_and_dequeue_transfer_one_input_and_preserve_the_successor() {
     queue.enqueue(
         task(1),
         17,
-        Box::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
-            panic!("first compile")
+        Box::new(move |decision| match decision {
+            PreparationDispatch::Withdrawn => reply.send(()).unwrap(),
+            PreparationDispatch::Run(_charge) => {
+                observed.fetch_add(1, Ordering::SeqCst);
+                panic!("first compile")
+            }
+            PreparationDispatch::Closed => panic!("unexpected closure"),
         }),
-        reply,
     );
-    queue.enqueue(task(2), 23, Box::new(|| panic!("successor compile")), next);
+    queue.enqueue(
+        task(2),
+        23,
+        Box::new(move |decision| {
+            assert!(matches!(decision, PreparationDispatch::Run(_)));
+            next.send(()).unwrap();
+            panic!("successor compile")
+        }),
+    );
     thread::scope(|s| {
         s.spawn(|| {
             race.wait();
@@ -50,15 +62,8 @@ fn withdrawal_and_dequeue_transfer_one_input_and_preserve_the_successor() {
         queue.withdraw(task(1));
         queue.close();
     });
-    let entered = match first.blocking_recv().unwrap() {
-        Preparation::Withdrawn(body) => {
-            drop(body);
-            0
-        }
-        Preparation::Panicked => 1,
-        _ => panic!("unexpected preparation result"),
-    };
-    assert!(matches!(second.blocking_recv(), Ok(Preparation::Panicked)));
+    let entered = usize::from(first.blocking_recv().is_err());
+    second.blocking_recv().unwrap();
     let usage = queue.usage();
     assert_eq!(calls.load(Ordering::SeqCst), entered);
     assert_eq!(usage.exited, 1 + calls.load(Ordering::SeqCst) as u64);
@@ -91,15 +96,62 @@ fn withdrawal_returns_charges_before_the_last_input_is_destroyed() {
     queue.enqueue(
         task(1),
         23,
-        Box::new(move || {
-            drop(capture);
-            panic!("withdrawn")
+        Box::new(move |decision| {
+            assert!(matches!(decision, PreparationDispatch::Withdrawn));
+            assert!(reply.send(capture).is_ok());
         }),
-        reply,
     );
     queue.withdraw(task(1));
-    let Preparation::Withdrawn(body) = rx.blocking_recv().unwrap() else {
-        panic!("withdrawn input")
-    };
-    drop(body);
+    drop(rx.blocking_recv().unwrap());
+}
+
+#[test]
+fn rollback_releases_the_thread_but_holds_bytes_until_the_job_drops_it() {
+    let queue = Arc::new(Queue::default());
+    let (tx, rx) = oneshot::channel();
+    queue.enqueue(
+        task(1),
+        23,
+        Box::new(move |decision| {
+            let PreparationDispatch::Run(running) = decision else {
+                panic!("expected compilation")
+            };
+            assert!(tx.send(running.pending_rollback()).is_ok());
+        }),
+    );
+    queue.close();
+    queue.clone().serve();
+    let held = rx.blocking_recv().unwrap();
+    let active = queue.usage();
+    assert_eq!(
+        (
+            active.running,
+            active.disposing,
+            active.retained_bytes,
+            active.exited
+        ),
+        (0, 1, 23, 0)
+    );
+    drop(held);
+    let done = queue.usage();
+    assert_eq!(
+        (
+            done.running,
+            done.disposing,
+            done.retained_bytes,
+            done.exited
+        ),
+        (0, 0, 0, 1)
+    );
+    let (tx, rx) = oneshot::channel();
+    queue.enqueue(
+        task(2),
+        23,
+        Box::new(move |decision| {
+            tx.send(matches!(decision, PreparationDispatch::Closed))
+                .unwrap();
+        }),
+    );
+    assert!(rx.blocking_recv().unwrap());
+    assert_eq!(queue.usage().waiting_bytes, 0);
 }

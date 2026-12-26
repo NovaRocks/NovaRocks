@@ -5001,8 +5001,6 @@ dependencies = [
 name = "novarocks-worker"
 version = "0.1.0"
 dependencies = [
- "arrow",
- "async-trait",
  "bytes",
  "futures",
  "novarocks-cluster-types",
@@ -5012,17 +5010,13 @@ dependencies = [
  "novarocks-execution",
  "novarocks-execution-testkit",
  "novarocks-execution-types",
- "novarocks-functions",
- "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
  "novarocks-observation-markers",
  "novarocks-process-stop",
  "novarocks-resource-api",
  "novarocks-result-types",
- "novarocks-scalar-types",
  "novarocks-worker-decisions",
- "sha2 0.10.9",
  "tokio",
  "tracing",
 ]

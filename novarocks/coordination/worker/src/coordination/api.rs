@@ -682,7 +682,7 @@ impl WorkerTaskControl {
         Some(Arc::new(
             novarocks_execution::runtime::task_control::TaskExecutionControl::from_owner(
                 task,
-                control,
+                control.port.clone().execution_for_test()?,
                 novarocks_execution_types::TaskFailurePhase::Execution,
             )
             .ok()?,

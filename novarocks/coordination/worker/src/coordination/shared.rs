@@ -22,13 +22,13 @@ use super::{
     root::RootCustody,
 };
 use crate::{
-    FinalNodeExecutionEvidence, HostRejection, NodeExecutionHostInstance,
-    NodeExecutionMaterializationControl, SharedFactsRequest,
+    FinalNodeExecutionEvidence, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
+    NodeRejection, SharedFactsRequest,
 };
 use futures::FutureExt;
 use novarocks_coordination_runtime::{JobExecutor, JobScope, OutstandingJobs};
 use novarocks_execution_types::{
-    NodeExecutionCreationHeader, NodeExecutionRef, TaskFailureCategory,
+    NodeExecutionCreationHeader, NodeExecutionRef,
     failure::{FailureClass, FailureFact, FailureProjection, SharedFailureCause},
     operation::{DomainFailureOutcome, NodeExecutionDomainUpdate},
 };
@@ -45,10 +45,10 @@ pub trait SharedHostFactory: Send + Sync {
         self: Arc<Self>,
         node: NodeExecutionRef,
         senders: FilterSenders,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection>;
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, NodeRejection>;
 }
 
-pub(crate) type JobHandoff = Arc<dyn Fn(OutstandingJobs<(), ()>) + Send + Sync>;
+pub type JobHandoff = Arc<dyn Fn(OutstandingJobs<(), ()>) + Send + Sync>;
 
 type SenderJobs = Vec<JobScope<(), ()>>;
 
@@ -62,28 +62,20 @@ pub struct FilterSenders {
 }
 
 impl FilterSenders {
-    fn new(sender: &Arc<Sender>, handoff: JobHandoff) -> Self {
-        let sender = Arc::downgrade(sender);
+    fn new(report: Arc<dyn Fn(SharedFailureCause) + Send + Sync>, handoff: JobHandoff) -> Self {
         Self {
             jobs: Arc::new(Mutex::new(Some(Vec::new()))),
-            report: Arc::new(move |cause| {
-                if let Some(sender) = sender.upgrade() {
-                    let failure = HostRejection::from_domain(TaskFailureCategory::Execution, cause);
-                    let _ = sender.send(NodeMessage::DeliveryFailed { failure });
-                }
-            }),
+            report,
             handoff,
         }
     }
-
     #[cfg(novarocks_dev_controls)]
     pub fn for_test() -> Self {
         Self::new(
-            &Arc::new(Sender::default()),
+            Arc::new(|_| {}),
             Arc::new(|_| panic!("fixture left a filter sender running")),
         )
     }
-
     pub fn delivery_failure_reporter(&self) -> Arc<dyn Fn(SharedFailureCause) + Send + Sync> {
         self.report.clone()
     }
@@ -176,10 +168,18 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub fn new(node: NodeExecutionRef, sender: Arc<Sender>, handoff: JobHandoff) -> Arc<Self> {
+    pub fn new(
+        node: NodeExecutionRef,
+        sender: Arc<Sender>,
+        handoff: JobHandoff,
+        jobs: Arc<dyn crate::NodeTaskJobs>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             node,
-            filters: FilterSenders::new(&sender, handoff),
+            filters: FilterSenders::new(
+                Arc::new(move |cause| jobs.delivery_failed(cause)),
+                handoff,
+            ),
             sender,
             instance: Mutex::new(None),
             evidence: OnceLock::new(),

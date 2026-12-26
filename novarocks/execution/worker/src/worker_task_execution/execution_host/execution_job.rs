@@ -20,6 +20,10 @@
 
 use super::*;
 use crate::worker_task_execution::prepared_owner::ResourceRollback;
+use crate::{
+    PreparationFailure, PreparationRollback, PreparationWork, PreparedTask, StoppedExecution,
+    TaskEndpoints,
+};
 use novarocks_execution::runtime::{
     task::handle::{JobTaskExecution, StartOutcome},
     task_control::TaskExecutionControl,
@@ -28,9 +32,7 @@ use novarocks_execution_types::{
     TaskConclusion, TaskDomainApplication, TaskOperationId, TerminationDetail,
 };
 use novarocks_worker::{
-    ExecutionOutcome, PreparationFailure, PreparationRollback, PreparationWork, PreparedTask,
-    PreparedTaskInstallation, StoppedExecution, TaskEndpoints, TaskIngressRetirement,
-    TaskTerminalIntent,
+    ExecutionOutcome, PreparedTaskInstallation, TaskIngressRetirement, TaskTerminalIntent,
 };
 use std::task::{Context, Poll};
 use tokio::sync::oneshot;
@@ -259,7 +261,7 @@ impl WorkerTaskExecutionHost {
         })
     }
 }
-impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
+impl crate::TaskPreparer for WorkerTaskExecutionHost {
     fn prepare(
         self: Arc<Self>,
         work: PreparationWork,

@@ -18,7 +18,6 @@
 //! Bounded Worker-local secondary facts, separate from Task acceptance and exit.
 //! Retired Task export and wire/Coordinator projection are not connected here.
 
-use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_types::failure::FailureFact;
 use novarocks_execution_types::{SafeDetail, TaskFailurePhase};
 use std::{fmt, sync::Arc};
@@ -74,23 +73,6 @@ pub struct TaskSecondaryDiagnostic {
     detail: InlineSafeDetail,
 }
 impl TaskSecondaryDiagnostic {
-    fn prepare(
-        cause: &ExecutionFailure,
-        phase: TaskFailurePhase,
-        kind: TaskDiagnosticKind,
-        fact: FailureFact,
-    ) -> Arc<Self> {
-        // Both rendering and the cold fixed record allocation precede every
-        // acceptance lock/enclosing lifecycle fence. Length is not redaction:
-        // only ExecutionFailure's neutral safe summary enters this record.
-        let detail = InlineSafeDetail::copy_safe(&cause.safe_detail_for_fact(fact));
-        Arc::new(Self {
-            kind,
-            phase,
-            fact,
-            detail,
-        })
-    }
     pub const fn kind(&self) -> TaskDiagnosticKind {
         self.kind
     }
@@ -102,13 +84,6 @@ impl TaskSecondaryDiagnostic {
     }
     pub fn detail(&self) -> &str {
         self.detail.as_str()
-    }
-    pub(crate) fn late_failure(
-        cause: &ExecutionFailure,
-        phase: TaskFailurePhase,
-        fact: FailureFact,
-    ) -> Arc<Self> {
-        Self::prepare(cause, phase, TaskDiagnosticKind::LateFailure, fact)
     }
 }
 

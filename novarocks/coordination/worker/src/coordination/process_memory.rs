@@ -83,8 +83,6 @@ impl ProcessMemoryProtection {
 }
 
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_execution::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
-use novarocks_execution::runtime::{task::ExecutionFailure, task_control::TaskExecutionPort};
 use novarocks_execution_types::{QueryId, TaskFailurePhase, TaskState};
 use novarocks_memory::{ExternalRef, LocalMemoryManager};
 use std::{cmp::Reverse, sync::Arc};
@@ -165,7 +163,7 @@ fn active_port(
         let port = weak.upgrade()?;
         let row = address.published.binding(task)?.snapshot().ok()?;
         if port.is_stopped()
-            || port.accepted().is_some()
+            || port.port.has_conclusion()
             || port.local.cleanup_started()
             || !matches!(row.status.state(), TaskState::Planned | TaskState::Running)
         {
@@ -198,9 +196,10 @@ impl WorkerTaskControl {
         if !self.front.serving.snapshot().accepts_work() {
             return ProcessMemoryProtection::skipped(Stopping);
         }
-        let Some(cause) =
-            ExecutionFailure::process_memory_limit(limit_bytes, resident_after_purge_bytes)
-        else {
+        let Some(cause) = novarocks_memory_failure::ProcessMemoryLimitFailure::new(
+            limit_bytes,
+            resident_after_purge_bytes,
+        ) else {
             return ProcessMemoryProtection::skipped(BelowLimit);
         };
         let Some(balances) = memory.query_growth_balances() else {
@@ -233,8 +232,7 @@ impl WorkerTaskControl {
             return report;
         }
         let at = std::time::Instant::now();
-        let (transferred, discarded) =
-            control.propose(TaskConclusionProposal::Failed { cause, phase });
+        let (transferred, discarded) = control.port.process_memory_limit(cause, phase);
         report.submission = Some(ProcessMemorySubmission {
             at,
             transferred,

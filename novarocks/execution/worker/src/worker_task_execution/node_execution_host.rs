@@ -69,7 +69,11 @@ use super::catalog_authority::{
     self, CatalogAuthority, CatalogAuthorityFailure, CatalogInstallation,
 };
 use super::execution_host::EstablishedQueryOptions;
+use crate::RuntimeFilterContractError;
+use crate::runtime_filter::domain::BackendParticipantIdentity;
+use crate::runtime_filter::domain::WorkerCoordinatorFeedbackSink;
 use crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority;
+use crate::{HostRejection, NodeExecutionCredentialSlot};
 use crate::{
     runtime_filter_feedback::TaskRuntimeFilterFeedbackEgress,
     runtime_filter_install::{
@@ -83,14 +87,10 @@ use crate::{
         credential_material, query_options, runtime_filter_install, sealed_runtime_filter_evidence,
     },
 };
-use novarocks_worker::RuntimeFilterContractError;
-use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
-use novarocks_worker::runtime_filter::domain::WorkerCoordinatorFeedbackSink;
 use novarocks_worker::{
     CatalogManager, CatalogManagerError, CatalogPruneResult,
-    ConnectorExecutionRoleBindingFactorySet, FinalNodeExecutionEvidence, HostRejection,
-    NodeExecutionCredentialSlot, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
-    SharedFactsRequest,
+    ConnectorExecutionRoleBindingFactorySet, FinalNodeExecutionEvidence, NodeExecutionHostInstance,
+    NodeExecutionMaterializationControl, SharedFactsRequest,
 };
 
 /// The BE-local catalog lease owner. It receives an already wire-valid,
@@ -483,7 +483,7 @@ impl WorkerNodeExecutionHost {
     /// consumer waits out its whole wait cap before scanning unfiltered.
     pub(crate) fn claim_runtime_filter_participant(
         &self,
-        participant: novarocks_worker::runtime_filter::domain::BackendParticipantIdentity,
+        participant: crate::runtime_filter::domain::BackendParticipantIdentity,
     ) -> Option<Arc<RuntimeFilterParticipant>> {
         let execution = {
             let node_executions = self
@@ -1065,7 +1065,18 @@ impl SharedHostFactory for WorkerNodeExecutionHost {
         self: Arc<Self>,
         node_execution: NodeExecutionRef,
         senders: FilterSenders,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, novarocks_worker::NodeRejection> {
+        self.create_instance(node_execution, senders)
+            .map(|instance| instance as Arc<dyn NodeExecutionHostInstance>)
+            .map_err(Into::into)
+    }
+}
+impl WorkerNodeExecutionHost {
+    fn create_instance(
+        self: Arc<Self>,
+        node_execution: NodeExecutionRef,
+        senders: FilterSenders,
+    ) -> Result<Arc<RpcNodeExecutionInstance>, HostRejection> {
         let installed = {
             let mut node_executions = self
                 .node_executions
@@ -1112,56 +1123,9 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
         &self,
         request: SharedFactsRequest<'_>,
         control: &dyn NodeExecutionMaterializationControl,
-    ) -> Result<(), HostRejection> {
-        if request.node_execution() != self.node_execution {
-            return Err(node_execution_facts_rejection(
-                NodeExecutionFactsFailure::WrongInstanceNodeExecution {
-                    expected: self.node_execution,
-                    actual: request.node_execution(),
-                },
-            ));
-        }
-        self.host.still_establishing(&self.installed)?;
-        if self.materialization_started.swap(true, Ordering::AcqRel) {
-            return Err(node_execution_facts_rejection(
-                NodeExecutionFactsFailure::AlreadyMaterialized,
-            ));
-        }
-        let result = (|| {
-            if control.is_stopped() {
-                return Err(cancelled_establish());
-            }
-            let options_fingerprint = request.query_options().fingerprint();
-            let catalogs = CatalogInstallation::decode(
-                request.catalog_binding().as_ref(),
-                self.host.catalog_management_mode,
-            )?;
-            let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
-            let mut options = query_options(request.query_options().as_ref())?;
-            options.query_deadline = request
-                .query_deadline()
-                .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
-            let material = credential_material(request.initial_credential())?;
-            self.host.still_establishing(&self.installed)?;
-            self.host.install_shared_facts(
-                self,
-                catalogs,
-                contribution,
-                EstablishedQueryOptions::new(
-                    Arc::new(options),
-                    options_fingerprint,
-                    request.identity().clone(),
-                ),
-                material,
-                &|| control.is_stopped(),
-            )
-        })();
-        // The scoped owner retains partially installed resources through
-        // sender join and Root drain, even when materialization failed.
-
-        result
+    ) -> Result<(), novarocks_worker::NodeRejection> {
+        self.install_facts(request, control).map_err(Into::into)
     }
-
     fn seal_runtime_filter_evidence(&self) -> FinalNodeExecutionEvidence {
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.host.test_controls {
@@ -1230,12 +1194,68 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
     fn advance_shared_domain(
         &self,
         domain: &NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), novarocks_worker::NodeRejection> {
         self.host
             .apply_shared_domain(self.node_execution, &self.installed, &self.senders, domain)
+            .map_err(Into::into)
     }
 }
 
+impl RpcNodeExecutionInstance {
+    fn install_facts(
+        &self,
+        request: SharedFactsRequest<'_>,
+        control: &dyn NodeExecutionMaterializationControl,
+    ) -> Result<(), HostRejection> {
+        if request.node_execution() != self.node_execution {
+            return Err(node_execution_facts_rejection(
+                NodeExecutionFactsFailure::WrongInstanceNodeExecution {
+                    expected: self.node_execution,
+                    actual: request.node_execution(),
+                },
+            ));
+        }
+        self.host.still_establishing(&self.installed)?;
+        if self.materialization_started.swap(true, Ordering::AcqRel) {
+            return Err(node_execution_facts_rejection(
+                NodeExecutionFactsFailure::AlreadyMaterialized,
+            ));
+        }
+        let result = (|| {
+            if control.is_stopped() {
+                return Err(cancelled_establish());
+            }
+            let options_fingerprint = request.query_options().fingerprint();
+            let catalogs = CatalogInstallation::decode(
+                request.catalog_binding().as_ref(),
+                self.host.catalog_management_mode,
+            )?;
+            let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
+            let mut options = query_options(request.query_options().as_ref())?;
+            options.query_deadline = request
+                .query_deadline()
+                .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
+            let material = credential_material(request.initial_credential())?;
+            self.host.still_establishing(&self.installed)?;
+            self.host.install_shared_facts(
+                self,
+                catalogs,
+                contribution,
+                EstablishedQueryOptions::new(
+                    Arc::new(options),
+                    options_fingerprint,
+                    request.identity().clone(),
+                ),
+                material,
+                &|| control.is_stopped(),
+            )
+        })();
+        // The scoped owner retains partially installed resources through
+        // sender join and Root drain, even when materialization failed.
+
+        result
+    }
+}
 impl Drop for RpcNodeExecutionInstance {
     fn drop(&mut self) {
         let released = self.release_completed.load(Ordering::Acquire);
@@ -1661,7 +1681,7 @@ fn node_execution_facts_rejection(source: NodeExecutionFactsFailure) -> HostReje
 #[derive(Debug)]
 struct DynamicFilterNotAccepted {
     version: DomainVersion,
-    status: novarocks_worker::runtime_filter::domain::BackendAcceptStatus,
+    status: crate::runtime_filter::domain::BackendAcceptStatus,
     detail: novarocks_execution_types::failure::BoundedDetail,
 }
 impl std::fmt::Display for DynamicFilterNotAccepted {
@@ -1804,18 +1824,18 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         execution: QueryExecutionId,
         task_key: UniqueId,
         expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
         let Some(participant) = self.participant_for_execution(execution) else {
             // A query that installs no filter on this backend is the ordinary
             // case; a task whose plan binds one and finds none is not, because
             // it would otherwise read unfiltered and call that success.
             return if expects_bindings {
-                Err(
-                    novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
+                Err(crate::RuntimeFilterContractError::invalid_contract(
+                    format!(
                         "task of {execution:?} binds a runtime filter but its node execution installed \
                      none on this backend"
-                    )),
-                )
+                    ),
+                ))
             } else {
                 Ok(None)
             };
@@ -1828,19 +1848,19 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         execution: QueryExecutionId,
         task_key: UniqueId,
         bindings: &BTreeSet<u32>,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
         let Some(participant) = self.participant_for_execution(execution) else {
             // As for a plan-tree task: no participant hosts nothing, which is
             // the ordinary answer only for a program that binds nothing.
             return if bindings.is_empty() {
                 Ok(None)
             } else {
-                Err(
-                    novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
+                Err(crate::RuntimeFilterContractError::invalid_contract(
+                    format!(
                         "task of {execution:?} binds runtime filters {bindings:?} but its query \
                      node execution installed none on this backend"
-                    )),
-                )
+                    ),
+                ))
             };
         };
         participant.session_for_task_bindings(execution, task_key, bindings)
@@ -1946,8 +1966,7 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
             HostRejection::from_domain(super::execution_host::failure_category(&source), source)
         })?;
         // A duplicate is a legal answer to a replayed push.
-        if response.result.status()
-            == novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Rejected
+        if response.result.status() == crate::runtime_filter::domain::BackendAcceptStatus::Rejected
         {
             let source = DynamicFilterNotAccepted {
                 version,
@@ -1968,37 +1987,34 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         &self,
         execution: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError> {
+    ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError> {
         let runtime = self
             .catalog_manager
             .resolve_for_query(execution, handle)
-            .ok_or_else(
-                || novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                    catalog: handle.clone(),
-                },
-            )?;
-        runtime.read().cloned().ok_or_else(|| {
-            novarocks_worker::CatalogExecutionAccessError::ReadUnavailable {
+            .ok_or_else(|| crate::CatalogExecutionAccessError::LeaseUnavailable {
                 catalog: handle.clone(),
-            }
-        })
+            })?;
+        runtime
+            .read()
+            .cloned()
+            .ok_or_else(|| crate::CatalogExecutionAccessError::ReadUnavailable {
+                catalog: handle.clone(),
+            })
     }
 
     fn catalog_write_execution(
         &self,
         execution: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError> {
+    ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError> {
         let runtime = self
             .catalog_manager
             .resolve_for_query(execution, handle)
-            .ok_or_else(
-                || novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                    catalog: handle.clone(),
-                },
-            )?;
+            .ok_or_else(|| crate::CatalogExecutionAccessError::LeaseUnavailable {
+                catalog: handle.clone(),
+            })?;
         runtime.write().cloned().ok_or_else(|| {
-            novarocks_worker::CatalogExecutionAccessError::WriteUnavailable {
+            crate::CatalogExecutionAccessError::WriteUnavailable {
                 catalog: handle.clone(),
             }
         })

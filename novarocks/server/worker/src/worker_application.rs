@@ -98,7 +98,7 @@ pub struct WorkerServerConfig {
     pub execution_runtime_config: ExecutionRuntimeConfig,
     /// Server-validated structural limits for the exchange protocol.
     pub exchange_flow_limits: ExchangeFlowLimits,
-    pub scan_preparation_config: novarocks_worker::ScanPreparationConfig,
+    pub scan_preparation_config: novarocks_worker_execution::ScanPreparationConfig,
     /// The Server's scan I/O runtime. Connector scan streams are polled and
     /// closed in its runtime context, where their I/O waits and timers live.
     pub scan_stream_runtime: tokio::runtime::Handle,
@@ -309,7 +309,7 @@ fn compose_worker_application_services(
     task_client_timeout: Duration,
     task_info_max_age: Duration,
     preparation_limits: novarocks_worker::TaskPreparationLimits,
-    scan_stream_host: novarocks_worker::ScanStreamHost,
+    scan_stream_host: novarocks_worker_execution::ScanStreamHost,
     catalog_manager_config: CatalogManagerConfig,
     catalog_deployment: Option<BackendCatalogDeployment>,
     execution_role_binding_factories: &[Arc<dyn ConnectorExecutionRoleBindingFactory>],
@@ -506,7 +506,9 @@ fn compose_worker_application_services(
         backend: worker_process_id,
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         node_execution_factory: rpc_node_execution_host.clone(),
-        execution: execution_host,
+        execution: Arc::new(novarocks_worker_execution::WorkerTaskJobs::new(
+            execution_host,
+        )),
         execution_ports,
         node_execution: novarocks_worker::NodeExecutionConfig {
             client_timeout: task_client_timeout,
@@ -949,7 +951,7 @@ impl WorkerApplicationHost {
                 WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
             })?;
         let readiness_runtime = data_runtime.clone();
-        let scan_stream_host = novarocks_worker::ScanStreamHost::new(
+        let scan_stream_host = novarocks_worker_execution::ScanStreamHost::new(
             scan_preparation_config,
             scan_stream_runtime,
             local_memory.create_service_observation(),

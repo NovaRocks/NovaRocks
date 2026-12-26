@@ -16,9 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::task_conclusion::PreparedTaskConclusion;
-use novarocks_execution::runtime::task::ExecutionFailure;
-
 impl NodeTask {
     pub(super) fn message(&mut self, message: NodeMessage) -> Result<(), CoreError> {
         let input = match message {
@@ -168,28 +165,7 @@ impl NodeTask {
                 domain_count,
                 payload: PayloadId(version.get()),
             },
-            NodeMessage::DeliveryFailed { failure } => {
-                let (mut proposal, source) =
-                    PreparedTaskConclusion::new(TaskConclusionProposal::Failed {
-                        cause: failure.into_failure(),
-                        phase: TaskFailurePhase::Execution,
-                    })
-                    .into_protocol();
-                let source = source.expect("runtime filter failure");
-                let id = novarocks_worker_decisions::proposal_summary::SourceId(
-                    self.ids.fetch_add(1, Ordering::Relaxed),
-                );
-                for (&task, entry) in &self.tasks {
-                    if self.core().status(task).is_some_and(|s| !s.is_terminal()) {
-                        entry.execution.control.retain(id, source.clone());
-                    }
-                }
-                self.dispose(source);
-                proposal.source = Some(id);
-                Input::DeliveryFailed {
-                    failure: Box::new(proposal),
-                }
-            }
+            NodeMessage::DeliveryFailed { failure } => Input::DeliveryFailed { failure },
             NodeMessage::Drain => {
                 self.draining = true;
                 Input::Drain
@@ -214,23 +190,25 @@ impl NodeTask {
         }
         self.finish_application(job);
         let failed = exit.is_err();
-        let task_failure =
-            |task: TaskIdentity| {
-                Box::new(self.tasks[&task].execution.control.prepare(
-                    TaskConclusionProposal::Failed {
-                        phase: TaskFailurePhase::Execution,
-                        cause: ExecutionFailure::from_domain(ExecutionFault("Task job panicked")),
-                    },
-                ))
-            };
+        let task_failure = |task: TaskIdentity| {
+            Box::new(self.tasks[&task].execution.control.port.job_failed(
+                TaskFailurePhase::Execution,
+                ExecutionFault("Task job panicked"),
+            ))
+        };
         let refusal = || {
-            let error = HostRejection::from_domain(
-                TaskFailureCategory::Internal,
-                ExecutionFault("Worker host job panicked"),
-            );
+            use novarocks_execution_types::failure::FailureProjection;
+            let fact = ExecutionFault("Worker host job panicked").failure_fact();
             Box::new(DomainRefusal {
                 outcome: DomainFailureOutcome::InvalidStateOrRequest,
-                failure: error.operation_failure(),
+                failure: novarocks_execution_types::operation::OperationDomainFailure::new(
+                    fact,
+                    novarocks_execution_types::SafeDetail::truncating_display(format_args!(
+                        "{:?} failure (reason {})",
+                        fact.class(),
+                        fact.reason()
+                    )),
+                ),
             })
         };
         let input = match job {

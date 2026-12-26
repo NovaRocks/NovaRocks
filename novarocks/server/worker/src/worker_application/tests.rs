@@ -220,7 +220,7 @@ fn worker_config_with_ports(
         preparation_limits: novarocks_worker::TaskPreparationLimits::default(),
         execution_runtime_config: execution_runtime_config(),
         exchange_flow_limits: super::ExchangeFlowLimits::default(),
-        scan_preparation_config: novarocks_worker::ScanPreparationConfig::try_new(
+        scan_preparation_config: novarocks_worker_execution::ScanPreparationConfig::try_new(
             64 * 1024 * 1024,
             4,
             Duration::from_millis(500),
@@ -268,8 +268,8 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::SharedFactsRequest;
-    use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
     use novarocks_worker::{FilterSenders, NodeExecutionMaterializationControl, SharedHostFactory};
+    use novarocks_worker_execution::runtime_filter::domain::BackendEnvelopeKind;
     use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
     use novarocks_worker_execution::runtime_filter_test_support::{
         delivery_envelope_for_test, participant_execution_id,
@@ -299,8 +299,8 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         Duration::from_secs(30),
         Duration::from_secs(60),
         novarocks_worker::TaskPreparationLimits::default(),
-        novarocks_worker::ScanStreamHost::new(
-            novarocks_worker::ScanPreparationConfig::try_new(
+        novarocks_worker_execution::ScanStreamHost::new(
+            novarocks_worker_execution::ScanPreparationConfig::try_new(
                 64 * 1024 * 1024,
                 4,
                 Duration::from_millis(500),
@@ -908,8 +908,8 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         Duration::from_secs(30),
         Duration::from_secs(60),
         novarocks_worker::TaskPreparationLimits::default(),
-        novarocks_worker::ScanStreamHost::new(
-            novarocks_worker::ScanPreparationConfig::try_new(
+        novarocks_worker_execution::ScanStreamHost::new(
+            novarocks_worker_execution::ScanPreparationConfig::try_new(
                 64 * 1024 * 1024,
                 4,
                 Duration::from_millis(500),

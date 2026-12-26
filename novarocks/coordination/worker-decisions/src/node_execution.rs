@@ -262,6 +262,12 @@ pub enum Effect {
         snapshot: TaskStatus,
         convergence: TaskConvergenceSnapshot,
     },
+    /// Assign one retained event to the live roster at the decision point.
+    /// Even an empty roster consumes the event before aborting the node.
+    AssignDeliverySource {
+        source: SourceId,
+        tasks: Vec<TaskIdentity>,
+    },
     PublishConclusion {
         task: TaskIdentity,
         generation: u64,

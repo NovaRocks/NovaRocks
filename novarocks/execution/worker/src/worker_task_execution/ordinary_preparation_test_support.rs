@@ -68,7 +68,7 @@ impl TaskNodeExecutionFacts for ClosedPreparationFacts {
         _: QueryExecutionId,
         _: UniqueId,
         expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
         assert!(!expects_bindings);
         Ok(None)
     }
@@ -78,7 +78,7 @@ impl TaskNodeExecutionFacts for ClosedPreparationFacts {
         _: QueryExecutionId,
         _: UniqueId,
         bindings: &BTreeSet<u32>,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
         assert!(bindings.is_empty());
         Ok(None)
     }
@@ -115,24 +115,20 @@ impl TaskNodeExecutionFacts for ClosedPreparationFacts {
         &self,
         _: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError> {
-        Err(
-            novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                catalog: handle.clone(),
-            },
-        )
+    ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError> {
+        Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+            catalog: handle.clone(),
+        })
     }
 
     fn catalog_write_execution(
         &self,
         _: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError> {
-        Err(
-            novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                catalog: handle.clone(),
-            },
-        )
+    ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError> {
+        Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+            catalog: handle.clone(),
+        })
     }
 
     fn storage_resolver(
@@ -206,8 +202,8 @@ pub fn observe_original_worker_preparation(
         facts.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
         Arc::clone(&runtime),
-        novarocks_worker::ScanStreamHost::new(
-            novarocks_worker::ScanPreparationConfig::default(),
+        crate::ScanStreamHost::new(
+            crate::ScanPreparationConfig::default(),
             crate::execution_test_support::test_scan_stream_runtime(),
             memory.create_service_observation(),
         ),

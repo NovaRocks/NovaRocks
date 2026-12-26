@@ -24,14 +24,14 @@
 //! These tests install no RPC and make no HTTP/H2 ownership claim.
 
 use novarocks_worker::{
-    ExecutionOutcome, NodeExecutionConfig, NodeExecutionHostInstance, PreparationFailure,
-    PreparationWork, PreparedTask, SharedHostFactory, StoppedExecution, TaskEndpoints,
-    TaskIngressRetirement, TaskPreparer, TaskTerminalIntent, WorkerControlReplyBody,
-    WorkerNodeExecutionReplyBody,
-    {
-        ObservationProjection, StopToken, WorkerCreateReply, WorkerNodeConfig, WorkerNodeRuntime,
-        WorkerTaskControl,
-    },
+    ExecutionOutcome, NodeExecutionConfig, NodeExecutionHostInstance, ObservationProjection,
+    SharedHostFactory, StopToken, TaskIngressRetirement, TaskTerminalIntent,
+    WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody,
+    WorkerNodeRuntime, WorkerTaskControl,
+};
+use novarocks_worker_execution::{
+    PreparationFailure, PreparationWork, PreparedTask, StoppedExecution, TaskEndpoints,
+    TaskPreparer,
 };
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -75,10 +75,10 @@ use novarocks_result_types::{
 };
 use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, HostRejection, ManualClock, PreparedTaskInstallation,
-    SharedFactsRequest, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
-    TaskProtocolObserver,
+    FinalNodeExecutionEvidence, ManualClock, PreparedTaskInstallation, SharedFactsRequest,
+    TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent, TaskProtocolObserver,
 };
+use novarocks_worker_execution::HostRejection;
 use novarocks_worker_rpc::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply,
 };
@@ -113,7 +113,7 @@ impl SharedHostFactory for FixtureNodeExecutionFactory {
         self: Arc<Self>,
         node: NodeExecutionRef,
         _: novarocks_worker::FilterSenders,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, novarocks_worker::NodeRejection> {
         Ok(Arc::new(FixtureNodeExecutionHost(node)))
     }
 }
@@ -126,7 +126,7 @@ impl NodeExecutionHostInstance for FixtureNodeExecutionHost {
         &self,
         request: SharedFactsRequest<'_>,
         _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), novarocks_worker::NodeRejection> {
         assert_eq!(request.node_execution(), self.0);
         Ok(())
     }
@@ -136,7 +136,7 @@ impl NodeExecutionHostInstance for FixtureNodeExecutionHost {
     fn advance_shared_domain(
         &self,
         _: &novarocks_execution_types::NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), novarocks_worker::NodeRejection> {
         Ok(())
     }
 }
@@ -218,8 +218,8 @@ impl PreparedTask for ReaderTask {
     fn endpoints(&self) -> Arc<dyn TaskEndpoints> {
         self.0.clone()
     }
-    fn start(&self) -> novarocks_worker::StartOutcome {
-        novarocks_worker::StartOutcome::Submitted
+    fn start(&self) -> novarocks_worker_execution::StartOutcome {
+        novarocks_worker_execution::StartOutcome::Submitted
     }
     fn poll_unstarted(&self, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
@@ -578,7 +578,7 @@ fn start_node(
         backend,
         clock,
         node_execution_factory: Arc::new(FixtureNodeExecutionFactory),
-        execution,
+        execution: Arc::new(novarocks_worker_execution::WorkerTaskJobs::new(execution)),
         execution_ports: TaskExecutionPorts::new(
             novarocks_execution::runtime::termination::Termination::worker(
                 novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,

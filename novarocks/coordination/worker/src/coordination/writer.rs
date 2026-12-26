@@ -33,15 +33,15 @@ use super::{
     subscription::{ObservationProjection, OpenResult, Subscriptions, WorkerObservationError},
 };
 use crate::{
-    HostRejection, TaskEndpoints, TaskSecondaryDiagnosticsSnapshot, WorkerControlReplyBody,
-    WorkerLocalWork, WorkerMonotonicClock,
+    TaskSecondaryDiagnosticsSnapshot, TaskUpdates, WorkerControlReplyBody, WorkerLocalWork,
+    WorkerMonotonicClock,
 };
 use novarocks_coordination_runtime::{JobExecutor, JobScope, OutstandingJobs};
-use novarocks_execution::runtime::task_control::TaskConclusionProposal;
+
 use novarocks_execution_types::{
     CredentialUpdate, NodeExecutionDomainUpdate, OperationKind, OperationOutcome, TaskDomainUpdate,
-    TaskFailureCategory, TaskFailurePhase, TaskIdentity, TaskOperationId, TaskStatus,
-    operation::DomainFailureOutcome, root_lifetime::RootRetentionClose,
+    TaskFailurePhase, TaskIdentity, TaskOperationId, TaskStatus, operation::DomainFailureOutcome,
+    root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
     control::HeaderFacts,
@@ -62,7 +62,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Instant,
 };
@@ -133,7 +133,7 @@ pub(crate) struct Services {
 pub(crate) struct Task {
     pub execution: Execution,
     pub binding: Arc<TaskReadBinding>,
-    pub endpoints: Option<Arc<dyn TaskEndpoints>>,
+    pub endpoints: Option<Arc<dyn TaskUpdates>>,
     pub exited: bool,
 }
 pub(crate) struct Waiting {
@@ -160,7 +160,7 @@ pub(crate) struct NodeTask {
     pub replies: BTreeMap<NonZeroU64, Waiting>,
     pub streams: BTreeMap<NonZeroU64, ReplySlot<OpenResult>>,
     pub initial: Option<ReplySlot<RequestReply>>,
-    pub ids: Arc<AtomicU64>,
+    pub task_jobs: Arc<dyn crate::NodeTaskJobs>,
     effects: Vec<Effect>,
     exits: VecDeque<Exit>,
     sequence: NonZeroU64,
@@ -211,10 +211,15 @@ impl NodeTask {
             let handoff = services.handoff.clone();
             JobScope::new(move |jobs| handoff(jobs))
         };
+        let task_jobs = services
+            .execution
+            .factory
+            .for_node(crate::DeliveryReporter::new(&inbox.sender));
         let shared = Shared::new(
             instance.node,
             inbox.sender.clone(),
             services.execution.handoff.clone(),
+            task_jobs.clone(),
         );
         let subscriptions =
             Subscriptions::new(instance.node, services.projection, inbox.sender.clone());
@@ -241,7 +246,7 @@ impl NodeTask {
             replies: BTreeMap::new(),
             streams: BTreeMap::new(),
             initial: None,
-            ids: Arc::default(),
+            task_jobs,
             effects: vec![],
             exits: VecDeque::new(),
             sequence: NonZeroU64::MIN,

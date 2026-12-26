@@ -44,19 +44,17 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 mod catalog_manager;
 mod catalog_manager_config;
 mod clock;
-pub mod connector_batch_transform;
-pub mod connector_write_runtime;
 mod convergence;
 mod coordination;
 pub use coordination::endpoints::{ExchangeEndpoints, ExchangeRetentionSnapshot};
-#[cfg(novarocks_dev_controls)]
-pub use coordination::ports::ThreadExitWake;
-pub use coordination::ports::{
-    ExecutionOutcome, PreparationFailure, PreparationRollback, PreparationWork, PreparedTask,
-    StartOutcome, StoppedExecution, TaskEndpoints, TaskPreparer,
+pub use coordination::execution_job::{ExecutionFault, Stage as TaskJobStage, TaskSignals};
+pub use coordination::ports::*;
+pub use coordination::preparation::{
+    PendingRollback, PreparationDispatch, QueuedPreparation, RunningPreparation,
 };
 #[cfg(novarocks_dev_controls)]
 pub use coordination::publication::TaskStatusRead;
+pub use coordination::supervision::ProtocolOwnerFailed;
 pub use coordination::{
     api::*,
     dynamic_filters::{DynamicFilterSubmission, TaskDynamicFilterCommittedNotice},
@@ -75,7 +73,6 @@ pub use coordination::{
 pub use novarocks_resource_api::stop::StopToken;
 pub use novarocks_worker_decisions::node_execution::NodeExecutionConfig;
 pub use task_creation_cost::TaskCreationProjection;
-mod credential_slot;
 mod domain;
 mod drain;
 mod failure_reason;
@@ -83,43 +80,19 @@ pub mod guarded_bytes;
 mod host;
 mod lifecycle;
 mod local_activity;
-pub mod read_attempt;
 mod receipt;
 pub mod root_result_channel;
-mod runtime_filter_error;
 
-mod task_conclusion;
 mod task_creation_cost;
 mod task_creation_gate;
 mod task_diagnostics;
-mod task_domain_execution;
 pub use local_activity::{WorkerLocalActivity, WorkerLocalWork};
 mod task_execution_ports;
 
 mod task_preparation_limits;
 mod task_protocol_event;
 
-pub use host::{TaskPreparationView, TaskScanSourceIssuer};
-pub mod connector_page_source;
-mod connector_preparation_flow;
-pub mod connector_scan_filter;
-mod connector_scan_runtime;
-pub mod connector_scan_source;
-
-/// Worker-owned runtime-filter artifacts and local resource contracts.
-pub mod runtime_filter {
-    pub mod artifact;
-    pub mod artifact_query;
-    pub mod codec;
-    pub mod connector_scan;
-    pub mod domain;
-    pub mod execution_session;
-    pub mod fixture;
-    pub mod materializer;
-    pub mod observation;
-    pub mod participant;
-    pub mod participant_ingress;
-}
+pub use host::{PreparedInstallationFailure, TaskScanSourceIssuer};
 
 pub use catalog_manager::{
     CatalogManager, CatalogManagerError, CatalogPinSnapshot, CatalogPruneResult,
@@ -131,16 +104,11 @@ pub use clock::{ManualClock, ProcessMonotonicClock, WorkerMonotonicClock};
 pub use convergence::{
     TaskConvergence, TaskConvergenceAdvance, TaskConvergenceRejection, TaskConvergenceSnapshot,
 };
-pub use coordination::ports::{
-    TaskDynamicFilterProducer, TaskDynamicFilterWriter, TaskMemorySampler, TaskStatisticsFinalizer,
-    TaskStatisticsProducer,
-};
-pub use credential_slot::NodeExecutionCredentialSlot;
 pub use domain::NodeExecutionDomains;
 pub use drain::{ShutdownAnnouncement, WorkerDrainState, WorkerServingState, WorkerShutdownHandle};
 pub use host::{
-    FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, NodeExecutionHostInstance,
-    NodeExecutionMaterializationControl, PreparationControlLoan, PreparedTaskInstallation,
+    FinalNodeExecutionEvidence, FrozenCodecContent, NodeExecutionHostInstance,
+    NodeExecutionMaterializationControl, NodeRejection, PreparedTaskInstallation,
     SharedFactsRequest, TaskIngressRetirement,
 };
 pub use lifecycle::{
@@ -163,7 +131,6 @@ pub use receipt::{
     CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
     NodeExecutionOutcome, OperationReceipt, TaskDynamicFilterRead, UpdateTaskOutcome,
 };
-pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
 pub use novarocks_worker_decisions::node_execution::NodeExecutionAbortOrigin;
 pub use task_creation_gate::{NoopTaskCreationGate, TaskCreationGate};
@@ -178,12 +145,6 @@ pub use task_protocol_event::{
     TaskProtocolEvent,
 };
 
-pub use connector_preparation_flow::ScanPreparationTimer;
-pub use connector_scan_runtime::{
-    CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
-    ConnectorReadDescriptor, ConnectorResourceBindingError, ConnectorScanRuntime,
-    RuntimeFilterSessionResolver, ScanPreparationConfig, ScanStreamHost,
-};
 pub use task_preparation_limits::{METRIC_PUBLISH_MIN_INTERVAL, TaskPreparationLimits};
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
@@ -196,3 +157,9 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 pub use novarocks_worker_decisions::observation::CoveredSubscriptionError as NodeCoveredSubscriptionError;
 
 pub use coordination::shared::{FilterSenders, SharedHostFactory};
+
+#[cfg(novarocks_dev_controls)]
+pub use coordination::{
+    execution_job::probe::{JobEvent, JobProbe},
+    preparation::Usage as PreparationUsage,
+};

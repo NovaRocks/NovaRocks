@@ -22,7 +22,8 @@ use super::super::{
 };
 use super::*;
 use crate::{
-    TaskExecutionPorts, TaskPreparationLimits, TaskPreparer, WorkerRequestError, WorkerServingState,
+    TaskExecutionPorts, TaskJobFactory, TaskPreparationLimits, WorkerRequestError,
+    WorkerServingState,
 };
 use futures::FutureExt;
 use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor};
@@ -34,7 +35,7 @@ pub struct WorkerNodeConfig {
     pub backend: WorkerProcessId,
     pub clock: Arc<dyn WorkerMonotonicClock>,
     pub node_execution_factory: Arc<dyn SharedHostFactory>,
-    pub execution: Arc<dyn TaskPreparer>,
+    pub execution: Arc<dyn TaskJobFactory>,
     pub execution_ports: TaskExecutionPorts,
     pub node_execution: NodeExecutionConfig,
     pub preparation: TaskPreparationLimits,
@@ -144,7 +145,7 @@ impl WorkerNodeRuntime {
             execution: ExecutionService {
                 queue: pool.queue.clone(),
                 ports: ports.clone(),
-                preparer: config.execution,
+                factory: config.execution,
                 executor: JobExecutor::data(config.data),
                 handoff: Arc::new(move |jobs| {
                     let _ = steps.send(Event::Steps(jobs));
