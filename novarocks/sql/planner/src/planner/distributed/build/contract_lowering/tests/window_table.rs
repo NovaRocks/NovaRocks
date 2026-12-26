@@ -453,7 +453,14 @@ pub(in crate::planner::distributed::build) fn window_fixture(
                 window_exprs: vec![window],
                 output_columns: vec![input.clone(), output.clone()],
             }),
-            children: vec![values(vec![input.clone()], vec![vec![integer(9)]])],
+            children: vec![super::fixtures::sorted_input(
+                values(vec![input.clone()], vec![vec![integer(9)]]),
+                vec![reference(&input)],
+                vec![
+                    super::fixtures::sort_item(&input, true, true),
+                    super::fixtures::sort_item(&input, true, false),
+                ],
+            )],
             output_columns: vec![input, output],
             stats: stats(),
             probe_runtime_filters: vec![],
