@@ -92,10 +92,22 @@ fn retained_order_requires_an_orderable_declaration_and_a_plain_aggregate_input(
         true,
     )));
     let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    // Dictionary encoding is a runtime fact. The installed declaration
+    // describes the decoded value that an aggregate receives.
+    let decoded = ty(dictionary, true);
+    assert_eq!(decoded.data_type(), &DataType::Utf8);
+    assert!(RetainedOrder::supports(&decoded, &mut || Ok::<_, ()>(())).unwrap());
     for unsupported in [
         ty(map.data_type().clone(), true),
         ty(nested, true),
-        ty(dictionary, true),
+        ty(
+            DataType::ListView(Arc::new(arrow_schema::Field::new(
+                "item",
+                DataType::Int32,
+                true,
+            ))),
+            true,
+        ),
         FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,

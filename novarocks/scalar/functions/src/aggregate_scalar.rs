@@ -200,10 +200,7 @@ impl RetainedOrder {
                     }
                     Ok(true)
                 }
-                DataType::Dictionary(..)
-                | DataType::RunEndEncoded(..)
-                | DataType::ListView(_)
-                | DataType::LargeListView(_) => Ok(false),
+                DataType::ListView(_) | DataType::LargeListView(_) => Ok(false),
                 _ => Ok(true),
             }
         }
