@@ -36,6 +36,10 @@ from . import cloud_command
 from .plan import parse_time, timestamp
 
 
+class AssistantRestarted(RuntimeError):
+    """The command observer stopped without establishing the guest outcome."""
+
+
 def preparation_archive(sha, directory):
     repo = Path(__file__).resolve().parents[3]
     resolved = subprocess.check_output(['git', '-C', repo, 'rev-parse', '--verify', sha + '^{commit}'],
@@ -285,6 +289,8 @@ class SSHGuest:
         command = cloud_command.dispatch(self.config, self.ecs, self.instance_id, script, self.control_deadline,
                                          persist=persist, now=self.now, sleep=self.sleep)
         result = cloud_command.wait(self.config, self.ecs, command, now=self.now, sleep=self.sleep)
+        if result['status'] == 'Terminated' and result.get('error_code') == 'ClientRestarted':
+            raise AssistantRestarted(f'Cloud Assistant restarted during {name}; original outcome unknown')
         if result['status'] != 'Success' or result['exit_code'] != 0 or result.get('dropped'):
             raise ValueError(f'trusted Cloud Assistant operation {name} failed or returned truncated output')
         return result['output']

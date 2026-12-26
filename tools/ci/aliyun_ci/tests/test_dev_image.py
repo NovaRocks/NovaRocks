@@ -25,7 +25,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_image, dev_storage
 from aliyun_ci.ports import APIError
@@ -182,6 +182,41 @@ class CaptureECS(ECS):
                 return {'Images': {'Image': []}}
             return {'Images': {'Image': [self.image] if self.image else []}}
         return super().call(action, **params)
+
+
+class BakeUnitTest(unittest.TestCase):
+    def test_cloud_assistant_restart_recovers_the_original_systemd_job(self):
+        guest = Mock()
+        guest.now.return_value = NOW
+        guest._cloud.side_effect = [None, dev_image.AssistantRestarted('ClientRestarted')]
+        guest._upload.return_value = 'd' * 64
+        guest.read_file.return_value = b'log'
+        facts = dict(user='ubuntu', home='/home/ubuntu', architecture='x86_64',
+                     os='ubuntu-24.04', preparation_sha='a'*40)
+        guest._run.side_effect = [
+            b'LoadState=loaded\nActiveState=active\nSubState=running\n',
+            b'LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\nExecMainStatus=0\n',
+            b'yes', json.dumps(facts).encode()]
+        original = dict(ssh=dict(user='ubuntu', home='/home/ubuntu'), token='b'*64,
+                        preparation_sha='a'*40, deadline='2099-01-01T00:00:00Z')
+        with tempfile.TemporaryDirectory() as temp:
+            result = dev_image.guest_bake(guest, Path('archive'), original, Mock(directory=Path(temp)), Store(), 'key')
+        self.assertEqual(result['preparation_sha'], original['preparation_sha'])
+        self.assertEqual(guest._cloud.call_count, 2)
+        unit = 'novarocks-dev-bake-' + 'b' * 24 + '.service'
+        self.assertIn(unit, guest._cloud.call_args.args[0])
+        self.assertIn('systemd-run', guest._cloud.call_args.args[0])
+        self.assertEqual([call.args[0][-1] for call in guest._run.call_args_list[:2]], [unit, unit])
+
+    def test_missing_bake_is_unknown_and_failed_bake_is_terminal(self):
+        guest = Mock()
+        guest.now.return_value = NOW
+        guest._run.side_effect = [b'LoadState=not-found\n', b'LoadState=loaded\nActiveState=failed\nResult=exit-code\n']
+        with self.assertRaisesRegex(RuntimeError, 'unknown'):
+            dev_image.observe_bake(guest, 'unit', '2099-01-01T00:00:00Z')
+        with self.assertRaisesRegex(ValueError, 'exit-code'):
+            dev_image.observe_bake(guest, 'unit', '2099-01-01T00:00:00Z')
+        guest._cloud.assert_not_called()
 
 
 class BuildRecoveryTest(unittest.TestCase):

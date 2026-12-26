@@ -34,7 +34,7 @@ from .dev_image_binding import image_root
 from .config import validate_config
 from .dev_task import close_dev, run_dev
 from .dev_timing import Timeline, check_identity, first_query
-from .dev_transport import SSHGuest, guest_connection, preparation_archive
+from .dev_transport import AssistantRestarted, SSHGuest, guest_connection, preparation_archive
 from .image import run_command, wait_stopped
 from .lifecycle import UNKNOWN, delete_exact, tag_query
 from .plan import parse_time
@@ -82,6 +82,26 @@ def get_version(ecs, region, template, version):
     return rows[0]['LaunchTemplateData']
 
 
+def observe_bake(guest, unit, deadline):
+    # Only systemd owns the long-running job. Reconnecting must never restart it.
+    while guest.now() < parse_time(deadline):
+        try:
+            raw = guest._run(['systemctl', 'show', '--property=LoadState,ActiveState,SubState,Result,ExecMainStatus',
+                              unit])
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError('original bake unit could not be observed') from error
+        fields = dict(line.split('=', 1) for line in raw.decode().splitlines() if '=' in line)
+        if fields.get('LoadState') != 'loaded':
+            raise RuntimeError('original bake unit status is unknown')
+        if fields.get('ActiveState') == 'failed':
+            raise ValueError('image preparation failed: ' + fields.get('Result', 'unknown'))
+        if (fields.get('ActiveState') == 'active' and fields.get('SubState') == 'exited'
+                and fields.get('Result') == 'success' and fields.get('ExecMainStatus') == '0'):
+            return
+        guest.sleep(5)
+    raise TimeoutError('original image preparation exceeded its work deadline')
+
+
 def guest_bake(guest, archive, opening, timeline, oss, key):
     work = '/run/novarocks-dev-bake-' + opening['token'][:24]
     user, home = opening['ssh']['user'], opening['ssh']['home']
@@ -95,7 +115,7 @@ install -d -m 0700 -o "$2" "$1/upload"
 base=$1
 exec 9>"$base/bake.lock"
 flock -x 9
-if test -f /opt/novarocks-dev/image.json; then exit 0; fi
+if test "$(systemctl show --value -p LoadState "$6")" = loaded; then exit 0; fi
 if test ! -d "$base/source"; then
   archive=$(mktemp "$base/.source-archive.XXXXXXXX")
   root=$(mktemp -d "$base/.source-tree.XXXXXXXX")
@@ -109,16 +129,30 @@ if test ! -d "$base/source"; then
 fi
 touch "$base/bake.log"
 chmod 0644 "$base/bake.log"
-/usr/bin/python3 -I "$base/source/tools/ci/aliyun_ci/image/dev-bake.py" prepare --source "$base/source" \
-  --user "$2" --sha "$4" --home "$5" >> "$base/bake.log" 2>&1
+systemd-run --unit="$6" --property=Type=exec --property=RemainAfterExit=yes \
+  --property="RuntimeMaxSec=$7" --property="StandardOutput=append:$base/bake.log" \
+  --property=StandardError=inherit -- /usr/bin/flock -x "$base/bake.lock" \
+  /usr/bin/python3 -I "$base/source/tools/ci/aliyun_ci/image/dev-bake.py" prepare --source "$base/source" \
+  --user "$2" --sha "$4" --home "$5"
 '''
+    unit = Path(work).name + '.service'
+    seconds = int((parse_time(opening['deadline']) - guest.now()).total_seconds())
+    if seconds <= 0:
+        raise TimeoutError('original builder work deadline expired')
     try:
-        guest._cloud(shlex.join(['bash', '-ec', prepare, 'builder', work, user, digest,
-                                 opening['preparation_sha'], home]), 'builder-prepare')
+        try:
+            guest._cloud(shlex.join(['bash', '-ec', prepare, 'builder', work, user, digest,
+                                     opening['preparation_sha'], home, unit, str(seconds)]), 'builder-prepare')
+        except AssistantRestarted:
+            timeline.mark('builder_dispatch_interrupted')
+        observe_bake(guest, unit, opening['deadline'])
     finally:
         path = work + '/bake.log'
-        readable = guest._run(['sh', '-c', 'if test -r "$1"; then printf yes; fi', 'read-log', path])
-        log = guest.read_file(path) if readable == b'yes' else b''
+        try:
+            readable = guest._run(['sh', '-c', 'if test -r "$1"; then printf yes; fi', 'read-log', path])
+            log = guest.read_file(path) if readable == b'yes' else b''
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError('builder log observation interrupted') from error
         (timeline.directory / 'bake.log').write_bytes(log)
         digest_log = hashlib.sha256(log).hexdigest()
         log_key = key + '/logs/' + digest_log + '.log'
