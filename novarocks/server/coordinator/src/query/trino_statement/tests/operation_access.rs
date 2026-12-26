@@ -355,7 +355,7 @@ async fn view_observation_precedes_transfer_and_existence_skips_analysis() {
                 let session = service.open_coordinator_statement_session(request(&service, &host)).unwrap();
                 let result = execute(&session, sql).await;
                 session.close();
-                workload.wait_until_no_root_responsibilities().await;
+                workload.wait_until_idle().await;
                 result
             };
             run("CREATE VIEW src AS SELECT 1 AS x").await.unwrap();
@@ -424,7 +424,7 @@ async fn describe_explain_and_create_use_the_transferred_view_owner() {
                     .unwrap();
                 let result = execute(&session, sql).await;
                 session.close();
-                workload.wait_until_no_root_responsibilities().await;
+                workload.wait_until_idle().await;
                 result
             };
             run("CREATE VIEW src SECURITY INVOKER AS SELECT 1 AS x")
@@ -493,7 +493,7 @@ async fn create_view_can_cancel_an_owner_lookup_while_resolving_its_definition()
                 .await
                 .unwrap();
             create.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
             let (started, entered) = tokio::sync::oneshot::channel();
             *groups.pending.lock().unwrap() = Some(started);
             let pending = session();
@@ -506,13 +506,13 @@ async fn create_view_can_cancel_an_owner_lookup_while_resolving_its_definition()
             pending.cancel_current(QueryCancellationReason::ClientCancelRequested);
             assert!(work.await.is_err());
             pending.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
             let retry = session();
             execute(&retry, "CREATE VIEW dst AS SELECT x FROM src")
                 .await
                 .unwrap();
             retry.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
             assert_eq!(*groups.calls.lock().unwrap(), ["alice", "alice"]);
         },
     )
@@ -831,7 +831,7 @@ mod materialized_view_transfer {
                         .unwrap();
                     let result = execute(&session, &sql).await;
                     session.close();
-                    workload.wait_until_no_root_responsibilities().await;
+                    workload.wait_until_idle().await;
                     result
                 };
                 let transfers = || {

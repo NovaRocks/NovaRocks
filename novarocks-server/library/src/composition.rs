@@ -61,7 +61,7 @@ use novarocks_worker_server::worker_application::{BackendCatalogDeployment, Work
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_execution_types::OperationWaitCaps;
-use novarocks_workload_control::WorkloadConfig;
+use novarocks_query_admission::AdmissionConfig;
 
 use crate::connector_manifest::ConnectorManifest;
 use crate::scan_io::ScanIoServices;
@@ -844,9 +844,9 @@ pub(crate) fn compose_coordinator_role_config(
 
 fn compose_coordinator_workload_policy(
     runtime: &crate::app_config::RuntimeConfig,
-) -> anyhow::Result<WorkloadConfig> {
+) -> anyhow::Result<AdmissionConfig> {
     let input = &runtime.coordinator_workload;
-    let workload = WorkloadConfig {
+    let workload = AdmissionConfig {
         query_concurrency_limit: input.concurrency_limit,
         waiting_limit: input.waiting_limit,
     };
@@ -867,7 +867,7 @@ fn compose_coordinator_workload_runtime(
     runtime: &crate::app_config::RuntimeConfig,
 ) -> anyhow::Result<(
     LogicalExecutionSupervisorConfig,
-    WorkloadConfig,
+    AdmissionConfig,
     CoordinatorCapacityInputs,
 )> {
     let input = &runtime.coordinator_workload;
@@ -1127,11 +1127,12 @@ mod coordinator_runtime_policy_tests {
         let mut runtime = crate::app_config::RuntimeConfig::default();
         runtime.coordinator_workload.waiting_limit = 0;
         let error = validate_coordinator_workload(&runtime).unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<novarocks_workload_control::WorkError>()
-                .is_some()
-        );
+        assert!(matches!(
+            error.downcast_ref::<novarocks_query_admission::AdmissionError>(),
+            Some(novarocks_query_admission::AdmissionError::InvalidConfig(
+                "waiting_limit"
+            ))
+        ));
     }
     #[test]
     fn concurrency_is_independent_of_result_holders() {

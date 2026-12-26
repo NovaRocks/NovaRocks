@@ -148,20 +148,21 @@ impl StopSource {
     }
 
     pub fn request_stop(&self) {
-        let waiters = {
-            let mut waiters = self
-                .signal
-                .waiters
-                .lock()
-                .expect("stop signal mutex poisoned");
-            if self.signal.stopped.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            std::mem::take(&mut *waiters)
-        };
-        for waker in waiters.into_values() {
+        for waker in self.take_stop_waiters() {
             waker.wake();
         }
+    }
+
+    /// Publish the stop before handing the original waiters to a supervised
+    /// dispatcher. Subsequent registrations observe the stop immediately.
+    pub fn take_stop_waiters(&self) -> impl ExactSizeIterator<Item = Waker> + use<> {
+        let mut waiters = self
+            .signal
+            .waiters
+            .lock()
+            .expect("stop signal mutex poisoned");
+        self.signal.stopped.store(true, Ordering::Release);
+        std::mem::take(&mut *waiters).into_values()
     }
 
     pub fn is_stopped(&self) -> bool {

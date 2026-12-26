@@ -22,21 +22,22 @@
 //! submit from their statement to the dispatch instance.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use novarocks_coordination_types::ExecutorKind;
 use novarocks_failure_types::{FailureFact, FailureProjection};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::cpu::{ElasticExecutor, ElasticExecutorObservation, ElasticExecutorOwner};
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkOwner, WorkScope};
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_results::ResultWindowAlias;
 
 use tokio::runtime::Handle;
 
-mod child_admission;
+mod admission;
 mod io_job;
 mod stable_job;
-pub(crate) use child_admission::ConnectorBlockingIoAdmission;
+pub(crate) use admission::ConnectorBlockingIoAdmission;
 pub(crate) use io_job::ConnectorIoJob;
 pub(crate) use stable_job::ConnectorOperationJob;
 
@@ -56,7 +57,7 @@ struct OriginalFailure {
 
 enum OriginalFailureCause {
     Preserving(novarocks_query::cpu::ExecutorJobFailure),
-    Admission(WorkError),
+    Admission(StatementError),
     Publication(novarocks_query::cpu::ElasticPublishRefusal),
 }
 
@@ -81,7 +82,7 @@ impl std::error::Error for OriginalFailure {
     }
 }
 impl ConnectorBlockingIoError {
-    pub(crate) fn admission_refusal(&self) -> Option<&WorkError> {
+    pub(crate) fn admission_refusal(&self) -> Option<&StatementError> {
         match &self.original.cause {
             OriginalFailureCause::Admission(error) => Some(error),
             _ => None,
@@ -121,66 +122,35 @@ impl FailureProjection for ConnectorBlockingIoError {
     }
 }
 
-/// One source/call responsibility, derived before dispatch from the original
-/// admitted scope. The existing scope-record bound limits these cells; this
-/// does not acquire a second business, execution or Connector permit.
+/// A retained I/O input keeps its exact statement and window through the
+/// original worker exit, even when its caller has stopped waiting.
 pub(crate) struct ConnectorBlockingIoResponsibility(Arc<ResponsibilityCell>);
 
 struct ResponsibilityCell {
-    owner: Option<WorkOwner>,
-    pending_joins: AtomicUsize,
-    _window: Option<ResultWindowAlias>,
-}
-
-impl Drop for ResponsibilityCell {
-    fn drop(&mut self) {
-        let Some(owner) = self.owner.take() else {
-            return;
-        };
-        if *self.pending_joins.get_mut() == 0 {
-            // This private child owns no receiver or remote cancellation
-            // delivery. Its last backing alias and every original join have
-            // exited, so its own pending Cancel is now obsolete.
-            owner.complete_after_terminal_cancel_settled();
-        } else {
-            // An original owner lost before observing its actual job exit
-            // has no exit proof. WorkOwner::drop records an orphan, keeping
-            // Host drain fail-closed instead of inventing a successful join.
-            drop(owner);
-        }
-    }
+    statement: StatementContext,
+    window: ResultWindowAlias,
 }
 
 impl ConnectorBlockingIoResponsibility {
-    pub(crate) fn admit(scope: &WorkScope, window: &ResultWindowAlias) -> Result<Self, WorkError> {
-        if !window.is_for_scope(scope) {
-            return Err(WorkError::Conflict);
+    pub(crate) fn admit(
+        scope: &StatementContext,
+        window: &ResultWindowAlias,
+    ) -> Result<Self, StatementError> {
+        if !window.belongs_to(scope.results()) {
+            return Err(StatementError::Conflict);
         }
-        let owner = scope.child_inherited()?;
-        let delegated = match window.for_child(&owner.scope()) {
-            Ok(window) => window,
-            Err(error) => {
-                // No call, source or receiver was installed for this child.
-                owner.complete_after_terminal_cancel_settled();
-                return Err(error);
-            }
-        };
+        scope.check()?;
         Ok(Self(Arc::new(ResponsibilityCell {
-            owner: Some(owner),
-            pending_joins: AtomicUsize::new(0),
-            _window: Some(delegated),
+            statement: scope.clone(),
+            window: window.clone(),
         })))
     }
 
-    pub(crate) fn scope(&self) -> Result<WorkScope, WorkError> {
-        self.0
-            .owner
-            .as_ref()
-            .map(WorkOwner::scope)
-            .ok_or(WorkError::Released)
+    pub(crate) fn scope(&self) -> Result<StatementContext, StatementError> {
+        Ok(self.0.statement.clone())
     }
-    pub(crate) fn window(&self) -> Result<ResultWindowAlias, WorkError> {
-        self.0._window.clone().ok_or(WorkError::Released)
+    pub(crate) fn window(&self) -> Result<ResultWindowAlias, StatementError> {
+        Ok(self.0.window.clone())
     }
     /// Fixed backing alias, retained after all other fields of an enclosing
     /// source/result have been destroyed. It cannot authorize another job.
@@ -189,44 +159,18 @@ impl ConnectorBlockingIoResponsibility {
     }
 
     pub(crate) fn join_pin(&self) -> ConnectorBlockingIoJoinPin {
-        ConnectorBlockingIoJoinPin::new(&self.0)
+        ConnectorBlockingIoJoinPin(self.0.clone())
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct ConnectorBlockingIoBacking(#[allow(dead_code)] Arc<ResponsibilityCell>);
 
-/// Remains in the original header outside the panic-able synchronous apply.
-/// Marked joined after observing the original actual exit or after withdrawing
-/// and destroying the original input before queue publication.
-pub(crate) struct ConnectorBlockingIoJoinPin {
-    cell: Arc<ResponsibilityCell>,
-    joined: AtomicBool,
-}
-
+/// Held in the stable job header until the original join or withdrawal.
+pub(crate) struct ConnectorBlockingIoJoinPin(Arc<ResponsibilityCell>);
 impl ConnectorBlockingIoJoinPin {
-    fn new(cell: &Arc<ResponsibilityCell>) -> Self {
-        cell.pending_joins
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-            .expect("finite original Connector joins cannot overflow");
-        Self {
-            cell: Arc::clone(cell),
-            joined: AtomicBool::new(false),
-        }
-    }
-
-    /// The thread that used the responsibility has returned.
     pub(crate) fn joined(self) {
-        self.joined.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for ConnectorBlockingIoJoinPin {
-    fn drop(&mut self) {
-        if self.joined.load(Ordering::Acquire) {
-            let previous = self.cell.pending_joins.fetch_sub(1, Ordering::AcqRel);
-            assert!(previous != 0, "original Connector join pin underflow");
-        }
+        drop(self.0)
     }
 }
 
@@ -302,24 +246,27 @@ impl ConnectorBlockingIoSupervisor {
     pub(crate) fn install_connector_creator_cpu(
         &self,
         cpu: crate::query_execution::internal_result_cpu::InternalResultCpu,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         self.connector_creator
             .set(cpu)
-            .map_err(|_| WorkError::Conflict)
+            .map_err(|_| StatementError::Conflict)
     }
 
-    pub(crate) fn validate_original_read_runtime(&self) -> Result<(), WorkError> {
-        self.connector_creator.get().ok_or(WorkError::NotReady)?;
+    pub(crate) fn validate_original_read_runtime(&self) -> Result<(), StatementError> {
+        self.connector_creator
+            .get()
+            .ok_or(StatementError::NotReady)?;
         Ok(())
     }
 
     pub(crate) fn connector_creator_cpu(
         &self,
-    ) -> Result<crate::query_execution::internal_result_cpu::InternalResultCpu, WorkError> {
+    ) -> Result<crate::query_execution::internal_result_cpu::InternalResultCpu, StatementError>
+    {
         self.connector_creator
             .get()
             .cloned()
-            .ok_or(WorkError::NotReady)
+            .ok_or(StatementError::NotReady)
     }
 
     /// The runtime this lane's work is admitted onto.
@@ -333,7 +280,6 @@ impl ConnectorBlockingIoSupervisor {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -343,10 +289,11 @@ pub(crate) mod tests {
         let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
         let missing_creator = matches!(
             supervisor.validate_original_read_runtime(),
-            Err(WorkError::NotReady)
+            Err(StatementError::NotReady)
         );
-        let mut control = novarocks_workload_control::WorkloadControl::try_new_counted(
-            novarocks_workload_control::WorkloadConfig::default(),
+        let mut control = novarocks_query::cancellation::deadlines::StatementService::new(
+            novarocks_query_admission::AdmissionConfig::default(),
+            std::task::Waker::wake,
         )
         .unwrap();
         let config = novarocks_query::cpu::CoordinatorCpuExecutorConfig::new(
@@ -356,7 +303,7 @@ pub(crate) mod tests {
         let mut creator =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
                 config,
-                &mut control.owner,
+                &mut control,
             )
             .unwrap();
         supervisor
@@ -371,11 +318,11 @@ pub(crate) mod tests {
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
-        control.owner.close_admission();
-        let exited = control.owner.shutdown();
+        control.admission.close();
+
         assert!(missing_creator);
         assert!(installed);
-        assert!(exited.is_ok());
+        control.assert_idle();
     }
 
     pub(crate) struct OriginalExecutorsFixture {
@@ -410,30 +357,27 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn admitted() -> (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::RootWork,
-        novarocks_workload_control::ResultWindowGrant,
+        novarocks_query::cancellation::deadlines::StatementService,
+        novarocks_query::test_support::AdmittedQuery,
+        novarocks_query_results::ResultWindowGrant,
     ) {
-        admitted_class(novarocks_workload_control::ResultWindowClass::Internal)
+        admitted_class(novarocks_query_results::ResultWindowClass::Internal)
     }
 
     pub(crate) fn admitted_class(
-        class: novarocks_workload_control::ResultWindowClass,
+        class: novarocks_query_results::ResultWindowClass,
     ) -> (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::RootWork,
-        novarocks_workload_control::ResultWindowGrant,
+        novarocks_query::cancellation::deadlines::StatementService,
+        novarocks_query::test_support::AdmittedQuery,
+        novarocks_query_results::ResultWindowGrant,
     ) {
-        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .expect("workload")
-            .owner;
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("workload");
 
-        control.mark_ready().expect("ready");
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
-            .expect("original admitted work");
+        control.admission.open();
+        let (root, window) = control.test_window(class);
         (control, root, window)
     }
 

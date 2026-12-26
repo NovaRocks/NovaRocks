@@ -37,8 +37,8 @@ use novarocks_query::session_control::{
     GovernedStatementResidual, GovernedStatementVisibilitySealOutcome, StatementActionValue,
 };
 use novarocks_query::sql::session::registry::SessionPropertyRegistry;
+use novarocks_query::statement_error::StatementError;
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -294,7 +294,7 @@ impl GovernedStatementAction for SetStatementAction {
             if target.is_some() {
                 return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "SET residual receiver is occupied",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
             }
             *target = Some(self.tail.take().expect("the original whole-SET residual"));

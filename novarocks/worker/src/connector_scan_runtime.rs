@@ -357,21 +357,39 @@ pub struct ConnectorScanRuntime {
 pub struct ScanStreamHost {
     preparation: ScanPreparationConfig,
     timer: Arc<crate::ScanPreparationTimer>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    _fixture_timer: Option<Arc<crate::ScanPreparationTimerService>>,
     runtime: tokio::runtime::Handle,
 }
 
 impl ScanStreamHost {
-    /// Starts the host's preparation timer; the caller keeps one host per BE
-    /// application.
+    /// Each scan may schedule deadlines. The Worker keeps the only thread join.
     pub fn new(
         preparation: ScanPreparationConfig,
         runtime: tokio::runtime::Handle,
-        timer_observation: novarocks_memory::LaneShards,
+        timer: Arc<crate::ScanPreparationTimer>,
     ) -> Self {
         Self {
             preparation,
-            timer: crate::ScanPreparationTimer::new(timer_observation),
+            timer,
             runtime,
+            #[cfg(any(test, novarocks_dev_controls))]
+            _fixture_timer: None,
+        }
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn for_test(
+        preparation: ScanPreparationConfig,
+        runtime: tokio::runtime::Handle,
+        observation: novarocks_memory::LaneShards,
+    ) -> Self {
+        let owner = crate::ScanPreparationTimerService::start(observation).unwrap();
+        Self {
+            preparation,
+            runtime,
+            timer: owner.scheduler(),
+            _fixture_timer: Some(Arc::new(owner)),
         }
     }
 

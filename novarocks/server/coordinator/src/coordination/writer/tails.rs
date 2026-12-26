@@ -31,7 +31,7 @@ pub(in crate::coordination) struct Tails {
     retiring: bool,
     retired: Option<
         tokio::sync::oneshot::Receiver<
-            std::result::Result<(), novarocks_workload_control::WorkError>,
+            std::result::Result<(), novarocks_query::statement_error::StatementError>,
         >,
     >,
 }

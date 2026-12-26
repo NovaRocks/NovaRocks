@@ -21,7 +21,7 @@
 use novarocks_connector_types::{ConnectorCodecError, ConnectorError};
 use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_workload_control::WorkError;
+use novarocks_query::statement_error::StatementError;
 use std::{error::Error, fmt};
 
 /// The original CPU packet authors the execution fact; an admission refusal,
@@ -29,7 +29,7 @@ use std::{error::Error, fmt};
 #[derive(Clone, Debug)]
 pub(crate) struct ConnectorReadCpuFailure {
     pub(crate) execution: ExecutionFailureInput,
-    pub(crate) admission: Option<WorkError>,
+    pub(crate) admission: Option<StatementError>,
 }
 impl fmt::Display for ConnectorReadCpuFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -59,7 +59,7 @@ pub(crate) enum ConnectorReadError {
     },
     Work {
         context: Option<String>,
-        error: WorkError,
+        error: StatementError,
     },
     Cpu(ConnectorReadCpuFailure),
     Original(SharedFailureCause),
@@ -159,8 +159,8 @@ impl From<ConnectorCodecError> for ConnectorReadError {
         }
     }
 }
-impl From<WorkError> for ConnectorReadError {
-    fn from(error: WorkError) -> Self {
+impl From<StatementError> for ConnectorReadError {
+    fn from(error: StatementError) -> Self {
         Self::Work {
             context: None,
             error,
@@ -221,7 +221,7 @@ mod tests {
         use novarocks_connector_types::{ConnectorCodecErrorKind, ConnectorFieldPath};
         let codec = ConnectorCodecError::from_domain(
             ConnectorFieldPath::root("relation"),
-            WorkError::CapacityWaitTimeout,
+            StatementError::ArithmeticOverflow,
         );
         let original = Error::source(&codec)
             .and_then(|source| source.downcast_ref::<SharedFailureCause>())
@@ -247,14 +247,14 @@ mod tests {
     #[test]
     fn cpu_result_retains_complete_selected_input_and_typed_admission_evidence() {
         let execution = ExecutionFailureInput::new(
-            WorkError::Closed.failure_fact(),
+            StatementError::Closed.failure_fact(),
             novarocks_execution_types::SafeDetail::truncating("original CPU executor closure"),
             ExecutionFailureSite::Coordinator,
         );
         // The selected execution fact is authoritative even if an independently
         // retained admission observation carries another class.
         let admission =
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested);
+            StatementError::Cancelled(novarocks_query_admission::CancellationReason::Requested);
         let error = ConnectorReadError::Cpu(ConnectorReadCpuFailure {
             execution: execution.clone(),
             admission: Some(admission.clone()),
@@ -267,7 +267,9 @@ mod tests {
         assert_eq!(retained.execution.site(), ExecutionFailureSite::Coordinator);
         assert_eq!(retained.admission.as_ref(), Some(&admission));
         assert_eq!(
-            Error::source(retained).unwrap().downcast_ref::<WorkError>(),
+            Error::source(retained)
+                .unwrap()
+                .downcast_ref::<StatementError>(),
             Some(&admission)
         );
     }

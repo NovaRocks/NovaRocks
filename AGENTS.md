@@ -143,8 +143,8 @@ SQL client
    NodeExecution 指同一次查询执行在一个 Worker 进程上共享的协议状态和工作，QueryContext 只指查询资源上下文；Task 只指协议 task，
    plan fragment 与 commit fragment 保留。execution、worker、coordination 中的 driver
    只指 pipeline driver，调度单元为 DriverRunner。Lease 只用于限时、可续约的授予；
-   Role 不用于义务；Handle 只用于惰性引用。两类必须消费的义务均以 Obligation 结尾，
-   没有 Drop 的类型也不例外，文档须说明是否受检。测试消费的日志标记须先在
+   Role 不用于义务；Handle 只用于惰性引用。必须消费的义务以 Obligation 结尾，没有 Drop 的类型也不例外，文档须说明是否受检。
+   远端跟踪单独记录活动、结清证据与未知结果。测试消费的日志标记须先在
    `novarocks/observation/markers/src/lib.rs` 注册，生产方与 Rust 消费方共用常量。
 
 9. **对齐业界的平衡点，不做比业界更严的设计**
@@ -365,7 +365,7 @@ SQL client
   完整正文和有效类别选组。顶层查询属性整批生效后申请名额。只有需要入队且有等待位时才要求正优先级。
   默认组仍按 FIFO，见 [ADR-0410](docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)。
 
-- `novarocks/resource/workload-control/src/admission.rs` 与 Query Application 的
+- `novarocks/query/admission/src/admission.rs` 与 Query Application 的
   `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
   获准后再查表和规划。会话命令、SQL kill_query 与普通读写同组，子计算和发布沿用原许可。
   管理 PUT /v1/query/:id/killed 与 DELETE /v1/query/:id 按调用者和原 ID 找取消决定。
@@ -378,6 +378,9 @@ SQL client
   `novarocks/server/coordinator/src/query/command_task.rs` 由角色监督一次命令，调用者只等待结果。
   命令及正常残余按来源独立推进，排空检查全部登记，最后移除时通知等待者。
   清理截止按当前阶段复核，终局仍有清单时单独保管。见 [ADR-0406](docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)。
+  `cancellation/deadlines.rs` 的 StatementService 保管语句决定与期限，准入和结果分别由
+  `novarocks/query/admission` 与 `novarocks/query/results` 负责。FE 排空依次检查已领取未结算语句和
+  HTTP 待首次交付终页，许可归零仍可能需要取页。见 ADR-0414。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
   `cancellation/planning.rs::within_planning_limit` 为每段规划计时，新增规划流程要从原语句的取消视图进入。
@@ -727,7 +730,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
   与 `PreparationControlLoan` 从原 Task 提供控制访问及 scan 工作的作用域。
   Execution 与 RPC 适配器消费签发结果，身份和启动入口由原工作持有者提供。
-  其他工作凭证与服务移交见 [ADR-0218](docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)。
+  Worker 监督订阅和扫描准备计时，服务启动与收尾见 [ADR-0414](docs/adr/ADR-0414-own-statement-admission-delivery-and-execution-separately.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/dependency.rs`
   Operator dependency management.
@@ -1337,14 +1340,14 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
 - 根 `clippy.toml` 默认禁止裸启动 API，是禁用清单的唯一出处；新增共享 crate 没有近邻
   配置时自动受其约束。BE 每个 Task 由原执行作业推进，准备线程由 Worker 的 Pool 收取。
   FE 每段逻辑执行的作业由 `coordination/jobs/scopes.rs` 登记和收取，见 ADR-0370。
-  服务 carrier 与已有凭证的私有提交点仅在最小位置写
+  由服务或作业监督者负责收尾的私有提交点仅在最小位置写
   `#[expect(clippy::disallowed_methods, reason = "...")]`（类型禁令用对应 lint），
-  不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0218。
+  不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0414。
 - Clippy 只读取离 crate 最近的一份 `clippy.toml`，不合并；修改根禁令时核对
-  `rpc-trust`、`worker-decisions` 的现有近邻限制并同步根清单，
+  `rpc-trust`、`worker-decisions`、`attempt`、`logical-execution`、`query/statements` 的现有近邻限制并同步根清单，
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   新增 BE 生产消费者或承担共享职责时，按实际依赖重新审查豁免和启动入口。
-  `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
+  `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0414。
 - 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/zh/developer-guide/development/spi-boundary.md) 与 [Memory](docs/guides/zh/developer-guide/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
 
@@ -1591,7 +1594,7 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **工作签发、退出与启动入口** 见 ADR-0218 和 ADR-0378。
+- **语句准入、交付与作业监督** 见 ADR-0414 和 ADR-0378。
   先看 `novarocks/worker/src/coordination/{ports,execution_job,shared}.rs`、
   `novarocks/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。

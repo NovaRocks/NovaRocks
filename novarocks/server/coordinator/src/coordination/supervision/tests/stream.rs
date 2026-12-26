@@ -44,12 +44,12 @@ async fn original_writer_loss_cannot_retract_end_or_a_sealed_page() {
             .control
             .begin_queued_governed_query_statement_with_result(
                 session,
-                &b.workload.root_admission(),
+                &b.workload,
                 None,
                 None,
                 None,
                 ResultWindowClass::Client,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
@@ -102,13 +102,13 @@ async fn original_writer_loss_cannot_retract_end_or_a_sealed_page() {
             tokio::time::timeout(WAIT, http.wait_for_buffered_end())
                 .await
                 .unwrap();
-            assert_eq!(b.workload.snapshot().admitted_queries, 1);
+            assert_eq!(b.workload.admission.snapshot().admitted_queries, 1);
             if sealed {
                 let page = tokio::time::timeout(WAIT, http.page(0))
                     .await
                     .expect("last page");
                 assert_eq!(page["data"], serde_json::json!([[7]]));
-                assert_eq!(b.workload.snapshot().admitted_queries, 0);
+                assert_eq!(b.workload.admission.snapshot().admitted_queries, 0);
                 assert!(decision.first().is_none());
             }
             release.send(()).unwrap();
@@ -146,6 +146,7 @@ async fn original_writer_loss_cannot_retract_end_or_a_sealed_page() {
                 .as_ref()
                 .unwrap()
                 .workload
+                .admission
                 .snapshot()
                 .admitted_queries,
             0
@@ -159,9 +160,12 @@ async fn original_writer_loss_cannot_retract_end_or_a_sealed_page() {
         tokio::time::timeout(WAIT, http.finish())
             .await
             .expect("registry drain");
-        tokio::time::timeout(WAIT, scope.wait_released())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            WAIT,
+            rig.bootstrap.as_ref().unwrap().workload.wait_until_idle(),
+        )
+        .await
+        .unwrap();
         rig.drain(false).await;
     }
 }

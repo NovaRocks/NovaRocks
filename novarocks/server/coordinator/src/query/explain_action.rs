@@ -41,8 +41,8 @@ use novarocks_query::api::{ExecutionOutputObligation, LocalResultProducer, Owned
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
 };
+use novarocks_query::statement_error::StatementError;
 use novarocks_resource_api::SharedDependency;
-use novarocks_workload_control::WorkError;
 use std::task::{Context, Poll};
 
 type PreparationFuture = Pin<
@@ -315,7 +315,7 @@ struct ExplainPreparationInput {
     statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
-    scope: novarocks_workload_control::WorkScope,
+    scope: novarocks_query::cancellation::deadlines::StatementContext,
     window: ResultWindowAlias,
     connector_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
@@ -484,7 +484,7 @@ impl GovernedStatementAction for ExplainStatementAction {
             if target.is_some() {
                 return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "EXPLAIN residual receiver is occupied",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
             }
             *target = self
@@ -1076,7 +1076,7 @@ async fn make_delete_explain_preparation(
 }
 
 struct ExplainActionAdmission {
-    scope: novarocks_workload_control::WorkScope,
+    scope: novarocks_query::cancellation::deadlines::StatementContext,
     family: novarocks_result_types::ClientPresentationFamily,
     planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
     prefix: Option<Arc<CoordinatorCompletionCustody>>,
@@ -1171,7 +1171,7 @@ fn build_scoped_explain(
 fn explain_preparation_profile(
     dependencies: &[SharedDependency],
     preparation_bytes: usize,
-) -> Result<ConnectorMetadataMaintenanceIoProfile, WorkError> {
+) -> Result<ConnectorMetadataMaintenanceIoProfile, StatementError> {
     let mut dependencies = dependencies.to_vec();
     if !dependencies.contains(&SharedDependency::LocalHost) {
         dependencies.push(SharedDependency::LocalHost);
@@ -1179,24 +1179,24 @@ fn explain_preparation_profile(
     ConnectorMetadataMaintenanceIoProfile::try_new(
         std::num::NonZeroUsize::new(1).unwrap(),
         std::num::NonZeroU64::new(crate::query_execution::maintenance::io_admission::MetadataIoAdmission::request_metadata_bytes())
-            .ok_or(WorkError::ArithmeticOverflow)?,
+            .ok_or(StatementError::ArithmeticOverflow)?,
         std::num::NonZeroU64::new(preparation_bytes as u64)
-            .ok_or(WorkError::ArithmeticOverflow)?,
+            .ok_or(StatementError::ArithmeticOverflow)?,
         dependencies,
-    ).map_err(|_| WorkError::InvalidConfig("local EXPLAIN preparation source declaration"))
+    ).map_err(|_| StatementError::InvalidConfig("local EXPLAIN preparation source declaration"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::session_control::GovernedQueryStatementOwner;
     use novarocks_query::{
         api::ReservedExecutionIdentity, query_control::QueryApplicationControl,
         session_control::StatementActionReady,
     };
-    use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityHandle, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::QueryResults;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct NoLaunch;
@@ -1215,7 +1215,7 @@ mod tests {
         fn start_read_in(
             &self,
             _: &mut Option<crate::query_execution::completion::PreparedLogicalRead>,
-            _: &mut Option<novarocks_workload_control::WorkOwner>,
+            _: &mut Option<novarocks_query::cancellation::deadlines::StatementContext>,
             _: &QueryResultCapacityBinding,
             _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
             _: &mut OriginalComputationStart,
@@ -1228,7 +1228,7 @@ mod tests {
         fn start_computation_in(
             &self,
             _: &mut Option<crate::query_execution::logical_execution::PreparedLogicalComputation>,
-            _: &mut Option<WorkOwner>,
+            _: &mut Option<StatementContext>,
             _: &QueryResultCapacityBinding,
             _: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
             _: &mut OriginalComputationStart,
@@ -1240,8 +1240,8 @@ mod tests {
         }
     }
     type Statement = (
-        WorkloadControl,
-        ResultCapacityHandle,
+        StatementService,
+        QueryResults,
         GovernedQueryStatementOwner,
         novarocks_query::session_control::QuerySessionLease,
     );
@@ -1257,26 +1257,19 @@ mod tests {
                 novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
         let owner = service
             .begin_queued_governed_query_statement_with_result(
                 session.token(),
-                &workload.root_admission(),
+                &workload.clone(),
                 deadline,
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
@@ -1375,7 +1368,7 @@ mod tests {
             .execution_owner_slot()
             .as_ref()
             .unwrap()
-            .cancel(novarocks_workload_control::CancellationReason::Requested);
+            .cancel(novarocks_query_admission::CancellationReason::Requested);
         let result = futures::future::poll_fn(|cx| {
             let window = owner.result_window_alias();
             action.poll_action(&mut owner.action_context(window.as_ref()), cx)

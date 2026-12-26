@@ -44,11 +44,11 @@ use novarocks_physical_plan::{
     Edge, EdgeId, Fragment, FragmentPackage, FragmentSink, NodeId, NodeKind, PipelineDopDomain,
     WriteTargetOrdinal,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueTypeStorageLifetime,
 };
-use novarocks_workload_control::WorkScope;
 
 use crate::metrics::task_creation::static_fragment_frozen;
 use crate::query_execution::artifact::FragmentId;
@@ -204,7 +204,7 @@ pub(crate) struct FragmentArtifact {
 
 impl FragmentArtifact {
     pub(crate) fn freeze_statement_package(
-        root: &WorkScope,
+        root: &StatementContext,
         package: &FragmentPackage,
         edges: &BTreeMap<EdgeId, Edge>,
         carrier: &CompiledPackageCarrier,
@@ -713,38 +713,27 @@ pub(crate) mod tests {
     #[test]
     fn statement_freeze_preserves_result_windows_and_observes_last_byte_alias() {
         use crate::metrics::task_creation::retained_static_fragments;
-        use novarocks_workload_control::{
-            ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
-            WorkloadControl,
-        };
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        use novarocks_query_results::ResultWindowClass;
 
         let package = statement_package();
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         let carrier = CompiledPackageCarrier::for_test();
 
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let _capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let _capacity = workload.results.clone();
+        workload.admission.open();
 
         for class in [ResultWindowClass::Client, ResultWindowClass::Internal] {
-            let (root, window) = workload
-                .root_admission()
-                .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
-                .unwrap();
+            let (root, window) = workload.test_window(class);
             let window = window.retain_alias();
             let _occupied = window.track_payload_bytes(1 << 30).unwrap();
             let before = window.retained_payload_bytes();
             let (before_count, before_bytes) = retained_static_fragments();
             let artifact = FragmentArtifact::freeze_statement_package(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 &package,
                 &BTreeMap::new(),
                 &carrier,
@@ -802,7 +791,7 @@ pub(crate) mod tests {
         let control = CancelDuringFreeze(AtomicUsize::new(0));
         let carrier = CompiledPackageCarrier::for_test();
         let result = FragmentArtifact::freeze_statement_package(
-            &root.owner.scope(),
+            &root.statement.clone(),
             &package,
             &BTreeMap::new(),
             &carrier,
@@ -814,11 +803,13 @@ pub(crate) mod tests {
         ));
         assert_eq!(window.retained_payload_bytes(), before);
 
-        use novarocks_workload_control::{CancellationReason, WorkError};
-        root.owner.cancel(CancellationReason::ClientCancelRequested);
+        use novarocks_query::statement_error::StatementError;
+        use novarocks_query_admission::CancellationReason;
+        root.statement
+            .cancel(CancellationReason::ClientCancelRequested);
         let unentered = CancelDuringFreeze(AtomicUsize::new(0));
         let error = FragmentArtifact::freeze_statement_package(
-            &root.owner.scope(),
+            &root.statement.clone(),
             &package,
             &BTreeMap::new(),
             &carrier,
@@ -829,8 +820,8 @@ pub(crate) mod tests {
             panic!("preserve the original statement cancellation");
         };
         assert_eq!(
-            cause.downcast_ref::<WorkError>(),
-            Some(&WorkError::Cancelled(
+            cause.downcast_ref::<StatementError>(),
+            Some(&StatementError::Cancelled(
                 CancellationReason::ClientCancelRequested
             ))
         );

@@ -145,13 +145,13 @@ struct TransportState {
     refusal: Option<FailureFact>,
 }
 pub(super) struct UnitTransport {
-    state: Mutex<TransportState>,
+    state: Arc<Mutex<TransportState>>,
     grant: AtomicBool,
 }
 impl Default for UnitTransport {
     fn default() -> Self {
         Self {
-            state: Mutex::default(),
+            state: Arc::default(),
             grant: AtomicBool::new(true),
         }
     }
@@ -203,7 +203,7 @@ impl UnitTransport {
                 .collect::<Vec<_>>()
         };
         for (wake, facts) in wakes {
-            wake(ExchangeGrantNotice::Facts(facts));
+            wake.deliver(ExchangeGrantNotice::Facts(facts));
         }
     }
     pub(super) fn grant_stream(&self, stream: ExchangeStreamIdentity) {
@@ -228,7 +228,7 @@ impl UnitTransport {
                 state.facts[&stream],
             )
         };
-        wake(ExchangeGrantNotice::Facts(facts));
+        wake.deliver(ExchangeGrantNotice::Facts(facts));
     }
     pub(super) fn demands(&self) -> Vec<ExchangeDemandEntry> {
         self.state.lock().unwrap().demands.clone()
@@ -356,28 +356,41 @@ impl ExchangeFrameTransmitter for UnitTransport {
         _destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
-        self.state.lock().unwrap().watches.insert(stream, wake);
-        Ok(())
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.state.lock().unwrap().watches.remove(&stream);
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
+        self.state
+            .lock()
+            .unwrap()
+            .watches
+            .insert(stream, wake.clone());
+        let state = self.state.clone();
+        Ok(
+            crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration::new(move || {
+                let mut state = state.lock().unwrap();
+                if state
+                    .watches
+                    .get(&stream)
+                    .is_some_and(|entry| entry.same_watch(&wake))
+                {
+                    state.watches.remove(&stream);
+                }
+            }),
+        )
     }
     fn schedule_unit_retry(
         &self,
         _delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Retry,
-    ) -> Result<(), FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.state
             .lock()
             .unwrap()
             .retries
             .push_back(Box::new(move || {
-                task();
+                task(Ok(()));
                 drop(activity);
             }));
-        Ok(())
     }
 }
 
@@ -437,18 +450,16 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
         destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
         self.transport.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.transport.forget_unit_facts(stream);
     }
     fn schedule_unit_retry(
         &self,
         delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Retry,
-    ) -> Result<(), FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.transport.schedule_unit_retry(delay, activity, task)
     }
 }

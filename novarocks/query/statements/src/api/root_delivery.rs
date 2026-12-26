@@ -18,6 +18,7 @@
 //! Carrier-free root read boundary. Every decoded reply retains the complete
 //! pre-admitted window; logical ACK and timeouts do not free it.
 
+use crate::statement_error::StatementError;
 use novarocks_execution_types::{
     TaskIdentity,
     root_result::{
@@ -25,7 +26,7 @@ use novarocks_execution_types::{
         RootResultRead, RootResultReply,
     },
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError};
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use std::{future::Future, num::NonZeroU64, pin::Pin};
 
 /// RPC adapters implement the wire call, while the application retains
@@ -58,14 +59,14 @@ pub trait BoundedRootReadPort: Send + Sync + 'static {
 pub struct RetainedRootReply {
     response: RootReadResponse,
     physical_guard: ResultWindowAlias,
-    _data: novarocks_workload_control::ResultReplayBytes,
+    _data: novarocks_query_results::ResultReplayBytes,
 }
 impl RetainedRootReply {
     pub fn try_new(
         response: RootReadResponse,
         physical_guard: ResultWindowAlias,
         simultaneously_live_backing_bytes: u64,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         let valid_class = match response.kind() {
             novarocks_result_types::RootOutputKind::ClientRows => matches!(
                 physical_guard.class(),
@@ -86,11 +87,12 @@ impl RetainedRootReply {
             _ => true,
         };
         let checked = if !valid_class || response.validate().is_err() || !covers_visible_body {
-            Err(WorkError::Conflict)
+            Err(StatementError::Conflict)
         } else {
             physical_guard
                 .replay_usage()
                 .track(simultaneously_live_backing_bytes)
+                .map_err(StatementError::from)
         };
         let data = match checked {
             Ok(data) => data,

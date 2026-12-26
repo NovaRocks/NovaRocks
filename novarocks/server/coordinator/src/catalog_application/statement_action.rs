@@ -21,6 +21,7 @@ use super::command::{CatalogCommandExecutor, lower_semantic_create_catalog};
 use novarocks_catalog::{CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{CommandContext, StatementBackendHealthFailure},
     session_control::{
@@ -29,8 +30,8 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_sql::semantic::CatalogSqlCommand;
-use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::{
     future::Future,
     pin::Pin,
@@ -98,7 +99,7 @@ pub(crate) fn prepare(
     let delivery = context
         .result_window_alias()
         .ok_or_else(|| invalid("catalog mutation has no original result window"))?;
-    if !delivery.is_for_scope(context.scope()) {
+    if !delivery.belongs_to(context.scope().results()) {
         return Err(invalid("catalog mutation has a foreign result window"));
     }
     Ok(Box::new(Action {
@@ -130,7 +131,7 @@ impl State {
         if !self
             .delivery
             .as_ref()
-            .is_some_and(|window| window.is_for_scope(owner.scope()))
+            .is_some_and(|window| window.belongs_to(owner.scope().results()))
         {
             return Poll::Ready(Err(QueryServiceError::new(
                 QueryServiceErrorKind::Internal,
@@ -140,7 +141,7 @@ impl State {
         if owner.execution_owner_slot().is_none() {
             return Poll::Ready(Err(QueryServiceError::from_failure_cause(
                 SharedFailureCause::from_static_detail(
-                    WorkError::NotReady,
+                    StatementError::NotReady,
                     "catalog original workload operation failed",
                 ),
             )));
@@ -217,7 +218,7 @@ impl GovernedStatementAction for Action {
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(health(SharedFailureCause::new(WorkError::Conflict)));
+            return Err(health(SharedFailureCause::new(StatementError::Conflict)));
         }
         if let Some(mut state) = self.state.take() {
             let delivery = state.delivery.take();

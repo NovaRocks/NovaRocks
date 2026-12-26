@@ -477,7 +477,7 @@ async fn original_mv_metadata_alias_preserves_resource_failure_and_can_retry() {
     let exact_runtime = lookup.planning_pin.control_runtime_id();
     let original = ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("original catalog observation"),
+        novarocks_query::statement_error::StatementError::Capacity("original catalog observation"),
     );
     let fact = original.failure_fact();
     let cause = std::error::Error::source(&original)

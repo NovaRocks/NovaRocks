@@ -24,7 +24,8 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::PlanSeal;
-use novarocks_workload_control::{WorkError, WorkScope};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
@@ -78,10 +79,10 @@ pub(super) struct WriteProductionReceiving {
 pub(super) fn production_error(message: &'static str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
 }
-pub(super) fn production_work_error(error: WorkError) -> ConnectorError {
+pub(super) fn production_work_error(error: StatementError) -> ConnectorError {
     let kind = match error {
-        WorkError::Capacity(_) => ConnectorErrorKind::ResourceExhausted,
-        WorkError::Closed | WorkError::Released => ConnectorErrorKind::Cancelled,
+        StatementError::Capacity(_) => ConnectorErrorKind::ResourceExhausted,
+        StatementError::Closed | StatementError::Released => ConnectorErrorKind::Cancelled,
         _ => ConnectorErrorKind::InvalidRequest,
     };
     ConnectorError::new(kind, format!("write production responsibility: {error}"))
@@ -91,7 +92,7 @@ impl ConnectorWriteSession {
     pub(crate) fn register_manifest_productions(
         &self,
         manifest: &TaskManifestBinding,
-        scope: &WorkScope,
+        scope: &StatementContext,
         rewritten_target: Option<&ConnectorRewrittenTargetFact>,
     ) -> Result<(), ConnectorError> {
         let Some(quote) = WriterIndexLayout::from_manifest(manifest)? else {

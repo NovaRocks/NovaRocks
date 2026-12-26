@@ -72,8 +72,8 @@ struct Originals {
     body: Option<Arc<AsyncMutex<OriginalBackendPreparation>>>,
     registry: Option<crate::coordination::LogicalExecutionRuntimeRegistry>,
     runtime_exit: Option<Box<dyn FnOnce() + Send>>,
-    root: Option<RootWork>,
-    control: Option<WorkloadControl>,
+    root: Option<AdmittedQuery>,
+    control: Option<StatementService>,
     activation_result: Option<BackendFact>,
     convergence_results: Vec<BackendFact>,
 }
@@ -95,20 +95,11 @@ impl Drop for KeepWhole {
 #[tokio::test]
 async fn ordinary_activation_refusal_converges_same_original_dormant_once_before_exact_registry_retirement()
  {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: 1 << 18,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
     let mut whole = KeepWhole(Some(Box::new(Originals {
         backend: None,
         body: None,
@@ -169,7 +160,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         execution,
         description,
         scope.id(),
-        scope.cancellation().unwrap(),
+        scope.cancellation(),
         seed,
     );
     original.body = Some(Arc::new(AsyncMutex::new(OriginalBackendPreparation {
@@ -215,7 +206,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         activation,
         schedule,
         Arc::new(Clock),
-        scope.cancellation().unwrap(),
+        scope.cancellation(),
     ));
     let backend = original.backend.as_ref().unwrap();
     assert!(Arc::ptr_eq(&backend.registration, &registration));
@@ -237,7 +228,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         _ => panic!("ordinary activation refusal must preserve its original typed author"),
     }
     assert_eq!(counts.preparation_factories.load(Ordering::SeqCst), 1);
-    assert_eq!(scope.cancellation().unwrap().reason(), None);
+    assert_eq!(scope.cancellation().reason(), None);
     assert_eq!(counts.activate_calls.load(Ordering::SeqCst), 1);
     assert_eq!(counts.activation_future_drops.load(Ordering::SeqCst), 1);
     assert_eq!(counts.owner_drops.load(Ordering::SeqCst), 0);
@@ -318,22 +309,8 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     drop(original.body.take());
     drop(original.registry.take());
     let root = original.root.take().unwrap();
-    root.business.release();
-    root.owner.complete();
-    scope.wait_released().await;
-    assert_eq!(
-        original
-            .control
-            .as_ref()
-            .unwrap()
-            .snapshot()
-            .root_responsibilities,
-        0
-    );
-    original.control.as_ref().unwrap().close_admission();
-    if let Err(failure) = original.control.take().unwrap().shutdown() {
-        let (error, same_control) = failure.into_parts();
-        original.control = Some(same_control);
-        panic!("the same ordinary-refusal component Control did not drain: {error:?}");
-    }
+
+    root.statement.settle();
+    original.control.as_ref().unwrap().admission.close();
+    original.control.take().unwrap().assert_idle();
 }

@@ -1883,7 +1883,6 @@ mod original_stage_tests {
         LocalConnectorBindingKey,
     };
     use novarocks_sql::column_value_type::ColumnValueType;
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         collections::BTreeMap,
         sync::atomic::AtomicUsize,
@@ -2657,13 +2656,11 @@ mod original_stage_tests {
         for mode in 0..4 {
             let mut cpu = InternalResultCpuOwner::try_new_for_test().unwrap();
             let control = root_control(&mut cpu);
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Management))
-                .unwrap();
-            let scope = root.owner.scope();
-            let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+            let root = control.test_query();
+            let scope = root.statement.clone();
+            let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
             component_watchdog(poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
+                if io.poll_progress(&root.statement, cx).unwrap() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -2759,7 +2756,7 @@ mod original_stage_tests {
                 )
             };
             let wake = Arc::new(Wake::default());
-            let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+            let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
             let gate = Arc::new(MvRefreshPreparationIo::new(
                 MvRefreshPreparationServices {
                     workers: novarocks_query::statement_workers::testkit::statement_workers(1),
@@ -2835,8 +2832,8 @@ mod original_stage_tests {
             drop(capacity);
             drop(io);
             drop(scope);
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
+
             drop(control);
             cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
                 .await

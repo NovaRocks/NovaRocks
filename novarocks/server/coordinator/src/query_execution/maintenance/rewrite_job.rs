@@ -34,13 +34,14 @@ use novarocks_connector_api::connector::{
     RewriteCpuPort, SharedConnectorDistributedRewrite,
 };
 use novarocks_connector_types::LakePublicationDisposition;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_table_maintenance::{product::RewriteFailure, runtime::TerminalError};
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,
     pin::Pin,
@@ -78,7 +79,7 @@ struct CohortCall {
 /// same owner. No session, operation, input or output belongs solely to its F.
 pub(crate) struct RewriteDomain {
     engine: RequestScopedMaintenanceEngine,
-    root: WorkScope,
+    root: StatementContext,
     context: ConnectorRequestContext,
     expected_object_id: Option<novarocks_connector_types::ConnectorTableObjectId>,
     #[cfg(novarocks_dev_controls)]
@@ -192,8 +193,8 @@ fn select_product_terminal(
     }
 }
 
-fn trace_original_work_refusal(site: &'static str, error: &WorkError) {
-    // WorkError has a closed first-party projection; never format the cause.
+fn trace_original_work_refusal(site: &'static str, error: &StatementError) {
+    // StatementError has a closed first-party projection; never format the cause.
     let fact = novarocks_failure_types::FailureProjection::failure_fact(error);
     tracing::debug!(
         target: "novarocks_coordinator::maintenance_error",
@@ -315,12 +316,7 @@ impl RewriteDomain {
                 .preparation_execution(&self.engine.execution)
                 .map_err(service)?;
             let cancellation = novarocks_query::cancellation::QueryCancellationView::governed(
-                execution
-                    .result_capacity()
-                    .unwrap()
-                    .scope()
-                    .cancellation()
-                    .map_err(service)?,
+                execution.result_capacity().unwrap().scope().cancellation(),
                 None,
             );
             let context = crate::connector::query_connector_request_context(
@@ -637,7 +633,7 @@ impl RewriteActionState {
 // permit or physical action is created here; all callers hold positive MIO.
 fn form_original_domain(
     engine: RequestScopedMaintenanceEngine,
-    root: WorkScope,
+    root: StatementContext,
     rewrite: SharedConnectorDistributedRewrite,
     io: Arc<MetadataIoAdmission>,
     target: &MaintenanceTarget,
@@ -657,7 +653,7 @@ fn form_original_domain(
         trace_original_work_refusal("tm.domain.capacity", &error);
         TerminalError::from_original_cause(error)
     })?;
-    if !capacity.window_alias().is_for_scope(&root) {
+    if !capacity.window_alias().belongs_to(root.results()) {
         return Err(TerminalError::pre_effect_failed(
             "Rewrite MIO belongs to another original Root",
         ));

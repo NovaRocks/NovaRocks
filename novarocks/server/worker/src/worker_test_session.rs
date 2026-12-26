@@ -56,7 +56,7 @@ impl BackendTestSessionConfig {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The authorized development session owns its liveness carrier; see ADR-0218."
+        reason = "The authorized development session owns its liveness carrier; see ADR-0414."
     )]
     pub(crate) fn bind(&self, process: WorkerProcessId) -> Result<BackendTestSession, String> {
         let role = self

@@ -50,10 +50,9 @@ pub(super) async fn cancel_original_header_handoff(
         .root
         .as_ref()
         .unwrap()
-        .owner
-        .cancellation_requester()
-        .request(novarocks_workload_control::CancellationReason::Requested)
-        .unwrap();
+        .statement
+        .clone()
+        .cancel(novarocks_query_admission::CancellationReason::Requested);
 
     drive(
         "withdraw the held header",

@@ -158,6 +158,8 @@ use novarocks_connector_api::connector::{
     StatisticsPublicationReady,
 };
 use novarocks_connector_types::LakePublicationDisposition;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -165,7 +167,6 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,
     pin::Pin,
@@ -222,7 +223,7 @@ enum ActionPhase {
 }
 struct StatisticsState {
     ports: StatisticsAttemptExecutorPorts,
-    root: WorkScope,
+    root: StatementContext,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
     // The factory borrows only a Weak. This same Arc crosses Action ->
@@ -256,7 +257,7 @@ struct StatisticsState {
     failure: Option<CoreStatisticsAttemptError>,
     health: Option<StatementBackendHealthFailure>,
     // Keep an exited ordinary I/O refusal without changing the selected statement.
-    io_close_failure: Option<WorkError>,
+    io_close_failure: Option<StatementError>,
 }
 fn service_error(error: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, error.to_string())
@@ -378,10 +379,7 @@ impl StatisticsState {
                     let capacity = self.computation.capacity().unwrap().clone();
                     let scope = capacity.scope().clone();
                     // The actual collection Stage, not its retired preparation parent.
-                    let cancellation = QueryCancellationView::governed(
-                        scope.cancellation().map_err(service_error)?,
-                        None,
-                    );
+                    let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
                     let mut execution = QueryExecutionContext::new(
                         self.execution.role(),
                         Arc::clone(self.execution.workers()),
@@ -646,8 +644,8 @@ impl CoordinatorStatisticsAttemptExecutor {
         })
     }
 
-    fn scope_error(error: WorkError) -> CoreStatisticsAttemptError {
-        let cancelled = matches!(error, WorkError::Cancelled(_));
+    fn scope_error(error: StatementError) -> CoreStatisticsAttemptError {
+        let cancelled = matches!(error, StatementError::Cancelled(_));
         let failure = StatisticsFailure {
             error: QueryServiceError::from_compile_control(
                 novarocks_scalar_types::CompileControlError::Source(
@@ -855,7 +853,7 @@ async fn prepare_plan(
     identity: crate::query_execution::statistics::StatisticsRelationIdentity,
     program: crate::query_execution::statistics::StatisticsCollectionProgram,
     planning: ConnectorControlPlanningPin,
-    stage: WorkScope,
+    stage: StatementContext,
     wake: Arc<StatisticsWake>,
 ) -> Result<(), CoreStatisticsAttemptError> {
     let mut original = slot.lock().await;

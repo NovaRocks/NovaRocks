@@ -31,7 +31,8 @@ hmac.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tower.workspace = true
-novarocks-workload-control.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros"] }

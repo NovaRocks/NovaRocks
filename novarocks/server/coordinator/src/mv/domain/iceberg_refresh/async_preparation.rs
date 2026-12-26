@@ -2058,9 +2058,10 @@ mod partition_planning_tests {
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
     use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorRequestContext};
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
+    use novarocks_query_admission::AdmissionConfig;
     use novarocks_resource_api::stop::StopSource;
-    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         future::{Future, poll_fn},
         num::NonZeroUsize,
@@ -2136,12 +2137,14 @@ mod partition_planning_tests {
             (SqlMvRelationOccurrenceId::new(1), Some(22_i64)),
         ]);
 
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -2151,15 +2154,12 @@ mod partition_planning_tests {
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let scope = root.owner.scope();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         component_watchdog(poll_fn(|cx| {
-            if io.poll_progress(&root.owner, cx).unwrap() {
+            if io.poll_progress(&root.statement, cx).unwrap() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -2176,7 +2176,7 @@ mod partition_planning_tests {
         )
         .unwrap()
         .with_io_admission(io.clone());
-        let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
                 workers: novarocks_query::statement_workers::testkit::statement_workers(1),
@@ -2269,8 +2269,8 @@ mod partition_planning_tests {
         drop(capacity);
         drop(io);
         drop(scope);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(control);
         cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

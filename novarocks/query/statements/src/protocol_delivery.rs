@@ -31,8 +31,8 @@ use crate::session_control::{
     GovernedStatementVisibilitySealOutcome, StatementCommandCompletion, StatementToken,
 };
 use crate::session_error::QueryServiceError;
+use crate::statement_error::StatementError;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::WorkError;
 
 /// Shared move-only owner for any governed query result presented to a client.
 #[must_use = "the governed protocol owner must be settled by its protocol adapter"]
@@ -68,23 +68,23 @@ impl GovernedProtocolOwner {
 
     pub fn result_window_alias(
         &self,
-    ) -> Result<novarocks_workload_control::ResultWindowAlias, WorkError> {
+    ) -> Result<novarocks_query_results::ResultWindowAlias, StatementError> {
         self.statement
             .as_ref()
             .expect("original protocol owner")
             .result_window_alias()
-            .ok_or(WorkError::Conflict)
+            .ok_or(StatementError::Conflict)
     }
 
     /// Match a read-only observer to this original statement's workload owner.
     /// No scope, grant, or new observer escapes the protocol owner.
     pub fn is_observed_by(
         &self,
-        observer: &novarocks_workload_control::WorkloadObservationHandle,
+        observer: &crate::cancellation::deadlines::StatementService,
     ) -> bool {
         self.statement
             .as_ref()
-            .is_some_and(|statement| observer.observes_scope(statement.scope()))
+            .is_some_and(|statement| statement.scope().place().belongs_to(&observer.admission))
     }
 
     pub fn cancellation(&self) -> QueryCancellationView {
@@ -102,16 +102,16 @@ impl GovernedProtocolOwner {
             .seal_success_visibility()
     }
 
-    pub fn accept_cancel_delivery_cut(&mut self) -> Result<bool, WorkError> {
+    pub fn accept_cancel_delivery_cut(&mut self) -> Result<bool, StatementError> {
         self.statement
             .as_mut()
-            .ok_or(WorkError::Released)?
+            .ok_or(StatementError::Released)?
             .accept_cancel_delivery_cut()
     }
-    pub fn accept_failed_delivery_cut(&mut self) -> Result<bool, WorkError> {
+    pub fn accept_failed_delivery_cut(&mut self) -> Result<bool, StatementError> {
         self.statement
             .as_mut()
-            .ok_or(WorkError::Released)?
+            .ok_or(StatementError::Released)?
             .accept_failed_delivery_cut()
     }
 
@@ -136,16 +136,16 @@ impl GovernedProtocolOwner {
     }
 
     pub fn client_cancel_requested(&mut self) -> GovernedStatementFinishOutcome {
-        self.fail_with_reason(novarocks_workload_control::CancellationReason::ClientCancelRequested)
+        self.fail_with_reason(novarocks_query_admission::CancellationReason::ClientCancelRequested)
     }
 
     pub fn client_disconnected(&mut self) -> GovernedStatementFinishOutcome {
-        self.fail_with_reason(novarocks_workload_control::CancellationReason::ClientDisconnected)
+        self.fail_with_reason(novarocks_query_admission::CancellationReason::ClientDisconnected)
     }
 
     fn fail_with_reason(
         &mut self,
-        reason: novarocks_workload_control::CancellationReason,
+        reason: novarocks_query_admission::CancellationReason,
     ) -> GovernedStatementFinishOutcome {
         self.settled = true;
         self.statement
@@ -505,7 +505,7 @@ impl StreamSettlement {
 
     pub fn result_window_alias(
         &self,
-    ) -> Result<novarocks_workload_control::ResultWindowAlias, WorkError> {
+    ) -> Result<novarocks_query_results::ResultWindowAlias, StatementError> {
         self.protocol.result_window_alias()
     }
 

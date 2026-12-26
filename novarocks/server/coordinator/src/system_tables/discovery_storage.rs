@@ -2,11 +2,12 @@
 
 use novarocks_connector_api::connector::DiscoveryAllocation;
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::{
     CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime,
     owned_resources::layout::arc_layout,
 };
-use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::{
     alloc::Layout,
     sync::{Arc, Mutex},
@@ -18,10 +19,11 @@ pub(crate) struct DiscoveryStorage {
 }
 
 impl DiscoveryStorage {
-    pub(crate) fn try_new(window: &ResultWindowAlias) -> Result<Arc<Self>, WorkError> {
+    pub(crate) fn try_new(window: &ResultWindowAlias) -> Result<Arc<Self>, StatementError> {
         let layout =
-            arc_layout(Layout::new::<Self>()).map_err(|_| WorkError::ArithmeticOverflow)?;
-        let header = u64::try_from(layout.size()).map_err(|_| WorkError::ArithmeticOverflow)?;
+            arc_layout(Layout::new::<Self>()).map_err(|_| StatementError::ArithmeticOverflow)?;
+        let header =
+            u64::try_from(layout.size()).map_err(|_| StatementError::ArithmeticOverflow)?;
         let bytes = window.track_snapshot_bytes(header)?;
         Ok(Arc::new(Self {
             bytes: Mutex::new(bytes),
@@ -34,7 +36,7 @@ impl ValueTypeStorageHold for DiscoveryStorage {}
 impl DiscoveryAllocation for DiscoveryStorage {
     fn request(&self, layout: Layout) -> Result<(), CompileControlError> {
         let bytes = u64::try_from(layout.size()).map_err(|_| {
-            CompileControlError::Source(SharedFailureCause::new(WorkError::ArithmeticOverflow))
+            CompileControlError::Source(SharedFailureCause::new(StatementError::ArithmeticOverflow))
         })?;
         let mut held = self
             .bytes
@@ -49,7 +51,11 @@ impl DiscoveryAllocation for DiscoveryStorage {
                     "Connector metadata layout request refused"
                 );
             })
-            .map_err(|error| CompileControlError::Source(SharedFailureCause::new(error)))
+            .map_err(|error| {
+                CompileControlError::Source(SharedFailureCause::new(
+                    novarocks_query::statement_error::StatementError::from(error),
+                ))
+            })
     }
 
     fn retention(self: Arc<Self>) -> ValueTypeStorageLifetime {
@@ -86,7 +92,7 @@ mod tests {
         assert!(matches!(
             error,
             CompileControlError::Source(cause)
-                if matches!(cause.downcast_ref::<WorkError>(), Some(WorkError::ArithmeticOverflow))
+                if matches!(cause.downcast_ref::<StatementError>(), Some(StatementError::Result(novarocks_query_results::ResultError::ArithmeticOverflow)))
         ));
         drop(overflow);
         assert_eq!(window.retained_payload_bytes(), retained);

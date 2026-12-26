@@ -223,6 +223,7 @@ pub(crate) fn subscription(
 }
 fn peer(stream: ExchangeStreamIdentity) -> Arc<ClientPeer> {
     Arc::new(ClientPeer {
+        interrupt: Notify::new(),
         destination: RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         pair: ExchangeProcessPair::for_stream(stream),
         watches: Mutex::default(),
@@ -647,20 +648,74 @@ async fn contradictory_final_change_is_typed_refusal_not_reconnect() {
 }
 
 #[test]
+fn a_failed_callback_uses_its_own_exit_and_other_streams_still_receive_notices() {
+    let stream = base_stream();
+    let other = stream_of_another_query(stream);
+    let peer = peer(stream);
+    let generation = NonZeroU64::new(2).unwrap();
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let failed = failures.clone();
+    let broken = ExchangeGrantWake::new(
+        |_| panic!("grant callback failed"),
+        move |failure| failed.lock().unwrap().push(failure),
+    );
+    let (healthy, mut notices) = notice_queue();
+    for (stream, wake) in [(stream, broken), (other, healthy)] {
+        peer.watches.lock().unwrap().entries.insert(
+            stream,
+            Watcher {
+                wake: Arc::new(wake),
+                last: None,
+                refused: None,
+            },
+        );
+    }
+    for credit in [1, 2] {
+        let facts = facts(0, credit);
+        peer.apply(
+            generation,
+            [stream, other]
+                .into_iter()
+                .map(|stream| codec::DecodedExchangeStreamState { stream, facts })
+                .collect(),
+        );
+        assert_eq!(
+            notices.try_recv().unwrap(),
+            ExchangeGrantNotice::Facts(facts)
+        );
+    }
+    peer.resynchronize_missing(generation, &BTreeSet::new());
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        ExchangeGrantNotice::Resynchronize
+    );
+    let refusal = subscription_contract_failure();
+    peer.refuse_all(refusal);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        ExchangeGrantNotice::Refused(refusal)
+    );
+    assert_eq!(failures.lock().unwrap().len(), 4);
+}
+
+#[test]
 fn snapshot_absence_resynchronizes_without_synthesizing_facts_and_callbacks_are_unlocked() {
     let base = base_stream();
     let peer = peer(base);
     let notices = Arc::new(Mutex::new(Vec::new()));
     let weak = Arc::downgrade(&peer);
     let captured = notices.clone();
-    let wake: ExchangeGrantWake = Arc::new(move |notice| {
-        assert!(weak.upgrade().unwrap().watches.try_lock().is_ok());
-        captured.lock().unwrap().push(notice);
-    });
+    let wake = ExchangeGrantWake::new(
+        move |notice| {
+            assert!(weak.upgrade().unwrap().watches.try_lock().is_ok());
+            captured.lock().unwrap().push(notice);
+        },
+        |_| panic!("unexpected watch failure"),
+    );
     peer.watches.lock().unwrap().entries.insert(
         base,
         Watcher {
-            wake,
+            wake: Arc::new(wake),
             last: Some(facts(1, 2)),
             refused: None,
         },
@@ -1034,9 +1089,12 @@ type NoticeQueue = tokio::sync::mpsc::UnboundedReceiver<ExchangeGrantNotice>;
 
 fn notice_queue() -> (ExchangeGrantWake, NoticeQueue) {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let wake: ExchangeGrantWake = Arc::new(move |notice| {
-        let _ = sender.send(notice);
-    });
+    let wake = ExchangeGrantWake::new(
+        move |notice| {
+            let _ = sender.send(notice);
+        },
+        |_| panic!("unexpected watch failure"),
+    );
     (wake, receiver)
 }
 
@@ -1064,22 +1122,27 @@ async fn another_querys_streams_come_and_go_without_interrupting_grants() {
         start_unit_service(stream, port.clone(), ExchangeEndpointFactory::default());
     port.report_to(&publisher);
     let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
-    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2));
+    let supervisor = ExchangeGrantSupervisor::for_test();
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2), supervisor.launcher());
     let (wake, mut notices) = notice_queue();
-    clients.watch(destination.clone(), stream, wake).unwrap();
+    let original = clients.watch(destination.clone(), stream, wake).unwrap();
     expect_facts(&mut notices, facts(0, 1)).await;
+    // A late withdrawal may not erase a replacement on the same instance.
+    let (wake, mut notices) = notice_queue();
+    let _registration = clients.watch(destination.clone(), stream, wake).unwrap();
+    drop(original);
     // Leave the snapshot behind, so that every later notice is a live push.
     port.publish(stream, facts(0, 2));
     expect_facts(&mut notices, facts(0, 2)).await;
 
     for round in 0..4 {
         let (wake, mut other_notices) = notice_queue();
-        clients.watch(destination.clone(), other, wake).unwrap();
+        let other_registration = clients.watch(destination.clone(), other, wake).unwrap();
         port.publish(stream, facts(0, 3 + 2 * round));
         expect_facts(&mut notices, facts(0, 3 + 2 * round)).await;
         port.publish(other, facts(0, 1 + round));
         expect_facts(&mut other_notices, facts(0, 1 + round)).await;
-        clients.forget(other);
+        drop(other_registration);
         port.publish(stream, facts(0, 4 + 2 * round));
         expect_facts(&mut notices, facts(0, 4 + 2 * round)).await;
         assert_eq!(
@@ -1089,6 +1152,7 @@ async fn another_querys_streams_come_and_go_without_interrupting_grants() {
         );
     }
     drop(clients);
+    supervisor.finish().await;
     server.stop().unwrap();
 }
 
@@ -1102,7 +1166,8 @@ async fn a_stream_watched_during_a_snapshot_is_told_to_register_again_once() {
         start_unit_service(stream, port.clone(), ExchangeEndpointFactory::default());
     port.report_to(&publisher);
     let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
-    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2));
+    let supervisor = ExchangeGrantSupervisor::for_test();
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2), supervisor.launcher());
     // The first page wakes this watch before the snapshot completes.
     let (joining_wake, mut joining_notices) = notice_queue();
     let joining_wake = Mutex::new(Some(joining_wake));
@@ -1110,23 +1175,26 @@ async fn a_stream_watched_during_a_snapshot_is_told_to_register_again_once() {
     let joined_tx = Mutex::new(Some(joined_tx));
     let weak = Arc::downgrade(&clients);
     let joining_destination = destination.clone();
-    clients
+    let _registration = clients
         .watch(
             destination,
             stream,
-            Arc::new(move |_| {
-                if let Some(wake) = joining_wake.lock().unwrap().take() {
-                    let watched = weak.upgrade().expect("the clients are live").watch(
-                        joining_destination.clone(),
-                        joining,
-                        wake,
-                    );
-                    let _ = joined_tx.lock().unwrap().take().unwrap().send(watched);
-                }
-            }),
+            ExchangeGrantWake::new(
+                move |_| {
+                    if let Some(wake) = joining_wake.lock().unwrap().take() {
+                        let watched = weak.upgrade().expect("the clients are live").watch(
+                            joining_destination.clone(),
+                            joining,
+                            wake,
+                        );
+                        let _ = joined_tx.lock().unwrap().take().unwrap().send(watched);
+                    }
+                },
+                |_| panic!("unexpected watch failure"),
+            ),
         )
         .unwrap();
-    joined_rx.await.unwrap().unwrap();
+    let _joined = joined_rx.await.unwrap().unwrap();
     assert!(matches!(
         next_notice(&mut joining_notices).await,
         ExchangeGrantNotice::Resynchronize
@@ -1137,6 +1205,7 @@ async fn a_stream_watched_during_a_snapshot_is_told_to_register_again_once() {
     assert!(joining_notices.try_recv().is_err());
     assert_eq!(clients.generations.load(Ordering::Acquire), 1);
     drop(clients);
+    supervisor.finish().await;
     server.stop().unwrap();
 }
 
@@ -1149,20 +1218,21 @@ async fn a_stream_watched_after_the_last_one_ended_uses_a_newer_generation() {
         start_unit_service(stream, port.clone(), ExchangeEndpointFactory::default());
     port.report_to(&publisher);
     let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
-    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2));
+    let supervisor = ExchangeGrantSupervisor::for_test();
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2), supervisor.launcher());
     let live_peer = || clients.peers.lock().unwrap().values().next().cloned();
     let (wake, mut notices) = notice_queue();
-    clients.watch(destination.clone(), stream, wake).unwrap();
+    let registration = clients.watch(destination.clone(), stream, wake).unwrap();
     expect_facts(&mut notices, facts(0, 1)).await;
     let first = live_peer().unwrap();
-    clients.forget(stream);
+    drop(registration);
     assert!(live_peer().is_none());
     assert!(first.stop.is_stopped());
 
     let next = stream_of_another_query(stream);
     port.publish(next, facts(0, 7));
     let (wake, mut notices) = notice_queue();
-    clients.watch(destination, next, wake).unwrap();
+    let _next = clients.watch(destination, next, wake).unwrap();
     expect_facts(&mut notices, facts(0, 7)).await;
     let second = live_peer().unwrap();
     let generation = second.generation.load(Ordering::Acquire);
@@ -1177,6 +1247,7 @@ async fn a_stream_watched_after_the_last_one_ended_uses_a_newer_generation() {
     );
     assert!(notices.try_recv().is_err());
     drop(clients);
+    supervisor.finish().await;
     server.stop().unwrap();
 }
 
@@ -1366,7 +1437,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         drop(live);
         // The owner counter survives removing the last watch. Each reopened
         // observation begins with an authoritative snapshot on the same peer.
-        let clients = ExchangeGrantClients::new(runtime.clone(), Duration::from_secs(2));
+        let supervisor = ExchangeGrantSupervisor::for_test();
+        let clients = ExchangeGrantClients::new(runtime.clone(), Duration::from_secs(2), supervisor.launcher());
         // The manual subscription already used generation one on this sender.
         // Reopening must continue the same process counter.
         let mut prior = subscription.generation.get();
@@ -1374,11 +1446,11 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         for _ in 0..2 {
             let (notice_tx, notice_rx) = tokio::sync::oneshot::channel();
             let notice_tx = Mutex::new(Some(notice_tx));
-            clients.watch(RuntimeEndpoint::from_socket_addr(server.bound_addr()), stream, Arc::new(move |notice| {
+            let registration = clients.watch(RuntimeEndpoint::from_socket_addr(server.bound_addr()), stream, ExchangeGrantWake::new(move |notice| {
                 if let Some(sender) = notice_tx.lock().unwrap().take() {
                     let _ = sender.send((notice, tagged_allocation_origin()));
                 }
-            })).unwrap();
+            }, |_| panic!("unexpected watch failure"))).unwrap();
             let (notice, source) = notice_rx.await.unwrap();
             let ExchangeGrantNotice::Facts(facts) = notice else {
                 panic!("expected authoritative facts on reopen");
@@ -1387,7 +1459,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             assert_eq!(source, expected_origin, "the original shared peer task observes its own work");
             let generation = clients.generations.load(Ordering::Acquire);
             assert!(generation > prior); prior = generation;
-            clients.forget(stream);
+            drop(registration);
             assert!(clients.peers.lock().unwrap().is_empty());
         }
         drop(clients);
@@ -1396,7 +1468,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         assert!(matches!(client.deliver_exchange_unit_async(codec::encode_delivery_request(delivery(stream, first, Bytes::from_static(b"abc"))), Duration::from_secs(2), cancelled.view()).await, Err(crate::rpc_client::PeerRpcFailure::NotProcessed(_))));
         // The remote handler is definitely executing before the local deadline.
         // Its blocking owner survives the caller's Unknown notification.
-        let transmitter = crate::exchange_transmitter::grpc_exchange_transmitter(runtime.clone(), Duration::from_millis(500), #[cfg(novarocks_dev_controls)] None);
+        let transmitter = crate::exchange_transmitter::grpc_exchange_transmitter(supervisor.launcher(), runtime.clone(), Duration::from_millis(500), #[cfg(novarocks_dev_controls)] None);
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exit_flag = exited.clone();
         let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
@@ -1446,6 +1518,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         assert!(!released_at_notification);
         exit_rx.await.unwrap();
 
+        supervisor.finish().await;
         // A closed input answers late data, End and demand with its final
         // facts on the real authenticated RPC service.
         let final_sequence = ExchangeUnitSequence::FIRST;
@@ -2247,7 +2320,10 @@ mod delivery_limits {
             .unwrap()
         }
 
-        fn sender(&self) -> (Arc<ExchangeStreamSender>, Arc<ExchangeUnitSendScheduler>) {
+        fn sender(
+            &self,
+            launcher: ExchangeGrantLauncher,
+        ) -> (Arc<ExchangeStreamSender>, Arc<ExchangeUnitSendScheduler>) {
             let stream = self.fixture.stream;
             let trust = crate::worker_test_support::test_backend_rpc_trust();
             trust
@@ -2268,8 +2344,9 @@ mod delivery_limits {
                     ..crate::TransportMessageLimits::DEFAULT
                 },
             );
-            let transmitter =
-                crate::exchange_transmitter::grpc_exchange_transmitter(runtime, TIMEOUT, None);
+            let transmitter = crate::exchange_transmitter::grpc_exchange_transmitter(
+                launcher, runtime, TIMEOUT, None,
+            );
             let scheduler = ExchangeUnitSendScheduler::try_new(1, None).unwrap();
             let sender = ExchangeStreamSender::try_new(
                 ExchangeStreamSenderConfig {
@@ -2346,7 +2423,8 @@ mod delivery_limits {
                 ..Default::default()
             });
             let pin = receiver.fixture.endpoint.consumer().unwrap();
-            let (sender, scheduler) = receiver.sender();
+            let supervisor = ExchangeGrantSupervisor::for_test();
+            let (sender, scheduler) = receiver.sender(supervisor.launcher());
             let chunk = receiver.chunk(65 * MIB / 8, 7);
             let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
             assert!(payload.len() > 64 * MIB);
@@ -2382,6 +2460,7 @@ mod delivery_limits {
             }
             sender.stop();
             settled(&sender, 1).await;
+            supervisor.finish().await;
             drop(pin);
             receiver.stop();
         }
@@ -2399,7 +2478,8 @@ mod delivery_limits {
             });
             let stream = receiver.fixture.stream;
             let pin = receiver.fixture.endpoint.consumer().unwrap();
-            let (sender, scheduler) = receiver.sender();
+            let supervisor = ExchangeGrantSupervisor::for_test();
+            let (sender, scheduler) = receiver.sender(supervisor.launcher());
             let small = receiver.chunk(1, 42);
             let seed = Bytes::from(encode_declared_exchange_unit(&small));
             sender.publish(&seed, false).unwrap();
@@ -2437,6 +2517,7 @@ mod delivery_limits {
             }
             sender.stop();
             settled(&sender, 4).await;
+            supervisor.finish().await;
             drop(pin);
             receiver.stop();
         }
@@ -2538,7 +2619,8 @@ mod delivery_limits {
         .unwrap();
         let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
         assert!(payload.len() > MIB && payload.len() < 2 * MIB);
-        let (sender, scheduler) = receiver.sender();
+        let supervisor = ExchangeGrantSupervisor::for_test();
+        let (sender, scheduler) = receiver.sender(supervisor.launcher());
         sender.publish(&payload, false).unwrap();
         assert_eq!(
             settled(&sender, 1).await,
@@ -2546,6 +2628,7 @@ mod delivery_limits {
         );
         assert_eq!(scheduler.snapshot().counters.data_rpcs, 0);
         assert_eq!(scheduler.snapshot().counters.standalone_backlogs, 1);
+        supervisor.finish().await;
         receiver.stop();
     }
 
@@ -2597,4 +2680,111 @@ mod delivery_limits {
             receiver.stop();
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_subscription_only_retires_its_original_waiters_and_is_collected() {
+    let stream = base_stream();
+    let other = stream_of_another_query(stream);
+    let withdrawn = sibling(stream, 13);
+    let port = Arc::new(ScriptedStreams::default());
+    port.publish(stream, facts(0, 1));
+    let (mut server, runtime, publisher) =
+        start_unit_service(stream, port.clone(), ExchangeEndpointFactory::default());
+    port.report_to(&publisher);
+    let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
+    let supervisor = ExchangeGrantSupervisor::for_test();
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2), supervisor.launcher());
+    let (failed, mut failures) = tokio::sync::mpsc::unbounded_channel();
+    let register = |key: ExchangeStreamIdentity, panic_after: bool| {
+        let failed = failed.clone();
+        clients
+            .watch(
+                destination.clone(),
+                key,
+                ExchangeGrantWake::new(
+                    |_| {},
+                    move |_| {
+                        failed.send(key).unwrap();
+                        assert!(!panic_after, "injected failure notification panic");
+                    },
+                ),
+            )
+            .unwrap()
+    };
+    let first = register(stream, true);
+    let second = register(other, false);
+    let departed = register(withdrawn, false);
+    drop(departed);
+    let receiver = stream.destination().worker_process_id();
+    let original = clients.peers.lock().unwrap()[&receiver].clone();
+    assert_eq!(original.watches.lock().unwrap().entries.len(), 2);
+
+    // Leave another process pair attached to the same supervisor.
+    let destination_task = stream.destination();
+    let unrelated = ExchangeStreamIdentity::try_new(
+        stream.source(),
+        novarocks_execution_types::TaskIdentity::new(
+            destination_task.query_execution_id(),
+            destination_task.stage_id(),
+            destination_task.task_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        ),
+        stream.destination_node(),
+    )
+    .unwrap();
+    let healthy_port = Arc::new(ScriptedStreams::default());
+    healthy_port.publish(unrelated, facts(0, 1));
+    let (mut healthy_server, _, healthy_publisher) = start_unit_service(
+        unrelated,
+        healthy_port.clone(),
+        ExchangeEndpointFactory::default(),
+    );
+    healthy_port.report_to(&healthy_publisher);
+    let (wake, mut healthy) = notice_queue();
+    let healthy_registration = clients
+        .watch(
+            RuntimeEndpoint::from_socket_addr(healthy_server.bound_addr()),
+            unrelated,
+            wake,
+        )
+        .unwrap();
+    expect_facts(&mut healthy, facts(0, 1)).await;
+    original.interrupt.notify_one();
+    let mut seen = BTreeSet::new();
+    for _ in 0..2 {
+        seen.insert(
+            tokio::time::timeout(Duration::from_secs(8), failures.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_eq!(seen, BTreeSet::from([stream, other]));
+    assert!(failures.try_recv().is_err());
+    assert!(original.watches.lock().unwrap().entries.is_empty());
+    assert!(!clients.peers.lock().unwrap().contains_key(&receiver));
+    healthy_port.publish(unrelated, facts(0, 2));
+    expect_facts(&mut healthy, facts(0, 2)).await;
+
+    let (wake, mut notices) = notice_queue();
+    let replacement = clients.watch(destination.clone(), stream, wake).unwrap();
+    drop((first, second));
+    assert!(!Arc::ptr_eq(
+        &original,
+        &clients.peers.lock().unwrap()[&receiver]
+    ));
+    expect_facts(&mut notices, facts(0, 1)).await;
+    port.publish(stream, facts(0, 2));
+    expect_facts(&mut notices, facts(0, 2)).await;
+    drop((replacement, healthy_registration));
+    supervisor.finish().await;
+    assert!(clients.peers.lock().unwrap().is_empty());
+    assert!(
+        clients
+            .watch(destination, stream, notice_queue().0)
+            .is_err()
+    );
+    server.stop().unwrap();
+    healthy_server.stop().unwrap();
 }

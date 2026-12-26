@@ -32,12 +32,13 @@ use crate::query_execution::{
     },
     write_session::ConnectorWriteSession,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{QueryExecutionError, ReservedExecutionIdentity, StatementBackendHealthFailure},
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -70,7 +71,7 @@ pub(crate) struct ReadyRewriteCohort {
 /// Inline in the original maintenance Action. The same MIO and neutral
 /// context are borrowed at poll time; this creates no Root/runtime/permit.
 pub(crate) struct RewriteCohortComputation {
-    root: WorkScope,
+    root: StatementContext,
     expected_session: Arc<ConnectorWriteSession>,
     computation: StatementComputation<PreparedDistributedRewriteCohort>,
     ready: Option<ReadyWriteComputation>,
@@ -82,7 +83,7 @@ impl RewriteCohortComputation {
     /// The real Stage is admitted before cohort planning. This is the SAME
     /// common computation source; it does not mint a preparation-only P.
     pub(crate) fn empty(
-        root: WorkScope,
+        root: StatementContext,
         initial: InitialComputationReservation,
         workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
@@ -111,7 +112,7 @@ impl RewriteCohortComputation {
     pub(crate) fn poll_admit(
         &mut self,
         io: &MetadataIoAdmission,
-        owner: &novarocks_workload_control::WorkOwner,
+        owner: &novarocks_query::cancellation::deadlines::StatementContext,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), QueryServiceError>> {
         self.computation.poll_admit(io, owner, cx)
@@ -119,7 +120,8 @@ impl RewriteCohortComputation {
     pub(crate) fn preparation_execution(
         &self,
         original: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, WorkError> {
+    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, StatementError>
+    {
         self.computation.computation_context(original)
     }
     pub(crate) fn preparation_context(
@@ -165,7 +167,7 @@ impl RewriteCohortComputation {
         if !owner
             .execution_owner_slot()
             .as_ref()
-            .is_some_and(|original| original.is_for_scope(&self.root))
+            .is_some_and(|original| original.same_statement(&self.root))
         {
             return Poll::Ready(Err(QueryServiceError::new(
                 QueryServiceErrorKind::Internal,

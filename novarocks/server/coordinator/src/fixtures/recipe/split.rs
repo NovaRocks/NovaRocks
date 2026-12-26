@@ -153,7 +153,7 @@ pub(crate) async fn original_plan(
     root: TaskIdentity,
     fragment: u32,
     task_key: novarocks_cluster_types::UniqueId,
-    scope: &WorkScope,
+    scope: &StatementContext,
     window: &ResultWindowAlias,
     data: &CoordinatorDataRuntime,
     observed: Arc<OriginalSplitObservation>,

@@ -22,8 +22,9 @@
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_workload_control::{WorkError, WorkloadConfig};
 
 #[derive(Clone, Debug)]
 pub struct CoordinatorCapacityInputs {
@@ -40,18 +41,21 @@ impl CoordinatorCapacityInputs {
     pub const fn cpu_capacity(&self) -> CoordinatorCpuExecutorConfig {
         self.cpu_capacity
     }
-    pub(crate) fn with_sources(mut self, rpc: &CoordinatorDataRuntime) -> Result<Self, WorkError> {
+    pub(crate) fn with_sources(
+        mut self,
+        rpc: &CoordinatorDataRuntime,
+    ) -> Result<Self, StatementError> {
         self.rpc = Some(rpc.installed_runtime_sources()?);
         Ok(self)
     }
     pub(crate) fn validate_pool_declarations(
         &self,
-        workload: &WorkloadConfig,
+        workload: &AdmissionConfig,
         cpu_capacity: CoordinatorCpuExecutorConfig,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         workload.validate()?;
         if cpu_capacity != self.cpu_capacity {
-            return Err(WorkError::InvalidConfig(
+            return Err(StatementError::InvalidConfig(
                 "coordinator actual source configuration",
             ));
         }
@@ -59,13 +63,13 @@ impl CoordinatorCapacityInputs {
     }
     pub(crate) fn capture_sources(
         &self,
-        workload: &WorkloadConfig,
+        workload: &AdmissionConfig,
         internal_cpu: &InternalResultCpu,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         self.validate_pool_declarations(workload, internal_cpu.configured_capacity())?;
         #[cfg(not(test))]
         if self.rpc.is_none() {
-            return Err(WorkError::NotReady);
+            return Err(StatementError::NotReady);
         }
         Ok(())
     }

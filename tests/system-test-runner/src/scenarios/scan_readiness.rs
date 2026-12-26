@@ -1093,9 +1093,11 @@ fn run_cancel_case(
     let baseline = resource_baseline(context)?;
     let hold = hold.arm(proxy)?;
     let held = RunningQuery::start(context, held_sql, None, query_rows)?;
+    let mut entered = false;
     let operation = (|| -> Result<CancelPhase> {
         hold.wait_until_entered(HOLD_ENTRY_TIMEOUT)
             .with_context(|| format!("{phase}: the held query's object read never arrived"))?;
+        entered = true;
         let held_connection = held_request_connection(proxy);
         ensure!(
             still_running(&held)?,
@@ -1148,8 +1150,18 @@ fn run_cancel_case(
         })
     })();
     hold.release();
-    let report = held.settle(context, operation)?;
-    await_resource_convergence(context, &baseline, &format!("{phase} after release"))?;
+    let report = held.settle(context, operation);
+    let read_exit = if entered {
+        hold.wait_until_cancelled_read_exited(HOLD_ENTRY_TIMEOUT)
+            .map(|_| ())
+    } else {
+        Ok(())
+    };
+    let convergence =
+        await_resource_convergence(context, &baseline, &format!("{phase} after release"));
+    let report = report?;
+    read_exit.with_context(|| format!("{phase}: collect released scan reader"))?;
+    convergence?;
     Ok(report)
 }
 

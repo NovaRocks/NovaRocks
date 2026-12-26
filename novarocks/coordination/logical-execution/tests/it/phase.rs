@@ -333,12 +333,12 @@ fn required_initial_rows_root_missing_fences_before_backend_run_or_relay_start()
         let register = f.take(|body| {
             matches!(
                 body,
-                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
             )
         });
         f.ack(
             register.action,
-            ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
                 activation: activation(1),
             }),
         );
@@ -431,10 +431,10 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         },
     })));
     let resolve = f.take(|body| matches!(body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a,  }) if *a == activation));
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { activation: a,  }) if *a == activation));
     f.result(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved { activation }),
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled { activation }),
     );
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
@@ -469,12 +469,12 @@ fn activation_cannot_start_protocol_before_running_work_registration() {
     let register = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
         )
     });
     f.ack(
         register.action,
-        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
             activation: activation(1),
         }),
     );
@@ -504,7 +504,7 @@ fn cancelled_registration_closes_the_attempt_without_inventing_an_obligation() {
         let register = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
             )
         });
         let activated = ActionResult::Backend(BackendFact::AttemptActivated {
@@ -547,8 +547,8 @@ fn cancelled_registration_closes_the_attempt_without_inventing_an_obligation() {
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
             LogicalEffectBody::Governance(
-                GovernanceEffect::ResolveObligation { .. }
-                    | GovernanceEffect::EndRemoteTracking { .. }
+                GovernanceEffect::SettleRemoteTracking { .. }
+                    | GovernanceEffect::EndRemoteTrackingUnknown { .. }
             ) | LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
         )));
         assert!(f.effects.iter().any(|e| matches!(
@@ -593,12 +593,12 @@ fn a_query_failure_closes_the_nodes_while_the_relay_is_still_reading() {
     let resolve = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
         )
     });
     f.ack(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled {
             activation: activation(1),
         }),
     );

@@ -263,6 +263,10 @@ async fn build_coordinator_role_products(
     )
     .with_reclaimer(host.execution_process().reaper.clone());
     host.install_statement_control(query_control.clone())?;
+    host.serving_lifecycle().install_business(
+        &query_application_control,
+        host.execution_process().running.clone(),
+    );
     #[cfg(novarocks_dev_controls)]
     if let Some(owner) = host
         .test_session
@@ -619,7 +623,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         mv_command_executor,
         products.query_control.clone(),
         Arc::clone(&products.logical_execution_launcher),
-        host.workload_root_admission(),
+        host.statement_service(),
         role,
         topology,
         Arc::clone(&products.dml_service),
@@ -757,7 +761,7 @@ pub struct CoordinatorManagementServer {
     cluster_reader: Arc<crate::topology::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
     #[cfg(test)]
-    listener_error: Option<String>,
+    listener_error: Arc<std::sync::Mutex<Option<String>>>,
     metrics_http_server: PrimaryHttpServers,
     primary_access: HttpAccess,
     sql: tokio::sync::watch::Sender<Option<axum::Router>>,
@@ -886,24 +890,37 @@ pub fn start_coordinator_management_server(
                     async move {membership.register_backend(endpoint,announcer).await}
                 },
             ))
-            .fallback(move |request: axum::extract::Request| {
+            .fallback(move |mut request: axum::extract::Request| {
                 use axum::response::IntoResponse;
                 use tower::ServiceExt;
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
+                let marker = novarocks_trino_http::ResultRequest::with_registration(
+                    novarocks_node_management::management_http::result_poll_marker(&request),
+                );
                 if installed.is_some() && request.method() == axum::http::Method::GET {
-                    novarocks_node_management::management_http::mark_result_poll(&request);
+                    request.extensions_mut().insert(marker.clone());
                 }
                 async move {
                     match installed {
-                        Some(routes) => tokio::select! {
-                            biased;
-                            _ = service.changed() => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                            result = routes.oneshot(request) => match result {
-                                Ok(response) => response,
-                                Err(never) => match never {},
-                            },
-                        },
+                        Some(routes) => {
+                            let response=routes.oneshot(request);
+                            tokio::pin!(response);
+                            let mut response=tokio::select! {
+                                biased;
+                                _ = service.changed() => {
+                                    if !marker.registered() {
+                                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                                    }
+                                    response.await
+                                }
+                                result = &mut response => result,
+                            }.expect("infallible SQL router");
+                            if response.extensions_mut().remove::<novarocks_trino_http::InterruptResultRequest>().is_some() {
+                                response.extensions_mut().insert(novarocks_node_management::management_http::InterruptConnection);
+                            }
+                            response
+                        }
                         None => axum::http::StatusCode::NOT_FOUND.into_response(),
                     }
                 }
@@ -932,7 +949,7 @@ pub fn start_coordinator_management_server(
         cluster_reader,
         convergence_reader,
         #[cfg(test)]
-        listener_error: None,
+        listener_error: Arc::default(),
         metrics_http_server,
         primary_access,
         sql,
@@ -995,7 +1012,7 @@ impl CoordinatorManagementServer {
             return Ok(Some("private diagnostics terminated".into()));
         }
         #[cfg(test)]
-        if let Some(error) = self.listener_error.take() {
+        if let Some(error) = self.listener_error.lock().unwrap().take() {
             return Ok(Some(error));
         }
         self.metrics_http_server
@@ -1158,6 +1175,8 @@ async fn run_client_listeners_with_supervision(
         query_control.clone(),
         management_server.primary_access,
     );
+    let delivery = trino_server.observation();
+    host.serving_lifecycle().install_delivery(delivery.clone());
     let result = async {
         if shutdown.requested_at().is_some() {
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
@@ -1215,31 +1234,46 @@ async fn run_client_listeners_with_supervision(
                 let limit=stopped_at+drain_timeout;
                 host.begin_final_stop(shutdown,limit+cleanup_timeout,false);
                 management_server.metrics_http_server.begin_drain_at(stopped_at, drain_timeout);
-                host.begin_serving_drain(drain_timeout);
+                host.begin_serving_drain_at(stopped_at,drain_timeout);
                 trino_server.begin_drain();
                 crate::application::trace_shutdown_stage("client_drain_started");
-                let graceful=tokio::time::timeout_at(limit.into(),
-                    host.workload_observation().wait_until_no_root_responsibilities()).await;
-                crate::application::trace_shutdown_stage("client_root_grace_returned");
-                let end=if graceful.is_ok(){Instant::now().min(limit)}else{limit};
-                let deadline=host.begin_final_stop(shutdown,end+cleanup_timeout,false);
-                if graceful.is_err() {
-                    host.cancel_governed_work_at_drain_deadline();
-                    let _=tokio::time::timeout_at(deadline.into(),trino_server.drain_readers(end)).await;
+                let business=host.serving_lifecycle().business();
+                let outcome=tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(limit.into()) => DrainOutcome::Deadline,
+                    error = wait_for_coordinator_listener_failure(management_server,&mut trino_server,host,None) => DrainOutcome::Failed(error),
+                    _ = wait_for_delivery(&business, &delivery) => DrainOutcome::Complete,
+                };
+                let end=Instant::now().min(limit);
+                let failure=matches!(outcome,DrainOutcome::Failed(_));
+                let deadline=host.begin_final_stop(shutdown,end+cleanup_timeout,failure);
+                trino_server.close_result_requests();
+                if !matches!(outcome,DrainOutcome::Complete) {
+                    let reason=if failure {novarocks_query_admission::CancellationReason::ServerShutdown}
+                               else {novarocks_query_admission::CancellationReason::CoordinatorDrainDeadlineExceeded};
+                    host.cancel_statements_at(reason,end);
                 }
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
                 host.mark_serving_stopping();
+                tokio::time::timeout_at(deadline.into(),trino_server.drain_readers(end)).await
+                    .map_err(|_| CoordinatorApplicationError::server("query delivery did not relinquish its requests".to_string()))?;
+                if let DrainOutcome::Failed(error)=outcome {
+                    return Err(CoordinatorApplicationError::server(error));
+                }
                 Ok(())
             }
-            error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host, reconciliation) => {
+            error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host, Some(reconciliation)) => {
                 reconciliation.stop();
-                host.begin_final_stop(shutdown,Instant::now()+cleanup_timeout,true);
-                management_server.metrics_http_server.begin_drain_at(Instant::now(), cleanup_timeout);
-                host.begin_serving_drain(drain_timeout);
+                let end=Instant::now();
+                let deadline=host.begin_final_stop(shutdown,end+cleanup_timeout,true);
+                management_server.metrics_http_server.begin_drain_at(end,cleanup_timeout);
+                host.begin_serving_drain_at(end,drain_timeout);
                 trino_server.begin_drain();
-                host.cancel_governed_work_at_drain_deadline();
+                trino_server.close_result_requests();
+                host.cancel_statements_at(novarocks_query_admission::CancellationReason::ServerShutdown,end);
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
                 host.mark_serving_stopping();
+                let _=tokio::time::timeout_at(deadline.into(),trino_server.drain_readers(end)).await;
                 Err(CoordinatorApplicationError::server(error))
             }
         }
@@ -1289,14 +1323,48 @@ fn emit_coordinator_trino_ready(management: &CoordinatorManagementServer) {
     );
 }
 
+enum DrainOutcome {
+    Deadline,
+    Complete,
+    Failed(String),
+}
+
+// Once claims are closed, a statement may move from the application to HTTP
+// but never back. Read the application first to avoid missing that handoff.
+fn delivery_drained(claimed: impl FnOnce() -> usize, pending: impl FnOnce() -> usize) -> bool {
+    claimed() == 0 && pending() == 0
+}
+
+async fn wait_for_delivery(
+    queries: &novarocks_query::query_control::QueryApplicationControl,
+    http: &novarocks_trino_http::TrinoProtocolObservation,
+) {
+    let mut business = queries.subscribe_client_business();
+    let mut terminal = http.subscribe_terminal_deliveries();
+    loop {
+        business.borrow_and_update();
+        terminal.borrow_and_update();
+        if delivery_drained(
+            || queries.claimed_client_queries(),
+            || http.pending_terminal_deliveries(),
+        ) {
+            return;
+        }
+        tokio::select! {
+            _ = business.changed() => (),
+            _ = terminal.changed() => (),
+        }
+    }
+}
+
 async fn wait_for_coordinator_listener_failure(
     management_server: &mut CoordinatorManagementServer,
     trino_server: &mut novarocks_trino_http::TrinoService,
     host: &CoordinatorApplicationHost,
-    reconciliation: &crate::mv::reconciliation::Reconciler,
+    reconciliation: Option<&crate::mv::reconciliation::Reconciler>,
 ) -> String {
     loop {
-        if reconciliation.finished() {
+        if reconciliation.is_some_and(|service| service.finished()) {
             return "MV reconciliation exited unexpectedly".to_string();
         }
         if let Some(error) = trino_server.poll_failure() {
@@ -1495,7 +1563,6 @@ mod tests {
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
         build_coordinator_query_session_factory, run_coordinator_server_until_shutdown_with_ports,
@@ -1616,7 +1683,7 @@ mod tests {
         )
         .await
         .expect("open coordinator application host");
-        let observation = host.workload_observation();
+        let observation = host.statement_service();
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
@@ -1696,7 +1763,7 @@ mod tests {
         drop(session_factory);
 
         tokio::time::timeout(Duration::from_secs(5), async {
-            while observation.result_capacity_snapshot().held_positions != [0; 4] {
+            while observation.results.snapshot().held_positions != [0; 4] {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
@@ -1713,11 +1780,11 @@ mod tests {
     }
 
     pub(crate) async fn with_statement_service(
-        limits: novarocks_workload_control::WorkloadConfig,
+        limits: novarocks_query_admission::AdmissionConfig,
         termination_timeout: Duration,
         run: impl AsyncFnOnce(
             crate::query::CoordinatorQueryService,
-            novarocks_workload_control::WorkloadObservationHandle,
+            novarocks_query::cancellation::deadlines::StatementService,
             fn(
                 &novarocks_query::session_control::QueryControlService,
                 &str,
@@ -1734,12 +1801,12 @@ mod tests {
     }
 
     pub(crate) async fn with_statement_service_and_control(
-        limits: novarocks_workload_control::WorkloadConfig,
+        limits: novarocks_query_admission::AdmissionConfig,
         termination_timeout: Duration,
         connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
         run: impl AsyncFnOnce(
             crate::query::CoordinatorQueryService,
-            novarocks_workload_control::WorkloadObservationHandle,
+            novarocks_query::cancellation::deadlines::StatementService,
             fn(
                 &novarocks_query::session_control::QueryControlService,
                 &str,
@@ -1764,7 +1831,7 @@ mod tests {
         connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
         run: impl AsyncFnOnce(
             crate::query::CoordinatorQueryService,
-            novarocks_workload_control::WorkloadObservationHandle,
+            novarocks_query::cancellation::deadlines::StatementService,
             fn(
                 &novarocks_query::session_control::QueryControlService,
                 &str,
@@ -1780,7 +1847,7 @@ mod tests {
                 crate::application::test_constant_policy(),
             )
             // A held write and an independent Action must both be admitted.
-            .with_statement_limits(novarocks_workload_control::WorkloadConfig {
+            .with_statement_limits(novarocks_query_admission::AdmissionConfig {
                 query_concurrency_limit: 2,
                 ..crate::workload::original_owner_test_workload()
             })
@@ -1804,7 +1871,7 @@ mod tests {
         connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
         run: impl AsyncFnOnce(
             crate::query::CoordinatorQueryService,
-            novarocks_workload_control::WorkloadObservationHandle,
+            novarocks_query::cancellation::deadlines::StatementService,
             fn(
                 &novarocks_query::session_control::QueryControlService,
                 &str,
@@ -1838,7 +1905,7 @@ mod tests {
         .expect("build ready coordinator session factory");
         run(
             (*session_factory).clone(),
-            host.workload_observation(),
+            host.statement_service(),
             test_statement_request,
         )
         .await;
@@ -2111,7 +2178,7 @@ mod tests {
                 StatementCommandCompletion,
             },
         };
-        use novarocks_workload_control::CancellationReason;
+        use novarocks_query_admission::CancellationReason;
 
         let mut host_receiving_9 = None;
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
@@ -2558,26 +2625,13 @@ mod tests {
             !snapshot.base_ready(),
             "internal authority cannot expose public readiness"
         );
-        let management = host
-            .workload_root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .expect("mandatory startup may use a real Management Root");
-        drop(management.business);
-        management.owner.complete_after_terminal_cancel_settled();
-        host.mark_ready().expect("mark coordinator host ready");
+        host.mark_ready().unwrap();
         assert!(serving.coordinator_serving_snapshot().base_ready());
         drop(serving);
-        let work = host
-            .workload_root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("admit one governed root");
         let started = Instant::now();
         let shutdown_error = tokio::time::timeout(
             Duration::from_millis(100),
-            shutdown_coordinator_application_to_convergence(
-                &mut host,
-                std::time::Instant::now() + Duration::from_millis(1),
-            ),
+            shutdown_coordinator_application_to_convergence(&mut host, std::time::Instant::now()),
         )
         .await
         .expect("production shutdown must reach its finite process-exit boundary")
@@ -2587,14 +2641,18 @@ mod tests {
             shutdown_error.kind(),
             CoordinatorApplicationErrorKind::Shutdown
         );
-        assert!(
-            shutdown_error
-                .to_string()
-                .contains("shutdown deadline exceeded")
+        assert_eq!(
+            host.serving_lifecycle().admission().phase().state,
+            novarocks_query::serving_admission::CoordinatorServingState::Stopping
         );
-        drop(work);
-        // The explicit process-exit boundary makes every fail-closed local
-        // owner drop-safe without waiting forever for the held responsibility.
+        // The first owner to observe the shared cutoff depends on scheduling.
+        let message = shutdown_error.to_string();
+        assert!(
+            message.contains("shutdown deadline")
+                || message.contains("query reaper shutdown pending")
+                || message.contains("drain Coordinator RPC outgoing public exits: timed out"),
+            "expected an expired shutdown deadline, got {message}"
+        );
         drop(host);
     }
 
@@ -2629,10 +2687,7 @@ mod tests {
                 .expect("publish Ready")
         );
 
-        let active = host
-            .workload_root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("admit one root before drain");
+        let active = host.statement_service().test_query();
         request.request();
         host.begin_serving_drain(Duration::from_secs(1));
         let serving = host.serving_snapshot_reader();
@@ -2648,13 +2703,16 @@ mod tests {
                 .expect("stop already accepted")
         );
         assert!(
-            host.workload_root_admission()
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .is_err(),
-            "serving drain must close the one governed root-admission authority"
+            host.statement_service()
+                .statement(None)
+                .submit(
+                    novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                    None
+                )
+                .is_err()
         );
-        drop(active.business);
-        active.owner.complete();
+        assert!(active.statement.place().is_granted());
+        active.statement.settle();
 
         host.shutdown().await.expect("shutdown drained host");
     }
@@ -2689,15 +2747,15 @@ mod tests {
                 admission.register_session::<()>(|| panic!("startup leaked public admission")),
                 Err(CoordinatorAdmissionError::NotReady { .. })
             ));
-            for class in [WorkClass::Query, WorkClass::MaterializedView] {
-                assert!(
-                    host.workload_root_admission()
-                        .try_begin_root(WorkRequest::new(class))
-                        .is_err(),
-                    "startup leaked a new ordinary Root"
-                );
-            }
-
+            assert!(
+                host.statement_service()
+                    .statement(None)
+                    .submit(
+                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        None
+                    )
+                    .is_err()
+            );
             host.mark_serving_stopping();
             assert_eq!(admission.phase().state, CoordinatorServingState::Stopping);
             assert!(!admission.phase().ever_ready);

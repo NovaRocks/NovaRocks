@@ -117,8 +117,8 @@ impl MvPropertyAction {
             .command
             .result_window_alias()
             .ok_or_else(|| internal_error("MV property command has no original result window"))?;
-        if !window.is_for_scope(owner.scope())
-            || !window.is_for_scope(self.command.scope())
+        if !window.belongs_to(owner.scope().results())
+            || !window.belongs_to(self.command.scope().results())
             || !window.shares_capacity_with(&command_window)
         {
             return Err(internal_error(

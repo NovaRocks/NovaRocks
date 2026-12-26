@@ -43,7 +43,8 @@ use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_workload_control::{CancellationReason, ResultWindowClass};
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::ResultWindowClass;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -727,7 +728,8 @@ fn original_connector_completion_fixture(
     let (control, root, window) =
         crate::task_execution::blocking_io::tests::admitted_class(ResultWindowClass::Local);
     let capacity =
-        QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias()).unwrap();
+        QueryResultCapacityBinding::try_new(&root.statement.clone(), window.retain_alias())
+            .unwrap();
     let (seal_started, seal_entered) = mpsc::channel();
     let (release_seal, seal_held) = mpsc::channel();
     let (drop_started, drop_entered) = mpsc::channel();
@@ -1018,10 +1020,10 @@ fn original_connector_completion_fixture(
         drop(bindings);
         drop(lease);
         drop(window);
-        root.owner.complete();
-        root.business.release();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+        root.statement.settle();
+
+        control.admission.close();
+        control.assert_idle();
         drop(adapter);
         drop(host);
         drop(blocking);
@@ -1029,7 +1031,7 @@ fn original_connector_completion_fixture(
         return;
     }
     stop.request_stop();
-    root.owner.cancel(CancellationReason::Requested);
+    root.statement.cancel(CancellationReason::Requested);
     control.expire_deadlines();
     // Retiring the original generation forbids new acquisition; it must not
     // substitute a new generation for the lease the in-flight read already owns.
@@ -1045,10 +1047,10 @@ fn original_connector_completion_fixture(
     drop(capacity);
     drop(bindings);
     drop(lease);
-    root.owner.complete_after_terminal_cancel_settled();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
-    let held_call = control.snapshot();
+    let held_call = control.results.snapshot();
     // Really poll and then cancel a borrowed close while the original worker
     // is paused in sealing. No task, receipt or input is replaced by this Drop.
     let mut borrowed_close = Box::pin(completion_source.close());
@@ -1060,7 +1062,7 @@ fn original_connector_completion_fixture(
     let mut closed = runtime.spawn(async move { close_source.close().await });
     let _ = release_seal.send(());
     let table_drop_entered = drop_entered.recv_timeout(Duration::from_secs(2)).is_ok();
-    let held_output = control.snapshot();
+    let held_output = control.results.snapshot();
     let held = !destroyed.load(Ordering::Acquire);
     let _ = release_drop.send(());
     let _ = disarm.send(());
@@ -1107,7 +1109,7 @@ fn original_connector_completion_fixture(
         });
     }
     let mut health_observed = completion_source.local_health_failure();
-    let held_health = panic_after_release.then(|| control.snapshot());
+    let held_health = panic_after_release.then(|| control.results.snapshot());
     let mut same_health = !panic_after_release;
     let mut original_payload = !panic_after_release;
     let mut cached_failure = !panic_after_release;
@@ -1145,7 +1147,7 @@ fn original_connector_completion_fixture(
         cause_held_after_disposition = cause_drops.load(Ordering::Acquire) == 0;
     }
     let source_healthy = completion_source.local_health_failure().is_none();
-    let held_after_disposition = panic_after_release.then(|| control.snapshot());
+    let held_after_disposition = panic_after_release.then(|| control.results.snapshot());
     if let Err(detail) =
         runtime.block_on(connector_cpu.shutdown_until(Instant::now() + Duration::from_secs(2)))
     {
@@ -1165,19 +1167,19 @@ fn original_connector_completion_fixture(
     // aliases. Safe projection above did not consume either original payload.
     drop(actual_closed);
     let retained_by_observer = cause_drops.load(Ordering::Acquire) == 0;
-    let held_by_observer = panic_after_release.then(|| control.snapshot());
+    let held_by_observer = panic_after_release.then(|| control.results.snapshot());
     drop(health_observed.take());
     let cause_released = cause_drops.load(Ordering::Acquire) == usize::from(panic_after_release);
     let deadline = Instant::now() + Duration::from_secs(2);
     let after = loop {
-        let facts = control.snapshot();
-        if facts.scopes.is_empty() || Instant::now() >= deadline {
+        let facts = control.results.snapshot();
+        if facts.held_positions == [0; 4] || Instant::now() >= deadline {
             break facts;
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    control.close_admission();
-    let shutdown = control.shutdown();
+    control.admission.close();
+    control.assert_idle();
     drop(adapter);
     drop(host);
     drop(blocking);
@@ -1207,14 +1209,7 @@ fn original_connector_completion_fixture(
         .chain(held_after_disposition.iter())
         .chain(held_by_observer.iter())
     {
-        assert_eq!(facts.root_responsibilities, 1);
-        assert_eq!(facts.result_windows.held_positions, [0, 1, 0, 0]);
-        assert!(
-            facts
-                .scopes
-                .iter()
-                .any(|s| s.parent.is_some() && !s.own_completed)
-        );
+        assert_eq!(facts.held_positions, [0, 1, 0, 0]);
     }
     assert_eq!(connector.opens.load(Ordering::Acquire), 1);
     assert_eq!(connector.freezes.load(Ordering::Acquire), 1);
@@ -1231,8 +1226,7 @@ fn original_connector_completion_fixture(
     );
     assert!(!delivered.load(Ordering::Acquire));
     assert!(destroyed.load(Ordering::Acquire));
-    assert_eq!(after.result_windows.held_positions, [0; 4]);
-    assert!(after.scopes.is_empty() && shutdown.is_ok());
+    assert_eq!(after.held_positions, [0; 4]);
 }
 
 #[test]

@@ -32,6 +32,8 @@ use crate::query_execution::{
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{QueryExecutionError, ReservedExecutionIdentity},
@@ -40,7 +42,6 @@ use novarocks_query::{
         ReadAccessSink,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::sync::Arc;
 
 /// Process handles only. The original action owns both stable receiving slots
@@ -171,7 +172,7 @@ pub(crate) async fn prepare_statistics_computation_in(
     identity: &StatisticsRelationIdentity,
     program: StatisticsCollectionProgram,
     planning_pin: ConnectorControlPlanningPin,
-    stage: &WorkScope,
+    stage: &StatementContext,
     connector: &CoordinatorCompletionCustody,
     cells: StatisticsPreparationCells<'_>,
 ) -> Result<(), DistributedQueryError> {
@@ -281,16 +282,21 @@ pub(crate) async fn prepare_statistics_computation_in(
 
 fn computation_capacity(
     execution: &QueryExecutionContext,
-    stage: &WorkScope,
-) -> Result<QueryResultCapacityBinding, WorkError> {
-    let capacity = execution.result_capacity().ok_or(WorkError::NotReady)?;
-    if !capacity.is_root_backed_internal() || !capacity.window_alias().is_for_scope(stage) {
-        return Err(WorkError::Conflict);
+    stage: &StatementContext,
+) -> Result<QueryResultCapacityBinding, StatementError> {
+    let capacity = execution
+        .result_capacity()
+        .ok_or(StatementError::NotReady)?;
+    if !capacity.is_root_backed_internal()
+        || capacity.window_alias().is_preparation()
+        || !capacity.window_alias().belongs_to(stage.results())
+    {
+        return Err(StatementError::Conflict);
     }
     stage.check()?;
     Ok(capacity.clone())
 }
-fn work_failure(error: WorkError) -> DistributedQueryError {
+fn work_failure(error: StatementError) -> DistributedQueryError {
     DistributedQueryError::from_source(
         DistributedQueryErrorKind::Rejected,
         novarocks_failure_types::SharedFailureCause::new(error),
@@ -701,11 +707,11 @@ mod tests {
     }
 
     #[test]
-    fn statistics_preparation_rejects_a_legacy_window_without_the_original_computation() {
+    fn statistics_computation_requires_an_internal_window_beyond_preparation() {
         use crate::task_execution::blocking_io::tests::admitted;
         use novarocks_query::cancellation::QueryCancellationSource;
         let (control, root, window) = admitted();
-        let stage = root.owner.scope();
+        let stage = root.statement.clone();
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
@@ -717,22 +723,22 @@ mod tests {
         );
         assert!(matches!(
             computation_capacity(&execution, &stage),
-            Err(WorkError::NotReady)
+            Err(StatementError::NotReady)
         ));
-        let binding = QueryResultCapacityBinding::try_new(&stage, window.retain_alias()).unwrap();
+        let binding =
+            QueryResultCapacityBinding::try_new(&stage, stage.results().preparation()).unwrap();
         let execution = execution.with_result_capacity(binding).unwrap();
         assert!(matches!(
             computation_capacity(&execution, &stage),
-            Err(WorkError::Conflict)
+            Err(StatementError::Conflict)
         ));
-        // This is a real admitted legacy window, not an invalid handle. It
-        // cannot substitute for the stage's original positive P1 grant.
-        assert_eq!(control.snapshot().result_windows.held_positions[2], 1);
+        // Reusing the same budget cannot turn a preparation alias into a grant.
+        assert_eq!(control.results.snapshot().held_positions[2], 1);
         drop(execution);
         drop(window);
-        root.owner.complete();
-        root.business.release();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+        root.statement.settle();
+
+        control.admission.close();
+        control.assert_idle();
     }
 }

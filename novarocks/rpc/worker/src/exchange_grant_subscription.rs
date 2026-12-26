@@ -36,7 +36,8 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime::exchange::ExchangeEndpointFactory;
 use novarocks_execution::runtime::task::io::exchange_unit::{
-    ExchangeGrantNotice, ExchangeGrantWake, ExchangeStreamObservation, ExchangeUnitStateListener,
+    ExchangeGrantNotice, ExchangeGrantRegistration, ExchangeGrantWake, ExchangeStreamObservation,
+    ExchangeUnitStateListener,
 };
 use novarocks_execution_types::ExchangeStreamIdentity;
 use novarocks_execution_types::failure::{
@@ -58,6 +59,9 @@ use tonic::{Code, Status};
 
 use crate::WorkerDataRuntime;
 use crate::rpc_client::RpcClient;
+
+mod supervisor;
+pub use supervisor::{ExchangeGrantLauncher, ExchangeGrantSupervisor};
 
 // A publication work quantum, not a protocol limit on legal batch length.
 const PAGE: usize = 256;
@@ -475,8 +479,16 @@ impl tokio_stream::Stream for ExchangeGrantStream {
     }
 }
 
+fn corrupted_watch_table() -> ! {
+    novarocks_process_stop::stop(
+        novarocks_process_stop::Category::SharedCorruption,
+        "exchange_grant_subscription",
+        "shared exchange watch table poisoned",
+    )
+}
+
 struct Watcher {
-    wake: ExchangeGrantWake,
+    wake: Arc<ExchangeGrantWake>,
     last: Option<ExchangeStreamFacts>,
     refused: Option<FailureFact>,
 }
@@ -488,6 +500,8 @@ struct ClientWatches {
 }
 
 struct ClientPeer {
+    #[cfg(test)]
+    interrupt: Notify,
     destination: RuntimeEndpoint,
     pair: ExchangeProcessPair,
     watches: Mutex<ClientWatches>,
@@ -502,7 +516,10 @@ impl ClientPeer {
         }
         let mut wakes = Vec::new();
         {
-            let mut watches = self.watches.lock().expect("exchange grant client watches");
+            let mut watches = self
+                .watches
+                .lock()
+                .unwrap_or_else(|_| corrupted_watch_table());
             for state in states {
                 let Some(watcher) = watches.entries.get_mut(&state.stream) else {
                     continue;
@@ -529,7 +546,7 @@ impl ClientPeer {
             {
                 break;
             }
-            wake(notice);
+            wake.deliver(notice);
         }
     }
 
@@ -541,7 +558,7 @@ impl ClientPeer {
         let wakes = self
             .watches
             .lock()
-            .expect("exchange grant client watches")
+            .unwrap_or_else(|_| corrupted_watch_table())
             .entries
             .iter()
             .filter(|(stream, watcher)| !seen.contains(stream) && watcher.refused.is_none())
@@ -552,13 +569,16 @@ impl ClientPeer {
             {
                 break;
             }
-            wake(ExchangeGrantNotice::Resynchronize);
+            wake.deliver(ExchangeGrantNotice::Resynchronize);
         }
     }
 
     fn refuse_all(&self, fact: FailureFact) {
         let wakes = {
-            let mut watches = self.watches.lock().expect("exchange grant client watches");
+            let mut watches = self
+                .watches
+                .lock()
+                .unwrap_or_else(|_| corrupted_watch_table());
             watches.refused = Some(fact);
             watches
                 .entries
@@ -576,7 +596,7 @@ impl ClientPeer {
             if self.stop.is_stopped() {
                 break;
             }
-            wake(ExchangeGrantNotice::Refused(fact));
+            wake.deliver(ExchangeGrantNotice::Refused(fact));
         }
     }
 }
@@ -584,6 +604,7 @@ impl ClientPeer {
 /// The generation counter belongs to this process-level client owner, rather
 /// than a peer entry: removing the last watch never resets a reconnect to 1.
 pub(crate) struct ExchangeGrantClients {
+    launcher: ExchangeGrantLauncher,
     runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,
@@ -591,8 +612,13 @@ pub(crate) struct ExchangeGrantClients {
 }
 
 impl ExchangeGrantClients {
-    pub(crate) fn new(runtime: WorkerDataRuntime, timeout: Duration) -> Arc<Self> {
+    pub(crate) fn new(
+        runtime: WorkerDataRuntime,
+        timeout: Duration,
+        launcher: ExchangeGrantLauncher,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            launcher,
             runtime,
             timeout,
             generations: Arc::new(AtomicU64::new(0)),
@@ -601,11 +627,11 @@ impl ExchangeGrantClients {
     }
 
     pub(crate) fn watch(
-        &self,
+        self: &Arc<Self>,
         destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<ExchangeGrantRegistration, FailureFact> {
         let watch = || self.watch_peer(destination, stream, wake);
         match self.runtime.transport_memory_observation() {
             Some(owner) => owner.run_service(watch),
@@ -613,16 +639,12 @@ impl ExchangeGrantClients {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Peer subscriptions belong to the process-shared exchange service; see ADR-0218."
-    )]
     fn watch_peer(
-        &self,
+        self: &Arc<Self>,
         destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<ExchangeGrantRegistration, FailureFact> {
         let sender = match self.runtime.rpc_trust().local_process_identity() {
             Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(sender)) => sender,
             _ => return Err(exchange_failure(FailureClass::Data, 451)),
@@ -631,7 +653,11 @@ impl ExchangeGrantClients {
         if pair.sender != sender {
             return Err(exchange_failure(FailureClass::Data, 451));
         }
-        let mut peers = self.peers.lock().expect("exchange grant client peers");
+        let mut peers = self
+            .peers
+            .lock()
+            .unwrap_or_else(|_| corrupted_watch_table());
+        let stop = self.launcher.admission()?;
         let mut start = false;
         let peer = match peers.get(&pair.receiver) {
             Some(peer) if peer.destination != destination => {
@@ -641,18 +667,27 @@ impl ExchangeGrantClients {
             None => {
                 start = true;
                 let peer = Arc::new(ClientPeer {
+                    #[cfg(test)]
+                    interrupt: Notify::new(),
                     destination,
                     pair,
                     watches: Mutex::default(),
                     generation: AtomicU64::new(0),
-                    stop: StopSource::new(),
+                    stop,
                 });
                 peers.insert(pair.receiver, Arc::clone(&peer));
                 peer
             }
         };
-        {
-            let mut watches = peer.watches.lock().expect("exchange grant client watches");
+        // Even when a stream is reinstalled on the same peer, its old
+        // withdrawal may only remove the original registration.
+        let wake = Arc::new(wake);
+        let registration = Arc::downgrade(&wake);
+        let replaced = {
+            let mut watches = peer
+                .watches
+                .lock()
+                .unwrap_or_else(|_| corrupted_watch_table());
             if let Some(fact) = watches.refused {
                 return Err(fact);
             }
@@ -660,7 +695,7 @@ impl ExchangeGrantClients {
                 if let Some(fact) = existing.refused {
                     return Err(fact);
                 }
-                existing.wake = wake;
+                Some(std::mem::replace(&mut existing.wake, wake))
             } else {
                 watches.entries.insert(
                     stream,
@@ -670,45 +705,67 @@ impl ExchangeGrantClients {
                         refused: None,
                     },
                 );
+                None
             }
-        }
+        };
         drop(peers);
+        drop(replaced);
+        let owner = Arc::downgrade(self);
+        let installed = Arc::downgrade(&peer);
+        let revoke = ExchangeGrantRegistration::new(move || {
+            if let Some(clients) = owner.upgrade() {
+                let forget = || clients.forget_peer_watch(stream, &installed, &registration);
+                match clients.runtime.transport_memory_observation() {
+                    Some(memory) => memory.run_service(forget),
+                    None => forget(),
+                }
+            }
+        });
         if start {
-            let runtime = self.runtime.clone();
-            let timeout = self.timeout;
-            let generations = Arc::clone(&self.generations);
-            let run = move || run_client(runtime, timeout, generations, peer);
-            let handle = self.runtime.handle();
-            match self.runtime.transport_memory_observation() {
-                Some(owner) => handle.spawn(AttributedFuture::new(owner.clone(), run)),
-                None => handle.spawn(run()),
-            };
+            self.launcher.submit(self, peer)?;
         }
-        Ok(())
+        Ok(revoke)
     }
 
-    pub(crate) fn forget(&self, stream: ExchangeStreamIdentity) {
-        let forget = || self.forget_peer_watch(stream);
-        match self.runtime.transport_memory_observation() {
-            Some(owner) => owner.run_service(forget),
-            None => forget(),
-        }
-    }
-
-    fn forget_peer_watch(&self, stream: ExchangeStreamIdentity) {
+    fn forget_peer_watch(
+        &self,
+        stream: ExchangeStreamIdentity,
+        installed: &Weak<ClientPeer>,
+        registration: &Weak<ExchangeGrantWake>,
+    ) {
         let receiver = stream.destination().worker_process_id();
-        let mut peers = self.peers.lock().expect("exchange grant client peers");
+        let mut peers = self
+            .peers
+            .lock()
+            .unwrap_or_else(|_| corrupted_watch_table());
         let Some(peer) = peers.get(&receiver).cloned() else {
             return;
         };
-        let empty = {
-            let mut watches = peer.watches.lock().expect("exchange grant client watches");
-            watches.entries.remove(&stream);
-            watches.entries.is_empty()
+        if !Weak::ptr_eq(&Arc::downgrade(&peer), installed) {
+            return;
+        }
+        let (removed, empty) = {
+            let mut watches = peer
+                .watches
+                .lock()
+                .unwrap_or_else(|_| corrupted_watch_table());
+            if !watches
+                .entries
+                .get(&stream)
+                .is_some_and(|entry| Weak::ptr_eq(&Arc::downgrade(&entry.wake), registration))
+            {
+                return;
+            }
+            let removed = watches.entries.remove(&stream);
+            (removed, watches.entries.is_empty())
         };
         if empty {
-            peer.stop.request_stop();
             peers.remove(&receiver);
+        }
+        drop(peers);
+        drop(removed);
+        if empty {
+            peer.stop.request_stop();
         }
     }
 }
@@ -718,7 +775,7 @@ impl Drop for ExchangeGrantClients {
         for peer in self
             .peers
             .lock()
-            .expect("exchange grant client peers")
+            .unwrap_or_else(|_| corrupted_watch_table())
             .values()
         {
             peer.stop.request_stop();
@@ -739,6 +796,22 @@ async fn reconnect_delay(peer: &ClientPeer) -> bool {
 /// against, so it never interrupts another query's grants. Only a lost
 /// connection starts a new generation.
 async fn run_client(
+    runtime: WorkerDataRuntime,
+    timeout: Duration,
+    generations: Arc<AtomicU64>,
+    peer: Arc<ClientPeer>,
+) {
+    #[cfg(test)]
+    tokio::select! {
+        biased;
+        _ = peer.interrupt.notified() => panic!("injected subscription exit"),
+        () = observe_peer(runtime, timeout, generations, peer.clone()) => {}
+    }
+    #[cfg(not(test))]
+    observe_peer(runtime, timeout, generations, peer).await;
+}
+
+async fn observe_peer(
     runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,
@@ -820,7 +893,10 @@ async fn run_client(
                 return;
             }
             if snapshot {
-                let watches = peer.watches.lock().expect("exchange grant client watches");
+                let watches = peer
+                    .watches
+                    .lock()
+                    .unwrap_or_else(|_| corrupted_watch_table());
                 seen.extend(
                     batch
                         .states

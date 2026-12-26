@@ -829,7 +829,33 @@ fn coordinator_workload_state(context: &mut ScenarioContext) -> Result<serde_jso
         "FE workload HTTP {}",
         response.status
     );
-    serde_json::from_str(&response.body).context("decode FE workload state")
+    let state: serde_json::Value =
+        serde_json::from_str(&response.body).context("decode FE workload state")?;
+    ensure!(
+        state["schema_version"] == 8,
+        "unsupported FE cluster schema"
+    );
+    Ok(state)
+}
+
+// This only observes FE participants. Callers join the actual request actors,
+// release controlled reads, and check the original resource baseline separately.
+fn coordinator_participants_exited(state: &serde_json::Value) -> Result<bool> {
+    let mut idle = true;
+    for path in [
+        "/workload/active/statement",
+        "/workload/governance/admitted_queries",
+        "/workload/governance/queued_queries",
+        "/workload/governance/active_executions",
+        "/workload/governance/pending_terminal_deliveries",
+    ] {
+        let count = state
+            .pointer(path)
+            .and_then(serde_json::Value::as_u64)
+            .with_context(|| format!("missing or invalid FE count {path}"))?;
+        idle &= count == 0;
+    }
+    Ok(idle)
 }
 
 pub(super) fn await_coordinator_local_exit(
@@ -839,21 +865,9 @@ pub(super) fn await_coordinator_local_exit(
     let deadline = Instant::now() + context.remaining(operation)?.min(Duration::from_secs(45));
     loop {
         let state = coordinator_workload_state(context)?;
-        let counts = [
-            "/workload/active/statement",
-            "/workload/governance/root_responsibilities",
-            "/workload/governance/admitted_queries",
-            "/workload/governance/preparation",
-            "/workload/governance/execution",
-            "/workload/governance/obligations",
-            "/workload/governance/control_inflight",
-        ];
-        if counts
-            .iter()
-            .all(|path| state.pointer(path).and_then(serde_json::Value::as_u64) == Some(0))
-        {
+        if coordinator_participants_exited(&state)? {
             context.action(format!(
-                "{operation}: FE query and remote observation owners exited"
+                "{operation}: FE statement, execution and delivery participants exited"
             ));
             return Ok(());
         }
@@ -1555,4 +1569,35 @@ fn run_queued_connector(
         fixture.connector
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod participant_tests {
+    use super::*;
+
+    #[test]
+    fn participant_counts_are_required_even_while_another_is_busy() {
+        let mut state = serde_json::json!({"workload": {"active":{"statement":0}, "governance":{
+            "admitted_queries":0, "queued_queries":0, "active_executions":0,
+            "pending_terminal_deliveries":0, "remote_tracking":{"active":1}
+        }}});
+        assert!(coordinator_participants_exited(&state).unwrap());
+        for key in [
+            "admitted_queries",
+            "queued_queries",
+            "active_executions",
+            "pending_terminal_deliveries",
+        ] {
+            state["workload"]["governance"][key] = 1.into();
+            assert!(!coordinator_participants_exited(&state).unwrap());
+            state["workload"]["governance"][key] = 0.into();
+        }
+        state["workload"]["active"]["statement"] = 1.into();
+        assert!(!coordinator_participants_exited(&state).unwrap());
+        state["workload"]["governance"]
+            .as_object_mut()
+            .unwrap()
+            .remove("active_executions");
+        assert!(coordinator_participants_exited(&state).is_err());
+    }
 }

@@ -215,8 +215,8 @@ pub(crate) struct MvRefreshPreparationServices {
     pub(crate) workers: Arc<StatementWorkers>,
     pub(crate) view_owners: novarocks_query::admitted_query_context::ViewOwners,
     pub(crate) cpu: crate::query_execution::internal_result_cpu::InternalResultCpu,
-    pub(crate) scope: novarocks_workload_control::WorkScope,
-    pub(crate) window: novarocks_workload_control::ResultWindowAlias,
+    pub(crate) scope: novarocks_query::cancellation::deadlines::StatementContext,
+    pub(crate) window: novarocks_query_results::ResultWindowAlias,
     pub(crate) cancellation: novarocks_query::cancellation::QueryCancellationView,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) wake: Arc<dyn crate::wake::StatusIntakeWake>,
@@ -1533,7 +1533,7 @@ pub(crate) fn contract_error(message: impl Into<String>) -> MvApplicationError {
 }
 
 fn work_error_kind(
-    error: &novarocks_workload_control::WorkError,
+    error: &novarocks_query::statement_error::StatementError,
 ) -> novarocks_connector_types::ConnectorErrorKind {
     use novarocks_connector_types::ConnectorErrorKind as Kind;
     use novarocks_failure_types::{FailureClass, FailureProjection};

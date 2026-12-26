@@ -38,7 +38,7 @@ struct ResponseCustody {
     _owner: Arc<dyn Send + Sync>,
 }
 struct PageCustodyInner {
-    _wire: Option<novarocks_workload_control::ResponseBytes>,
+    _wire: Option<novarocks_query_results::ResponseBytes>,
     _page: Option<Arc<QueryResultsResponse>>,
     progress: Arc<Notify>,
 }

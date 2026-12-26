@@ -19,12 +19,12 @@
 
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{GovernedStatementAction, GovernedStatementResidual},
     session_error::QueryServiceError,
 };
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -88,7 +88,7 @@ impl<T> PropertyActionTail<T> {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "property preparation residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         let original = tail

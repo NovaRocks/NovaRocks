@@ -37,6 +37,7 @@ use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::CatalogName;
 use novarocks_mv::service::{MvKeyedProductService, MvProductOperations};
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
@@ -50,7 +51,6 @@ use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
-use novarocks_workload_control::WorkError;
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -140,13 +140,8 @@ pub(crate) fn classify_refresh_execution_failure(
         .map(|failure| failure.fact())
         .or_else(|| cause.map(|cause| cause.failure_fact()));
     if cause
-        .and_then(|cause| cause.downcast_ref::<WorkError>())
-        .is_some_and(|error| {
-            matches!(
-                error,
-                WorkError::Capacity(_) | WorkError::CapacityWaitTimeout
-            )
-        })
+        .and_then(|cause| cause.downcast_ref::<StatementError>())
+        .is_some_and(|error| matches!(error, StatementError::Capacity(_)))
     {
         return Class::TemporaryShortage;
     }
@@ -299,12 +294,12 @@ mod tests;
 struct MvCommandOriginal {
     activity: Option<novarocks_mv::activity::MvActivityPermit>,
     input: Arc<CommandInput>,
-    origin: novarocks_workload_control::ResultWindowAlias,
+    origin: novarocks_query_results::ResultWindowAlias,
     retained_health: StatementBackendHealthFailure,
     wake: Arc<MvWake>,
     io: Option<Arc<MetadataIoAdmission>>,
     sequence: CommandSteps<step::MvStepOriginal>,
-    progress_refusal: Option<WorkError>,
+    progress_refusal: Option<StatementError>,
     initialized: bool,
     health: Option<StatementBackendHealthFailure>,
     completion: MvCommandCompletionReceiving,
@@ -520,7 +515,7 @@ impl MvCommandOriginal {
         if self.initialized {
             return Poll::Ready(Ok(()));
         }
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(service("MV action borrowed another original Root")));
         }
         let work = owner

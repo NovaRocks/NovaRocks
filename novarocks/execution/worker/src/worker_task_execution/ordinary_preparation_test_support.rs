@@ -206,7 +206,7 @@ pub fn observe_original_worker_preparation(
         facts.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
         Arc::clone(&runtime),
-        novarocks_worker::ScanStreamHost::new(
+        novarocks_worker::ScanStreamHost::for_test(
             novarocks_worker::ScanPreparationConfig::default(),
             crate::execution_test_support::test_scan_stream_runtime(),
             memory.create_service_observation(),

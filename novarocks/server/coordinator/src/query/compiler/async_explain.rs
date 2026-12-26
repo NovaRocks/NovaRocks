@@ -55,7 +55,7 @@ impl CoordinatorQueryCompiler {
         detail: novarocks_query::sql::session::ExplainDetail,
         context: &RequestContext,
         query_options: Option<QueryOptions>,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         mut ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,
@@ -273,7 +273,7 @@ impl CoordinatorQueryCompiler {
         query_options: Option<QueryOptions>,
         connector_planning_context: novarocks_connector_api::connector::ConnectorPlanningContext,
         execution: &QueryExecutionContext,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         level: ExplainLevel,
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
@@ -397,7 +397,7 @@ impl CoordinatorQueryCompiler {
         context: &RequestContext,
         query_options: Option<QueryOptions>,
         connector_planning_context: &novarocks_connector_api::connector::ConnectorPlanningContext,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,

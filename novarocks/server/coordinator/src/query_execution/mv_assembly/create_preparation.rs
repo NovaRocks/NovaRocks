@@ -429,8 +429,9 @@ mod tests {
         internal_result_cpu::InternalResultCpuOwner, maintenance::io_admission::MetadataIoAdmission,
     };
     use crate::wake::StatusIntakeWake;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
     use std::{
         num::NonZeroUsize,
         task::Poll,
@@ -459,12 +460,14 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_create_keeps_the_original_typed_result_until_the_real_cpu_footer() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -474,15 +477,12 @@ mod tests {
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let scope = root.owner.scope();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         component_watchdog(std::future::poll_fn(|cx| {
-            if io.poll_progress(&root.owner, cx).unwrap() {
+            if io.poll_progress(&root.statement, cx).unwrap() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -501,7 +501,7 @@ mod tests {
         .with_io_admission(io.clone());
         let original = io.original_result_scope(&context).unwrap();
         let wake = Arc::new(Wake::default());
-        let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
                 workers: novarocks_query::statement_workers::testkit::statement_workers(1),
@@ -623,7 +623,7 @@ mod tests {
                 .kind(),
             ConnectorErrorKind::Cancelled
         );
-        assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         component_watchdog(std::future::poll_fn(|cx| turn.poll_closed(cx)))
             .await
             .unwrap();
@@ -644,8 +644,8 @@ mod tests {
         drop(capacity);
         drop(io);
         drop(scope);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(control);
         cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

@@ -35,9 +35,9 @@ use novarocks_secret::SecretValue;
 
 use super::*;
 use crate::task_execution::blocking_io::ConnectorIoJob;
-use novarocks_workload_control::{
-    CancellationReason, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
 use crate::query_execution::backend_execution_adapter::child_tests as original_source;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
@@ -919,38 +919,29 @@ fn fixture(
 }
 
 struct InitializationCancellationFixture {
-    control: WorkloadControl,
-    root: RootWork,
+    control: StatementService,
+    root: AdmittedQuery,
 }
 impl InitializationCancellationFixture {
     fn new() -> Self {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let root = control.test_query();
         Self { control, root }
     }
-    fn view(&self) -> novarocks_workload_control::CancellationView {
-        self.root.owner.scope().cancellation().unwrap()
+    fn view(&self) -> novarocks_query::cancellation::deadlines::CancellationView {
+        self.root.statement.clone().cancellation()
     }
     fn request(&self, reason: CancellationReason) {
-        self.root
-            .owner
-            .cancellation_requester()
-            .request(reason.clone())
-            .unwrap();
+        self.root.statement.clone().cancel(reason.clone());
         assert_eq!(self.view().reason(), Some(reason));
     }
     fn complete(self) {
-        self.root.owner.complete();
-        self.root.business.release();
-        self.control.close_admission();
-        self.control.shutdown().unwrap_or_else(|failure| {
-            panic!("initializer governance did not drain: {}", failure.error())
-        });
+        self.root.statement.settle();
+
+        self.control.admission.close();
+        self.control.assert_idle();
     }
 }
 fn lifecycle(source: &InitializationCancellationFixture) -> AttemptInitializationLifecycle {

@@ -282,7 +282,7 @@ async fn long_catalog_errors_retain_the_direct_cause_through_statement_selection
             let _ = protocol.fail();
             terminal.complete();
             session.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
         }
     })
     .await;

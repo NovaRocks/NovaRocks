@@ -52,18 +52,15 @@ fn typed_statistics_custody(
 ) -> (
     TypedStatisticsCustody,
     (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::WorkOwner,
-        novarocks_workload_control::ResultCapacityHandle,
+        novarocks_query::cancellation::deadlines::StatementService,
+        novarocks_query::cancellation::deadlines::StatementContext,
+        novarocks_query_results::QueryResults,
     ),
 ) {
     let control = super::domain_cpu::root_action_tests::root_control(cpu_owner);
-    let capacity = control.result_handles();
-    let (root, stage, retired) = admit_statistics_originals(&control);
-    (
-        TypedStatisticsCustody { root, retired },
-        (control, stage, capacity),
-    )
+    let capacity = control.results.clone();
+    let (root, stage) = admit_statistics_originals(&control);
+    (TypedStatisticsCustody { root }, (control, stage, capacity))
 }
 
 async fn run_case(case: Case) {
@@ -168,10 +165,8 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let (typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);
-    let scope = stage.scope();
-    let binding =
-        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
-            .unwrap();
+    let scope = stage.clone();
+    let binding = QueryResultCapacityBinding::internal(&typed.root.statement.clone()).unwrap();
     let descriptor = CatalogConnectorBinding {
         connector_name: ConnectorName::parse("test").unwrap(),
         catalog_name: CatalogName::parse("statistics_cpu_component").unwrap(),
@@ -195,7 +190,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
             descriptor,
             epoch,
             std::any::TypeId::of::<OriginalStatisticsCpuPhase>(),
-            QueryCancellationView::governed(scope.cancellation().unwrap(), None),
+            QueryCancellationView::governed(scope.cancellation(), None),
             tokio::runtime::Handle::current(),
             Arc::new(StatisticsCpuFixtureWake),
         )
@@ -263,7 +258,6 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
         assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
         drop(phase);
         assert_eq!(source_drops.load(Ordering::SeqCst), 0);
-        assert!(!typed.retired.is_reclaimed().unwrap());
         // Test-only explicit disposal after actual join and same-health intake.
         // This does not set finished or issue a normal exit receipt.
         let disposition = fixture.take_joined_for_disposition(&observed).unwrap();
@@ -290,16 +284,12 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     drop(port);
     drop(binding);
     drop(scope);
-    stage.complete();
-    assert!(typed.retired.is_reclaimed().unwrap());
-    typed.root.owner.complete();
-    typed.root.business.release();
+    drop(stage);
+    typed.root.statement.settle();
+
     drop(capacity);
-    control.close_admission();
-    assert!(
-        control.shutdown().is_ok(),
-        "same original WC must actually drain"
-    );
+    control.admission.close();
+    control.assert_idle();
     watchdog(
         "same original scoped CPU owner exits",
         owner.shutdown_until(Instant::now() + Duration::from_secs(5)),

@@ -21,19 +21,20 @@ use crate::query_execution::maintenance::io_admission::{
 };
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_resource_api::SharedDependency;
-use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 pub(crate) struct ReadMetadataIoSource {
-    root: WorkScope,
+    root: StatementContext,
     local_preparation: ConnectorMetadataMaintenanceIoProfile,
     original: Mutex<Option<Arc<MetadataIoAdmission>>>,
 }
 impl ReadMetadataIoSource {
     pub(crate) fn new(
-        root: WorkScope,
+        root: StatementContext,
         local_preparation: ConnectorMetadataMaintenanceIoProfile,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -68,9 +69,9 @@ impl ReadMetadataIoSource {
     }
     pub(crate) fn poll_progress(
         &self,
-        owner: &WorkOwner,
+        owner: &StatementContext,
         cx: &mut Context<'_>,
-    ) -> Result<bool, WorkError> {
+    ) -> Result<bool, StatementError> {
         match self.original() {
             Some(io) => io.poll_progress(owner, cx),
             None => Ok(false),
@@ -126,7 +127,7 @@ impl ConnectorIoAdmissionPort for ReadMetadataIoSource {
         bytes: u64,
     ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
         self.original()
-            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?
+            .ok_or_else(|| metadata_source_error(StatementError::NotReady))?
             .reserve_metadata_backing(bytes)
     }
     fn poll_metadata_backing_ready(
@@ -134,7 +135,7 @@ impl ConnectorIoAdmissionPort for ReadMetadataIoSource {
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), ConnectorError>> {
         self.original()
-            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?
+            .ok_or_else(|| metadata_source_error(StatementError::NotReady))?
             .poll_metadata_backing_ready(cx)
     }
     fn publication_obligation_started(&self) {

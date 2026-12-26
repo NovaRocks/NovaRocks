@@ -134,6 +134,8 @@ fn typed_fetch_failure_preserves_original_attempt_failure() {
     assert_eq!(projected.original_attempt_failure.as_deref(), Some(&input));
 }
 
+use crate::cancellation::deadlines::StatementService;
+use crate::test_support::AdmittedQuery;
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_execution_types::{
     TaskIdentity,
@@ -141,39 +143,26 @@ use novarocks_execution_types::{
         RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData, RootResultReply,
     },
 };
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowGrant;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileId, RootProfileV1};
-use novarocks_workload_control::{
-    ResourceConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-};
 use std::{collections::VecDeque, time::Duration};
 
 struct OriginalWindow {
-    _control: WorkloadControl,
-    _work: RootWork,
+    _control: StatementService,
+    _work: AdmittedQuery,
     window: ResultWindowGrant,
 }
 fn original_window(kind: RootOutputKind) -> OriginalWindow {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: 1 << 18,
-        },
-    )
-    .unwrap();
-    let capacity = control.result_handles();
-    control.mark_ready().unwrap();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
     let class = if kind == RootOutputKind::ClientRows {
         ResultWindowClass::Client
     } else {
         ResultWindowClass::Internal
     };
-    let window = capacity.try_acquire(&work.owner.scope(), class).unwrap();
+    let (work, window) = control.test_window(class);
     OriginalWindow {
         _control: control,
         _work: work,
@@ -254,7 +243,7 @@ impl BoundedRootReadPort for Port {
     fn read(
         &self,
         request: RootResultRead,
-        physical_guard: novarocks_workload_control::ResultWindowAlias,
+        physical_guard: novarocks_query_results::ResultWindowAlias,
     ) -> LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>> {
         self.requests
             .lock()
@@ -706,14 +695,10 @@ async fn foreign_scope_and_wrong_window_class_are_refused_before_first_read() {
     let foreign = original_window(kind);
     let (consumer, _stream) = original_consumer(kind).await;
     let port = Port::new(Vec::new());
-    let scope = first._work.owner.scope();
+    let scope = first._work.statement.clone();
     let mut original = binding(&foreign, port.clone(), kind);
     assert!(validate_binding(&scope, &consumer, activation(1), &original).is_err());
-    let wrong = scope
-        .result_capacity()
-        .unwrap()
-        .try_acquire(&scope, ResultWindowClass::Local)
-        .unwrap();
+    let wrong = scope.results().local();
     original.window = wrong.retain_alias();
     assert!(validate_binding(&scope, &consumer, activation(1), &original).is_err());
     assert!(port.requests().is_empty());
@@ -786,7 +771,7 @@ async fn a_gapped_packet_is_refused_without_delivery_or_ack() {
 }
 
 struct BlockingRead {
-    original: Option<novarocks_workload_control::ResultWindowAlias>,
+    original: Option<novarocks_query_results::ResultWindowAlias>,
     entered: Option<std::sync::mpsc::Sender<()>>,
     release: std::sync::mpsc::Receiver<()>,
 }
@@ -810,7 +795,7 @@ async fn cancelled_ordinary_read_keeps_original_window_until_future_drop_exits()
         _work,
         window,
     } = original_window(RootOutputKind::ClientRows);
-    let capacity = _work.owner.scope().result_capacity().unwrap();
+    let capacity = _work.statement.observation().results;
     let (entered, observed) = std::sync::mpsc::channel();
     let (release, gate) = std::sync::mpsc::channel();
     let original = BlockingRead {
@@ -890,7 +875,7 @@ async fn accepted_failure_beats_queued_segment_and_window_exits_with_actual_payl
         _work,
         window,
     } = original_window(kind);
-    let capacity = _work.owner.scope().result_capacity().unwrap();
+    let capacity = _work.statement.observation().results;
     let fixture = OriginalWindow {
         _control,
         _work,

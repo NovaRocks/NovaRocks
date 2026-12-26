@@ -22,7 +22,7 @@
 //! work, including failed optional candidates. Byte counters here are an
 //! observed-retention contract: they reject values after an adapter reports a
 //! footprint, but do not reserve memory and must not be presented as a hard
-//! process-memory guarantee. Production hard capacity comes from WorkScope and
+//! process-memory guarantee. Production hard capacity comes from StatementContext and
 //! the process-local resource authority.
 
 use std::{

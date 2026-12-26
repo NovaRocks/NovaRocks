@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::cancellation::deadlines::StatementService;
 use arrow::{
     array::{Array, ArrayRef, Int64Array, StringArray},
     datatypes::DataType,
 };
 use novarocks_execution_types::{AttemptId, QueryId};
-use novarocks_workload_control::{
-    ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowClass;
 
 use super::*;
 
@@ -81,21 +81,11 @@ fn result_field_clone_preserves_recursive_binding_and_final_creator_lifetime() {
     assert_eq!(exits.load(Ordering::SeqCst), 1);
 }
 
-fn workload() -> (
-    WorkloadControl,
-    novarocks_workload_control::ResultCapacityHandle,
-) {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
-    let capacity = control.result_handles();
-    control.mark_ready().unwrap();
+fn workload() -> (StatementService, novarocks_query_results::QueryResults) {
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = control.results.clone();
+    control.admission.open();
     (control, capacity)
 }
 
@@ -210,9 +200,7 @@ async fn schema_disposition_distinguishes_complete_failure_and_drop() {
 #[tokio::test]
 async fn stream_transport_only_moves_actor_authorized_deliveries() {
     let (control, capacity) = workload();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let (root, window) = control.test_window(ResultWindowClass::Client);
     let id = execution_id(2);
     let (transport, schema_receipt, _failure_sender, mut stream) =
         QueryResultStream::try_channel(id.query_id(), result_schema(), carrier(), 1).unwrap();
@@ -250,9 +238,7 @@ async fn stream_transport_only_moves_actor_authorized_deliveries() {
         root_result::{RootReadOutcome, RootResultData, RootResultReply},
     };
     use novarocks_result_types::RootProfileId;
-    let window = capacity
-        .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
-        .unwrap();
+
     let reply = RetainedRootReply::try_new(
         novarocks_execution_types::root_result::RootReadResponse::Reply(RootResultReply {
             root_task: TaskIdentity::new(
@@ -342,9 +328,6 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
     };
     use novarocks_result_types::{ClientBodyError, RootProfileId};
     let (control, capacity) = workload();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
     let id = execution_id(5);
     let task = TaskIdentity::new(
         id,
@@ -376,9 +359,7 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
                 .unwrap(),
             )
         };
-        let window = capacity
-            .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Client);
         let retained = Arc::new(
             RetainedRootReply::try_new(
                 RootReadResponse::Reply(RootResultReply {
@@ -411,6 +392,7 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
                 None
             }
         };
+        root.statement.settle();
         observations.push((
             case,
             error,
@@ -418,9 +400,6 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
             capacity.snapshot().held_positions,
         ));
     }
-    root.owner.complete();
-    root.business.release();
-    assert_eq!(control.snapshot().root_responsibilities, 0);
     for (case, error, owner_exited, held) in observations {
         assert!(
             owner_exited,

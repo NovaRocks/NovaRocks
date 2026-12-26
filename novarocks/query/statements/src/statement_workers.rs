@@ -26,7 +26,7 @@ use std::{
 use novarocks_config_value::{DurationValue, ValueParseFailure, parse_duration};
 use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_observation_markers::STATEMENT_WORKER_WAIT_STARTED;
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until},

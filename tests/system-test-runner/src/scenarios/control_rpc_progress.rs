@@ -123,10 +123,14 @@ impl Scenario for Progress {
             .set(root)
             .map_err(|_| anyhow::anyhow!("duplicate control RPC launch"))?;
         let sql = if self.case == Case::Observation {
-            let query = runtime_filter::control_rpc_filter_query();
+            let profile = format!(
+                "EXPLAIN ANALYZE {}",
+                runtime_filter::control_rpc_filter_query()
+            );
             vec![
                 runtime_filter::control_rpc_profile_query(),
-                format!("EXPLAIN ANALYZE {query}"),
+                profile.clone(),
+                profile,
             ]
         } else {
             vec![SELECT.into(), SIBLING.into()]
@@ -296,7 +300,9 @@ impl Progress {
     fn refuse(&self, context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
         self.with_sibling(context, session, |context, target, failure| {
             ensure!(
-                matches!(&failure,StatementFailure::Trino(error) if error.message.contains("Work admission is not ready")),
+                matches!(&failure, StatementFailure::Trino(error)
+                    if error.message.contains("[query.execution.control]")
+                        && error.message.contains("Executor is not ready")),
                 "expected original local RPC refusal, got {failure:?}"
             );
             let hits = read_fe(context, markers::CONTROL_RPC_CREATE_REFUSAL, target)?;
@@ -356,7 +362,8 @@ impl Progress {
     fn observe(&self, context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
         let _warehouse = runtime_filter::control_rpc_tables(context, session)?;
         let target = self.intent.take(0)?;
-        let profile = self.intent.take(1)?;
+        let partitioned = self.intent.take(1)?;
+        let broadcast = self.intent.take(2)?;
         let first = Running::start(context, session.clone(), &target)?;
         let paused = (|| loop {
             let log = context.handle().fe_log_contents()?;
@@ -417,10 +424,27 @@ impl Progress {
             "held dial did not resume on explicit release"
         );
 
-        let result = Running::start(context, session.clone(), &profile)?.finish(context)??;
+        // A partitioned join may skip the initial wait to avoid a dependency
+        // cycle. Keep its statistics check, then exercise nonempty feedback
+        // with a direct broadcast source, as in the pruning scenario.
+        Self::check_profile(context, session, &partitioned, &["statistics"])?;
+        context.action("Received statistics for the partitioned join");
+        session.execute("SET SESSION join_distribution_type = 'BROADCAST'")?;
+        Self::check_profile(context, session, &broadcast, &["statistics", "filter"])?;
+        context.action("Received statistics and filter feedback for the broadcast join");
+        Ok(())
+    }
+
+    fn check_profile(
+        context: &mut ScenarioContext,
+        session: &SqlSession,
+        profile: &SelectedStatement,
+        methods: &[&str],
+    ) -> Result<()> {
+        let result = Running::start(context, session.clone(), profile)?.finish(context)??;
         ensure!(!result.rows.is_empty(), "missing Runtime Filter profile");
-        let reads = read_fe(context, markers::CONTROL_RPC_SHORT_READ, &profile)?;
-        for method in ["statistics", "filter"] {
+        let reads = read_fe(context, markers::CONTROL_RPC_SHORT_READ, profile)?;
+        for &method in methods {
             ensure!(
                 reads
                     .iter()

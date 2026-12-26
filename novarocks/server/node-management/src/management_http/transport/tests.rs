@@ -423,7 +423,7 @@ async fn pending_result_poll_can_deliver_the_drain_decision_but_cannot_keep_the_
     let router = Router::new().route(
         "/",
         get(move |request: axum::extract::Request| async move {
-            super::mark_result_poll(&request);
+            super::result_poll_marker(&request).store(true, Ordering::Release);
             ready.notify_one();
             outcome.notified().await;
             "original deadline"
@@ -553,15 +553,21 @@ async fn successful_flush_does_not_close_a_later_idle_keepalive() {
 // Only the real socket exposes the race between GET completion and write expiry.
 #[tokio::test]
 async fn pending_get_can_write_its_cancellation_at_the_original_drain_deadline() {
-    check_pending_get_at_drain_deadline(true).await;
+    check_pending_get_at_drain_deadline(true, Some("cancelled")).await;
+    check_pending_get_at_drain_deadline(true, Some("original page")).await;
+}
+
+#[tokio::test]
+async fn unfinished_statistics_interrupt_the_connection_without_a_substitute_page() {
+    check_pending_get_at_drain_deadline(true, None).await;
 }
 
 #[tokio::test]
 async fn unmarked_get_stops_at_the_original_drain_deadline() {
-    check_pending_get_at_drain_deadline(false).await;
+    check_pending_get_at_drain_deadline(false, None).await;
 }
 
-async fn check_pending_get_at_drain_deadline(result_poll: bool) {
+async fn check_pending_get_at_drain_deadline(result_poll: bool, page: Option<&'static str>) {
     let (mut client, server, peer) = sockets().await;
     let (stop, stopped) = watch::channel(Stop::default());
     let started = Arc::new(Notify::new());
@@ -572,11 +578,15 @@ async fn check_pending_get_at_drain_deadline(result_poll: bool) {
         "/",
         get(move |request: axum::extract::Request| async move {
             if result_poll {
-                mark_result_poll(&request);
+                result_poll_marker(&request).store(true, Ordering::Release);
             }
             entered.notify_one();
             held.notified().await;
-            "cancelled"
+            let mut response = Response::new(Body::from(page.unwrap_or_default()));
+            if page.is_none() {
+                response.extensions_mut().insert(InterruptConnection);
+            }
+            response
         }),
     );
     let connection = tokio::spawn(serve_connection(
@@ -614,6 +624,15 @@ async fn check_pending_get_at_drain_deadline(result_poll: bool) {
         .await
         .unwrap()
         .unwrap();
-    assert!(response.ends_with(b"cancelled"));
-    assert_eq!(connection.await.unwrap(), Exit::Finished);
+    if let Some(page) = page {
+        assert!(response.starts_with(b"HTTP/1.1 200"));
+        assert!(response.ends_with(page.as_bytes()));
+        assert_eq!(connection.await.unwrap(), Exit::Finished);
+    } else {
+        assert!(
+            response.is_empty(),
+            "interruption wrote HTTP bytes: {response:?}"
+        );
+        assert_eq!(connection.await.unwrap(), Exit::Interrupted);
+    }
 }

@@ -49,11 +49,13 @@ impl DevelopmentMutation {
     async fn wait_for_attempt<T>(
         &mut self,
         context: &MaterializationContext,
+        shutdown: StopToken,
         work: impl std::future::Future<Output = T>,
     ) -> Result<T, CatalogApplicationError> {
         let result = tokio::select! {
             biased;
             _ = &mut self.cancelled => Err(stopped()),
+            _ = shutdown.stopped() => Err(super::stopped()),
             _ = tokio::time::sleep_until(context.deadline().into()) => Err(materialization_error(&ConnectorMaterializationError::new(
                 ConnectorMaterializationErrorClass::Timeout,
                 ConnectorMaterializationRetryDisposition::Transient,
@@ -100,10 +102,12 @@ impl CatalogApplicationService {
         &self,
         mutation: &mut DevelopmentMutation,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, CatalogApplicationError> {
+        let shutdown = self.scheduler.shutdown.view();
         // The original cancellation future also wakes on the statement deadline.
         tokio::select! {
             biased;
             _ = &mut mutation.cancelled => Err(stopped()),
+            _ = shutdown.stopped() => Err(super::stopped()),
             lock = self.development_ddl.lock() => {
                 mutation.check_statement()?;
                 Ok(lock)
@@ -121,7 +125,11 @@ impl CatalogApplicationService {
         let deadline = mutation.deadline.map_or(limit, |end| end.min(limit));
         let context = MaterializationContext::new(deadline);
         let _permit = mutation
-            .wait_for_attempt(&context, self.scheduler.permits.acquire())
+            .wait_for_attempt(
+                &context,
+                self.scheduler.shutdown.view(),
+                self.scheduler.permits.acquire(),
+            )
             .await?
             .map_err(|_| {
                 CatalogApplicationError::new(
@@ -135,7 +143,7 @@ impl CatalogApplicationService {
             .map_err(|error| materialization_error(&error))?;
         let work = owner.factory.materialize(properties, context.clone());
         let binding = mutation
-            .wait_for_attempt(&context, work)
+            .wait_for_attempt(&context, self.scheduler.shutdown.view(), work)
             .await?
             .map_err(|error| materialization_error(&error))?;
         context
@@ -197,6 +205,14 @@ impl CatalogApplicationService {
             .await?;
         let published = self.publication(candidate.desired());
         {
+            let state = self
+                .scheduler
+                .state
+                .lock()
+                .expect("catalog projection scheduler");
+            if state.closed {
+                return Err(super::stopped());
+            }
             // Acquire the fallible activity guard before committing. Bookkeeping
             // after observation must not prevent the admission notification.
             let mut owners = self.materializers()?;

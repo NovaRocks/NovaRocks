@@ -21,14 +21,16 @@
 use std::{sync::Arc, time::Instant};
 
 use crate::cancellation::QueryCancellationView;
+use crate::cancellation::deadlines::StatementContext;
 use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
+use crate::statement_error::StatementError;
 use crate::statement_workers::StatementWorkers;
 use novarocks_cluster_types::ClusterRole;
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_sql::compiler::{
     SessionOptimizerSettings, SqlFoldDependencyObserver, SqlRuleStatisticsObserver,
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 
 /// All inputs accepted at the coordinator statement-admission boundary.
 ///
@@ -222,7 +224,7 @@ impl StatementAdmissionContext {
 /// a completed plan, frozen semantic description, or plan DTO.
 #[derive(Clone)]
 pub struct QueryResultCapacityBinding {
-    scope: WorkScope,
+    scope: StatementContext,
     window: ResultWindowAlias,
     activity: std::sync::Arc<ResultCapacityActivity>,
 }
@@ -248,14 +250,14 @@ struct StreamedComputationCustody {
 #[derive(Clone)]
 pub(crate) struct StreamedComputationCutHandle {
     activity: std::sync::Weak<ResultCapacityActivity>,
-    scope: WorkScope,
+    scope: StatementContext,
 }
 /// One inline custody reference to the existing activity allocation in the
 /// original RPC body. It prevents incidental capacity-alias Drop from
 /// retiring the computation before the real local producer frame exits.
 pub(crate) struct StreamedComputationProducer {
     activity: std::sync::Arc<ResultCapacityActivity>,
-    scope: WorkScope,
+    scope: StatementContext,
 }
 impl StreamedComputationProducer {
     pub(crate) fn cut_handle(&self) -> StreamedComputationCutHandle {
@@ -265,7 +267,7 @@ impl StreamedComputationProducer {
         }
     }
 
-    pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
+    pub(crate) fn body_exited(&self) -> Result<(), StatementError> {
         self.cut_handle().body_exited()
     }
 }
@@ -275,37 +277,39 @@ impl StreamedComputationCutHandle {
     }
     /// Retain this SAME owned computation while its original registered
     /// consumer factory/F/Join is live. No window, alias or position is minted.
-    pub(crate) fn begin_consumer_activity(&self) -> Result<ResultCapacityActivityLease, WorkError> {
+    pub(crate) fn begin_consumer_activity(
+        &self,
+    ) -> Result<ResultCapacityActivityLease, StatementError> {
         self.scope.check()?;
-        let activity = self.activity.upgrade().ok_or(WorkError::Released)?;
+        let activity = self.activity.upgrade().ok_or(StatementError::Released)?;
         {
             let mut state = activity.state.lock().expect("result activity lock");
-            let streamed = state.streamed.as_ref().ok_or(WorkError::Conflict)?;
+            let streamed = state.streamed.as_ref().ok_or(StatementError::Conflict)?;
             if streamed.sealed {
-                return Err(WorkError::Conflict);
+                return Err(StatementError::Conflict);
             }
             state.count = state
                 .count
                 .checked_add(1)
-                .ok_or(WorkError::ArithmeticOverflow)?;
+                .ok_or(StatementError::ArithmeticOverflow)?;
         }
         Ok(ResultCapacityActivityLease {
             activity,
             window: None,
         })
     }
-    pub(crate) fn seal_producer(&self) -> Result<(), WorkError> {
-        let activity = self.activity.upgrade().ok_or(WorkError::Released)?;
+    pub(crate) fn seal_producer(&self) -> Result<(), StatementError> {
+        let activity = self.activity.upgrade().ok_or(StatementError::Released)?;
         let mut state = activity.state.lock().expect("result activity lock");
-        let streamed = state.streamed.as_mut().ok_or(WorkError::Conflict)?;
+        let streamed = state.streamed.as_mut().ok_or(StatementError::Conflict)?;
         streamed.sealed = true;
         Ok(())
     }
-    fn producer_exited(&self) -> Result<std::sync::Arc<ResultCapacityActivity>, WorkError> {
-        let activity = self.activity.upgrade().ok_or(WorkError::Released)?;
+    fn producer_exited(&self) -> Result<std::sync::Arc<ResultCapacityActivity>, StatementError> {
+        let activity = self.activity.upgrade().ok_or(StatementError::Released)?;
         {
             let mut state = activity.state.lock().expect("result activity lock");
-            let streamed = state.streamed.as_mut().ok_or(WorkError::Conflict)?;
+            let streamed = state.streamed.as_mut().ok_or(StatementError::Conflict)?;
             streamed.sealed = true;
             streamed.producer_exited = true;
         }
@@ -317,9 +321,9 @@ impl StreamedComputationCutHandle {
     pub(crate) async fn retire_after_pump_exit(
         &self,
         cut: super::coordination::StreamedRowsComputedCut,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         if !cut.is_for(self) {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         let activity = self.producer_exited()?;
         loop {
@@ -342,7 +346,7 @@ impl StreamedComputationCutHandle {
     /// OriginalLogicalExit invokes this only after its real local role frame
     /// and body destructors have normally exited. Failure/timeout alone
     /// never calls it; all registered activities must exit as well.
-    pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
+    pub(crate) fn body_exited(&self) -> Result<(), StatementError> {
         self.producer_exited().map(|_| ())
     }
 }
@@ -390,9 +394,12 @@ impl Drop for ResultCapacityActivityLease {
 }
 
 impl QueryResultCapacityBinding {
-    pub fn try_new(scope: &WorkScope, window: ResultWindowAlias) -> Result<Self, WorkError> {
-        if !window.is_for_scope(scope) || window.class() == ResultWindowClass::Closing {
-            return Err(WorkError::Conflict);
+    pub fn try_new(
+        scope: &StatementContext,
+        window: ResultWindowAlias,
+    ) -> Result<Self, StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() == ResultWindowClass::Closing {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         Ok(Self {
@@ -401,46 +408,34 @@ impl QueryResultCapacityBinding {
             activity: std::sync::Arc::new(ResultCapacityActivity::default()),
         })
     }
-    /// Retain result data on the original active Root.
-    pub fn from_root_owner(
-        owner: &novarocks_workload_control::WorkOwner,
-    ) -> Result<Self, WorkError> {
-        let window = ResultWindowAlias::from_root_owner(owner)?;
-        Ok(Self {
-            scope: window.root_scope().clone(),
-            window,
-            activity: std::sync::Arc::new(ResultCapacityActivity::default()),
-        })
-    }
-    pub fn from_internal_computation(
-        root: &WorkScope,
-        stage: &novarocks_workload_control::WorkOwner,
-    ) -> Result<Self, WorkError> {
-        let scope = stage.scope();
-        Self::try_new(
-            &scope,
-            ResultWindowAlias::from_root_scope(root)?.for_child(&scope)?,
-        )
+    pub fn preparation(statement: &StatementContext) -> Result<Self, StatementError> {
+        Self::try_new(statement, statement.results().preparation())
     }
 
-    /// Keep result data on the statement after this stage exits.
-    pub fn into_statement_retention(mut self) -> Result<Self, WorkError> {
-        self.window = self.window.into_root_retention()?;
-        self.scope = self.window.root_scope().clone();
+    pub fn internal(statement: &StatementContext) -> Result<Self, StatementError> {
+        Self::try_new(statement, statement.results().internal().retain_alias())
+    }
+
+    pub fn into_statement_retention(mut self) -> Result<Self, StatementError> {
+        if self.class() != ResultWindowClass::Internal {
+            return Err(StatementError::Conflict);
+        }
+        self.window = self.scope.results().preparation();
         Ok(self)
     }
 
-    /// Track the original producer and its registered consumers together.
     pub fn streamed(
-        root: &WorkScope,
-        stage: &novarocks_workload_control::WorkOwner,
+        statement: &StatementContext,
         original: &ResultWindowAlias,
-    ) -> Result<Self, WorkError> {
-        if !original.is_for_scope(root) || !original.is_for_root_scope(root) {
-            return Err(WorkError::Conflict);
+    ) -> Result<Self, StatementError> {
+        if !original.belongs_to(statement.results()) {
+            return Err(StatementError::Conflict);
         }
-        let scope = stage.scope();
-        let binding = Self::try_new(&scope, original.for_child(&scope)?)?;
+        let binding = if original.is_preparation() {
+            Self::internal(statement)?
+        } else {
+            Self::try_new(statement, original.clone())?
+        };
         binding
             .activity
             .state
@@ -473,22 +468,22 @@ impl QueryResultCapacityBinding {
     pub(crate) fn active_consumers(&self) -> usize {
         self.activity.state.lock().unwrap().count
     }
-    pub fn scope(&self) -> &WorkScope {
+    pub fn scope(&self) -> &StatementContext {
         &self.scope
     }
-    pub fn root_scope(&self) -> &WorkScope {
-        self.window.root_scope()
+    pub fn root_scope(&self) -> &StatementContext {
+        &self.scope
     }
     pub fn is_root_backed_internal(&self) -> bool {
-        self.window.is_root_backed_internal()
+        self.window.class() == ResultWindowClass::Internal
     }
-    pub fn try_window_alias(&self) -> Result<ResultWindowAlias, WorkError> {
-        self.window.try_clone()
+    pub fn try_window_alias(&self) -> Result<ResultWindowAlias, StatementError> {
+        Ok(self.window.clone())
     }
-    pub fn try_clone(&self) -> Result<Self, WorkError> {
+    pub fn try_clone(&self) -> Result<Self, StatementError> {
         Ok(Self {
             scope: self.scope.clone(),
-            window: self.window.try_clone()?,
+            window: self.window.clone(),
             activity: std::sync::Arc::clone(&self.activity),
         })
     }
@@ -501,24 +496,24 @@ impl QueryResultCapacityBinding {
 
     /// Register before dispatch, so cancellation cannot race registration.
     /// This creates no allowance and reuses the original physical window.
-    pub fn begin_result_activity(&self) -> Result<ResultCapacityActivityLease, WorkError> {
-        if self.is_root_backed_internal() && self.window.is_for_scope(self.root_scope()) {
-            return Err(WorkError::Conflict);
+    pub fn begin_result_activity(&self) -> Result<ResultCapacityActivityLease, StatementError> {
+        if self.window.is_preparation() {
+            return Err(StatementError::Conflict);
         }
         self.scope.check()?;
-        let window = self.window.try_clone()?;
+        let window = self.window.clone();
         let mut state = self.activity.state.lock().expect("result activity lock");
         if state
             .streamed
             .as_ref()
             .is_some_and(|streamed| streamed.sealed)
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         state.count = state
             .count
             .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
+            .ok_or(StatementError::ArithmeticOverflow)?;
         Ok(ResultCapacityActivityLease {
             activity: std::sync::Arc::clone(&self.activity),
             window: Some(window),
@@ -560,16 +555,6 @@ impl QueryResultCapacityBinding {
             }
             exited.await;
         }
-    }
-
-    /// A nested stage keeps its parent's whole envelope, with exact child
-    /// attribution. No result-capacity admission is performed here.
-    pub fn for_child(&self, child: &WorkScope) -> Result<Self, WorkError> {
-        Ok(Self {
-            scope: child.clone(),
-            window: self.window.for_child(child)?,
-            activity: std::sync::Arc::clone(&self.activity),
-        })
     }
 }
 
@@ -705,9 +690,9 @@ impl QueryExecutionContext {
     pub fn with_result_capacity(
         mut self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         if self.result_capacity.is_some() {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         binding.scope().check()?;
         self.result_capacity = Some(binding);
@@ -718,15 +703,18 @@ impl QueryExecutionContext {
     pub fn for_internal_computation(
         &self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
-        let original = self.result_capacity.as_ref().ok_or(WorkError::Conflict)?;
+    ) -> Result<Self, StatementError> {
+        let original = self
+            .result_capacity
+            .as_ref()
+            .ok_or(StatementError::Conflict)?;
         if !binding.is_root_backed_internal()
-            || !original.window.is_for_root_scope(binding.root_scope())
-            || binding.window.is_for_scope(binding.root_scope())
+            || !original.scope.same_statement(&binding.scope)
+            || binding.window.is_preparation()
             || (original.is_root_backed_internal()
                 && !original.window.shares_capacity_with(&binding.window))
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         original.root_scope().check()?;
         binding.scope().check()?;
@@ -741,15 +729,18 @@ impl QueryExecutionContext {
     pub fn for_statement_retention(
         &self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
-        let original = self.result_capacity.as_ref().ok_or(WorkError::Conflict)?;
+    ) -> Result<Self, StatementError> {
+        let original = self
+            .result_capacity
+            .as_ref()
+            .ok_or(StatementError::Conflict)?;
         if !binding.is_root_backed_internal()
-            || !binding.window.is_for_scope(binding.root_scope())
-            || !original.window.is_for_root_scope(binding.root_scope())
+            || !binding.window.is_preparation()
+            || !original.scope.same_statement(&binding.scope)
             || (original.is_root_backed_internal()
                 && !original.window.shares_capacity_with(&binding.window))
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         binding.scope().check()?;
         let mut execution = self.clone();
@@ -911,7 +902,7 @@ impl RequestContext {
     pub fn with_result_capacity(
         mut self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         self.execution = self.execution.with_result_capacity(binding)?;
         Ok(self)
     }
@@ -964,21 +955,15 @@ mod tests {
     use crate::statement_workers::testkit::statement_workers;
 
     fn capacity_control() -> (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
+        crate::cancellation::deadlines::StatementService,
+        novarocks_query_results::QueryResults,
     ) {
-        use novarocks_workload_control::{ResourceConfig, WorkloadConfig, WorkloadControl};
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
+        use crate::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
         (control, capacity)
     }
 
@@ -1021,15 +1006,8 @@ mod tests {
 
     #[test]
     fn runtime_capacity_is_explicit_and_survives_execution_clones() {
-        use novarocks_workload_control::{WorkClass, WorkRequest};
         let (control, capacity) = capacity_control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let context = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
@@ -1050,7 +1028,7 @@ mod tests {
             )),
         ))
         .with_result_capacity(
-            QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
+            QueryResultCapacityBinding::try_new(&root.statement.clone(), window.retain_alias())
                 .unwrap(),
         )
         .unwrap();
@@ -1088,8 +1066,8 @@ mod tests {
         );
         drop(context);
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         drop(execution);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
@@ -1097,48 +1075,36 @@ mod tests {
 
     #[test]
     fn runtime_capacity_rejects_foreign_scope_and_delegates_without_new_position() {
-        use novarocks_workload_control::{WorkClass, WorkRequest};
         let (control, capacity) = capacity_control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let binding =
-            QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
+            QueryResultCapacityBinding::try_new(&root.statement.clone(), window.retain_alias())
                 .unwrap();
         let (foreign, _) = capacity_control();
-        let other = foreign
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
+        let other = foreign.test_query();
         assert!(
-            QueryResultCapacityBinding::try_new(&other.owner.scope(), window.retain_alias())
-                .is_err()
+            QueryResultCapacityBinding::try_new(&other.statement, window.retain_alias()).is_err()
         );
-        let child = root
-            .owner
-            .scope()
-            .child(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let delegated = binding.for_child(&child.scope()).unwrap();
-        assert!(delegated.window_alias().is_for_scope(&child.scope()));
+        let delegated = binding.try_clone().unwrap();
+        assert!(
+            delegated
+                .window_alias()
+                .belongs_to(root.statement.results())
+        );
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         drop(binding);
         drop(window);
-        child.complete();
-        root.owner.complete();
-        root.business.release();
+
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         assert!(
-            QueryResultCapacityBinding::try_new(&other.owner.scope(), delegated.window_alias())
+            QueryResultCapacityBinding::try_new(&other.statement, delegated.window_alias())
                 .is_err()
         );
         drop(delegated);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        other.owner.complete();
-        other.business.release();
+        other.statement.settle();
     }
 
     #[test]

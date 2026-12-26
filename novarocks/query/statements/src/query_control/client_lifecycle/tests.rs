@@ -16,43 +16,34 @@
 // under the License.
 
 use super::*;
+use crate::cancellation::deadlines::StatementService;
 use crate::session_control::{
     GovernedQueryStatementBeginError, GovernedStatementVisibilitySealOutcome, QueryControlPort,
     QueryControlService,
 };
-use novarocks_workload_control::{
-    CancellationReason, ResourceConfig, WorkClass, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
 struct Fixture {
     control: Arc<QueryApplicationControl>,
     service: QueryControlService,
-    workload: WorkloadControl,
+    workload: StatementService,
     created: ClientQueryTime,
 }
 
 impl Fixture {
     fn new(history: Option<ClientQueryHistoryConfig>) -> Self {
-        Self::with_workload(history, WorkloadConfig::default())
+        Self::with_workload(history, AdmissionConfig::default())
     }
 
-    fn with_workload(history: Option<ClientQueryHistoryConfig>, config: WorkloadConfig) -> Self {
+    fn with_workload(history: Option<ClientQueryHistoryConfig>, config: AdmissionConfig) -> Self {
         let process = novarocks_cluster_types::testkit::coordinator_process_id();
         let control = Arc::new(match history {
             Some(history) => QueryApplicationControl::with_client_query_history(process, history),
             None => QueryApplicationControl::new(process),
         });
         let service = QueryControlService::new(Arc::clone(&control) as Arc<dyn QueryControlPort>);
-        let workload = WorkloadControl::try_new(
-            config,
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        workload.mark_ready().unwrap();
+        let workload = StatementService::new(config, std::task::Waker::wake).unwrap();
+        workload.admission.open();
         Self {
             control,
             service,
@@ -121,10 +112,9 @@ impl Fixture {
         session: SessionToken,
     ) -> Result<crate::session_control::GovernedQueryStatementOwner, GovernedQueryStatementBeginError>
     {
-        self.service.begin_governed_statement(
+        self.service.begin_governed_query_statement(
             session,
-            &self.workload.root_admission(),
-            WorkClass::Management,
+            &self.workload.clone(),
             None,
             None,
             None,
@@ -562,8 +552,7 @@ fn client_query_lifecycle_kill_across_claimed_session_prevents_work_install() {
             QueryControlError::ClientQueryCancelled
         ))
     ));
-    assert_eq!(fixture.workload.snapshot().root_responsibilities, 0);
-    assert_eq!(fixture.workload.snapshot().businesses, 0);
+    assert_eq!(fixture.workload.admission.snapshot().admitted_queries, 0);
 }
 
 #[tokio::test]
@@ -605,7 +594,6 @@ async fn client_query_lifecycle_work_stop_and_management_receipt_stay_together()
     assert_eq!(receipt.cut(), ManagementCancellationCut::Statement(token));
     assert_eq!(receipt.message(), Some("work stopped"));
     drop(statement);
-    assert_eq!(fixture.workload.snapshot().root_responsibilities, 0);
     assert_eq!(
         fixture
             .service
@@ -650,7 +638,6 @@ fn client_query_lifecycle_sealed_work_can_still_fail_client_delivery() {
     assert_eq!(observation.error, user_canceled().failure());
     assert!(statement.cancellation().reason().is_none());
     drop(statement);
-    assert_eq!(fixture.workload.snapshot().root_responsibilities, 0);
 }
 
 #[test]
@@ -985,7 +972,6 @@ fn client_query_lifecycle_retired_registration_cannot_install_work_in_its_old_se
             QueryControlError::StaleSession
         ))
     ));
-    assert_eq!(fixture.workload.snapshot().root_responsibilities, 0);
 }
 
 mod statement_execution;
@@ -1146,14 +1132,14 @@ fn management_kill_checks_the_original_work_and_cannot_override_sealed_success()
 async fn queued_protocol_interrupt_records_the_original_cause_before_withdrawal() {
     let fixture = Fixture::with_workload(
         None,
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
+            ..AdmissionConfig::default()
         },
     );
     let first = fixture.post(None);
     let holder = fixture.session(&first);
-    let admission = fixture.workload.root_admission();
+    let admission = fixture.workload.clone();
     let mut running = fixture
         .service
         .begin_queued_governed_query_statement(holder.token(), &admission, None, None, None)
@@ -1194,7 +1180,7 @@ async fn queued_protocol_interrupt_records_the_original_cause_before_withdrawal(
         ));
         assert!(matches!(
             waiting.await,
-            Err(GovernedQueryStatementBeginError::Admission(WorkError::Cancelled(actual)))
+            Err(GovernedQueryStatementBeginError::Admission(StatementError::Cancelled(actual)))
                 if actual == cause
         ));
         assert_eq!(
@@ -1205,10 +1191,10 @@ async fn queued_protocol_interrupt_records_the_original_cause_before_withdrawal(
             ),
             Some(ClientQueryConclusion::Failed(expected))
         );
-        assert_eq!(fixture.workload.snapshot().queued_queries, 0);
+        assert_eq!(fixture.workload.admission.snapshot().queued_queries, 0);
     }
     assert!(running.cancellation().reason().is_none());
-    running.take_execution_owner().unwrap().complete();
+    drop(running.take_execution_owner().unwrap());
     assert_eq!(
         running.finish(),
         crate::session_control::GovernedStatementFinishOutcome::Completed
@@ -1225,16 +1211,16 @@ async fn queued_protocol_interrupt_records_the_original_cause_before_withdrawal(
 async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
     let fixture = Fixture::with_workload(
         None,
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
+            ..AdmissionConfig::default()
         },
     );
     let first = fixture.post(None);
     let first_session = fixture.session(&first);
     let second = fixture.post(None);
     let second_session = fixture.session(&second);
-    let admission = fixture.workload.root_admission();
+    let admission = fixture.workload.clone();
     let mut running = fixture
         .service
         .begin_queued_governed_query_statement(first_session.token(), &admission, None, None, None)
@@ -1265,7 +1251,7 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
     assert!(matches!(
         waiting.await,
         Err(GovernedQueryStatementBeginError::Admission(
-            WorkError::Cancelled(CancellationReason::ClientCancelRequested)
+            StatementError::Cancelled(CancellationReason::ClientCancelRequested)
         ))
     ));
     assert_eq!(
@@ -1293,7 +1279,7 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
     assert!(matches!(
         waiting.await,
         Err(GovernedQueryStatementBeginError::Admission(
-            WorkError::Cancelled(CancellationReason::ClientDisconnected)
+            StatementError::Cancelled(CancellationReason::ClientDisconnected)
         ))
     ));
     assert_eq!(
@@ -1303,7 +1289,7 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
         Some(ClientQueryConclusion::Failed(ABANDONED_QUERY))
     );
     assert!(running.cancellation().reason().is_none());
-    running.take_execution_owner().unwrap().complete();
+    drop(running.take_execution_owner().unwrap());
     assert_eq!(
         running.finish(),
         crate::session_control::GovernedStatementFinishOutcome::Completed
@@ -1320,14 +1306,14 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
 async fn client_query_lifecycle_returns_one_running_place_after_original_history_handoff() {
     let fixture = Fixture::with_workload(
         Some(ClientQueryHistoryConfig::default()),
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
     );
     let registration = fixture.post(None);
     let session = fixture.session(&registration);
-    let admission = fixture.workload.root_admission();
+    let admission = fixture.workload.clone();
     let owner = fixture
         .service
         .begin_queued_governed_query_statement(session.token(), &admission, None, None, None)
@@ -1344,11 +1330,11 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     );
     tokio::pin!(next);
     assert!(futures::poll!(&mut next).is_pending());
-    assert_eq!(fixture.workload.snapshot().queued_queries, 1);
+    assert_eq!(fixture.workload.admission.snapshot().queued_queries, 1);
 
-    let group = novarocks_workload_control::ResourceGroup::Global;
+    let group = novarocks_query_admission::ResourceGroup::Global;
     let queued = fixture.observe(&waiting, 2);
-    let facts = queued.admission.as_ref().unwrap();
+    let facts = &queued.admission.as_ref().unwrap().admission;
     assert_eq!(facts.group(), group);
     assert!(facts.queued_at().is_some());
     assert!(facts.dequeued_at().is_none());
@@ -1357,6 +1343,7 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .observe(&registration, 2)
             .admission
             .unwrap()
+            .admission
             .granted_at()
             .is_some()
     );
@@ -1367,19 +1354,19 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         .begin_queued_governed_query_statement(third.token(), &admission, None, None, None)
         .await;
     assert!(
-        matches!(outcome,Err(crate::session_control::GovernedQueryStatementBeginError::Admission(novarocks_workload_control::WorkError::QueryQueueFull(g))) if g==group)
+        matches!(outcome,Err(crate::session_control::GovernedQueryStatementBeginError::Admission(crate::statement_error::StatementError::Admission(novarocks_query_admission::AdmissionError::QueryQueueFull(g)))) if g==group)
     );
     let refusal = fixture.observe(&refused, 2);
-    assert_eq!(refusal.admission.unwrap().group(), group);
+    assert_eq!(refusal.admission.unwrap().admission.group(), group);
     assert_eq!(refusal.resource_group_wait, Duration::ZERO);
-    assert_eq!(fixture.workload.snapshot().queued_queries, 1);
+    assert_eq!(fixture.workload.admission.snapshot().queued_queries, 1);
     drop(third);
 
     // A driver failure can return its session before the HTTP registry has
     // recorded the conclusion. This is still the original live statement.
     drop(owner);
     drop(session);
-    assert_eq!(fixture.workload.snapshot().admitted_queries, 1);
+    assert_eq!(fixture.workload.admission.snapshot().admitted_queries, 1);
     assert!(futures::poll!(&mut next).is_pending());
     assert_eq!(
         fixture
@@ -1408,7 +1395,7 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         ),
         Some(user_canceled())
     );
-    assert_eq!(fixture.workload.snapshot().admitted_queries, 1);
+    assert_eq!(fixture.workload.admission.snapshot().admitted_queries, 1);
     drop(next);
     assert_eq!(
         fixture
@@ -1423,11 +1410,12 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .admission
             .as_ref()
             .unwrap()
+            .admission
             .released_at()
             .is_some()
     );
-    assert_eq!(historical.admission.unwrap().group(), group);
-    assert_eq!(fixture.workload.snapshot().admitted_queries, 0);
+    assert_eq!(historical.admission.unwrap().admission.group(), group);
+    assert_eq!(fixture.workload.admission.snapshot().admitted_queries, 0);
 }
 
 #[test]
@@ -1728,4 +1716,30 @@ fn details_list_the_slowest_rules_and_history_keeps_all_of_them() {
         let kept = row.detail(ClientQueryColumns::default(), false, usize::MAX);
         assert_eq!(kept.optimizer_rules, expected);
     }
+}
+
+#[test]
+fn first_claim_counts_before_session_and_only_until_settlement() {
+    let fixture = Fixture::new(None);
+    let a = fixture.post(None);
+    let b = fixture.post(None);
+    let mut changed = fixture.control.subscribe_client_business();
+    assert_eq!(fixture.control.claimed_client_queries(), 0);
+    let _claim = fixture.claim(&a);
+    assert!(changed.has_changed().unwrap());
+    changed.borrow_and_update();
+    fixture.control.close_client_claims();
+    assert!(changed.has_changed().unwrap());
+    changed.borrow_and_update();
+    assert!(matches!(
+        fixture.service.claim_client_query(&b, fixture.at(2)),
+        ClientQueryStart::Draining
+    ));
+    assert_eq!(fixture.control.claimed_client_queries(), 1);
+    fixture
+        .service
+        .settle_client_query(&a, ClientQueryConclusion::Finished, fixture.at(3))
+        .unwrap();
+    assert!(changed.has_changed().unwrap());
+    assert_eq!(fixture.control.claimed_client_queries(), 0);
 }

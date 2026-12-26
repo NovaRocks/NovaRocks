@@ -25,12 +25,12 @@ use crate::query_execution::{
     mv_write::PreparedMvWriteAssembly,
     write_session::ConnectorWriteSession,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::WorkScope;
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -71,7 +71,7 @@ impl MvPhase {
             .or_else(|| self.computation.poll_supervision_failure(cx))
     }
     pub(super) fn new(
-        root: WorkScope,
+        root: StatementContext,
         initial: InitialComputationReservation,
         workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,

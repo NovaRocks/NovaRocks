@@ -29,7 +29,7 @@ use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorNamespaceIdentity, ConnectorTableIdentity,
 };
 use novarocks_query::system_tables::SystemTableError;
-use novarocks_workload_control::ResultWindowAlias;
+use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
 pub(crate) struct PinnedCatalogListing {

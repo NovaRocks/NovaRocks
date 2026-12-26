@@ -177,16 +177,14 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         &mut control,
     )
     .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut admitted = false;
     for _ in 0..256 {
-        if io.poll_progress(&root.owner, &mut cx).unwrap() {
+        if io.poll_progress(&root.statement, &mut cx).unwrap() {
             admitted = true;
             break;
         }
@@ -210,7 +208,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
     let producer_key = UniqueId::new(8, 9);
     let feedback =
         Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap());
-    let cancellation = scope.cancellation().unwrap();
+    let cancellation = scope.cancellation();
     let connector = connector_context().with_io_admission(io.clone());
     let lifecycle =
         AttemptInitializationLifecycle::governed(connector.deadline(), cancellation.clone());
@@ -405,17 +403,11 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         assert_no_connector_work(probe);
         assert_eq!(bench.opens(scan), 0);
     }
-    let is_live = |id: &novarocks_workload_control::WorkId| {
-        let live = control.snapshot().scopes;
-        live.iter().any(|entry| entry.id == *id)
-    };
-    assert!(child_ids.iter().all(is_live));
-
+    assert!(child_ids.iter().all(|id| *id == root.statement.id()));
     let cancel = || {
-        root.owner
-            .cancellation_requester()
-            .request(CancellationReason::ClientDisconnected)
-            .unwrap()
+        root.statement
+            .clone()
+            .cancel(CancellationReason::ClientDisconnected);
     };
     if end == End::CancelBeforePresence {
         cancel();
@@ -435,7 +427,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
 
     let pump = |io: &MetadataIoAdmission| {
         let mut cx = Context::from_waker(std::task::Waker::noop());
-        io.poll_progress(&root.owner, &mut cx).unwrap();
+        io.poll_progress(&root.statement, &mut cx).unwrap();
     };
     if end.reads() || end.stops_first_open() {
         let opening: Vec<_> = probes
@@ -491,7 +483,6 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         .unwrap();
         assert_no_connector_work(second);
         assert_eq!(first.source_drops.load(Ordering::SeqCst), 0);
-        assert!(is_live(&child_ids[0]));
         first.release_drop();
     }
     if end.reads() {
@@ -512,7 +503,6 @@ async fn verify_opening(end: End, nodes: &[i32]) {
             .await;
     }
 
-    assert!(!child_ids.iter().any(is_live));
     assert!(
         probes
             .values()

@@ -24,11 +24,11 @@ use novarocks_query::{
     api::LocalResultProducer,
     session_control::{GovernedStatementAction, GovernedStatementResidual, StatementActionValue},
 };
+use novarocks_query_results::ResultWindowClass;
 use novarocks_table_maintenance::{
     activity::{MaintenanceActivityFamily, MaintenanceActivityPermit},
     product::{RewriteIntent, TableMaintenanceProduct},
 };
-use novarocks_workload_control::ResultWindowClass;
 
 struct Starting {
     engine: RequestScopedMaintenanceEngine,
@@ -114,7 +114,8 @@ fn prepare_resolved_intent(
     let origin = capacity
         .try_window_alias()
         .map_err(TerminalError::from_original_cause)?;
-    if !origin.is_for_scope(capacity.root_scope()) || origin.class() != ResultWindowClass::Internal
+    if !origin.belongs_to(capacity.root_scope().results())
+        || origin.class() != ResultWindowClass::Internal
     {
         return Err(TerminalError::pre_effect_failed(
             "direct Rewrite requires its original SQL Internal declaration",
@@ -302,14 +303,11 @@ impl DirectRewriteAction {
                 .as_ref()
                 .is_some_and(|start| start.engine.mv_step.is_none())
         {
-            let grant = owner
-                .scope()
-                .result_capacity()
-                .and_then(|h| h.try_acquire(owner.scope(), ResultWindowClass::Local))
-                .map_err(|e| {
-                    trace_original_work_refusal("tm.direct.local", &e);
-                    computation_service_error(TerminalError::from_original_cause(e))
-                })?;
+            owner.scope().check().map_err(|e| {
+                trace_original_work_refusal("tm.direct.local", &e);
+                computation_service_error(TerminalError::from_original_cause(e))
+            })?;
+            let grant = owner.scope().results().local();
             let producer = LocalResultProducer::try_new_with_error(
                 owner.scope(),
                 grant.retain_alias(),
@@ -481,7 +479,7 @@ impl GovernedStatementAction for DirectRewriteAction {
         if target.is_some() {
             return Err(health(
                 "direct Rewrite residual receiver is occupied",
-                WorkError::Conflict,
+                StatementError::Conflict,
             ));
         }
         let original = Self {
@@ -516,9 +514,8 @@ impl GovernedStatementResidual for DirectResidual {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
 
     #[test]
     fn optimize_gate_follows_residual_until_actual_metadata_work_and_alias_exit() {
@@ -526,9 +523,9 @@ mod tests {
             ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
         };
         use novarocks_connector_types::ConnectorError;
+        use novarocks_query_admission::CancellationReason;
         use novarocks_resource_api::SharedDependency;
         use novarocks_table_maintenance::activity::TableMaintenanceActivity;
-        use novarocks_workload_control::CancellationReason;
         use std::{
             future::Future,
             pin::Pin,
@@ -556,26 +553,26 @@ mod tests {
             }
         }
         let count = 8;
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: count,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: count,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        control.admission.open();
+        let root = control.test_query();
         let io = MetadataIoAdmission::for_original_source(
-            &root.owner,
+            &root.statement,
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..256 {
-            ready = io.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = io.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -584,7 +581,7 @@ mod tests {
         let mut request = Box::pin(io.request(SharedDependency::LocalHost).unwrap().admitted());
         let mut permit = None;
         for _ in 0..256 {
-            io.poll_progress(&root.owner, &mut cx).unwrap();
+            io.poll_progress(&root.statement, &mut cx).unwrap();
             if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
                 permit = Some(result.unwrap());
                 break;
@@ -635,7 +632,7 @@ mod tests {
         let mut retirement = None;
         action.handoff_residual_in(&mut retirement).unwrap();
         drop(action);
-        root.owner.cancel(CancellationReason::Requested);
+        root.statement.cancel(CancellationReason::Requested);
         let residual = retirement.as_mut().unwrap();
         assert!(residual.poll_retirement(&mut cx).is_pending());
         assert!(
@@ -669,10 +666,10 @@ mod tests {
         drop(io);
         // The residual's original Source exits before its Root can retire.
         drop(retirement.take());
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -723,37 +720,23 @@ mod tests {
 
     #[tokio::test]
     async fn direct_result_uses_a_separate_positive_local_ticket_on_the_same_sql_root() {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
         // Match the actual Internal SQL admission: one registered Query Root,
         // a byte-retention owner and the original warehouse queue permit.
-        // A nonqueued try_begin_root_with_result cannot admit Query work.
-        let root = control
-            .root_admission()
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         let internal =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
-                &root.owner,
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
+                &root.statement,
             )
             .unwrap();
-        let query_permit = scope.admit_query().unwrap().await.unwrap();
         assert!(internal.is_root_backed_internal());
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        let local = capacity
-            .try_acquire(&scope, ResultWindowClass::Local)
-            .unwrap();
-        assert!(local.is_for_scope(&scope));
+        let local = scope.results().local();
+        assert!(local.belongs_to(scope.results()));
         assert_eq!(local.class(), ResultWindowClass::Local);
         assert_eq!(
             internal.try_window_alias().unwrap().class(),
@@ -791,21 +774,11 @@ mod tests {
         assert_eq!(result.row_count(), 3);
         assert_eq!(result.columns().len(), 2);
         drop((local, internal));
-        root.owner.complete();
-        query_permit.release();
-        control.close_admission();
-        let failure = match control.shutdown() {
-            Err(failure) => failure,
-            Ok(_) => {
-                panic!("the actual Local result alias must remain paid after business completion")
-            }
-        };
-        let (reason, control) = failure.into_parts();
-        assert_eq!(
-            reason,
-            novarocks_workload_control::WorkloadShutdownError::NotDrained
-        );
+        root.statement.settle();
+        control.admission.close();
+        assert_eq!(control.admission.snapshot().admitted_queries, 0);
+        assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         drop(result);
-        assert!(control.shutdown().is_ok());
+        control.assert_idle();
     }
 }

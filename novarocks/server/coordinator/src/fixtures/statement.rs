@@ -20,15 +20,18 @@
 use crate::query_execution::logical_execution::StatementExecutionProjection;
 use futures::FutureExt;
 use novarocks_execution_types::{FinalTaskInfo, TaskIdentity};
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     query_control::{
         ClientQueryDetailLookup, ClientQueryLifecyclePort, ClientQueryRegistration,
         ClientQueryStart, ClientQueryTime, QueryApplicationControl, StatementDetailMissingReason,
-        StatementDetailOperators, StatementExecutionWriter, StatementStagePlan,
+        StatementDetailOperators, StatementDetailTask, StatementExecutionWriter,
+        StatementStagePlan,
     },
     session_control::{QueryControlService, SessionIdentity},
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkloadConfig, WorkloadControl};
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
 /// A governed statement whose original writer registered every Task.
@@ -66,8 +69,9 @@ impl Details {
 
     /// The original activation registers its own graph.
     pub(crate) fn open() -> Self {
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
-        workload.owner.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
         let application = Arc::new(QueryApplicationControl::default());
         let control = QueryControlService::new(application.clone());
         let time = ClientQueryTime::now();
@@ -86,22 +90,19 @@ impl Details {
             )
             .unwrap();
         let mut statement = control
-            .begin_queued_governed_query_statement(
-                session.token(),
-                &workload.root_admission,
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(session.token(), &workload, None, None, None)
             .now_or_never()
             .expect("available statement slot")
             .unwrap();
         let writer = control
             .statement_execution_writer(statement.token())
             .unwrap();
-        let window =
-            ResultWindowAlias::from_root_owner(statement.execution_owner_slot().as_ref().unwrap())
-                .unwrap();
+        let window = statement
+            .execution_owner_slot()
+            .as_ref()
+            .unwrap()
+            .results()
+            .preparation();
         Self {
             control: application,
             registration,
@@ -123,7 +124,7 @@ impl Details {
         }
     }
 
-    pub(crate) fn operators(&self, task: TaskIdentity) -> StatementDetailOperators {
+    pub(crate) fn task(&self, task: TaskIdentity) -> StatementDetailTask {
         let now = ClientQueryTime::now();
         let id = self.registration.id().as_str();
         let (query, _) = self.control.query_owner(id, now).expect("a live query");
@@ -136,21 +137,18 @@ impl Details {
             .stages
             .iter()
             .flat_map(|stage| &stage.tasks);
-        rows.find(|row| row.identity == task)
-            .unwrap()
-            .operators
-            .clone()
+        rows.find(|row| row.identity == task).unwrap().clone()
     }
 
     pub(crate) fn missing(&self, task: TaskIdentity) -> StatementDetailMissingReason {
-        match self.operators(task) {
+        match self.task(task).operators {
             StatementDetailOperators::Missing(reason) => reason,
             StatementDetailOperators::Available(_) => panic!("{task} has operator details"),
         }
     }
 
     pub(crate) fn available(&self, task: TaskIdentity) -> Arc<FinalTaskInfo> {
-        match self.operators(task) {
+        match self.task(task).operators {
             StatementDetailOperators::Available(info) => info,
             StatementDetailOperators::Missing(reason) => panic!("{task} is missing: {reason:?}"),
         }

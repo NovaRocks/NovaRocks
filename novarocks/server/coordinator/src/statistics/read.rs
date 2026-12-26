@@ -64,6 +64,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::TableStatisticsSummary;
 use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
 use novarocks_failure_types::FailureProjection;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{LocalResultProducer, StatementBackendHealthFailure},
@@ -73,7 +74,7 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkError};
+use novarocks_query_results::ResultWindowAlias;
 use std::task::{Context, Poll};
 
 struct ReadOriginalCheck {
@@ -99,7 +100,7 @@ struct StatisticsReadAction {
     family: novarocks_result_types::ClientPresentationFamily,
     io: Arc<MetadataIoAdmission>,
     origin: ResultWindowAlias,
-    scope: novarocks_workload_control::WorkScope,
+    scope: novarocks_query::cancellation::deadlines::StatementContext,
     // This exact generation is kept from pure target resolution through close.
     planning: Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>,
     statistics_session: Option<ConnectorStatisticsSession>,
@@ -115,7 +116,7 @@ struct StatisticsReadAction {
     future: Option<novarocks_connector_api::connector::StatisticsSessionFuture<'static, ()>>,
     outcome: Option<Result<TableStatisticsSummary, QueryServiceError>>,
     receiver: Arc<Mutex<Option<Result<TableStatisticsSummary, QueryServiceError>>>>,
-    io_failure: Option<WorkError>,
+    io_failure: Option<StatementError>,
     health_failure: Option<StatementBackendHealthFailure>,
     started: bool,
     read_finished: bool,
@@ -127,7 +128,7 @@ struct StatisticsReadResidual {
 fn service_error(e: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, e.to_string())
 }
-fn work_error(error: WorkError) -> QueryServiceError {
+fn work_error(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_execution_failure(
         novarocks_query::execution_error::ExecutionFailureInput::new(
             error.failure_fact(),
@@ -146,7 +147,7 @@ fn connector_error(error: novarocks_connector_types::ConnectorError) -> QuerySer
         let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
         for depth in 0..16 {
             let Some(original) = cause else { break };
-            if let Some(work) = original.downcast_ref::<WorkError>() {
+            if let Some(work) = original.downcast_ref::<StatementError>() {
                 tracing::debug!(depth, fact = ?work.failure_fact(), error = %work, "Statistics original read workload refusal");
             }
             if let Some(check) = original.downcast_ref::<ScopeFailure>() {
@@ -170,7 +171,7 @@ impl StatisticsReadService {
         context: &ConnectorRequestContext,
         family: novarocks_result_types::ClientPresentationFamily,
     ) -> Result<Box<dyn GovernedStatementAction>, application::StatisticsApplicationError> {
-        let fail = |e: WorkError| {
+        let fail = |e: StatementError| {
             application::StatisticsApplicationError::from_connector_error(
                 ConnectorError::compile_interruption(
                     novarocks_scalar_types::CompileControlError::Source(
@@ -329,7 +330,7 @@ impl StatisticsReadAction {
         }));
         Ok(())
     }
-    fn origin_scope(&self) -> &novarocks_workload_control::WorkScope {
+    fn origin_scope(&self) -> &novarocks_query::cancellation::deadlines::StatementContext {
         // Original alias identity is checked by prepare and poll_action. CPU
         // admission still authenticates its bound scope and full D itself.
         &self.scope
@@ -371,7 +372,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         self.wake.0.register(cx.waker());
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(service_error("statistics read has a foreign owner")));
         }
         let work = owner
@@ -437,7 +438,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "statistics read residual is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         // Same stable action state, no worker/task or second original owner.
@@ -550,7 +551,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
 /// retirement. Business refusal never substitutes for health or actual exit.
 fn poll_read_io_retirement(
     io: &Arc<MetadataIoAdmission>,
-    ordinary: &mut Option<WorkError>,
+    ordinary: &mut Option<StatementError>,
     closed: &mut bool,
     cx: &mut Context<'_>,
 ) -> Poll<Result<(), StatementBackendHealthFailure>> {

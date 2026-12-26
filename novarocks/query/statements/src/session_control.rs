@@ -24,23 +24,21 @@ use std::{
     time::Duration,
 };
 
-mod background_source;
 mod statement_action;
-pub use background_source::{
-    BackgroundActionCustody, BackgroundActionReady, BackgroundActionReceipt,
-    BackgroundActionResultView, GovernedBackgroundAction,
-};
 pub(crate) use statement_action::StatementProgressCursor;
 pub use statement_action::{
-    BackgroundActionResultGuard, GovernedStatementAction, GovernedStatementResidual,
-    ResidualDisposition, StatementActionAttempt, StatementActionFailure, StatementActionReady,
-    StatementActionReceipt, StatementActionValue, StatementActionWaitError, StatementActionWaiter,
+    GovernedStatementAction, GovernedStatementResidual, ResidualDisposition,
+    StatementActionAttempt, StatementActionFailure, StatementActionReady, StatementActionReceipt,
+    StatementActionValue, StatementActionWaitError, StatementActionWaiter,
     StatementCommandCompletion, StatementCommandRowCount, StatementCompletionProjection,
 };
 #[doc(hidden)]
 pub use statement_action::{StatementActionSource, StatementProgressSlot};
 use tokio::time::Instant;
 
+use crate::cancellation::deadlines::{
+    CancellationReceipt, CancellationView, StatementContext, StatementService,
+};
 use crate::cancellation::{
     QueryCancellationReason, QueryCancellationSource, QueryCancellationView, governed_timeout_ms,
 };
@@ -52,13 +50,14 @@ use crate::query_control::{
     ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
     ManagementCancellationRequest,
 };
-use novarocks_resource_group_types::QueryPriority;
-use novarocks_workload_control::{
-    CancellationReason, CancellationView, PendingQueryRoot, ResourceGroup, ResultClosingCut,
-    ResultWindowAlias, ResultWindowClass, ResultWindowGrant, RootAdmissionHandle, StatementPlace,
-    StatementScheduling, WorkCancellationRequestOutcome, WorkClass, WorkError, WorkOwner,
-    WorkRequest, WorkScope, WorkSuccessSealer,
+use crate::statement_error::StatementError;
+use novarocks_query_admission::{
+    CancellationReason, ResourceGroup, StatementPlace, StatementScheduling,
 };
+use novarocks_query_results::{
+    ResultClosingCut, ResultWindowAlias, ResultWindowClass, ResultWindowGrant,
+};
+use novarocks_resource_group_types::QueryPriority;
 
 /// Query-application identity, never reused during this control owner's lifetime.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -194,32 +193,26 @@ impl StatementRegistration {
 
 #[derive(Clone)]
 pub struct GovernedStatementCancellation {
-    requester: novarocks_workload_control::WorkCancellationRequester,
-    success_sealer: WorkSuccessSealer,
+    requester: crate::cancellation::deadlines::StatementContext,
     view: CancellationView,
     first_query_reason: Arc<std::sync::Mutex<Option<QueryCancellationReason>>>,
 }
 
 impl GovernedStatementCancellation {
-    fn new(owner: &WorkOwner) -> Result<Self, WorkError> {
-        Ok(Self {
-            requester: owner.cancellation_requester(),
-            success_sealer: owner.success_sealer(),
-            view: owner.scope().cancellation()?,
+    fn new(original: &StatementContext) -> Self {
+        Self {
+            requester: original.clone(),
+            view: original.cancellation(),
             first_query_reason: Arc::new(std::sync::Mutex::new(None)),
-        })
+        }
     }
 
-    pub fn requester(&self) -> &novarocks_workload_control::WorkCancellationRequester {
+    pub fn requester(&self) -> &crate::cancellation::deadlines::StatementContext {
         &self.requester
     }
 
     pub fn view(&self) -> &CancellationView {
         &self.view
-    }
-
-    pub fn success_sealer(&self) -> &WorkSuccessSealer {
-        &self.success_sealer
     }
 
     pub fn remember_query_reason(&self, reason: QueryCancellationReason) {
@@ -270,6 +263,7 @@ impl GovernedStatementRegistration {
 pub enum QueryControlError {
     SessionIdentityExhausted,
     ClientQueryIdInUse,
+    Draining,
     ClientQueryCancelled,
     ClientQueryLifecycleUnavailable,
     UnknownSession,
@@ -281,7 +275,7 @@ pub enum QueryControlError {
 pub enum QueryCancelOutcome {
     Requested,
     AlreadyRequested(QueryCancellationReason),
-    Failed(WorkError),
+    Failed(StatementError),
     NoActiveStatement,
     UnknownSession,
     PermissionDenied,
@@ -312,7 +306,7 @@ pub enum GovernedStatementVisibilitySealOutcome {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GovernedQueryStatementBeginError {
-    Admission(WorkError),
+    Admission(StatementError),
     QueryControl(QueryControlError),
 }
 
@@ -398,7 +392,7 @@ pub trait QueryControlPort: Send + Sync + 'static {
         &self,
         statement: StatementToken,
         reason: CancellationReason,
-    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
+    ) -> Result<Option<CancellationReceipt>, StatementError> {
         self.cancel_governed_statement_guarded(statement, reason, None)
     }
     fn cancel_governed_statement_guarded(
@@ -406,7 +400,7 @@ pub trait QueryControlPort: Send + Sync + 'static {
         statement: StatementToken,
         reason: CancellationReason,
         guard: Option<StatementRequestGuard<'_>>,
-    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError>;
+    ) -> Result<Option<CancellationReceipt>, StatementError>;
     fn cancel_session_statement(
         &self,
         session: SessionToken,
@@ -876,25 +870,27 @@ impl QueryControlService {
         })
     }
 
-    /// Admit one query business responsibility and bind the active statement
-    /// generation to that same workload cancellation authority.
     #[cfg(test)]
     pub fn begin_governed_query_statement(
         &self,
         session: SessionToken,
-        admission: &RootAdmissionHandle,
+        admission: &StatementService,
         deadline: Option<Instant>,
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
-        self.begin_governed_statement(
+        use futures::FutureExt;
+        self.begin_queued(
             session,
             admission,
-            WorkClass::Query,
             deadline,
             timeout_ms,
             statement_text,
+            None,
+            StatementScheduling::GLOBAL_DEFAULT,
         )
+        .now_or_never()
+        .expect("fixture must provision an available query position")
     }
 
     /// Register protocol cancellation before awaiting the warehouse query
@@ -903,7 +899,7 @@ impl QueryControlService {
     pub async fn begin_queued_governed_query_statement(
         &self,
         session: SessionToken,
-        admission: &RootAdmissionHandle,
+        admission: &StatementService,
         deadline: Option<Instant>,
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
@@ -926,7 +922,7 @@ impl QueryControlService {
     pub async fn begin_queued_governed_query_statement_with_result(
         &self,
         session: SessionToken,
-        admission: &RootAdmissionHandle,
+        admission: &StatementService,
         deadline: Option<Instant>,
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
@@ -948,43 +944,21 @@ impl QueryControlService {
     async fn begin_queued(
         &self,
         session: SessionToken,
-        admission: &RootAdmissionHandle,
+        admission: &StatementService,
         deadline: Option<Instant>,
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         window: Option<ResultWindowClass>,
         scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
-        let mut request = WorkRequest::new(WorkClass::Query);
-        request.deadline = deadline;
-        let root = admission
-            .begin_query_root(request)
-            .map_err(GovernedQueryStatementBeginError::Admission)?;
-        let (root, registration) =
-            self.register_query_root(root, session, timeout_ms, statement_text)?;
-        let scope = root.owner.scope();
-        let admitted = (|| {
-            let retention = if window == Some(ResultWindowClass::Internal) {
-                Some(StatementResultCapacity::RootRetention(
-                    ResultWindowAlias::from_root_owner(&root.owner)?,
-                ))
-            } else {
-                None
-            };
-            Ok::<_, WorkError>((
-                queue_original_query(&registration.decision.place, &scope, window, scheduling)?,
-                retention,
-            ))
-        })();
-        if let Some(admission) = scope.statement_admission()
-            && let Some(lifecycle) = self.port.client_query_lifecycle()
-        {
-            lifecycle.record_admission(registration.token(), admission);
-        }
-        let (queue, retention) = match admitted {
+        let scope = admission.statement(deadline);
+        let registration = self.register_query(&scope, session, timeout_ms, statement_text)?;
+        let retention = (window == Some(ResultWindowClass::Internal))
+            .then(|| StatementResultCapacity::RootRetention(scope.results().preparation()));
+        let admitted = queue_original_query(&scope, window, scheduling);
+        let queue = match admitted {
             Ok(value) => value,
             Err(error) => {
-                root.owner.complete_after_terminal_cancel_settled();
                 let _ = self.port.fail_governed_statement(registration.token());
                 return Err(GovernedQueryStatementBeginError::Admission(error));
             }
@@ -992,17 +966,15 @@ impl QueryControlService {
         let grant = match queue.await {
             Ok(grant) => grant,
             Err(error) => {
-                if matches!(error, WorkError::Cancelled(_)) {
-                    root.owner.complete_after_terminal_cancel_settled();
+                if matches!(error, StatementError::Cancelled(_)) {
                     let _ = self.port.finish_governed_statement(registration.token());
                 } else {
-                    root.owner.complete_after_terminal_cancel_settled();
                     let _ = self.port.fail_governed_statement(registration.token());
                 }
                 return Err(GovernedQueryStatementBeginError::Admission(error));
             }
         };
-        let mut owner = self.own_registered_query(root, registration);
+        let mut owner = self.own_registered_query(scope, registration);
         owner.result_window = grant
             .window
             .map(StatementResultCapacity::Window)
@@ -1020,31 +992,20 @@ impl QueryControlService {
     pub fn begin_governed_query_session_preparation(
         &self,
         session: SessionToken,
-        admission: &RootAdmissionHandle,
+        admission: &StatementService,
         statement_text: Arc<str>,
         class: ResultWindowClass,
         group: ResourceGroup,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         if class == ResultWindowClass::Closing {
             return Err(GovernedQueryStatementBeginError::Admission(
-                WorkError::Conflict,
+                StatementError::Conflict,
             ));
         }
-        let root = admission
-            .begin_query_root_with_deferred_deadline()
-            .map_err(GovernedQueryStatementBeginError::Admission)?;
-        let (root, registration) =
-            self.register_query_root(root, session, None, Some(statement_text))?;
-        let mut owner = self.own_registered_query(root, registration);
-        let retention = match ResultWindowAlias::from_root_owner(
-            owner
-                .execution_owner
-                .as_ref()
-                .expect("the original prepared query Root"),
-        ) {
-            Ok(retention) => retention,
-            Err(error) => return Err(owner.refuse_unpublished_queue(error)),
-        };
+        let scope = admission.prepare();
+        let registration = self.register_query(&scope, session, None, Some(statement_text))?;
+        let retention = scope.results().preparation();
+        let mut owner = self.own_registered_query(scope, registration);
         owner.result_window = Some(StatementResultCapacity::RootRetention(retention));
         owner.session_query_admission = Some(SessionQueryAdmissionSlots {
             class,
@@ -1054,49 +1015,39 @@ impl QueryControlService {
         Ok(owner)
     }
 
-    fn register_query_root(
+    fn register_query(
         &self,
-        root: PendingQueryRoot,
+        scope: &StatementContext,
         session: SessionToken,
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
-    ) -> Result<(PendingQueryRoot, GovernedStatementRegistration), GovernedQueryStatementBeginError>
-    {
-        let cancellation = match GovernedStatementCancellation::new(&root.owner) {
-            Ok(cancellation) => cancellation,
-            Err(error) => {
-                root.owner.complete_after_terminal_cancel_settled();
-                return Err(GovernedQueryStatementBeginError::Admission(error));
-            }
-        };
-        let registration = match self.port.begin_statement_with_governed_cancellation(
-            session,
-            cancellation,
-            timeout_ms,
-            statement_text,
-        ) {
-            Ok(registration) => registration,
-            Err(error) => {
-                root.owner.complete_after_terminal_cancel_settled();
-                return Err(GovernedQueryStatementBeginError::QueryControl(error));
-            }
-        };
-        Ok((root, registration))
+    ) -> Result<GovernedStatementRegistration, GovernedQueryStatementBeginError> {
+        let registration = self
+            .port
+            .begin_statement_with_governed_cancellation(
+                session,
+                GovernedStatementCancellation::new(scope),
+                timeout_ms,
+                statement_text,
+            )
+            .map_err(GovernedQueryStatementBeginError::QueryControl)?;
+        if let Some(lifecycle) = self.port.client_query_lifecycle() {
+            lifecycle.record_admission(registration.token(), scope.observation());
+        }
+        Ok(registration)
     }
 
     fn own_registered_query(
         &self,
-        root: PendingQueryRoot,
+        scope: StatementContext,
         registration: GovernedStatementRegistration,
     ) -> GovernedQueryStatementOwner {
         GovernedQueryStatementOwner {
             memory_limits: None,
             service: GovernedControlLink::Strong(self.clone()),
             registration,
-            scope: root.owner.scope(),
-            execution_owner: Some(root.owner),
-            #[cfg(test)]
-            business: None,
+            execution_owner: Some(scope.clone()),
+            scope,
             result_window: None,
             session_query_admission: None,
             accepted_delivery_cut: None,
@@ -1106,129 +1057,28 @@ impl QueryControlService {
         }
     }
 
-    /// Admit one protocol-visible statement under its actual workload class.
-    /// The returned owner remains the sole holder of the statement generation,
-    /// business permit, cancellation authority, and final protocol outcome.
-    #[cfg(test)]
-    pub fn begin_governed_statement(
-        &self,
-        session: SessionToken,
-        admission: &RootAdmissionHandle,
-        class: WorkClass,
-        deadline: Option<Instant>,
-        timeout_ms: Option<u64>,
-        statement_text: Option<Arc<str>>,
-    ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
-        self.begin_nonqueued(
-            session,
-            admission,
-            class,
-            deadline,
-            timeout_ms,
-            statement_text,
-            None,
-        )
-    }
-
-    /// Acquire declared result custody with nonqueued business admission.
-    /// Internal statement custody does not take a computation position.
     #[cfg(test)]
     pub fn begin_governed_statement_with_result(
         &self,
         session: SessionToken,
-        admission: &RootAdmissionHandle,
-        class: WorkClass,
+        admission: &StatementService,
         deadline: Option<Instant>,
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         window: ResultWindowClass,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
-        self.begin_nonqueued(
+        use futures::FutureExt;
+        self.begin_queued(
             session,
             admission,
-            class,
             deadline,
             timeout_ms,
             statement_text,
             Some(window),
+            StatementScheduling::GLOBAL_DEFAULT,
         )
-    }
-
-    #[cfg(test)]
-    fn begin_nonqueued(
-        &self,
-        session: SessionToken,
-        admission: &RootAdmissionHandle,
-        class: WorkClass,
-        deadline: Option<Instant>,
-        timeout_ms: Option<u64>,
-        statement_text: Option<Arc<str>>,
-        window: Option<ResultWindowClass>,
-    ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
-        let mut request = WorkRequest::new(class);
-        request.deadline = deadline;
-        let (root, result_window) = match window {
-            None => admission.try_begin_root(request).map(|root| (root, None)),
-            Some(ResultWindowClass::Internal) => {
-                admission.try_begin_root(request).and_then(|root| {
-                    match ResultWindowAlias::from_root_owner(&root.owner) {
-                        Ok(retention) => Ok((
-                            root,
-                            Some(StatementResultCapacity::RootRetention(retention)),
-                        )),
-                        Err(error) => {
-                            root.owner.complete_after_terminal_cancel_settled();
-                            root.business.release();
-                            Err(error)
-                        }
-                    }
-                })
-            }
-            Some(window) => admission
-                .try_begin_root_with_result(request, window)
-                .map(|(root, window)| (root, Some(StatementResultCapacity::Window(window)))),
-        }
-        .map_err(GovernedQueryStatementBeginError::Admission)?;
-        let cancellation = match GovernedStatementCancellation::new(&root.owner) {
-            Ok(cancellation) => cancellation,
-            Err(error) => {
-                root.owner.complete_after_terminal_cancel_settled();
-                root.business.release();
-                return Err(GovernedQueryStatementBeginError::Admission(error));
-            }
-        };
-        let registration = match self.port.begin_statement_with_governed_cancellation(
-            session,
-            cancellation,
-            timeout_ms,
-            statement_text,
-        ) {
-            Ok(registration) => registration,
-            Err(error) => {
-                root.owner.complete_after_terminal_cancel_settled();
-                root.business.release();
-                return Err(GovernedQueryStatementBeginError::QueryControl(error));
-            }
-        };
-        self.record_client_query_event(
-            registration.token(),
-            ClientQueryEvent::Admitted,
-            ClientQueryTime::now(),
-        );
-        Ok(GovernedQueryStatementOwner {
-            memory_limits: None,
-            service: GovernedControlLink::Strong(self.clone()),
-            registration,
-            scope: root.owner.scope(),
-            execution_owner: Some(root.owner),
-            business: Some(root.business),
-            result_window,
-            session_query_admission: None,
-            accepted_delivery_cut: None,
-            control_start_pending: class == WorkClass::Management,
-            success_visibility_sealed: false,
-            finished: false,
-        })
+        .now_or_never()
+        .expect("fixture must provision an available query position")
     }
 
     pub fn cancel_session_statement(
@@ -1352,7 +1202,7 @@ impl StatementActionVisibilityRequest<'_> {
 
 // This synchronous loan borrows the original owner's visibility fields. Its
 // registered form also borrows the exact Source; a scope or token alone cannot
-// construct it, and neither a Background owner nor a public view supplies it.
+// construct it, and a public view cannot supply it.
 struct StatementVisibilityLoan<'a> {
     service: &'a GovernedControlLink,
     token: StatementToken,
@@ -1405,12 +1255,12 @@ impl StatementVisibilityLoan<'_> {
 
 #[derive(Debug)]
 pub enum SessionQueryAdmissionError {
-    BindDeadline(WorkError),
-    Queue(WorkError),
+    BindDeadline(StatementError),
+    Queue(StatementError),
 }
 
 pub type SessionQueryAdmission =
-    Pin<Box<dyn Future<Output = Result<QueuedQueryGrant, WorkError>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<QueuedQueryGrant, StatementError>> + Send>>;
 
 /// The original queue return. Callers can only install it on the matching
 /// statement before that Action derives its planning/runtime capabilities.
@@ -1420,14 +1270,12 @@ pub struct QueuedQueryGrant {
 }
 
 fn queue_original_query(
-    place: &Arc<StatementPlace>,
-    scope: &WorkScope,
+    scope: &StatementContext,
     class: Option<ResultWindowClass>,
     scheduling: StatementScheduling,
-) -> Result<SessionQueryAdmission, WorkError> {
-    let window = class.filter(|class| *class != ResultWindowClass::Internal);
-    let pending = place.queue(scope, scheduling, window)?;
-    let place = place.clone();
+) -> Result<SessionQueryAdmission, StatementError> {
+    let pending = scope.submit(scheduling, class)?;
+    let place = scope.place().clone();
     Ok(Box::pin(async move {
         let window = pending.await?;
         Ok(QueuedQueryGrant { place, window })
@@ -1442,13 +1290,13 @@ struct SessionQueryAdmissionSlots {
 
 /// A synchronous borrow of one original action's existing root slots.
 /// This view owns no Work, result alias, registration, permit or authority;
-/// constructing it neither admits work nor manufactures a background root.
+/// constructing it does not admit work.
 /// The source author supplies its exact existing scope, owner slot and facts.
 pub struct GovernedActionContext<'a> {
     memory_statement: Option<(&'a GovernedControlLink, StatementToken)>,
     memory_limits: Option<&'a mut Option<crate::sql::session::ClusterMemoryLimits>>,
-    scope: &'a WorkScope,
-    execution_owner: &'a mut Option<WorkOwner>,
+    scope: &'a StatementContext,
+    execution_owner: &'a mut Option<StatementContext>,
     cancellation: &'a CancellationView,
     timeout_ms: Option<u64>,
     result_window: Option<&'a ResultWindowAlias>,
@@ -1460,8 +1308,8 @@ pub struct GovernedActionContext<'a> {
 
 impl<'a> GovernedActionContext<'a> {
     pub fn new(
-        scope: &'a WorkScope,
-        execution_owner: &'a mut Option<WorkOwner>,
+        scope: &'a StatementContext,
+        execution_owner: &'a mut Option<StatementContext>,
         cancellation: &'a CancellationView,
         timeout_ms: Option<u64>,
         result_window: Option<&'a ResultWindowAlias>,
@@ -1494,9 +1342,7 @@ impl<'a> GovernedActionContext<'a> {
         let limits = self.memory_limits.as_deref().copied().flatten();
         let root = match self.memory_statement {
             Some((service, token)) => MemoryRoot::Statement(Arc::downgrade(&service.port()), token),
-            None => {
-                MemoryRoot::Independent(self.execution_owner.as_ref()?.cancellation_requester())
-            }
+            None => MemoryRoot::Independent(self.scope.clone()),
         };
         Some(StatementMemoryControl {
             limits,
@@ -1519,7 +1365,7 @@ impl<'a> GovernedActionContext<'a> {
     }
 
     /// Seal only this original registered SQL action's visibility boundary.
-    /// A plain view or Background action has no statement visibility loan.
+    /// A plain view has no statement visibility loan.
     pub fn seal_success_visibility(&mut self) -> GovernedStatementVisibilitySealOutcome {
         match self.visibility.as_mut() {
             Some(visibility) => visibility.seal_success_visibility(),
@@ -1587,26 +1433,15 @@ impl<'a> GovernedActionContext<'a> {
             .session_query_admission
             .as_deref_mut()
             .and_then(Option::as_mut)
-            .ok_or(SessionQueryAdmissionError::Queue(WorkError::Conflict))?;
+            .ok_or(SessionQueryAdmissionError::Queue(StatementError::Conflict))?;
         if slots.queue_started {
-            return Err(SessionQueryAdmissionError::Queue(WorkError::Conflict));
+            return Err(SessionQueryAdmissionError::Queue(StatementError::Conflict));
         }
-        let owner =
-            self.execution_owner
-                .as_ref()
-                .ok_or(SessionQueryAdmissionError::BindDeadline(
-                    WorkError::Released,
-                ))?;
-        owner
-            .bind_deferred_root_timeout(Instant::now(), timeout)
-            .map_err(SessionQueryAdmissionError::BindDeadline)?;
+        self.scope
+            .bind_timeout(timeout)
+            .map_err(|e| SessionQueryAdmissionError::BindDeadline(e.into()))?;
         slots.queue_started = true;
-        let place = self
-            .decision
-            .map(|decision| &decision.place)
-            .ok_or(SessionQueryAdmissionError::Queue(WorkError::Conflict))?;
         let result = queue_original_query(
-            place,
             self.scope,
             Some(slots.class),
             StatementScheduling {
@@ -1614,12 +1449,6 @@ impl<'a> GovernedActionContext<'a> {
                 priority,
             },
         );
-        if let Some(admission) = self.scope.statement_admission()
-            && let Some(visibility) = &self.visibility
-            && let Some(lifecycle) = visibility.service.port().client_query_lifecycle()
-        {
-            lifecycle.record_admission(visibility.token, admission);
-        }
         result.map_err(SessionQueryAdmissionError::Queue)
     }
 
@@ -1628,36 +1457,36 @@ impl<'a> GovernedActionContext<'a> {
     pub fn accept_session_query_grant_in(
         &mut self,
         grant: &mut Option<QueuedQueryGrant>,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         self.scope.check()?;
         let slots = self
             .session_query_admission
             .as_deref_mut()
-            .ok_or(WorkError::Conflict)?;
+            .ok_or(StatementError::Conflict)?;
         let pending = slots
             .as_ref()
             .filter(|pending| pending.queue_started)
-            .ok_or(WorkError::Conflict)?;
+            .ok_or(StatementError::Conflict)?;
         let result = self
             .query_result
             .as_deref_mut()
-            .ok_or(WorkError::Conflict)?;
+            .ok_or(StatementError::Conflict)?;
         let place = self
             .decision
             .map(|decision| &decision.place)
-            .ok_or(WorkError::Conflict)?;
-        let grant_ref = grant.as_ref().ok_or(WorkError::Conflict)?;
+            .ok_or(StatementError::Conflict)?;
+        let grant_ref = grant.as_ref().ok_or(StatementError::Conflict)?;
         if !Arc::ptr_eq(place, &grant_ref.place)
-            || !place.holds(self.scope)
+            || !Arc::ptr_eq(place, self.scope.place())
             || !matches!(result, Some(StatementResultCapacity::RootRetention(_)))
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         match (pending.class, grant_ref.window.as_ref()) {
             (ResultWindowClass::Internal, None) => {}
-            (class, Some(window)) if class == window.class() && window.is_for_scope(self.scope) => {
-            }
-            _ => return Err(WorkError::Conflict),
+            (class, Some(window))
+                if class == window.class() && window.belongs_to(self.scope.results()) => {}
+            _ => return Err(StatementError::Conflict),
         }
         let grant = grant.take().expect("matched the original queue grant");
         let retired = grant
@@ -1669,7 +1498,7 @@ impl<'a> GovernedActionContext<'a> {
         Ok(())
     }
 
-    pub fn scope(&self) -> &WorkScope {
+    pub fn scope(&self) -> &StatementContext {
         self.scope
     }
 
@@ -1690,7 +1519,7 @@ impl<'a> GovernedActionContext<'a> {
         }
     }
 
-    pub fn execution_owner_slot(&mut self) -> &mut Option<WorkOwner> {
+    pub fn execution_owner_slot(&mut self) -> &mut Option<StatementContext> {
         self.execution_owner
     }
 }
@@ -1712,10 +1541,8 @@ pub struct GovernedQueryStatementOwner {
     memory_limits: Option<crate::sql::session::ClusterMemoryLimits>,
     service: GovernedControlLink,
     registration: GovernedStatementRegistration,
-    scope: WorkScope,
-    execution_owner: Option<WorkOwner>,
-    #[cfg(test)]
-    business: Option<novarocks_workload_control::BusinessPermit>,
+    scope: StatementContext,
+    execution_owner: Option<StatementContext>,
     /// The original result policy. Root data retention carries the configured
     /// byte budget without occupying the later computation's position.
     result_window: Option<StatementResultCapacity>,
@@ -1831,7 +1658,7 @@ impl GovernedQueryStatementOwner {
         }
     }
 
-    pub fn scope(&self) -> &WorkScope {
+    pub fn scope(&self) -> &StatementContext {
         &self.scope
     }
 
@@ -1846,16 +1673,6 @@ impl GovernedQueryStatementOwner {
         )
     }
 
-    fn refuse_unpublished_queue(mut self, error: WorkError) -> GovernedQueryStatementBeginError {
-        self.finished = true;
-        self.complete_local_owner_after_terminal();
-        let _ = self
-            .service
-            .port()
-            .fail_governed_statement(self.registration.token());
-        GovernedQueryStatementBeginError::Admission(error)
-    }
-
     /// Retain the statement's original result author. Internal retention alone
     /// cannot create computation, manifest, or action authority.
     pub fn result_window_alias(&self) -> Option<ResultWindowAlias> {
@@ -1866,30 +1683,28 @@ impl GovernedQueryStatementOwner {
 
     pub(crate) fn execution_owner_matches_scope(&self) -> bool {
         // Both fields are minted together by the same statement constructor.
-        // The WorkOwner is move-only; this read grants no capacity or locator.
+        // The StatementContext is move-only; this read grants no capacity or locator.
         self.execution_owner
             .as_ref()
-            .is_some_and(|owner| owner.is_for_scope(&self.scope))
+            .is_some_and(|owner| owner.same_statement(&self.scope))
     }
 
     /// Borrow the original stable slot for a synchronous, in-place QA start.
     /// A refusal must leave this slot intact; a successful start installs the
     /// same owner in QA before returning any notification tail.
-    pub fn execution_owner_slot(&mut self) -> &mut Option<WorkOwner> {
+    pub fn execution_owner_slot(&mut self) -> &mut Option<StatementContext> {
         &mut self.execution_owner
     }
 
-    /// Transfer the unique root owner into `QueryExecutionClient::start`.
-    /// The statement generation retains its permit independently of this transfer.
-    pub fn take_execution_owner(&mut self) -> Option<WorkOwner> {
+    /// Move the original statement into the execution slot. This transfer
+    /// does not release the admission position.
+    pub fn take_execution_owner(&mut self) -> Option<StatementContext> {
         self.execution_owner.take()
     }
 
-    /// Returns the root responsibility after a synchronous executor has
-    /// produced a protocol-visible result. The result owner must keep it live
-    /// until the protocol reaches a terminal outcome, because that delivery
-    /// may still acquire data credits under the same scope.
-    pub fn restore_execution_owner(&mut self, owner: WorkOwner) {
+    /// Return the statement context after synchronous execution so that
+    /// result delivery can keep using the original windows.
+    pub fn restore_execution_owner(&mut self, owner: StatementContext) {
         assert!(
             self.execution_owner.is_none(),
             "governed statement must not retain two execution owners"
@@ -1897,15 +1712,9 @@ impl GovernedQueryStatementOwner {
         self.execution_owner = Some(owner);
     }
 
-    /// Releases only the execution root after synchronous work has stopped.
-    /// The original generation retains its permit through protocol settlement.
-    /// The protocol
-    /// keeps the cancellation view; no execution dispatcher remains to consume
-    /// a Cancel control after this local work has stopped.
+    /// Drop the execution reference. Protocol settlement returns the permit.
     pub fn complete_execution(&mut self) {
-        if let Some(owner) = self.execution_owner.take() {
-            owner.complete_after_terminal_cancel_settled();
-        }
+        self.execution_owner.take();
     }
 
     fn release_terminal_concurrency(&mut self) {
@@ -1915,38 +1724,36 @@ impl GovernedQueryStatementOwner {
             self.registration.decision.freeze_silent();
             self.registration.decision.publish_settlement();
         }
-        #[cfg(test)]
-        self.business.take();
     }
 
     /// Accept a cancellation delivery cut after publication/fetch dispatch has
     /// stopped. Only the computation permit is returned here. The statement
     /// generation, business responsibility and external effects stay owned
     /// through the protocol's independent closing/actual exit boundary.
-    pub fn accept_cancel_delivery_cut(&mut self) -> Result<bool, WorkError> {
+    pub fn accept_cancel_delivery_cut(&mut self) -> Result<bool, StatementError> {
         if self.finished || self.success_visibility_sealed || self.cancellation().reason().is_none()
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         if self.accepted_delivery_cut.is_some() {
             return Ok(false);
         }
         self.accepted_delivery_cut = Some(ResultClosingCut::AcceptedCancellation);
-        Ok(self.registration.decision.place.settle())
+        Ok(self.scope.settle())
     }
 
     /// The originating failure owner uses this only after its failure cut has
     /// stopped new delivery work. It does not invent client cancellation or
     /// settle business/external effects, even after success visibility sealed.
-    pub fn accept_failed_delivery_cut(&mut self) -> Result<bool, WorkError> {
+    pub fn accept_failed_delivery_cut(&mut self) -> Result<bool, StatementError> {
         if self.finished {
-            return Err(WorkError::Released);
+            return Err(StatementError::Released);
         }
         if self.accepted_delivery_cut.is_some() {
             return Ok(false);
         }
         self.accepted_delivery_cut = Some(ResultClosingCut::OriginatingFailure);
-        Ok(self.registration.decision.place.settle())
+        Ok(self.scope.settle())
     }
     pub fn seal_success_visibility(&mut self) -> GovernedStatementVisibilitySealOutcome {
         StatementVisibilityLoan {
@@ -1998,10 +1805,8 @@ impl GovernedQueryStatementOwner {
     fn cleanup_abandoned_action_in_place(&mut self) {
         assert!(!self.finished, "one original statement cleanup attempt");
         self.finished = true;
-        self.complete_local_owner_after_terminal();
         self.release_terminal_concurrency();
-        // This grant may notify WC on actual last exit too. It is part of this
-        // borrowed cleanup, never an implicit owner Drop after Source removal.
+        // Other aliases retain their data until their own actual exit.
         self.result_window.take();
     }
 
@@ -2010,7 +1815,6 @@ impl GovernedQueryStatementOwner {
             return GovernedStatementFinishOutcome::Stale;
         }
         self.finished = true;
-        self.complete_local_owner_after_terminal();
         self.release_terminal_concurrency();
 
         self.service
@@ -2026,36 +1830,26 @@ impl GovernedQueryStatementOwner {
             return GovernedStatementFinishOutcome::Stale;
         }
         self.finished = true;
-        self.complete_local_owner_after_terminal();
         self.release_terminal_concurrency();
 
         self.service
             .port()
             .finish_governed_statement(self.registration.token())
     }
-
-    // A root still held here never reached the logical execution supervisor.
-    // This terminal path has no actor left to consume its Cancel control;
-    // the cancellation reason remains visible through the statement token.
-    fn complete_local_owner_after_terminal(&mut self) {
-        if let Some(owner) = self.execution_owner.take() {
-            owner.complete_after_terminal_cancel_settled();
-        }
-    }
 }
 
 impl Drop for GovernedQueryStatementOwner {
     fn drop(&mut self) {
         if !self.finished {
-            if self.registration.decision.preserve_command_root(
-                &mut self.execution_owner,
-                Some(self.registration.client_settles),
-            ) {
+            if self
+                .registration
+                .decision
+                .defer_until_command_exit(self.registration.client_settles)
+            {
                 return;
             }
             if self.success_visibility_sealed {
                 self.finished = true;
-                self.complete_local_owner_after_terminal();
                 self.release_terminal_concurrency();
                 let _ = self
                     .service
@@ -2064,7 +1858,7 @@ impl Drop for GovernedQueryStatementOwner {
             } else {
                 let _ = self.service.port().cancel_governed_statement(
                     self.registration.token(),
-                    CancellationReason::OwnerDropped,
+                    CancellationReason::StatementAbandoned,
                 );
                 let _ = self.finish_inner();
             }
@@ -2160,7 +1954,7 @@ impl QueryControlPort for TestQueryControlPort {
         _statement: StatementToken,
         _reason: CancellationReason,
         _guard: Option<StatementRequestGuard<'_>>,
-    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
+    ) -> Result<Option<CancellationReceipt>, StatementError> {
         Ok(None)
     }
 
@@ -2187,7 +1981,7 @@ pub struct StatementMemoryControl {
 #[derive(Clone)]
 enum MemoryRoot {
     Statement(std::sync::Weak<dyn QueryControlPort>, StatementToken),
-    Independent(novarocks_workload_control::WorkCancellationRequester),
+    Independent(crate::cancellation::deadlines::StatementContext),
 }
 
 /// Held only until the original Root records its decision.
@@ -2208,7 +2002,7 @@ impl StatementMemoryControl {
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,
         guard: StatementRequestGuard<'_>,
-    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
+    ) -> Result<Option<CancellationReceipt>, StatementError> {
         let reason = CancellationReason::ClusterMemory(reason);
         match &self.root {
             MemoryRoot::Statement(control, token) => match control.upgrade() {
@@ -2218,7 +2012,10 @@ impl StatementMemoryControl {
                 None => Ok(None),
             },
             MemoryRoot::Independent(requester) => {
-                requester.request_releasing(reason, guard).map(Some)
+                let receipt = requester.record_cancel(reason);
+                drop(guard);
+                requester.propagate();
+                Ok(Some(receipt))
             }
         }
     }

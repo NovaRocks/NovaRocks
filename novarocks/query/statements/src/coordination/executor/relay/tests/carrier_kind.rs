@@ -23,14 +23,14 @@ use crate::coordination::{RootRelayBinding, RootRelayFrontier};
 use crate::execution_error::ExecutionFailurePresentation;
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_failure_types::FailureProjection;
+use novarocks_query_results::ResultWindowClass;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
-use novarocks_workload_control::ResultWindowClass;
 
 #[tokio::test]
 async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
     let original = original_window(RootOutputKind::CountOnly);
-    let scope = original._work.owner.scope();
-    let capacity = scope.result_capacity().unwrap();
+    let scope = original._work.statement.clone();
+    let capacity = scope.observation().results;
     let (consumer, stream) = original_consumer(RootOutputKind::CountOnly).await;
     let port = Port::new(Vec::new());
     let healthy = binding(&original, port.clone(), RootOutputKind::CountOnly);
@@ -52,8 +52,8 @@ async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
     let healthy_accepted = validate_binding(&scope, &consumer, activation(1), &healthy).is_ok();
     let only_carrier_differs = healthy.frontier.root() == mismatched.frontier.root()
         && healthy.frontier.root().query_execution_id() == activation(1).execution()
-        && healthy.window.is_for_scope(&scope)
-        && mismatched.window.is_for_scope(&scope)
+        && healthy.window.belongs_to(scope.results())
+        && mismatched.window.belongs_to(scope.results())
         && healthy.window.class() == ResultWindowClass::Internal
         && mismatched.window.class() == ResultWindowClass::Internal;
     let refusal = validate_binding(&scope, &consumer, activation(1), &mismatched).err();
@@ -65,12 +65,11 @@ async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
         window,
     } = original;
     drop(window);
-    work.business.release();
-    work.owner.complete();
-    scope.wait_released().await;
+
+    work.statement.settle();
     let held_positions = capacity.snapshot().held_positions;
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    control.admission.close();
+    control.assert_idle();
 
     assert!(healthy_accepted && only_carrier_differs);
     let refusal = refusal.expect("the frozen CountOnly consumer cannot accept ClientRows");

@@ -18,20 +18,20 @@
 //! Closed ownership of a Local result graph and its pure render cursor.
 
 use super::{LocalResultBuffer, LocalUtf8Column, QueryResult, ResultField};
+use crate::cancellation::deadlines::StatementContext;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+use crate::statement_error::StatementError;
 use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::buffer::ScalarBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias, ResultWindowClass};
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderError, RenderTurn, RenderTurnStatus,
 };
 use novarocks_result_types::{
     ClientPresentationFamily, ClientRenderSchema, RenderColumn, RootProfileV1,
-};
-use novarocks_workload_control::{
-    ResultPayloadBytes, ResultWindowAlias, ResultWindowClass, WorkError, WorkScope,
 };
 use std::{alloc::Layout, sync::Arc};
 
@@ -55,13 +55,13 @@ pub struct LocalColumnView<'a> {
 /// Authorizes allocation and delivery against one admitted result window.
 /// Each allocated backing needs a receipt tied to its actual owner.
 pub struct LocalResultProducer {
-    scope: WorkScope,
+    scope: StatementContext,
     window: ResultWindowAlias,
     family: ClientPresentationFamily,
 }
 impl LocalResultProducer {
     pub fn try_new(
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         family: ClientPresentationFamily,
     ) -> Result<Self, String> {
@@ -69,11 +69,11 @@ impl LocalResultProducer {
     }
 
     pub fn try_new_with_error(
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         family: ClientPresentationFamily,
     ) -> Result<Self, QueryServiceError> {
-        if !window.is_for_scope(scope)
+        if !window.belongs_to(scope.results())
             || !matches!(
                 window.class(),
                 ResultWindowClass::Local | ResultWindowClass::Internal
@@ -125,7 +125,7 @@ impl LocalResultProducer {
         columns: impl Iterator<Item = (&'a str, Layout)>,
     ) -> Result<ResultPayloadBytes, QueryServiceError> {
         use novarocks_scalar_types::owned_resources::layout::arc_layout;
-        let overflow = || local_work_error(WorkError::ArithmeticOverflow);
+        let overflow = || local_work_error(StatementError::ArithmeticOverflow);
         let header = arc_layout(Layout::new::<Schema>())
             .map_err(|_| overflow())?
             .size();
@@ -197,7 +197,7 @@ impl LocalResultProducer {
         let bytes = rows
             .iter()
             .try_fold(0usize, |bytes, row| bytes.checked_add(row.len()))
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         i32::try_from(bytes).map_err(|_| local_error("Local UTF-8 offset overflows"))?;
         let mut column = LocalUtf8Column::new(&self, rows.len(), false)?;
         column.reserve_values(&self, bytes)?;
@@ -335,7 +335,7 @@ pub(super) fn local_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
 
-pub(super) fn local_work_error(error: WorkError) -> QueryServiceError {
+pub(super) fn local_work_error(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
 }
 
@@ -344,8 +344,10 @@ fn reserve_local(
     bytes: usize,
 ) -> Result<ResultPayloadBytes, QueryServiceError> {
     let bytes =
-        u64::try_from(bytes).map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
-    window.track_payload_bytes(bytes).map_err(local_work_error)
+        u64::try_from(bytes).map_err(|_| local_work_error(StatementError::ArithmeticOverflow))?;
+    window
+        .track_payload_bytes(bytes)
+        .map_err(|e| local_work_error(e.into()))
 }
 
 /// No Clone, raw-batch getter or graph extraction is provided. All copies made
@@ -405,11 +407,11 @@ fn local_render_schema_bytes(fields: &[ResultField]) -> Result<usize, QueryServi
         }
         backing = backing
             .checked_add(field.name().len())
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         wire = wire
             .checked_add(field.name().len())
             .and_then(|n| n.checked_add(48))
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
     }
     if backing > RootProfileV1::SCHEMA_BACKING_BYTES || wire > RootProfileV1::SCHEMA_WIRE_BYTES {
         return Err(local_error(
@@ -443,7 +445,7 @@ fn local_batch_buffer_bytes(result: &QueryResult) -> Result<usize, QueryServiceE
             }
             buffers = buffers
                 .checked_add(array.get_buffer_memory_size())
-                .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+                .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         }
     }
     Ok(buffers)
@@ -476,9 +478,10 @@ fn prepare_local_render(
     let scratch = ClientRowEncoder::scratch_capacity_bound_for_schema(&schema);
     render_backing
         .try_grow(
-            u64::try_from(scratch).map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?,
+            u64::try_from(scratch)
+                .map_err(|_| local_work_error(StatementError::ArithmeticOverflow))?,
         )
-        .map_err(local_work_error)?;
+        .map_err(|e| local_work_error(e.into()))?;
     Ok(PreparedLocalRender {
         schema,
         backing: render_backing,
@@ -488,8 +491,8 @@ fn prepare_local_render(
 
 impl OwnedLocalResult {
     /// Pure identity observation; no alias or capacity is created.
-    pub fn is_for_scope(&self, scope: &WorkScope) -> bool {
-        self.window.is_for_scope(scope)
+    pub fn is_for_scope(&self, scope: &StatementContext) -> bool {
+        self.window.belongs_to(scope.results())
     }
 
     pub(crate) fn seal_exclusive(
@@ -540,7 +543,7 @@ impl OwnedLocalResult {
             .checked_add(schema.backing_bytes())
             .and_then(|bytes| bytes.checked_add(scratch))
             .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         let LocalSourceInput {
             result,
             source_backing,
@@ -705,26 +708,15 @@ impl LocalRenderCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
     use novarocks_result_types::{RenderPresentation, RenderType};
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
 
-    fn fixture() -> (
-        WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
-    ) {
-        let host = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = host.result_handles();
-        host.mark_ready().unwrap();
+    fn fixture() -> (StatementService, novarocks_query_results::QueryResults) {
+        let host =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = host.results.clone();
+        host.admission.open();
         (host, capacity)
     }
 
@@ -734,13 +726,10 @@ mod tests {
         let texts = (0..ROWS).map(|row| format!("r{row}")).collect::<Vec<_>>();
         for class in [ResultWindowClass::Local, ResultWindowClass::Internal] {
             let (host, _) = fixture();
-            let (root, window) = host
-                .root_admission()
-                .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
-                .unwrap();
+            let (root, window) = host.test_window(class);
             let window = window.retain_alias();
             let producer = LocalResultProducer::try_new_with_error(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 window.clone(),
                 ClientPresentationFamily::TrinoJson(Default::default()),
             )
@@ -758,33 +747,29 @@ mod tests {
             assert!(window.retained_payload_bytes() > 0);
             drop(result);
             assert_eq!(window.retained_payload_bytes(), 0);
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
         }
     }
 
     #[test]
     fn independent_local_copy_tracks_its_own_destination_storage() {
         let (host, _) = fixture();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let local = window.retain_alias();
-        let original = ResultWindowAlias::from_root_owner(&root.owner).unwrap();
-        assert!(original.is_for_scope(&root.owner.scope()));
+        let original = root.statement.results().preparation();
+        assert!(original.belongs_to(root.statement.results()));
         assert!(!original.shares_capacity_with(&local));
         let family = ClientPresentationFamily::TrinoJson(Default::default());
-        let source =
-            LocalResultProducer::try_new_with_error(&root.owner.scope(), original.clone(), family)
-                .unwrap();
+        let source = LocalResultProducer::try_new_with_error(
+            &root.statement.clone(),
+            original.clone(),
+            family,
+        )
+        .unwrap();
         let source = source.string_result("value", &["a".repeat(8192)]).unwrap();
         let old_bytes = original.retained_payload_bytes();
         let producer =
-            LocalResultProducer::try_new_with_error(&root.owner.scope(), local.clone(), family)
+            LocalResultProducer::try_new_with_error(&root.statement.clone(), local.clone(), family)
                 .unwrap();
         let values = source.result.batches[0]
             .column(0)
@@ -804,10 +789,9 @@ mod tests {
         assert_eq!(local.retained_payload_bytes(), 0);
         drop(source);
         assert_eq!(original.retained_payload_bytes(), 0);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
-    fn produce_text(host: &WorkloadControl, text: &str) -> OwnedLocalResult {
+    fn produce_text(host: &StatementService, text: &str) -> OwnedLocalResult {
         produce_text_for_family(
             host,
             text,
@@ -821,25 +805,19 @@ mod tests {
         )
     }
     fn produce_text_for_family(
-        host: &WorkloadControl,
+        host: &StatementService,
         text: &str,
         family: ClientPresentationFamily,
     ) -> OwnedLocalResult {
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let source =
-            LocalResultProducer::try_new(&root.owner.scope(), window.retain_alias(), family)
+            LocalResultProducer::try_new(&root.statement.clone(), window.retain_alias(), family)
                 .unwrap();
         let result = source
             .produce(|| super::super::build_string_query_result("value", vec![text.to_owned()]))
             .unwrap();
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
         result
     }
@@ -862,7 +840,6 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         drop(physical);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(host.snapshot().root_responsibilities, 0);
     }
     #[test]
     fn cancellation_latches_before_first_encoder_and_after_a_counting_turn() {
@@ -908,12 +885,9 @@ mod tests {
             {
                 let family = ClientPresentationFamily::TrinoJson(Default::default());
                 let (host, capacity) = fixture();
-                let (root, window) = host
-                    .root_admission()
-                    .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
-                    .unwrap();
+                let (root, window) = host.test_window(class);
                 let source = LocalResultProducer::try_new(
-                    &root.owner.scope(),
+                    &root.statement.clone(),
                     window.retain_alias(),
                     family,
                 )
@@ -945,8 +919,8 @@ mod tests {
                 let expected = measured.get()
                     + result.client_render().backing_bytes()
                     + ClientRowEncoder::scratch_capacity_bound_for_schema(result.client_render());
-                root.owner.complete();
-                root.business.release();
+                root.statement.settle();
+
                 drop(window);
 
                 let mut cursor = result.into_cursor();
@@ -977,15 +951,9 @@ mod tests {
     fn empty_local_graph_keeps_schema_and_future_scratch_observation_until_exit() {
         use super::super::ResultField;
         let (host, capacity) = fixture();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let result = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.retain_alias(),
             ClientPresentationFamily::TrinoJson(Default::default()),
         )
@@ -1002,8 +970,8 @@ mod tests {
         .unwrap();
         let expected = result.client_render().backing_bytes()
             + ClientRowEncoder::scratch_capacity_bound_for_schema(result.client_render());
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
 
         let mut cursor = result.into_cursor();
@@ -1023,20 +991,12 @@ mod tests {
     fn foreign_same_number_scope_and_client_class_refuse_before_source() {
         let (first, _) = fixture();
         let (second, _) = fixture();
-        let (root, window) = first
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let other = second
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        assert_eq!(root.owner.scope().id(), other.owner.scope().id());
+        let (root, window) = first.test_window(ResultWindowClass::Local);
+        let other = second.test_query();
+        assert_eq!(root.statement.clone().id(), other.statement.clone().id());
         assert!(
             LocalResultProducer::try_new(
-                &other.owner.scope(),
+                &other.statement.clone(),
                 window.retain_alias(),
                 ClientPresentationFamily::TrinoJson(novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
@@ -1048,16 +1008,10 @@ mod tests {
             )
             .is_err()
         );
-        let (client_root, client_window) = first
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Client,
-            )
-            .unwrap();
+        let (client_root, client_window) = first.test_window(ResultWindowClass::Client);
         assert!(
             LocalResultProducer::try_new(
-                &client_root.owner.scope(),
+                &client_root.statement.clone(),
                 client_window.retain_alias(),
                 ClientPresentationFamily::TrinoJson(novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
@@ -1069,13 +1023,13 @@ mod tests {
             )
             .is_err()
         );
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
-        other.owner.complete();
-        other.business.release();
-        client_root.owner.complete();
-        client_root.business.release();
+        other.statement.settle();
+
+        client_root.statement.settle();
+
         drop(client_window);
     }
     #[test]
@@ -1083,15 +1037,9 @@ mod tests {
         use super::super::{ResultField, build_arrow_query_result};
         use arrow::array::{BooleanArray, Int32Array, Int64Array, StringArray};
         let (host, capacity) = fixture();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let result = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.retain_alias(),
             ClientPresentationFamily::TrinoJson(novarocks_result_types::TrinoJsonFacts {
                 parametric_datetime: true,
@@ -1143,8 +1091,8 @@ mod tests {
                 LocalColumnKind::Utf8
             ]
         );
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
         let mut cursor = result.into_cursor();
         let mut bytes = [0; 256];
@@ -1163,13 +1111,7 @@ mod tests {
         use arrow::array::{BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
         use novarocks_result_types::TrinoJsonFacts;
         let (host, capacity) = fixture();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let family = ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
             parametric_datetime: true,
             parametric_interval: false,
@@ -1178,7 +1120,7 @@ mod tests {
             number: false,
         });
         let result =
-            LocalResultProducer::try_new(&root.owner.scope(), window.retain_alias(), family)
+            LocalResultProducer::try_new(&root.statement.clone(), window.retain_alias(), family)
                 .unwrap()
                 .produce(|| {
                     build_arrow_query_result(
@@ -1252,8 +1194,8 @@ mod tests {
                 &RenderType::String
             ],
         );
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
         let mut cursor = result.into_cursor();
         let mut body = Vec::new();
@@ -1287,15 +1229,9 @@ mod tests {
     #[test]
     fn empty_input_batch_yields_before_the_following_batch_without_false_end() {
         let (host, _) = fixture();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let result = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.retain_alias(),
             ClientPresentationFamily::TrinoJson(novarocks_result_types::TrinoJsonFacts {
                 parametric_datetime: true,
@@ -1322,8 +1258,8 @@ mod tests {
             .sum::<usize>()
             + result.client_render().backing_bytes()
             + ClientRowEncoder::scratch_capacity_bound_for_schema(result.client_render());
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
         let mut cursor = result.into_cursor();
         assert_eq!(cursor.retained_backing_bytes(), expected as u64);
@@ -1347,15 +1283,9 @@ mod tests {
         use arrow::array::{Int16Array, Int64Array};
         let (host, capacity) = fixture();
         for mismatch in [false, true] {
-            let (root, window) = host
-                .root_admission()
-                .try_begin_root_with_result(
-                    WorkRequest::new(WorkClass::Management),
-                    ResultWindowClass::Local,
-                )
-                .unwrap();
+            let (root, window) = host.test_window(ResultWindowClass::Local);
             let source = LocalResultProducer::try_new(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 window.retain_alias(),
                 ClientPresentationFamily::TrinoJson(novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
@@ -1391,8 +1321,8 @@ mod tests {
                 }
             });
             assert!(result.is_err());
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
+
             drop(window);
             assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         }

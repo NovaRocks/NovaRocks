@@ -376,7 +376,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         .build()
         .unwrap();
     let memory = novarocks_memory::LocalMemoryManager::for_coordinator(1 << 30);
-    let stream_host = ScanStreamHost::new(
+    let stream_host = ScanStreamHost::for_test(
         Default::default(),
         runtime.handle().clone(),
         memory.create_service_observation(),

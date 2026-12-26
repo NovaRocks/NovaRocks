@@ -34,6 +34,8 @@ use novarocks_execution_types::{
     SafeDetail,
     failure::{FailureClass, FailureFact, FailureReason},
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
@@ -42,9 +44,6 @@ use novarocks_query::{
         QueryExecutionError, StatementBackendHealthFailure,
     },
     execution_error::ExecutionFailureInput,
-};
-use novarocks_workload_control::{
-    RootWork, WorkClass, WorkOwner, WorkRequest, WorkRetirementObserver,
 };
 use std::{
     sync::{
@@ -132,9 +131,8 @@ impl Drop for ReleaseConsumer {
 // The process, recipe, consumer and Backend work remain separate original owners.
 #[derive(Default)]
 struct P1Custody {
-    root: Option<RootWork>,
-    first_stage: Option<WorkOwner>,
-    first_retired: Option<WorkRetirementObserver>,
+    root: Option<AdmittedQuery>,
+    first_stage: Option<StatementContext>,
 }
 #[derive(Default)]
 struct CaseState {
@@ -142,7 +140,7 @@ struct CaseState {
     binding: Option<QueryResultCapacityBinding>,
     logical: Option<ActualLogicalCase>,
     claims: Option<AttemptHandoffClaimPort>,
-    next_stage: Option<WorkOwner>,
+    next_stage: Option<StatementContext>,
     receiving: Option<ExecutionOutputObligation>,
 }
 struct OriginalRun {
@@ -167,21 +165,14 @@ impl Drop for Retained {
 fn start_originals(run: &mut OriginalRun, streamed: bool) {
     let bootstrap = run.bootstrap.as_mut().unwrap();
     let c = &mut run.state;
-    c.custody.root = Some(
-        bootstrap
-            .workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap(),
-    );
-    let scope = c.custody.root.as_ref().unwrap().owner.scope();
-    let stage = scope.child_inherited().unwrap();
-    c.custody.first_retired = Some(stage.retirement_observer().unwrap());
+    c.custody.root = Some(bootstrap.workload.test_query());
+    let scope = c.custody.root.as_ref().unwrap().statement.clone();
+    let stage = scope.clone();
     c.binding = Some(if streamed {
-        let window =
-            novarocks_workload_control::ResultWindowAlias::from_root_scope(&scope).unwrap();
-        QueryResultCapacityBinding::streamed(&scope, &stage, &window).unwrap()
+        let window = scope.results().preparation();
+        QueryResultCapacityBinding::streamed(&scope, &window).unwrap()
     } else {
-        QueryResultCapacityBinding::from_internal_computation(&scope, &stage).unwrap()
+        QueryResultCapacityBinding::internal(&scope).unwrap()
     });
     c.custody.first_stage = Some(stage);
 }
@@ -228,7 +219,7 @@ async fn run(domain_error: bool, streamed: bool) {
         state: c,
     } = retained.0.as_mut().unwrap().as_mut();
     let bootstrap = bootstrap.as_mut().unwrap();
-    let scope = c.custody.root.as_ref().unwrap().owner.scope();
+    let scope = c.custody.root.as_ref().unwrap().statement.clone();
     let binding = c.binding.as_ref().unwrap();
     let tail = binding.try_clone().unwrap();
     let held_activity = streamed.then(|| tail.begin_result_activity().unwrap());
@@ -308,9 +299,7 @@ async fn run(domain_error: bool, streamed: bool) {
             gate.entered(),
             gate.calls(),
             exited,
-            scope
-                .result_capacity()
-                .map(|capacity| capacity.snapshot().held_positions),
+            scope.observation().results.snapshot().held_positions,
         );
     }
     c.receiving = Some(ready_result.unwrap().unwrap());
@@ -348,12 +337,8 @@ async fn run(domain_error: bool, streamed: bool) {
     // A second computation may start while the first consumer still owns
     // its accepted result and its real exit is pending.
     assert!(!signals.frame_dropped.load(Ordering::SeqCst));
-    c.next_stage = Some(scope.child_inherited().unwrap());
-    let next = QueryResultCapacityBinding::from_internal_computation(
-        &scope,
-        c.next_stage.as_ref().unwrap(),
-    )
-    .unwrap();
+    c.next_stage = Some(scope.clone());
+    let next = QueryResultCapacityBinding::internal(&scope).unwrap();
     let next_activity = next.begin_result_activity().unwrap();
     if streamed {
         drive_until(
@@ -459,30 +444,12 @@ async fn run(domain_error: bool, streamed: bool) {
     .unwrap();
     assert!(shutdown.is_ok());
     bootstrap.fixture.finish().await;
-    let cleanup_deadline = Instant::now() + Duration::from_secs(5);
     drop((next_activity, next));
-    c.next_stage.take().unwrap().complete();
-    // Actual exit can be visible before the first stage's final backing reset.
-    // Observe that exact reset while the original payload and Root stay held.
-    let first_retired = c.custody.first_retired.as_ref().unwrap();
-    drive_until(
-        std::future::poll_fn(|_| {
-            if first_retired.is_reclaimed().unwrap() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        }),
-        cleanup_deadline,
-    )
-    .await
-    .expect("the original first stage must be reclaimed before payload and Root release");
+    drop(c.next_stage.take().unwrap());
+    assert!(signals.frame_dropped.load(Ordering::SeqCst));
     let root = c.custody.root.take().unwrap();
-    root.business.release();
-    root.owner.complete();
-    tokio::time::timeout_at(cleanup_deadline.into(), scope.wait_released())
-        .await
-        .unwrap();
+
+    root.statement.settle();
     let deadline = Instant::now() + Duration::from_secs(5);
     data.drain_original_apply_until(deadline).await.unwrap();
     data.drain_rpc_outgoing_until(deadline).await.unwrap();
@@ -491,20 +458,8 @@ async fn run(domain_error: bool, streamed: bool) {
     drop(scope);
     let OriginalRun { bootstrap, .. } = *retained.0.take().unwrap();
     let PreparedOriginalRecipeProcess { workload, .. } = bootstrap.unwrap();
-    workload.close_admission();
-    if let Err(failure) = workload.shutdown() {
-        let (error, same_owner) = failure.into_parts();
-        // Every original child/source above has actual exit; retain only the
-        // unresolved original Control on a failed final disposition.
-        static FINAL_UNKNOWN: OnceLock<Mutex<Vec<novarocks_workload_control::WorkloadControl>>> =
-            OnceLock::new();
-        FINAL_UNKNOWN
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .push(same_owner);
-        panic!("the same original P1 Control did not drain: {error:?}");
-    }
+    workload.admission.close();
+    workload.assert_idle();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn count_only_ready_allows_another_stage_before_consumer_and_pump_exit() {

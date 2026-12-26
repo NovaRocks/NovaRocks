@@ -229,7 +229,7 @@ fn bind_error(
 impl CoordinatorQueryCompiler {
     pub(crate) fn validate_original_read_runtime(
         &self,
-    ) -> Result<(), novarocks_workload_control::WorkError> {
+    ) -> Result<(), novarocks_query::statement_error::StatementError> {
         self.connector_blocking_io.validate_original_read_runtime()
     }
     pub(crate) fn connector_runtime(&self) -> &tokio::runtime::Handle {
@@ -240,7 +240,7 @@ impl CoordinatorQueryCompiler {
         &self,
     ) -> Result<
         crate::query_execution::internal_result_cpu::InternalResultCpu,
-        novarocks_workload_control::WorkError,
+        novarocks_query::statement_error::StatementError,
     > {
         self.connector_blocking_io.connector_creator_cpu()
     }
@@ -304,8 +304,8 @@ impl CoordinatorQueryCompiler {
         registry: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         interpreter: Arc<crate::RequiredConstantInterpreter>,
         control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_workload_control::WorkScope,
-        window: novarocks_workload_control::ResultWindowAlias,
+        scope: novarocks_query::cancellation::deadlines::StatementContext,
+        window: novarocks_query_results::ResultWindowAlias,
     ) -> super::session_property_computation::SessionPropertyCpuInput {
         super::session_property_computation::SessionPropertyCpuInput {
             source,
@@ -331,8 +331,8 @@ impl CoordinatorQueryCompiler {
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
         interpreter: Arc<crate::RequiredConstantInterpreter>,
         control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_workload_control::WorkScope,
-        window: novarocks_workload_control::ResultWindowAlias,
+        scope: novarocks_query::cancellation::deadlines::StatementContext,
+        window: novarocks_query_results::ResultWindowAlias,
     ) -> super::catalog_property_computation::CatalogPropertyCpuInput {
         super::catalog_property_computation::CatalogPropertyCpuInput {
             source,
@@ -353,8 +353,8 @@ impl CoordinatorQueryCompiler {
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
         interpreter: Arc<crate::RequiredConstantInterpreter>,
         control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_workload_control::WorkScope,
-        window: novarocks_workload_control::ResultWindowAlias,
+        scope: novarocks_query::cancellation::deadlines::StatementContext,
+        window: novarocks_query_results::ResultWindowAlias,
     ) -> super::property_cpu_context::PropertyCpuContext {
         super::property_cpu_context::PropertyCpuContext {
             current_database,

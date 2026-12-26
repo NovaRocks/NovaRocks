@@ -508,7 +508,7 @@ impl Scenario for ForcedDrain {
                     response.status
                 );
                 let state: serde_json::Value = serde_json::from_str(&response.body)?;
-                ensure!(state["schema_version"] == 7, "unknown cluster schema");
+                ensure!(state["schema_version"] == 8, "unknown cluster schema");
                 let group = &state["workload"]["governance"];
                 if group["admitted_queries"] == 1 && group["queued_queries"] == 1 {
                     break;
@@ -679,7 +679,7 @@ fn wait_for_active_statement(context: &mut ScenarioContext) -> Result<()> {
     }
 }
 
-fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
+pub(super) fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
     loop {
         let timeout = context
             .remaining("observe FE drain")?
@@ -689,11 +689,13 @@ fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
         let state = context
             .handle()
             .coordinator_local_get("/novarocks/v1/cluster", timeout)?;
-        if ready.status == 503
-            && live.status == 200
-            && state.status == 200
-            && state.body.contains("\"draining\"")
-        {
+        ensure!(
+            state.status == 200,
+            "cluster observation failed during drain"
+        );
+        let cluster: serde_json::Value = serde_json::from_str(&state.body)?;
+        ensure!(cluster["schema_version"] == 8, "unsupported cluster schema");
+        if ready.status == 503 && live.status == 200 && cluster["serving_state"] == "draining" {
             return Ok(());
         }
         thread::sleep(POLL_INTERVAL);

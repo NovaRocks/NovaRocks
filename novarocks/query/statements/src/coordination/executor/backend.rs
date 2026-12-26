@@ -16,12 +16,13 @@
 // under the License.
 
 //! Backend actions retain the original tickets, owners and borrowed-future causes.
-//! The FE carrier supplies work credentials and observes actual work joins.
+//! The coordinator supervises each job through its actual exit.
 
 use super::ExecutorStep;
 use crate::api::{
     BackendRowsAttemptRuntime, LogicalFuture, QueryExecutionError, QueryExecutionErrorKind,
 };
+use crate::cancellation::deadlines::CancellationView;
 #[cfg(test)]
 use crate::coordination::schedule::build_attempt_schedule;
 use crate::coordination::{
@@ -39,7 +40,6 @@ use novarocks_logical_execution::{
     effect::BackendEffect,
     input::{BackendFact, FailureReport},
 };
-use novarocks_workload_control::CancellationView;
 use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
@@ -1166,14 +1166,14 @@ impl fmt::Display for OriginalTailSlot {
 }
 impl Error for OriginalTailSlot {}
 
-/// A checked original slot must be consumed by FA's credentialed run_future.
+/// The coordinator must submit the original slot to its supervised job.
 /// Its future may return before actual Join; only tail_joined closes that slot.
 /// Dropping an unconsumed obligation leaves the original queued input unproven.
 #[must_use = "original tail work must be run and its actual Join reported"]
 pub struct OriginalTailWorkObligation {
     slot: Arc<OriginalTailSlot>,
 }
-/// Retained by FA until the original credentialed work's actual Join. This
+/// Retained by FA until the original supervised work's actual Join. This
 /// obligation has no public constructor or Clone; leaving it unconsumed keeps
 /// the same tail unjoined, so tails_exited remains false (runtime checked).
 #[must_use = "the original tail Join must return to its same backend slot"]
@@ -1371,7 +1371,7 @@ impl BackendExecutor {
                 .map_err(|error| {
                     projected(
                         error.failure_fact(),
-                        SafeDetail::truncating("query workload control refused the operation"),
+                        SafeDetail::truncating("the statement refused consumer activity"),
                     )
                 })?;
             (consumer, activity)
@@ -1482,7 +1482,7 @@ impl BackendExecutor {
         }
         Poll::Pending
     }
-    /// Called by FA only after consuming the original credentialed task Join.
+    /// Called by FA only after consuming the original supervised task Join.
     /// Returned is not Join, and a failed Join does not fabricate original F Drop.
     pub fn tail_joined(
         &self,

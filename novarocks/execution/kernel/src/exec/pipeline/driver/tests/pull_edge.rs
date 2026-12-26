@@ -23,7 +23,7 @@ use super::*;
 use crate::exec::pipeline::input::RawInput;
 use crate::exec::pipeline::shape::StepOperator;
 use crate::exec::pipeline::step::InputResult;
-use crate::runtime::exchange::{ExchangeHandoffObligation, ExchangeReceiverPin};
+use crate::runtime::exchange::{ExchangeInputHandoff, ExchangeReceiverPin};
 use arrow::array::Int32Array;
 use std::num::NonZeroU64;
 
@@ -31,7 +31,7 @@ type Output = Arc<Mutex<Option<Weak<Int32Array>>>>;
 
 struct OnePull {
     waiting: Option<WaitFact>,
-    handoff: Option<ExchangeHandoffObligation>,
+    handoff: Option<ExchangeInputHandoff>,
     rows: bool,
     output: Output,
     pulls: Arc<AtomicUsize>,
@@ -110,7 +110,7 @@ struct Fixture {
 impl Fixture {
     fn new(
         rows: bool,
-        handoff: Option<ExchangeHandoffObligation>,
+        handoff: Option<ExchangeInputHandoff>,
         waiting: Option<WaitFact>,
         state: Arc<RuntimeState>,
     ) -> Self {
@@ -165,7 +165,7 @@ fn claimed_exchange_unit(
     query_limit: Option<NonZeroU64>,
 ) -> (
     ExchangeReceiverPin,
-    ExchangeHandoffObligation,
+    ExchangeInputHandoff,
     Arc<RuntimeState>,
     crate::runtime::node_memory::PoolNotificationPump,
 ) {

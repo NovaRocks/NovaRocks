@@ -516,7 +516,7 @@ impl ExternalFixtureProof {
             .json()
             .context("decode external fixture cluster identity")?;
         ensure!(
-            body["schema_version"] == 7,
+            body["schema_version"] == 8,
             "unsupported external fixture cluster identity schema"
         );
         let node_id = body["coordinator"]["node_id"]

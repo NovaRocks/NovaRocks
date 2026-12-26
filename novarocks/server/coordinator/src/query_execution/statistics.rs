@@ -781,8 +781,8 @@ mod tests {
         let artifacts = decoder.finish().unwrap();
         let body = artifacts[0].body().clone();
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(artifacts);
         assert_eq!(body.as_ref(), b"one");
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
@@ -947,8 +947,7 @@ mod tests {
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].body().as_ref(), body.as_slice());
         drop((artifacts, binding));
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[test]
@@ -1003,7 +1002,6 @@ mod tests {
         assert_eq!(alias.as_ref(), b"body");
         drop(alias);
         assert_eq!(window.retained_payload_bytes(), 0);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 }

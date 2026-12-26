@@ -32,7 +32,9 @@ use crate::query_execution::{
 };
 use crate::wake::StatusIntakeWake;
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
@@ -46,7 +48,7 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use std::{
     sync::{
         Arc, Mutex,
@@ -175,7 +177,7 @@ impl StatusIntakeWake for Wake {
 fn contract(detail: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, detail)
 }
-fn work(error: WorkError) -> QueryServiceError {
+fn work(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::from_static_detail(
         error,
         "MV read original workload operation refused",
@@ -212,7 +214,7 @@ struct State {
     family: novarocks_result_types::ClientPresentationFamily,
     runtime: tokio::runtime::Handle,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
-    scope: WorkScope,
+    scope: StatementContext,
     origin: Option<ResultWindowAlias>,
     producer: Option<LocalResultProducer>,
     view_owners: novarocks_query::admitted_query_context::ViewOwners,
@@ -225,7 +227,7 @@ struct State {
     marker: Option<Result<(), ExecutionFailureInput>>,
     cpu: InternalResultCpu,
     raw_health: Option<StatementBackendHealthFailure>,
-    ordinary_io: Option<WorkError>,
+    ordinary_io: Option<StatementError>,
     wake: Arc<Wake>,
     in_foreign: bool,
     selected: bool,
@@ -252,7 +254,9 @@ pub(crate) fn prepare(
     let origin = capacity
         .try_window_alias()
         .map_err(|error| CommandError::from_failure_cause(SharedFailureCause::new(error)))?;
-    if origin.class() != ResultWindowClass::Local || !origin.is_for_scope(capacity.root_scope()) {
+    if origin.class() != ResultWindowClass::Local
+        || !origin.belongs_to(capacity.root_scope().results())
+    {
         return Err(CommandError::new(
             CommandErrorKind::Failed,
             "MV read requires its original SQL Local declaration",
@@ -403,7 +407,7 @@ impl State {
         if !self
             .origin
             .as_ref()
-            .is_some_and(|origin| origin.is_for_scope(owner.scope()))
+            .is_some_and(|origin| origin.belongs_to(owner.scope().results()))
         {
             return Poll::Ready(Err(contract("MV read borrowed a foreign original Root")));
         }
@@ -419,7 +423,7 @@ impl State {
         let work_owner = owner
             .execution_owner_slot()
             .as_ref()
-            .ok_or_else(|| work(WorkError::NotReady))?;
+            .ok_or_else(|| work(StatementError::NotReady))?;
         if self.io.is_none() {
             self.io = Some(
                 MetadataIoAdmission::for_original_source(work_owner, Vec::new()).map_err(work)?,
@@ -642,7 +646,7 @@ impl GovernedStatementAction for Action {
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(health(Arc::new(WorkError::Conflict)));
+            return Err(health(Arc::new(StatementError::Conflict)));
         }
         if let Some(mut state) = self.state.take() {
             let delivery = state.origin.take();

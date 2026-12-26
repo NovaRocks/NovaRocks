@@ -15,47 +15,41 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_workload_control::{
-    ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowClass;
 
 pub(super) struct GovernedWireRole {
-    control: WorkloadControl,
-    root: novarocks_workload_control::RootWork,
-    window: novarocks_workload_control::ResultWindowGrant,
+    control: StatementService,
+    root: novarocks_query::test_support::AdmittedQuery,
+    window: novarocks_query_results::ResultWindowGrant,
 }
 impl GovernedWireRole {
     pub(super) fn new() -> Self {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let window = capacity
-            .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
-            .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let (root, window) = control.test_window(ResultWindowClass::Client);
+
         Self {
             control,
             root,
             window,
         }
     }
-    pub(super) fn root_window_alias(&self) -> novarocks_workload_control::ResultWindowAlias {
+    pub(super) fn root_window_alias(&self) -> novarocks_query_results::ResultWindowAlias {
         self.window.retain_alias()
     }
-    pub(super) fn finish(
-        self,
-    ) -> Result<
-        novarocks_workload_control::WorkloadShutdown,
-        novarocks_workload_control::WorkloadShutdownFailure,
-    > {
+    pub(super) fn finish(self) -> Result<(), novarocks_query_results::ResultCapacitySnapshot> {
         drop(self.window);
-        self.root.owner.complete_after_terminal_cancel_settled();
-        self.root.business.release();
-        self.control.close_admission();
-        self.control.shutdown()
+        self.root.statement.settle();
+
+        self.control.admission.close();
+        let snapshot = self.control.results.snapshot();
+        if snapshot.held_positions == [0; 4] {
+            Ok(())
+        } else {
+            Err(snapshot)
+        }
     }
 }

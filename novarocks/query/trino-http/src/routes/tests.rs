@@ -271,7 +271,7 @@ async fn https_continuation_uses_the_original_capability_and_frozen_http_origin(
         );
         assert!(entry.request.lock().unwrap().is_some());
     }
-    let touched = *entry.touched.lock().unwrap();
+    let touched = entry.delivery.lock().unwrap().activity;
     for method in [Method::GET, Method::HEAD, Method::DELETE] {
         let wrong_token = Request::builder()
             .method(method)
@@ -284,7 +284,7 @@ async fn https_continuation_uses_the_original_capability_and_frozen_http_origin(
             StatusCode::NOT_FOUND
         );
         assert!(entry.request.lock().unwrap().is_some());
-        assert_eq!(*entry.touched.lock().unwrap(), touched);
+        assert_eq!(entry.delivery.lock().unwrap().activity, touched);
     }
     let request = Request::get(cursor)
         .header(HOST, "localhost:18080")
@@ -427,7 +427,8 @@ async fn prepared_first_get_preserves_the_original_sql_until_its_last_alias_drop
     let sql = queued_sql(&entry, "p");
     let other_sql = queued_sql(&entry, "other");
     assert!(observer.0.lock().unwrap().is_none());
-    let failed = json(next(State(Arc::clone(&registry)), Path((id, slug, token))).await).await;
+    let failed =
+        json(next(State(Arc::clone(&registry)), None, Path((id, slug, token))).await).await;
     assert!(failed.get("error").is_some());
     registry.finalize().await;
     assert!(entry.request.lock().unwrap().is_none());
@@ -439,7 +440,7 @@ async fn prepared_first_get_preserves_the_original_sql_until_its_last_alias_drop
     assert!(sql.upgrade().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prepared_post_expiry_releases_queued_sql_with_an_old_lookup() {
     let opened = Arc::new(AtomicUsize::new(0));
     let timeout = Duration::from_secs(60);
@@ -452,8 +453,7 @@ async fn prepared_post_expiry_releases_queued_sql_with_an_old_lookup() {
     let (id, slug, token) = endpoint(&queued);
     let entry = registry.lookup(&id, &slug, token.parse().unwrap()).unwrap();
     let sql = queued_sql(&entry, "p");
-    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
-    entry.requests.notify_one();
+    tokio::time::advance(2 * timeout).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while entry.request.lock().unwrap().is_some() {
             tokio::task::yield_now().await;
@@ -464,7 +464,7 @@ async fn prepared_post_expiry_releases_queued_sql_with_an_old_lookup() {
     assert!(sql.upgrade().is_none());
     assert_eq!(
         registry.get(&entry, 0).await.err(),
-        Some(StatusCode::NOT_FOUND)
+        Some(crate::delivery::GetError::Status(StatusCode::NOT_FOUND))
     );
     assert_eq!(opened.load(Ordering::SeqCst), 0);
     let timer = entry.timer.lock().unwrap().take();
@@ -506,6 +506,7 @@ async fn logical_and_byte_oversize_share_registered_error_35_without_opening_a_s
         let failed = json(
             next(
                 State(Arc::clone(&registry)),
+                None,
                 Path((id.clone(), slug, token)),
             )
             .await,
@@ -1326,6 +1327,47 @@ async fn authenticated_and_declared_callers_share_only_effective_user_query_righ
     }
     registry.finalize().await;
     role.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_get_receives_the_transport_interrupt_when_its_result_is_unavailable() {
+    use crate::fixtures::{Fixture, OutputMode};
+    use novarocks_query::execution_error::QueryFailureReason;
+
+    let fixture = Fixture::configured(
+        true,
+        true,
+        OutputMode::Failure(QueryFailureReason::ResultProtocol),
+        Duration::from_secs(60),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let marker = ResultRequest::default();
+    let request = next(
+        State(fixture.registry.clone()),
+        Some(Extension(marker.clone())),
+        Path((entry.id.to_string(), entry.uris.slug(0), "0".into())),
+    );
+    tokio::pin!(request);
+    assert!(futures::poll!(&mut request).is_pending());
+    assert!(marker.registered());
+    fixture.started().await;
+    fixture.registry.begin_drain();
+    fixture.registry.close_result_requests();
+    let decision = entry.registration().decision().unwrap();
+    assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
+    let cut = tokio::time::Instant::now();
+    let ((), response) = tokio::join!(fixture.registry.drain_readers(cut), request);
+    assert!(
+        response
+            .extensions()
+            .get::<InterruptResultRequest>()
+            .is_some()
+    );
+    assert_eq!(tokio::time::Instant::now(), cut);
+    fixture.release_execute();
+    fixture.outcome(&entry).await;
+    fixture.registry.finalize().await;
 }
 
 pub(crate) fn submission_registry(

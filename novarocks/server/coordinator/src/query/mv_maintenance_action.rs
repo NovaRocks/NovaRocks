@@ -29,7 +29,7 @@ use novarocks_query::{
 };
 use novarocks_result_types::ClientPresentationFamily;
 use novarocks_table_maintenance::MaintenanceTarget;
-use novarocks_workload_control::ResultWindowClass;
+
 use std::{
     future::Future,
     pin::Pin,
@@ -141,16 +141,12 @@ impl Action {
         owner: &GovernedActionContext<'_>,
     ) -> Result<PreparedMaintenanceReport, QueryServiceError> {
         let window = if matches!(self.procedure, BoundMaintenanceProcedure::Optimize { .. }) {
-            owner
-                .scope()
-                .result_capacity()
-                .and_then(|h| h.try_acquire(owner.scope(), ResultWindowClass::Local))
-                .map_err(|e| {
-                    QueryServiceError::from_failure_cause(
-                        novarocks_failure_types::SharedFailureCause::new(e),
-                    )
-                })?
-                .retain_alias()
+            owner.scope().check().map_err(|e| {
+                QueryServiceError::from_failure_cause(
+                    novarocks_failure_types::SharedFailureCause::new(e),
+                )
+            })?;
+            owner.scope().results().local().retain_alias()
         } else {
             owner
                 .result_window_alias()
@@ -331,7 +327,7 @@ impl Sequence {
 fn exit_failure() -> Health {
     Health::actual_exit_unproven(
         "MV maintenance step exit is unproven",
-        Arc::new(novarocks_workload_control::WorkError::Conflict),
+        Arc::new(novarocks_query::statement_error::StatementError::Conflict),
     )
 }
 

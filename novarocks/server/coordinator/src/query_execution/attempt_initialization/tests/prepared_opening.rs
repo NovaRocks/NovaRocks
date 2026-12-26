@@ -21,7 +21,7 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn internal_production_opening_cancellation_preserves_original_mio_child_and_close_cause() {
     use novarocks_execution_types::failure::FailureProjection;
-    use novarocks_workload_control::ResultWindowClass;
+    use novarocks_query_results::ResultWindowClass;
     use std::error::Error;
     use std::num::NonZeroUsize;
     let (mut control, capacity) = original_source::fixture_before_ready();
@@ -33,16 +33,14 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         &mut control,
     )
     .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut positive = false;
     for _ in 0..256 {
-        if io.poll_progress(&root.owner, &mut cx).unwrap() {
+        if io.poll_progress(&root.statement, &mut cx).unwrap() {
             positive = true;
             break;
         }
@@ -53,7 +51,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     );
     let window = io.root_capacity().unwrap().try_window_alias().unwrap();
     assert_eq!(window.class(), ResultWindowClass::Internal);
-    assert!(window.is_root_backed_internal());
+    assert!(window.is_preparation());
     let (mut physical, supervisor) = supervisor();
     supervisor
         .install_connector_creator_cpu(creator.runtime())
@@ -96,9 +94,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         plan_node_id: 7,
         generation: source.generation().clone(),
     };
-    let cancellation = scope.cancellation().unwrap();
+    let cancellation = scope.cancellation();
     let root_cancellation = cancellation.clone();
-    assert!(root_cancellation.is_for_scope(&scope));
+    assert!(root_cancellation.belongs_to(&scope));
     let connector = connector_context().with_io_admission(io.clone());
     let lifecycle =
         AttemptInitializationLifecycle::governed(connector.deadline(), cancellation.clone());
@@ -128,7 +126,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         tokio::time::timeout(
             Duration::from_secs(5),
             std::future::poll_fn(|cx| {
-                io.poll_progress(&root.owner, cx).unwrap();
+                io.poll_progress(&root.statement, cx).unwrap();
                 let observed = borrowed.as_mut().poll(cx);
                 assert!(
                     observed.is_pending(),
@@ -148,10 +146,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
             1,
             "the actual qualified closed metadata CPU phase ran"
         );
-        root.owner
-            .cancellation_requester()
-            .request(CancellationReason::ClientDisconnected)
-            .unwrap();
+        root.statement
+            .clone()
+            .cancel(CancellationReason::ClientDisconnected);
         assert_eq!(
             root_cancellation.reason(),
             Some(CancellationReason::ClientDisconnected)
@@ -191,13 +188,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .await;
     }
     assert_eq!(probe.child_drops.load(Ordering::SeqCst), 0);
-    assert!(
-        control
-            .snapshot()
-            .scopes
-            .iter()
-            .any(|value| value.id == child_id)
-    );
+    assert_eq!(child_id, root.statement.id());
     release_child.send(()).unwrap();
     {
         let close = initializing.close();
@@ -218,13 +209,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     assert!(probe.raw_received.load(Ordering::SeqCst));
     assert_eq!(probe.source_drops.load(Ordering::SeqCst), 0);
     assert!(initializing.closing_sources.is_running());
-    assert!(
-        control
-            .snapshot()
-            .scopes
-            .iter()
-            .any(|value| value.id == child_id)
-    );
+    assert_eq!(child_id, root.statement.id());
     probe.release_drop();
     let health = tokio::time::timeout(Duration::from_secs(5), initializing.close())
         .await
@@ -263,14 +248,6 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     assert!(initializing.ready.is_none());
     drop(health);
     drop(initializing);
-    assert!(
-        !control
-            .snapshot()
-            .scopes
-            .iter()
-            .any(|value| value.id == child_id),
-        "the actual close worker/Drop and final original owner release retire this exact Source child"
-    );
     let exited = tokio::time::timeout(
         Duration::from_secs(5),
         std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
@@ -287,7 +264,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     );
     assert!(io.failure().is_none());
     assert!(io.health_failure().is_none());
-    assert!(root_cancellation.is_for_scope(&scope));
+    assert!(root_cancellation.belongs_to(&scope));
     assert_eq!(
         root_cancellation.reason(),
         Some(CancellationReason::ClientDisconnected)

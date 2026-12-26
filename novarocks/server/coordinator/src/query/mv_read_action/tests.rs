@@ -19,10 +19,11 @@
 use super::*;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-use novarocks_workload_control::{
-    ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowGrant;
 use std::{
     num::NonZeroUsize,
     time::{Duration, Instant},
@@ -31,8 +32,8 @@ use std::{
 struct Fixture {
     explain_ports: Option<IcebergMvCorePorts>,
     cpu: InternalResultCpuOwner,
-    control: WorkloadControl,
-    root: RootWork,
+    control: StatementService,
+    root: AdmittedQuery,
     local: Option<ResultWindowGrant>,
     state: Option<State>,
 }
@@ -44,12 +45,14 @@ impl Fixture {
         level: Option<novarocks_sql::compiler::ExplainLevel>,
         source: Option<Arc<source_projection_tests::SourceFixture>>,
     ) -> Self {
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -59,15 +62,9 @@ impl Fixture {
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let (root, local) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let scope = root.owner.scope();
+        control.admission.open();
+        let (root, local) = control.test_window(ResultWindowClass::Local);
+        let scope = root.statement.clone();
         let origin = local.retain_alias();
         let producer = LocalResultProducer::try_new(
             &scope,
@@ -83,11 +80,11 @@ impl Fixture {
             ),
         )
         .unwrap();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
             std::future::poll_fn(|cx| {
-                let ready = io.poll_progress(&root.owner, cx).unwrap();
+                let ready = io.poll_progress(&root.statement, cx).unwrap();
                 if ready {
                     Poll::Ready(())
                 } else {
@@ -169,7 +166,7 @@ impl Fixture {
                 },
             ),
             runtime: tokio::runtime::Handle::current(),
-            cancellation: QueryCancellationView::governed(scope.cancellation().unwrap(), None),
+            cancellation: QueryCancellationView::governed(scope.cancellation(), None),
             scope,
             origin: Some(origin),
             producer: Some(producer),
@@ -209,7 +206,7 @@ impl Fixture {
         .await
         .expect("original metadata and CPU owners must make progress")
     }
-    async fn close(mut self, cancelled: bool) {
+    async fn close(mut self) {
         let state = self.state.as_mut().unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -221,12 +218,8 @@ impl Fixture {
         drop(self.state.take());
         drop(self.explain_ports.take());
         drop(self.local.take());
-        if cancelled {
-            self.root.owner.complete_after_terminal_cancel_settled();
-        } else {
-            self.root.owner.complete();
-        }
-        self.root.business.release();
+        self.root.statement.settle();
+
         drop(self.control);
         self.cpu
             .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -275,14 +268,10 @@ async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() 
     assert!(state.job.is_none());
     drop(fixture.state.as_mut().unwrap().origin.take());
     drop(fixture.local.take());
-    assert_eq!(
-        fixture.control.snapshot().result_windows.held_positions,
-        [0; 4]
-    );
-    assert_eq!(fixture.control.snapshot().root_responsibilities, 1);
+    assert_eq!(fixture.control.results.snapshot().held_positions, [0; 4]);
     let weak = Arc::downgrade(&original);
     drop(original);
-    fixture.close(false).await;
+    fixture.close().await;
     assert!(
         weak.upgrade().is_none(),
         "the same reader/gate closes with its original owner"

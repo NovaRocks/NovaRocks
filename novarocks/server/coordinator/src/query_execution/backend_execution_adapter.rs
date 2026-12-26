@@ -38,16 +38,16 @@ use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
     ActivatedAttempt, AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
     AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
-    AttemptPreparationRequest, AttemptPreparationWork, CancellationView, DormantAttemptOwner,
+    AttemptPreparationRequest, AttemptPreparationWork, DormantAttemptOwner,
     LogicalBackendOpenRequest, LogicalExecutionBackendPort, QueryExecutionClient,
     QueryExecutionError, QueryExecutionRequest,
 };
+use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
 use novarocks_query::coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier};
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_workload_control::WorkOwner;
 
 use crate::query_execution::artifact::{
     ManifestBoundAttemptInputs, PreparedDistributedAttemptTemplate, PreparedDistributedQuery,
@@ -281,7 +281,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
     fn start_read_in(
         &self,
         read: &mut Option<PreparedLogicalRead>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &QueryResultCapacityBinding,
         io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         original: &mut crate::query_execution::logical_execution::OriginalComputationStart,
@@ -302,7 +302,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         let work = owner
             .as_ref()
             .ok_or_else(|| refused("ordinary Read stage owner is absent"))?;
-        if !capacity.window_alias().is_for_scope(&work.scope()) {
+        if !capacity.window_alias().belongs_to(work.results()) {
             return Err(refused("ordinary Read window has a foreign stage"));
         }
         if original.input.is_none() && original.request.is_none() {
@@ -384,7 +384,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
     fn start_computation_in(
         &self,
         computation: &mut Option<PreparedLogicalComputation>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &QueryResultCapacityBinding,
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         original: &mut crate::query_execution::logical_execution::OriginalComputationStart,
@@ -405,7 +405,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         let work = owner
             .as_ref()
             .ok_or_else(|| refused("computation start owner is absent"))?;
-        if !capacity.window_alias().is_for_scope(&work.scope()) {
+        if !capacity.window_alias().belongs_to(work.results()) {
             return Err(refused(
                 "logical execution result window belongs to a foreign scope",
             ));
@@ -421,7 +421,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         })?;
         if !metadata
             .window_alias()
-            .is_for_root_scope(capacity.window_alias().root_scope())
+            .belongs_to(capacity.scope().results())
         {
             return Err(refused("computation metadata belongs to another statement"));
         }
@@ -559,7 +559,7 @@ struct ProductionManifestAttemptProjection {
     statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
-    work_scope: novarocks_workload_control::WorkScope,
+    work_scope: novarocks_query::cancellation::deadlines::StatementContext,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
     options: Arc<ResolvedQueryOptions>,
     delivery: ProductionRootDelivery,
@@ -592,17 +592,17 @@ pub(crate) enum ProductionRootDelivery {
     Relayed {
         kind: novarocks_result_types::RootOutputKind,
         client_rows: Option<novarocks_result_types::ClientRowProfile>,
-        window: novarocks_workload_control::ResultWindowAlias,
+        window: novarocks_query_results::ResultWindowAlias,
     },
 }
 impl ProductionRootDelivery {
     pub(crate) fn bind(
         carrier: novarocks_query::api::ResultRowCarrier,
-        window: Option<novarocks_workload_control::ResultWindowAlias>,
+        window: Option<novarocks_query_results::ResultWindowAlias>,
     ) -> Result<Self, QueryExecutionError> {
         use novarocks_query::api::ResultRowCarrier as C;
+        use novarocks_query_results::ResultWindowClass as W;
         use novarocks_result_types::RootOutputKind as K;
-        use novarocks_workload_control::ResultWindowClass as W;
         match carrier {
             C::Relayed { kind, client_rows } => {
                 C::relayed(kind, client_rows)?;
@@ -2126,6 +2126,7 @@ fn attempt_runtime_failure(
 
 #[cfg(test)]
 mod tests {
+    use novarocks_query::cancellation::deadlines::CancellationView;
     #[cfg(novarocks_dev_controls)]
     pub(super) mod activation;
     fn unit_activation_identity() -> novarocks_coordination_types::AttemptActivationIdentity {
@@ -2148,13 +2149,12 @@ mod tests {
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_query::api::{
         AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
-        AttemptPreparationError, AttemptPreparationFailure, CancellationView,
+        AttemptPreparationError, AttemptPreparationFailure,
     };
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::coordination::AttemptSchedule;
-    use novarocks_workload_control::{
-        CancellationReason, ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
-    };
+    use novarocks_query::test_support::AdmittedQuery;
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
     use super::{
         CoordinatorDormantAttemptBehavior, RetainedAttemptInputs, SnapshotBoundDormantAttemptOwner,
@@ -2389,25 +2389,14 @@ mod tests {
     fn frozen_root_carrier_requires_its_exact_admitted_window_class() {
         use super::ProductionRootDelivery;
         use novarocks_query::api::ResultRowCarrier as C;
+        use novarocks_query_results::ResultWindowClass as W;
         use novarocks_result_types::{
             ClientRowProfile, InternalResultDomain, RootOutputKind as K, RootProfileV1 as P,
         };
-        use novarocks_workload_control::ResultWindowClass as W;
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1 << 10,
-                per_scope_bytes: 1 << 18,
-            },
-        )
-        .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
         let profile = ClientRowProfile::try_new(P::SEGMENT_BYTES, P::ROW_PAYLOAD_BYTES).unwrap();
         for kind in [
             K::ClientRows,
@@ -2417,15 +2406,15 @@ mod tests {
             let carrier = C::relayed(kind, (kind == K::ClientRows).then_some(profile)).unwrap();
             assert!(ProductionRootDelivery::bind(carrier, None).is_err());
             for class in [W::Client, W::Local, W::Internal, W::Closing] {
-                let grant = if class == W::Closing {
-                    capacity
-                        .try_acquire_closing(
-                            &scope,
-                            novarocks_workload_control::ResultClosingCut::OriginatingFailure,
-                        )
-                        .unwrap()
+                let (_root, grant) = if class == W::Closing {
+                    let root = control.test_query();
+                    let grant = root
+                        .statement
+                        .results()
+                        .closing(novarocks_query_results::ResultClosingCut::OriginatingFailure);
+                    (root, grant)
                 } else {
-                    capacity.try_acquire(&scope, class).unwrap()
+                    control.test_window(class)
                 };
                 let expected = if kind == K::ClientRows {
                     W::Client
@@ -2444,25 +2433,12 @@ mod tests {
         }
     }
 
-    fn governed_cancellation() -> (WorkloadControl, RootWork, CancellationView) {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1 << 10,
-                per_scope_bytes: 1 << 18,
-            },
-        )
-        .expect("valid workload control");
-        control.mark_ready().expect("workload control ready");
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("query work admitted");
-        let cancellation = root
-            .owner
-            .scope()
-            .cancellation()
-            .expect("active work cancellation view");
+    fn governed_cancellation() -> (StatementService, AdmittedQuery, CancellationView) {
+        let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("valid query admission");
+        control.admission.open();
+        let root = control.test_query();
+        let cancellation = root.statement.clone().cancellation();
         (control, root, cancellation)
     }
 
@@ -2515,7 +2491,8 @@ mod tests {
                 .await
                 .is_err()
         );
-        root.owner.cancel(CancellationReason::ClientDisconnected);
+        root.statement
+            .cancel(CancellationReason::ClientDisconnected);
         drop(activation);
 
         assert_retained_and_converges(&mut owner, &convergence_observed, cancellation).await;
@@ -2734,8 +2711,7 @@ mod tests {
         assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
         drop(original_cause);
         assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 }
 
@@ -2746,7 +2722,7 @@ mod production_failure_projection_tests {
     #[test]
     fn original_production_capacity_refusal_preserves_resource_fact_and_safe_client_detail() {
         let original = crate::query_execution::write_session::production_work_error_for_test(
-            novarocks_workload_control::WorkError::Capacity(
+            novarocks_query::statement_error::StatementError::Capacity(
                 "private original production capacity diagnostic",
             ),
         );

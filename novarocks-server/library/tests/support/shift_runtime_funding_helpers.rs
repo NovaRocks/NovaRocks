@@ -19,7 +19,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
+    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0414."
 )]
 
 use super::shift_support::{pooled_runtime_for_names, program_for_arguments};

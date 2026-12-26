@@ -828,33 +828,19 @@ async fn pending_internal_end_receives_original_frozen_failure_before_actual_exi
 }
 
 fn completion() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
+    crate::cancellation::deadlines::StatementService,
+    crate::test_support::AdmittedQuery,
     ConsumerExecutor,
     oneshot::Receiver<Result<ExecutionOutputObligation, QueryExecutionError>>,
 ) {
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: 1 << 18,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
-    let original = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
+    let original = control.test_query();
     let (reply, receiver) = oneshot::channel();
-    let owner = ConsumerExecutor::new_completion(
-        activation(1),
-        original.owner.cancellation_requester(),
-        reply,
-    );
+    let owner = ConsumerExecutor::new_completion(activation(1), original.statement.clone(), reply);
     (control, original, owner, receiver)
 }
 #[tokio::test]
@@ -883,8 +869,8 @@ async fn completion_only_waits_for_owner_success_and_returns_original_completion
     );
     output.request_cancel().unwrap();
     assert_eq!(
-        original.owner.scope().cancellation().unwrap().reason(),
-        Some(novarocks_workload_control::CancellationReason::Requested)
+        original.statement.clone().cancellation().reason(),
+        Some(novarocks_query_admission::CancellationReason::Requested)
     );
 }
 #[tokio::test]
@@ -1674,8 +1660,8 @@ async fn original_client_start_reply_waits_for_expose_and_moves_the_same_stream_
     assert!(output.take_exit_observer().is_none());
     output.request_cancel().unwrap();
     assert_eq!(
-        original.owner.scope().cancellation().unwrap().reason(),
-        Some(novarocks_workload_control::CancellationReason::Requested)
+        original.statement.clone().cancellation().reason(),
+        Some(novarocks_query_admission::CancellationReason::Requested)
     );
     owner.begin_supervised_failure(protocol("late original owner failure"));
     assert!(matches!(
@@ -1704,8 +1690,7 @@ async fn original_client_start_failure_keeps_its_cause_and_cannot_become_exposed
     assert!(owner.take_exposed_output().is_none());
 }
 
-// Physical component tier only. The same-bank isolation half is tested in the
-// supervisor bank regression; no Logical/Backend exit is inferred here.
+// Physical component only. No logical or Backend exit is inferred here.
 #[tokio::test]
 async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_first_business_promise()
  {
@@ -1746,8 +1731,8 @@ async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_
         }
     }
     struct Originals {
-        control: novarocks_workload_control::WorkloadControl,
-        root: Option<novarocks_workload_control::RootWork>,
+        control: crate::cancellation::deadlines::StatementService,
+        root: Option<crate::test_support::AdmittedQuery>,
         owner: Option<Arc<ConsumerExecutor>>,
         receiver: Option<oneshot::Receiver<Result<ExecutionOutputObligation, QueryExecutionError>>>,
         publication: Option<Pin<Box<dyn Future<Output = ConsumerFact> + Send>>>,
@@ -1806,7 +1791,7 @@ async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_
             .execute(ConsumerEffect::PublishFailure(cause))
             .await
     }));
-    // Standalone API catch only: production supplies the credentialed job
+    // Standalone API catch only: production supplies the supervised job
     // boundary. This does not claim CommonHost can recover a synchronous panic.
     actual.original_panic = Some(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1852,12 +1837,10 @@ async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_
     drop(actual.original_panic.take()); // Explicit disposition of this same raw object.
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     drop(actual.owner.take());
-    let scope = actual.root.as_ref().unwrap().owner.scope();
     let root = actual.root.take().unwrap();
-    root.business.release();
-    root.owner.complete();
-    scope.wait_released().await;
-    assert_eq!(actual.control.snapshot().root_responsibilities, 0);
+
+    root.statement.settle();
+    actual.control.assert_idle();
 }
 
 #[tokio::test]
@@ -1950,9 +1933,10 @@ fn consumer_publications_are_immediate_except_diagnostics() {
 
 #[tokio::test]
 async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
+    use crate::cancellation::deadlines::StatementService;
     use crate::session_control::{QueryControlService, SessionIdentity};
+    use novarocks_query_admission::AdmissionConfig;
     use novarocks_result_types::{ClientRowProfile, RootProfileV1};
-    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
     for mode in ["count", "startup", "exposed"] {
         let control = QueryControlService::new(Arc::new(
             crate::query_control::QueryApplicationControl::default(),
@@ -1963,18 +1947,11 @@ async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
                 crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
         let statement = control
-            .begin_queued_governed_query_statement(
-                lease.token(),
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(lease.token(), &workload, None, None, None)
             .await
             .unwrap();
         let consumer = if mode == "count" {

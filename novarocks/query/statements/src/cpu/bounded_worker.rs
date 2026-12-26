@@ -668,7 +668,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
     pub(crate) fn bind_internal_result_closed_factory_for_composition(
         &self,
         call: TypeId,
-    ) -> Result<super::InternalCpuFactoryBinding, novarocks_workload_control::WorkError> {
+    ) -> Result<super::InternalCpuFactoryBinding, crate::statement_error::StatementError> {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed
             || state.closed_factory.is_some()
@@ -676,7 +676,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
             || !state.jobs.is_empty()
             || self.shared.queue_slots.available_permits() != self.shared.queue_capacity
         {
-            return Err(novarocks_workload_control::WorkError::Conflict);
+            return Err(crate::statement_error::StatementError::Conflict);
         }
         state.closed_factory = Some(call);
         Ok(super::InternalCpuFactoryBinding {

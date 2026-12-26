@@ -32,6 +32,7 @@ use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Lo
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureProjection, ResourceDimension, ResourceFacts, ResourceScope};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     api::{
         AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
@@ -40,7 +41,6 @@ use novarocks_query::{
     },
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::{WorkClass, WorkOwner, WorkRequest};
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::Waker,
@@ -94,7 +94,7 @@ impl LogicalExecutionLauncher for Launch {
     fn start_read_in(
         &self,
         _: &mut Option<PreparedLogicalRead>,
-        _: &mut Option<WorkOwner>,
+        _: &mut Option<StatementContext>,
         _: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
@@ -105,7 +105,7 @@ impl LogicalExecutionLauncher for Launch {
     fn start_computation_in(
         &self,
         computation: &mut Option<PreparedLogicalComputation>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         _: &Arc<MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
@@ -235,13 +235,13 @@ fn shortage(case: Shortage) -> QueryServiceError {
             );
             error
         }
-        Shortage::Capacity => original_error(WorkError::Capacity("original MV phase")),
+        Shortage::Capacity => original_error(StatementError::Capacity("original MV phase")),
         Shortage::ConnectorUnavailable => original_error(ConnectorError::new(
             ConnectorErrorKind::Unavailable,
             "original refresh connector unavailable",
         )),
         Shortage::ProcessLimit => {
-            let fact = WorkError::Capacity("process memory")
+            let fact = StatementError::Capacity("process memory")
                 .failure_fact()
                 .with_resource(ResourceFacts {
                     request_scope: Some(ResourceScope::Query),
@@ -287,17 +287,11 @@ async fn run(case: Shortage) {
         gate: Arc::default(),
     });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-    let root = process
-        .workload
-        .try_begin_root(WorkRequest {
-            class: WorkClass::Query,
-            deadline: Some(deadline),
-        })
-        .unwrap();
-    let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-    let scope = root.owner.scope();
-    let cancellation = scope.cancellation().unwrap();
-    let mut slot = Some(root.owner);
+    let root = process.workload.test_admit(None, Some(deadline)).0;
+    let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
+    let scope = root.statement.clone();
+    let cancellation = scope.cancellation();
+    let mut slot = Some(root.statement);
     let mut cx = Context::from_waker(Waker::noop());
     let expected = shortage(case);
     let writes = writes::fixture_with_outcome(1, 16, writes::known_committed());
@@ -356,7 +350,7 @@ async fn run(case: Shortage) {
                     assert!(deadline > tokio::time::Instant::now() + Duration::from_secs(60));
                     if let Shortage::ClusterMemory(reason) = case {
                         let error = novarocks_query::session_outcome::governed_cancellation_error(
-                            novarocks_workload_control::CancellationReason::ClusterMemory(reason),
+                            novarocks_query_admission::CancellationReason::ClusterMemory(reason),
                         )
                         .attach_external_effect_disposition(
                             expected.external_effect_disposition().unwrap(),
@@ -467,13 +461,11 @@ async fn run(case: Shortage) {
         .unwrap();
     process.fixture.finish().await;
     drop(cancellation);
-    slot.take().unwrap().complete();
-    root.business.release();
-    tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
-        .await
-        .unwrap();
+    drop(slot.take());
+
+    scope.settle();
     drop(scope);
-    process.workload.close_admission();
+    process.workload.admission.close();
     let shutdown = shutdown_deadline();
     runtime
         .1
@@ -485,11 +477,7 @@ async fn run(case: Shortage) {
     assert!(process.process.running.remaining().is_empty());
     runtime.0.shutdown_until(shutdown).await.unwrap();
     cpu.shutdown_until(shutdown).await.unwrap();
-    process
-        .workload
-        .shutdown()
-        .map_err(|failure| failure.error())
-        .unwrap();
+    process.workload.assert_idle();
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn capacity_after_launch_does_not_restart_the_step() {
@@ -533,7 +521,7 @@ async fn refresh_checks_the_caller_before_reading_the_view_or_its_owner() {
             .unwrap(),
     );
     crate::server::with_statement_service_and_control(
-        novarocks_workload_control::WorkloadConfig {
+        novarocks_query_admission::AdmissionConfig {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
@@ -557,9 +545,9 @@ async fn refresh_checks_the_caller_before_reading_the_view_or_its_owner() {
                         .unwrap();
                     let result = execute(&session, sql).await;
                     session.close();
-                    workload.wait_until_no_root_responsibilities().await;
+                    workload.wait_until_idle().await;
                     let error = result.unwrap_err();
-                    assert_eq!(workload.snapshot().admitted_queries, 0);
+                    assert_eq!(workload.admission.snapshot().admitted_queries, 0);
                     // No catalog is installed, so an admitted caller fails
                     // only when the statement reaches the view.
                     assert_eq!(

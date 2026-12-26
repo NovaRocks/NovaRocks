@@ -25,8 +25,8 @@ use super::{SessionSettingError, SessionSqlState};
 use crate::session_error::QueryServiceError;
 use novarocks_config_value::{DurationValue, parse_data_size, parse_duration};
 use novarocks_connector_types::ConnectorName;
+use novarocks_query_admission::PlanningTimeLimit;
 use novarocks_resource_group_types::{PriorityOrigin, QueryPriority};
-use novarocks_workload_control::PlanningTimeLimit;
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 mod catalog;

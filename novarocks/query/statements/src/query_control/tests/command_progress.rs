@@ -111,7 +111,7 @@ struct Command {
     slot: Arc<StatementProgressSlot>,
     receiver: Arc<Receiver>,
     service: QueryControlService,
-    workload: WorkloadControl,
+    workload: StatementService,
     decision: Arc<StatementDecision>,
     waiter: StatementActionWaiter,
     returned: Option<crate::cancellation::CommandReturn>,
@@ -186,8 +186,8 @@ impl Command {
             )));
         }
         ready.owner.finish();
-        assert_eq!(self.workload.snapshot().admitted_queries, 0);
-        assert_eq!(self.workload.snapshot().root_responsibilities, 1);
+        assert_eq!(self.workload.admission.snapshot().admitted_queries, 0);
+        assert!(self.slot.has_sources());
     }
 }
 
@@ -240,8 +240,8 @@ async fn command_and_residual_finish_without_scanning_and_wake_the_last_drain() 
             usize::from(matches!(phase, Phase::Panic))
         );
         assert_eq!(
-            command.workload.snapshot().root_responsibilities,
-            usize::from(!matches!(phase, Phase::Done))
+            Arc::strong_count(&gate),
+            1 + usize::from(!matches!(phase, Phase::Done))
         );
     }
 }
@@ -276,7 +276,7 @@ async fn expired_local_timer_cannot_detach_remote_wait_or_a_new_local_phase() {
     driver.await;
     let original = cleanup.await.unwrap_err();
     assert!(command.receiver.held.lock().unwrap().is_empty());
-    assert_eq!(command.workload.snapshot().root_responsibilities, 1);
+    assert_eq!(Arc::strong_count(&gate), 2);
     drop(original);
 }
 
@@ -313,7 +313,7 @@ async fn cut_stops_reentry_and_waits_for_the_borrowed_residual() {
     gate.set(Phase::Done);
     assert_eq!(cleanup.await.ok(), Some("retired"));
     assert_eq!(gate.polls.load(Ordering::SeqCst), 3);
-    assert_eq!(command.workload.snapshot().root_responsibilities, 0);
+    assert_eq!(Arc::strong_count(&gate), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -399,7 +399,8 @@ async fn cut_can_acquire_a_command_during_the_last_business_turn() {
     drop(command.returned.take());
     command.service.command_joined(&command.decision);
     assert_eq!(cleanup.await.ok(), Some("retired"));
-    assert_eq!(command.workload.snapshot().root_responsibilities, 0);
+    assert_eq!(command.workload.admission.snapshot().admitted_queries, 0);
+    assert_eq!(command.workload.results.snapshot().held_positions, [0; 4]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -424,7 +425,7 @@ async fn failed_delivery_uses_the_shorter_cut_even_during_a_remote_wait() {
     let work = command.receiver.cleanup.lock().unwrap().pop().unwrap();
     assert_eq!(work.await.ok(), Some("retired"));
     assert_eq!(command.decision.first().unwrap(), first);
-    assert_eq!(command.workload.snapshot().root_responsibilities, 0);
+    assert_eq!(Arc::strong_count(&gate), 1);
 }
 
 #[test]

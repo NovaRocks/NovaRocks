@@ -29,16 +29,18 @@ use novarocks_execution_types::{
     SafeDetail, failure::FailureProjection, root_result::RootResultEnd,
 };
 use novarocks_query::api::RetainedRootReply;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::cpu::{
     CoordinatorCpuExecutor, CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner,
     CpuQueuePublishRefusal, CpuQueueReservation, CpuQueueWaitError, ExecutorJobFailure,
     ExecutorJobReceipt,
 };
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use tokio::sync::oneshot;
 
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
@@ -56,10 +58,10 @@ pub(crate) use scoped_statistics::scoped_mv_refresh::{MvCpuJob, MvRefreshCpuTurn
 /// Coverage check for closed first-party factories which embed the supplied
 /// alias into their actual payload backing before handing it off.
 pub(crate) fn require_internal_result_capacity(
-    scope: &WorkScope,
+    scope: &StatementContext,
     window: &ResultWindowAlias,
 ) -> Result<(), String> {
-    if !window.is_for_scope(scope) {
+    if !window.belongs_to(scope.results()) {
         return Err("internal result CPU window belongs to a foreign scope".into());
     }
     scope.check().map_err(|error| error.to_string())?;
@@ -74,8 +76,8 @@ pub(crate) fn require_internal_result_capacity(
 #[derive(Clone)]
 pub(crate) struct InternalResultRetention {
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    bytes: Arc<std::sync::Mutex<novarocks_workload_control::ResultPayloadBytes>>,
-    merged: Vec<Arc<std::sync::Mutex<novarocks_workload_control::ResultPayloadBytes>>>,
+    bytes: Arc<std::sync::Mutex<novarocks_query_results::ResultPayloadBytes>>,
+    merged: Vec<Arc<std::sync::Mutex<novarocks_query_results::ResultPayloadBytes>>>,
 }
 impl InternalResultRetention {
     pub(crate) fn try_new(
@@ -98,7 +100,7 @@ impl InternalResultRetention {
         &self,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
-        novarocks_workload_control::WorkError,
+        novarocks_query::statement_error::StatementError,
     > {
         // The guard must retain actual data-byte receipts as well as the
         // original responsibility pin. A pin alone is not byte authority.
@@ -108,22 +110,25 @@ impl InternalResultRetention {
             ),
         )
     }
-    pub(crate) fn reserve_bytes(&self, additional: usize) -> Result<(), WorkError> {
-        let additional = u64::try_from(additional).map_err(|_| WorkError::ArithmeticOverflow)?;
+    pub(crate) fn reserve_bytes(&self, additional: usize) -> Result<(), StatementError> {
+        let additional =
+            u64::try_from(additional).map_err(|_| StatementError::ArithmeticOverflow)?;
         self.bytes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_grow(additional)
+            .map_err(Into::into)
     }
     /// Return only this decoder's aggregate bytes after their actual backing
     /// has been destroyed. Other merged segment receipts remain unchanged.
     #[cfg(test)]
-    pub(crate) fn release_bytes_destroyed(&self, bytes: usize) -> Result<(), WorkError> {
-        let bytes = u64::try_from(bytes).map_err(|_| WorkError::ArithmeticOverflow)?;
+    pub(crate) fn release_bytes_destroyed(&self, bytes: usize) -> Result<(), StatementError> {
+        let bytes = u64::try_from(bytes).map_err(|_| StatementError::ArithmeticOverflow)?;
         self.bytes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .release_destroyed(bytes)
+            .map_err(Into::into)
     }
     /// Keep the same receipts when moving another completed segment into the
     /// statement union. No allocation is charged again by this handoff.
@@ -146,7 +151,7 @@ impl InternalResultRetention {
     pub(crate) fn is_same_admission(&self, other: &Self) -> bool {
         let window = self.binding.window_alias();
         window.shares_capacity_with(&other.binding.window_alias())
-            && window.root_scope().id() == other.binding.window_alias().root_scope().id()
+            && self.binding.scope().same_statement(other.binding.scope())
     }
 }
 impl InternalResultRetention {
@@ -162,14 +167,17 @@ impl InternalResultRetention {
         let bytes = u64::try_from(bytes).map_err(|_| {
             ConnectorError::from_domain(
                 ConnectorErrorKind::ResourceExhausted,
-                WorkError::ArithmeticOverflow,
+                StatementError::ArithmeticOverflow,
             )
         })?;
         let window = binding.try_window_alias().map_err(|error| {
             ConnectorError::from_domain(ConnectorErrorKind::InvalidRequest, error)
         })?;
         let receipt = window.track_payload_bytes(bytes).map_err(|error| {
-            ConnectorError::from_domain(ConnectorErrorKind::ResourceExhausted, error)
+            ConnectorError::from_domain(
+                ConnectorErrorKind::ResourceExhausted,
+                StatementError::from(error),
+            )
         })?;
         // This receipt, rather than the whole collector's other buffers,
         // follows this one actual allocation through its final Arrow alias.
@@ -203,14 +211,14 @@ pub(crate) struct InternalResultCpuOwner {
 pub(crate) struct InternalResultCpu {
     executor: CoordinatorCpuExecutor,
     factory: Option<InternalCpuFactoryBinding>,
-    workload: Option<novarocks_workload_control::WorkloadObservationHandle>,
+    workload: Option<novarocks_query::cancellation::deadlines::StatementService>,
 }
 
 #[cfg(test)]
 impl InternalResultCpuOwner {
     pub(crate) fn try_new(
         config: CoordinatorCpuExecutorConfig,
-        workload: &mut novarocks_workload_control::WorkloadControl,
+        workload: &mut novarocks_query::cancellation::deadlines::StatementService,
     ) -> Result<Self, String> {
         let mut owner = Self::new_workers(config)?;
         owner.bind_for_composition(workload)?;
@@ -227,7 +235,7 @@ impl InternalResultCpuOwner {
     }
     fn bind_for_composition(
         &mut self,
-        workload: &mut novarocks_workload_control::WorkloadControl,
+        workload: &mut novarocks_query::cancellation::deadlines::StatementService,
     ) -> Result<(), String> {
         self.runtime = InternalResultCpu::bind_for_composition(&mut self.workers, workload)?;
         Ok(())
@@ -235,7 +243,7 @@ impl InternalResultCpuOwner {
 
     // Generic fault injection stays on the original unbound physical pool.
     // Root fixtures must explicitly bind this owner to their real before-Ready
-    // WC owner; this constructor never grants a finite source qualification.
+    // statement service; this constructor never grants a finite source qualification.
     #[cfg(test)]
     pub(crate) fn try_new_for_test() -> Result<Self, String> {
         Self::new_workers(CoordinatorCpuExecutorConfig::new(
@@ -246,7 +254,7 @@ impl InternalResultCpuOwner {
     #[cfg(test)]
     pub(crate) fn bind_for_test_before_ready(
         &mut self,
-        workload: &mut novarocks_workload_control::WorkloadControl,
+        workload: &mut novarocks_query::cancellation::deadlines::StatementService,
     ) -> Result<(), String> {
         self.bind_for_composition(workload)
     }
@@ -271,7 +279,7 @@ pub(crate) struct InternalResultValue<T> {
 impl<T> InternalResultValue<T> {
     /// Check coverage before invoking a constructor that may grow the graph.
     pub(crate) fn try_produce(
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         produce: impl FnOnce(&ResultWindowAlias) -> Result<T, String>,
     ) -> Result<Self, String> {
@@ -289,7 +297,7 @@ impl<T> InternalResultValue<T> {
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Result<Self, String> {
         if self.activity.is_some()
-            || !self.window.is_for_scope(binding.scope())
+            || !self.window.belongs_to(binding.scope().results())
             || !self.window.shares_capacity_with(&binding.window_alias())
         {
             return Err("internal CPU activity differs from its input admission".into());
@@ -415,7 +423,7 @@ struct InternalCpuRetirementState<T> {
     connector_retirement_failure: Option<ExecutorJobFailure>,
     connector_close_failure: Option<ExecutorJobFailure>,
     action: Option<CpuActionState>,
-    admission_failure: Option<WorkError>,
+    admission_failure: Option<StatementError>,
     reserve_refusal: Option<CpuQueueWaitError>,
     publication_refusal: Option<CpuQueuePublishRefusal>,
     physical_failure: Option<ExecutorJobFailure>,
@@ -434,7 +442,7 @@ pub(crate) struct InternalCpuRetired<T> {
     _closed_input: Option<InternalResultValue<InternalDomainSlot>>,
     _closed_operation: Option<InternalResultOperation>,
     _action: Option<CpuActionState>,
-    _admission_failure: Option<WorkError>,
+    _admission_failure: Option<StatementError>,
     _outcome: Option<Result<InternalResultValue<T>, ExecutionFailureInput>>,
     _window: Option<ResultWindowAlias>,
     _activity: Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
@@ -689,7 +697,7 @@ impl<T: Send + 'static> Drop for InternalResultCpuJob<T> {
 }
 
 pub(crate) enum ConnectorCreatorCpuSource {
-    Bound(WorkScope),
+    Bound(StatementContext),
     #[cfg(test)]
     UnqualifiedFixture,
 }
@@ -925,7 +933,7 @@ impl InternalResultOperation {
 impl InternalResultCpu {
     pub(crate) fn bind_for_composition(
         workers: &mut CoordinatorCpuExecutorOwner,
-        workload: &mut novarocks_workload_control::WorkloadControl,
+        workload: &mut novarocks_query::cancellation::deadlines::StatementService,
     ) -> Result<Self, String> {
         let binding = workers
             .bind_internal_result_closed_factory_for_composition(make_cpu_work)
@@ -933,24 +941,20 @@ impl InternalResultCpu {
         Ok(Self {
             executor: workers.executor(),
             factory: Some(binding),
-            workload: Some(workload.observation()),
+            workload: Some(workload.clone()),
         })
     }
-    fn check_worker_scope(&self, scope: &WorkScope) -> Result<(), WorkError> {
-        if !self
-            .workload
-            .as_ref()
-            .ok_or(WorkError::NotReady)?
-            .observes_scope(scope)
-        {
-            return Err(WorkError::ForeignAuthority);
+    fn check_worker_scope(&self, scope: &StatementContext) -> Result<(), StatementError> {
+        let service = self.workload.as_ref().ok_or(StatementError::NotReady)?;
+        if !scope.place().belongs_to(&service.admission) {
+            return Err(StatementError::Conflict);
         }
         Ok(())
     }
     pub(crate) fn connector_creator_source(
         &self,
-        scope: &WorkScope,
-    ) -> Result<WorkScope, WorkError> {
+        scope: &StatementContext,
+    ) -> Result<StatementContext, StatementError> {
         self.check_worker_scope(scope)?;
         scope.check()?;
         Ok(scope.clone())
@@ -988,7 +992,7 @@ impl InternalResultCpu {
         input: ClosedCreatorInput,
         window: ResultWindowAlias,
         backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
-        source: Option<WorkScope>,
+        source: Option<StatementContext>,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
@@ -1009,7 +1013,7 @@ impl InternalResultCpu {
         input: ClosedCreatorInput,
         window: ResultWindowAlias,
         backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
-        source: Option<WorkScope>,
+        source: Option<StatementContext>,
         control: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
@@ -1065,7 +1069,7 @@ impl InternalResultCpu {
     pub(crate) fn submit_root_operation(
         &self,
         input: InternalResultValue<InternalDomainSlot>,
-        source: WorkScope,
+        source: StatementContext,
         cancellation: QueryCancellationView,
         data_runtime: &CoordinatorDataRuntime,
         wake: Arc<dyn StatusIntakeWake>,
@@ -1083,7 +1087,7 @@ impl InternalResultCpu {
     fn submit_closed_operation(
         &self,
         mut input: InternalResultValue<InternalDomainSlot>,
-        source: Option<WorkScope>,
+        source: Option<StatementContext>,
         cancellation: QueryCancellationView,
         data_runtime: &CoordinatorDataRuntime,
         wake: Arc<dyn StatusIntakeWake>,
@@ -1236,7 +1240,7 @@ enum CpuActionFailureSite {
 
 const CPU_ACTION_DETAIL_BYTES: usize = novarocks_failure_types::DIAGNOSTIC_MAX_BYTES;
 
-fn cpu_action_failure_detail(site: CpuActionFailureSite, error: &WorkError) -> SafeDetail {
+fn cpu_action_failure_detail(site: CpuActionFailureSite, error: &StatementError) -> SafeDetail {
     struct Bounded {
         bytes: [u8; CPU_ACTION_DETAIL_BYTES],
         len: usize,
@@ -1272,7 +1276,7 @@ fn cpu_action_failure_detail(site: CpuActionFailureSite, error: &WorkError) -> S
 fn action_failure(
     packet: &InternalCpuRetirement<OperationOutput>,
     site: CpuActionFailureSite,
-    error: WorkError,
+    error: StatementError,
 ) -> ExecutionFailureInput {
     // Only this paid serial Statistics port extends the original diagnostic.
     // Other closed CPU families keep their pre-existing fixed text budget.
@@ -1403,9 +1407,9 @@ fn cpu_wait_failure(
         }
         reason @ (CpuQueueWaitError::Closed | CpuQueueWaitError::FactoryMismatch) => {
             let error = if reason == CpuQueueWaitError::Closed {
-                WorkError::Closed
+                StatementError::Closed
             } else {
-                WorkError::Conflict
+                StatementError::Conflict
             };
             packet
                 .state
@@ -1494,7 +1498,7 @@ fn publish_cpu_work(
             return Err(action_failure(
                 packet,
                 CpuActionFailureSite::PreparePublication,
-                WorkError::Conflict,
+                StatementError::Conflict,
             ));
         }
     };
@@ -1533,9 +1537,9 @@ fn publish_cpu_work(
                 CpuActionFailureSite::Publish,
                 match reason {
                     CpuQueuePublishRefusal::Closed | CpuQueuePublishRefusal::ReceiptClosed => {
-                        WorkError::Closed
+                        StatementError::Closed
                     }
-                    _ => WorkError::Conflict,
+                    _ => StatementError::Conflict,
                 },
             ))
         }
@@ -1599,7 +1603,7 @@ fn poll_cpu_actual_exit(
 async fn make_operation_forwarder(
     executor: CoordinatorCpuExecutor,
     factory: Option<InternalCpuFactoryBinding>,
-    source: Option<WorkScope>,
+    source: Option<StatementContext>,
     control: QueryCancellationView,
     wake: Arc<dyn StatusIntakeWake>,
     packet: Arc<InternalCpuRetirement<OperationOutput>>,
@@ -1620,7 +1624,7 @@ async fn make_operation_forwarder(
                 .window
                 .as_ref()
                 .unwrap()
-                .is_for_scope(&scope)
+                .belongs_to(scope.results())
         );
     }
     let admission = tokio::select! {
@@ -1784,34 +1788,20 @@ async fn make_forwarder<I, O, F>(
 
 #[cfg(test)]
 pub(crate) fn admitted_internal_fixture() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
+    novarocks_query::cancellation::deadlines::StatementService,
+    novarocks_query::test_support::AdmittedQuery,
     novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    novarocks_workload_control::ResultCapacityHandle,
+    novarocks_query_results::QueryResults,
 ) {
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
-    let capacity = control.result_handles();
-    control.mark_ready().unwrap();
-    let (root, window) = control
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Internal,
-        )
-        .unwrap();
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = control.results.clone();
+    control.admission.open();
+    let (root, window) = control.test_window(ResultWindowClass::Internal);
     let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-        &root.owner.scope(),
+        &root.statement.clone(),
         window.retain_alias(),
     )
     .unwrap();
@@ -1825,10 +1815,9 @@ mod tests {
 
     use super::*;
     use crate::wake::TestIntakeWake;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query_admission::AdmissionConfig;
     use std::time::Duration;
     use std::{sync::mpsc, task::Poll};
 
@@ -1843,21 +1832,11 @@ mod tests {
         }
     }
 
-    fn control() -> (
-        WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
-    ) {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
+    fn control() -> (StatementService, novarocks_query_results::QueryResults) {
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
         (control, capacity)
     }
 
@@ -1876,8 +1855,8 @@ mod tests {
     // production forwarder, not the unqualified generic closure bridge.
     struct RootCpuBackpressure {
         owner: InternalResultCpuOwner,
-        control: WorkloadControl,
-        root: novarocks_workload_control::RootWork,
+        control: StatementService,
+        root: novarocks_query::test_support::AdmittedQuery,
         window: ResultWindowAlias,
     }
     impl RootCpuBackpressure {
@@ -1887,15 +1866,12 @@ mod tests {
                 NonZeroUsize::new(2).unwrap(),
             ))
             .unwrap();
-            let mut control = WorkloadControl::try_new_counted(Default::default())
-                .unwrap()
-                .owner;
+            let mut control =
+                StatementService::new(Default::default(), std::task::Waker::wake).unwrap();
             owner.bind_for_composition(&mut control).unwrap();
-            control.mark_ready().unwrap();
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
-            let window = ResultWindowAlias::from_root_owner(&root.owner).unwrap();
+            control.admission.open();
+            let root = control.test_query();
+            let window = root.statement.results().preparation();
             Self {
                 owner,
                 control,
@@ -1911,8 +1887,8 @@ mod tests {
                 window,
             } = self;
             drop(window);
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
+
             drop(control);
             owner
                 .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -1927,8 +1903,8 @@ mod tests {
                 window,
             } = self;
             drop(window);
-            root.owner.complete_after_terminal_cancel_settled();
-            root.business.release();
+            root.statement.settle();
+
             drop(control);
             owner
                 .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -1972,6 +1948,28 @@ mod tests {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drops: Arc<std::sync::atomic::AtomicUsize>,
     }
+    impl InternalResultCpu {
+        pub(crate) fn submit_metadata_barrier(
+            &self,
+            scope: &StatementContext,
+            window: ResultWindowAlias,
+            control: QueryCancellationView,
+            started: oneshot::Sender<()>,
+            release: mpsc::Receiver<()>,
+        ) -> ConnectorReadCpuJob {
+            let (input, _) = metadata_canary(Some((started, release)));
+            self.submit_creator_input_with_control(
+                ClosedCreatorInput::ConnectorMetadata(input),
+                window,
+                None,
+                Some(scope.clone()),
+                control,
+                &tokio::runtime::Handle::current(),
+                Arc::new(TestIntakeWake::default()),
+            )
+        }
+    }
+
     fn metadata_canary(
         barrier: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
     ) -> (
@@ -2033,7 +2031,7 @@ mod tests {
         let forwarder: OriginalCpuForwarder = Box::pin(make_operation_forwarder(
             cpu.executor.clone(),
             cpu.factory.clone(),
-            Some(fixture.root.owner.scope()),
+            Some(fixture.root.statement.clone()),
             control,
             Arc::new(TestIntakeWake::default()),
             Arc::clone(&packet),
@@ -2105,11 +2103,11 @@ mod tests {
             assert!(business.view().is_cancelled());
             fixture
                 .root
-                .owner
-                .cancel(novarocks_workload_control::CancellationReason::ServerShutdown);
-            fixture.control.close_admission();
+                .statement
+                .cancel(novarocks_query_admission::CancellationReason::ServerShutdown);
+            fixture.control.admission.close();
             assert!(
-                cpu.connector_creator_source(&fixture.root.owner.scope())
+                cpu.connector_creator_source(&fixture.root.statement.clone())
                     .is_err()
             );
             let continuation = QueryCancellationSource::new();
@@ -2390,7 +2388,7 @@ mod tests {
         );
         let detail = cpu_action_failure_detail(
             CpuActionFailureSite::PreparePublication,
-            &WorkError::Capacity(TEXT),
+            &StatementError::Capacity(TEXT),
         );
         assert!(detail.as_str().contains("PreparePublication"));
         assert!(detail.as_str().len() <= CPU_ACTION_DETAIL_BYTES);
@@ -2401,15 +2399,9 @@ mod tests {
     #[test]
     fn original_action_refusal_keeps_typed_axis_detail_and_first_packet_error() {
         let (control, capacity) = control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let packet = InternalCpuRetirement::<OperationOutput>::new(window.retain_alias(), None);
-        let refusal = WorkError::Capacity("original result payload bytes");
+        let refusal = StatementError::Capacity("original result payload bytes");
         let marker = action_failure(&packet, CpuActionFailureSite::LocalOffer, refusal.clone());
         assert_eq!(marker.fact(), refusal.failure_fact());
         assert_eq!(
@@ -2426,7 +2418,7 @@ mod tests {
         let later = action_failure(
             &packet,
             CpuActionFailureSite::PreparePublication,
-            WorkError::Capacity("original executor queue"),
+            StatementError::Capacity("original executor queue"),
         );
         assert_eq!(
             later.detail().as_str(),
@@ -2440,26 +2432,18 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions[2], 1);
         drop(packet);
         assert_eq!(capacity.snapshot().held_positions[2], 0);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[tokio::test]
     async fn result_windows_and_actual_cpu_geometry_are_independent() {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let window = capacity
-            .try_acquire(&root.owner.scope(), ResultWindowClass::Internal)
-            .unwrap();
-        let second = capacity
-            .try_acquire(&root.owner.scope(), ResultWindowClass::Internal)
-            .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
+        let root = control.test_query();
+        let window = root.statement.clone().results().internal();
+        let second = root.statement.clone().results().internal();
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 2, 0]);
         let held = window
             .retain_alias()
@@ -2477,8 +2461,8 @@ mod tests {
         assert_eq!(installed.worker_threads().get(), 2);
         assert_eq!(installed.queue_capacity().get(), 3);
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
@@ -2488,15 +2472,9 @@ mod tests {
     #[test]
     fn foreign_class_refuses_before_constructor_and_small_original_budget_is_supported() {
         let (control, _) = control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Local);
         let result = InternalResultValue::<()>::try_produce(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.retain_alias(),
             |_| {
                 panic!("a refused class must not construct a graph");
@@ -2504,16 +2482,11 @@ mod tests {
         );
         assert!(result.is_err());
         let (foreign_control, _) = self::control();
-        let (foreign_root, foreign_window) = foreign_control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (foreign_root, foreign_window) =
+            foreign_control.test_window(ResultWindowClass::Internal);
         assert!(
             InternalResultValue::<()>::try_produce(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 foreign_window.retain_alias(),
                 |_| {
                     panic!("foreign host capacity must refuse before growth");
@@ -2522,61 +2495,41 @@ mod tests {
             .is_err()
         );
         drop(foreign_window);
-        foreign_root.owner.complete();
-        foreign_root.business.release();
+        foreign_root.statement.settle();
+
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
 
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 64,
-                per_scope_bytes: 960,
-            },
-        )
-        .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        control.mark_ready().unwrap();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        control.admission.open();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let value = InternalResultValue::<()>::try_produce(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.retain_alias(),
             |_| Ok(()),
         )
         .expect("small actual results have no universal construction floor");
         drop(value);
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn domain_cpu_does_not_block_control_and_result_retains_the_original_window() {
         let (control, capacity) = control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let (entered, started) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        let input =
-            InternalResultValue::try_produce(&root.owner.scope(), window.retain_alias(), |_| {
-                Ok(vec![7])
-            })
-            .unwrap();
+        let input = InternalResultValue::try_produce(
+            &root.statement.clone(),
+            window.retain_alias(),
+            |_| Ok(vec![7]),
+        )
+        .unwrap();
         let cancellation = QueryCancellationSource::new();
         let mut job = owner.runtime().submit(
             input,
@@ -2590,8 +2543,8 @@ mod tests {
             },
         );
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         tokio::time::timeout(Duration::from_secs(5), async {
             while started.try_recv().is_err() {
                 tokio::task::yield_now().await;
@@ -2618,7 +2571,7 @@ mod tests {
     async fn unclaimed_success_keeps_capacity_and_drops_payload_before_its_window() {
         use std::sync::atomic::{AtomicBool, Ordering};
         struct Notice {
-            capacity: novarocks_workload_control::ResultCapacityHandle,
+            capacity: novarocks_query_results::QueryResults,
             dropped: Arc<AtomicBool>,
         }
         impl Drop for Notice {
@@ -2639,24 +2592,21 @@ mod tests {
             }
         }
         let (control, capacity) = control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let dropped = Arc::new(AtomicBool::new(false));
-        let input =
-            InternalResultValue::try_produce(&root.owner.scope(), window.retain_alias(), |_| {
+        let input = InternalResultValue::try_produce(
+            &root.statement.clone(),
+            window.retain_alias(),
+            |_| {
                 Ok(Notice {
                     capacity: capacity.clone(),
                     dropped: Arc::clone(&dropped),
                 })
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let published = Arc::new(AtomicBool::new(false));
         let cancellation = QueryCancellationSource::new();
         let job = owner.runtime().submit(
@@ -2667,8 +2617,8 @@ mod tests {
             |input, _| input,
         );
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         tokio::time::timeout(Duration::from_secs(5), async {
             while !published.load(Ordering::Acquire) {
                 tokio::task::yield_now().await;
@@ -2690,15 +2640,9 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_waiter_keeps_running_input_until_actual_worker_exit() {
         let (control, capacity) = control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.retain_alias(),
         )
         .unwrap();
@@ -2706,13 +2650,14 @@ mod tests {
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let (entered, started) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        let input =
-            InternalResultValue::try_produce(&root.owner.scope(), window.retain_alias(), |_| {
-                Ok(vec![1])
-            })
-            .unwrap()
-            .track_actual_exit(&binding)
-            .unwrap();
+        let input = InternalResultValue::try_produce(
+            &root.statement.clone(),
+            window.retain_alias(),
+            |_| Ok(vec![1]),
+        )
+        .unwrap()
+        .track_actual_exit(&binding)
+        .unwrap();
         let cancellation = QueryCancellationSource::new();
         let mut job = owner.runtime().submit(
             input,
@@ -2726,8 +2671,8 @@ mod tests {
             },
         );
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         tokio::time::timeout(Duration::from_secs(5), async {
             while started.try_recv().is_err() {
                 tokio::task::yield_now().await;
@@ -2842,8 +2787,8 @@ mod actual_close_tests {
                 input
             },
         );
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         tokio::time::timeout(Duration::from_secs(5), async {
             while started.try_recv().is_err() {
                 tokio::task::yield_now().await;
@@ -3095,8 +3040,8 @@ mod original_failure_tests {
             drop(joined);
             drop(outcome);
             drop(job);
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
+
             drop(binding);
             let shutdown = owner
                 .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -3164,8 +3109,8 @@ mod original_failure_tests {
             tokio::time::timeout(Duration::from_secs(5), binding.result_activities_exited())
                 .await
                 .is_ok();
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(binding);
         let worker_exit = owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))

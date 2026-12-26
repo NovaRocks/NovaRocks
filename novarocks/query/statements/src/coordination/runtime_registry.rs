@@ -1106,7 +1106,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         let joined = loop {
             // Both the original role and shutdown may observe this SAME join.
             // Its completion event wakes each original waiter; no last-waker
-            // overwrite can strand the role future in the fixed bank.
+            // overwrite can strand the supervisor.
             let changed = self.inner.progress.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();

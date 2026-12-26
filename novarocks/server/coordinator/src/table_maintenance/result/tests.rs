@@ -94,34 +94,21 @@ fn maximum_cleanup_shape_refunds_unused_backing_when_no_snapshot_exists() {
 
 fn with_report(
     shape: MaintenanceReportShape,
-    test: impl FnOnce(PreparedMaintenanceReport, &novarocks_workload_control::ResultWindowAlias),
+    test: impl FnOnce(PreparedMaintenanceReport, &novarocks_query_results::ResultWindowAlias),
 ) {
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
     use novarocks_result_types::ClientPresentationFamily;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
 
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    control.mark_ready().unwrap();
-    let (root, grant) = control
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Local,
-        )
-        .unwrap();
+    control.admission.open();
+    let (root, grant) = control.test_window(ResultWindowClass::Local);
     let window = grant.retain_alias();
     let producer = LocalResultProducer::try_new_with_error(
-        &root.owner.scope(),
+        &root.statement.clone(),
         window.clone(),
         ClientPresentationFamily::TrinoJson(Default::default()),
     )
@@ -132,8 +119,7 @@ fn with_report(
     );
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((grant, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 fn optimize(rewritten: i32, removed: i32, added: Option<i32>) -> MaintenanceActionOutcome {

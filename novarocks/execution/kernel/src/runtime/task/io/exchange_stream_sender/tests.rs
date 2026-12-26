@@ -71,10 +71,14 @@ struct Scripted {
     /// A reconnect reported while the watch is being installed.
     resynchronize_on_watch: AtomicBool,
     refuse_retry: AtomicBool,
+    panic_register: AtomicBool,
+    panic_data: AtomicBool,
+    panic_retry: AtomicBool,
+    installing: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     control_calls: Mutex<VecDeque<ControlCall>>,
     calls: Mutex<VecDeque<Call>>,
     demands: Mutex<Vec<ExchangeDemandEntry>>,
-    watches: Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>,
+    watches: Arc<Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>>,
     retries: Mutex<VecDeque<Retry>>,
     /// Every call that can reach the network: deliveries, demands and watches.
     wire_requests: AtomicUsize,
@@ -116,7 +120,7 @@ impl Scripted {
             .get(&stream)
             .cloned()
             .expect("watched stream");
-        wake(notice);
+        wake.deliver(notice);
     }
     fn retry(&self) {
         let retry = self
@@ -200,6 +204,10 @@ impl ExchangeFrameTransmitter for Scripted {
         done: ExchangeDeliveryCallback,
     ) {
         self.wire_requests.fetch_add(1, Ordering::AcqRel);
+        assert!(
+            !self.panic_data.swap(false, Ordering::AcqRel),
+            "DATA startup failed"
+        );
         self.calls.lock().unwrap().push_back(Call {
             frame,
             stop,
@@ -216,6 +224,10 @@ impl ExchangeFrameTransmitter for Scripted {
         done: ExchangeDemandCallback,
     ) {
         self.wire_requests.fetch_add(1, Ordering::AcqRel);
+        assert!(
+            !self.panic_register.swap(false, Ordering::AcqRel),
+            "Register startup failed"
+        );
         self.demands.lock().unwrap().extend(entries.iter().cloned());
         if self.push_grant_first.load(Ordering::Acquire) {
             for entry in &entries {
@@ -285,34 +297,52 @@ impl ExchangeFrameTransmitter for Scripted {
         _destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
         self.wire_requests.fetch_add(1, Ordering::AcqRel);
         if self.refuse_watch.load(Ordering::Acquire) {
             return Err(contract_failure());
         }
-        self.watches.lock().unwrap().insert(stream, wake);
+        let installing = self.installing.lock().unwrap().take();
+        if let Some((ready, resume)) = installing {
+            ready.wait();
+            resume.wait();
+        }
+        self.watches.lock().unwrap().insert(stream, wake.clone());
         if self.resynchronize_on_watch.load(Ordering::Acquire) {
             self.notice(stream, ExchangeGrantNotice::Resynchronize);
         }
-        Ok(())
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.watches.lock().unwrap().remove(&stream);
+        let watches = self.watches.clone();
+        Ok(
+            crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration::new(move || {
+                let mut table = watches.lock().unwrap();
+                if table
+                    .get(&stream)
+                    .is_some_and(|entry| entry.same_watch(&wake))
+                {
+                    table.remove(&stream);
+                }
+            }),
+        )
     }
     fn schedule_unit_retry(
         &self,
         _delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        retry: Retry,
-    ) -> Result<(), FailureFact> {
+        retry: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
+        assert!(
+            !self.panic_retry.swap(false, Ordering::AcqRel),
+            "retry startup failed"
+        );
         if self.refuse_retry.load(Ordering::Acquire) {
-            return Err(contract_failure());
+            retry(Err(contract_failure()));
+            return;
         }
         self.retries.lock().unwrap().push_back(Box::new(move || {
-            retry();
+            retry(Ok(()));
             drop(activity);
         }));
-        Ok(())
     }
 }
 
@@ -762,6 +792,7 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
             context: scope.clone(),
             control: Arc::new(RuntimeErrorState::default()),
         }),
+        None,
     )
     .unwrap();
     let first = Bytes::from_static(b"existing");
@@ -2252,9 +2283,14 @@ fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
     group
         .publish(withdrawn, &ExchangeRetainedPayload::new(b"one".to_vec()))
         .unwrap();
+    let pending = transport.watches.lock().unwrap()[&withdrawn].clone();
     gates
         .close_destination_normally(destination_key(withdrawn))
         .unwrap();
+    pending.deliver(ExchangeGrantNotice::Refused(contract_failure()));
+    pending.fail(contract_failure());
+    assert!(!transport.watches.lock().unwrap().contains_key(&withdrawn));
+    assert!(group.failure().is_none());
     assert!(transport.calls.lock().unwrap()[0].stop.is_stopped());
     let demands_of_withdrawn = |transport: &Scripted| {
         let demands = transport.demands.lock().unwrap();
@@ -2345,4 +2381,242 @@ fn dropping_a_retry_after_its_sender_exits_does_not_retain_or_decrement_it() {
     );
     drop(retry);
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn register_panic_without_credit_reports_the_original_group_immediately() {
+    let transport = Arc::new(Scripted::default());
+    transport.panic_register.store(true, Ordering::Release);
+    let stream = stream_in_query(1, 1);
+    let (group, _) = open_group(&[stream], transport.clone(), None);
+    group
+        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+        .unwrap();
+    assert!(!transport.panic_register.load(Ordering::Acquire));
+    assert!(group.failure().is_some());
+    assert!(group.is_idle());
+    assert!(transport.watches.lock().unwrap().is_empty());
+    assert_eq!(transport.queued(), 0);
+}
+
+#[test]
+fn losing_register_or_end_callback_ends_the_wait_before_transport_exit() {
+    for end in [false, true] {
+        let transport = Scripted::granting();
+        transport.hold_controls.store(true, Ordering::Release);
+        let sender = sender(
+            transport.clone(),
+            scheduler(1),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        if end {
+            sender.finish().unwrap();
+        } else {
+            publish(&sender, b"one", false);
+        }
+        let call = transport.control_calls.lock().unwrap().pop_front().unwrap();
+        assert!(sender.state.lock().unwrap().demand_active);
+        drop(call.done);
+        assert!(sender.failure().is_some());
+        assert!(!sender.state.lock().unwrap().demand_active);
+        assert_eq!(sender.snapshot().active_control_calls, 1);
+        drop(call.activity);
+        assert_eq!(sender.snapshot().active_control_calls, 0);
+        assert_eq!(sender.snapshot().retention.consumed_through, 0);
+        assert_eq!(transport.queued(), 0);
+    }
+}
+
+#[test]
+fn failed_data_keeps_the_original_activity_and_permit_until_capture_exit() {
+    for refused in [false, true] {
+        let transport = Scripted::granting();
+        let scheduler = scheduler(1);
+        let sender = sender(
+            transport.clone(),
+            scheduler.clone(),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        publish(&sender, b"one", false);
+        let call = transport.take();
+        if refused {
+            (call.done)(ExchangeCallOutcome::Refused(contract_failure()));
+        } else {
+            drop(call.done);
+        }
+        assert!(sender.failure().is_some());
+        assert_eq!(sender.snapshot().retention.consumed_through, 0);
+        assert_eq!(sender.snapshot().active_calls, 1);
+        assert_eq!(scheduler.snapshot().calls, 1);
+        assert_eq!(scheduler.snapshot().bytes, 3);
+        drop(call.frame);
+        drop(call.activity);
+        assert_eq!(sender.snapshot().active_calls, 0);
+        assert_eq!(scheduler.snapshot().calls, 0);
+        assert_eq!(scheduler.snapshot().bytes, 0);
+    }
+}
+
+#[test]
+fn permit_return_isolates_another_querys_synchronous_data_startup_failure() {
+    let scheduler = scheduler(1);
+    let new_query = |query| {
+        let transport = Scripted::granting();
+        let sender = sender_in_query(
+            transport.clone(),
+            scheduler.clone(),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+            query,
+            None,
+        );
+        publish(&sender, b"one", false);
+        (sender, transport)
+    };
+    let (first, first_io) = new_query(1);
+    let (second, second_io) = new_query(2);
+    let (third, third_io) = new_query(3);
+    assert_eq!(scheduler.snapshot().waiting_streams, 2);
+    second_io.panic_data.store(true, Ordering::Release);
+    // Q1's activity destructor drives Q2 on the same stack.
+    first_io.take().complete(1);
+    assert!(!second_io.panic_data.load(Ordering::Acquire));
+    assert!(second.failure().is_some());
+    assert_eq!(second.snapshot().active_calls, 0);
+    assert_eq!(second.snapshot().retention.consumed_through, 0);
+    assert_eq!(second_io.queued(), 0);
+    third_io.take().complete(1);
+    publish(&first, b"two", false);
+    first_io.take().complete(2);
+    assert!(first.failure().is_none() && third.failure().is_none());
+    assert_eq!(first.snapshot().retention.consumed_through, 2);
+    assert_eq!(third.snapshot().retention.consumed_through, 1);
+    assert_eq!(scheduler.snapshot().waiting_streams, 0);
+    assert_eq!(scheduler.snapshot().calls, 0);
+    assert_eq!(scheduler.snapshot().bytes, 0);
+    assert!(!scheduler.state.lock().unwrap().driving);
+}
+
+#[test]
+fn refused_cancelled_and_panicking_retry_timers_clear_the_original_wait() {
+    enum Exit {
+        Refused,
+        Cancelled,
+        Panic,
+    }
+    for data in [false, true] {
+        for exit in [Exit::Refused, Exit::Cancelled, Exit::Panic] {
+            let transport = Scripted::granting();
+            match exit {
+                Exit::Refused => transport.refuse_retry.store(true, Ordering::Release),
+                Exit::Panic => transport.panic_retry.store(true, Ordering::Release),
+                Exit::Cancelled => {}
+            }
+            if !data {
+                transport.demand_replies.lock().unwrap().push_back(
+                    ExchangeDemandCallOutcome::Unknown("Register reply lost".into()),
+                );
+            }
+            let sender = sender(
+                transport.clone(),
+                scheduler(1),
+                1,
+                ExchangeDeliveryRequirement::DemandDriven,
+            );
+            publish(&sender, b"one", false);
+            if data {
+                let call = transport.take();
+                (call.done)(ExchangeCallOutcome::Unknown("DATA reply lost".into()));
+                drop(call.activity);
+            }
+            if matches!(exit, Exit::Cancelled) {
+                let timer = transport.retries.lock().unwrap().pop_front().unwrap();
+                assert_eq!(sender.snapshot().active_control_calls, 1);
+                drop(timer);
+            }
+            assert!(sender.failure().is_some());
+            assert_eq!(sender.snapshot().active_control_calls, 0);
+            assert_eq!(sender.snapshot().active_calls, 0);
+            assert_eq!(sender.snapshot().retention.consumed_through, 0);
+            let state = sender.state.lock().unwrap();
+            assert!(!state.demand_retry_waiting && !state.demand_active);
+            assert!(state.retry_pending.is_empty());
+        }
+    }
+}
+
+#[test]
+fn stopping_during_installation_revokes_the_late_watch() {
+    let transport = Scripted::granting();
+    let ready = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *transport.installing.lock().unwrap() = Some((ready.clone(), resume.clone()));
+    let sender = sender(
+        transport.clone(),
+        scheduler(1),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(|| publish(&sender, b"one", false));
+        ready.wait();
+        sender.stop();
+        resume.wait();
+    });
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::Stopped
+    );
+    assert!(!sender.snapshot().watching);
+    assert!(transport.watches.lock().unwrap().is_empty());
+    assert!(transport.demands.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_copied_watch_cannot_deliver_after_withdrawal() {
+    let transport = Arc::new(Scripted::default());
+    let sender = sender(
+        transport.clone(),
+        scheduler(1),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    publish(&sender, b"one", false);
+    let wake = transport.watches.lock().unwrap()[&sender.config.stream].clone();
+    sender.stop();
+    wake.deliver(ExchangeGrantNotice::Refused(contract_failure()));
+    wake.fail(contract_failure());
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::Stopped
+    );
+    assert!(transport.watches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_normal_gate_withdrawal_during_installation_keeps_the_original_task_healthy() {
+    let transport = Scripted::granting();
+    let ready = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *transport.installing.lock().unwrap() = Some((ready.clone(), resume.clone()));
+    let stream = stream_in_query(1, 1);
+    let (group, gates) = open_group(&[stream], transport.clone(), None);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            group
+                .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+                .unwrap();
+        });
+        ready.wait();
+        gates
+            .close_destination_normally(destination_key(stream))
+            .unwrap();
+        resume.wait();
+    });
+    assert!(group.failure().is_none());
+    assert!(group.is_idle());
+    assert!(transport.watches.lock().unwrap().is_empty());
+    assert!(transport.demands.lock().unwrap().is_empty());
 }

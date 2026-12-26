@@ -23,22 +23,22 @@ use arrow::{
 };
 use novarocks_failure_types::FailureClass;
 use novarocks_functions::EngineFunctionCatalog;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::compiler::{
     RequiredConstantInput, RequiredConstantRequest, RequiredConstantTarget, SqlCapturedCatalog,
     SqlCapturedCatalogPreparation, SqlCompileControl, SqlFunctionCatalog,
     prepare_required_constant,
 };
-use novarocks_workload_control::{
-    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
 
 struct Fixture {
     interpreter: RequiredConstantInterpreter,
     metadata: Arc<EngineFunctionCatalog>,
     catalog: SqlCapturedCatalog,
-    control: WorkloadControl,
-    root: RootWork,
+    control: StatementService,
+    root: AdmittedQuery,
     window: ResultWindowAlias,
 }
 impl Fixture {
@@ -51,24 +51,11 @@ impl Fixture {
                 .unwrap()
                 .capture(&[])
                 .unwrap();
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        control.mark_ready().unwrap();
-        let (root, grant) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                novarocks_workload_control::ResultWindowClass::Local,
-            )
-            .unwrap();
+        control.admission.open();
+        let (root, grant) = control.test_window(novarocks_query_results::ResultWindowClass::Local);
         let window = grant.retain_alias();
         drop(grant);
         Self {
@@ -108,7 +95,7 @@ impl Fixture {
     ) -> Result<ConstantValue, SqlConstantEvaluationError> {
         self.interpreter.evaluate(
             self.prepare(sql, target, &SqlCompileControl::unbounded()),
-            &self.root.owner.scope(),
+            &self.root.statement.clone(),
             &self.window,
         )
     }
@@ -119,9 +106,8 @@ impl Fixture {
             "all result/source aliases really dropped"
         );
         drop(self.window);
-        self.root.owner.complete();
-        self.root.business.release();
-        assert_eq!(self.control.snapshot().root_responsibilities, 0);
+        self.root.statement.settle();
+        self.control.assert_idle();
     }
 }
 
@@ -263,7 +249,7 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
     assert!(matches!(
         fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window),
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window),
         Err(SqlConstantEvaluationError::Control(
             CompileControlError::Cancelled
         ))
@@ -284,7 +270,7 @@ fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
     assert_eq!(source.failure_fact().class(), FailureClass::Resource);
     assert!(
         source
-            .downcast_ref::<novarocks_workload_control::WorkError>()
+            .downcast_ref::<novarocks_query::statement_error::StatementError>()
             .is_some()
     );
     drop(source);
@@ -322,7 +308,7 @@ fn required_unchanged_materialized_input_keeps_original_nonzero_selected_value()
     .unwrap();
     let value = fixture
         .interpreter
-        .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+        .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
         .unwrap();
     assert_eq!(
         value.pool().backing_identity(),
@@ -470,7 +456,7 @@ fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
         assert_eq!(prepared.value_type(), &expected_type, "{sql}");
         let value = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap_or_else(|cause| panic!("{sql}: {cause}"));
         assert_eq!(value.value_type(), &expected_type, "{sql}");
         // Check semantic admission separately from the physical string layout.
@@ -569,7 +555,7 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
         assert!(Arc::ptr_eq(retained.pool().field_ref(), &field));
         let value = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap();
         assert_eq!(value.pool().backing_identity(), backing);
         assert_eq!(value.ordinal(), 1);
@@ -698,7 +684,7 @@ fn required_offset_array_converts_the_selected_row_without_retagging_the_input()
         assert_eq!(prepared.value_type(), &expected);
         let converted = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap();
         assert_eq!(converted.value_type(), &expected);
         assert_ne!(converted.pool().backing_identity(), pool.backing_identity());
@@ -787,7 +773,7 @@ fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_po
     assert_eq!(prepared.value_type(), &expected_type);
     let value = fixture
         .interpreter
-        .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+        .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
         .unwrap();
     assert_eq!(value.value_type(), &expected_type);
     assert_ne!(value.pool().backing_identity(), backing);
@@ -859,7 +845,7 @@ impl Fixture {
             value: DdlPropertyAssignmentValue::Expression(&expression),
         }];
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
-        let scope = self.root.owner.scope();
+        let scope = self.root.statement.clone();
         let mut port = crate::query_execution::ddl_properties::DdlPropertyConstantEvaluator {
             catalog: &self.catalog,
             current_database: "db",
@@ -1032,7 +1018,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
     assert_eq!(source.failure_fact().class(), FailureClass::Resource);
     assert!(
         source
-            .downcast_ref::<novarocks_workload_control::WorkError>()
+            .downcast_ref::<novarocks_query::statement_error::StatementError>()
             .is_some()
     );
     assert!(
@@ -1057,7 +1043,7 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
         let prepared = fixture.prepare_core_array(sql, &SqlCompileControl::unbounded());
         let value = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap();
         let alias = value.pool().array().clone();
         drop(value);
@@ -1094,7 +1080,7 @@ fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
     let fixture = Fixture::new(&[&Numeric, &Value]);
     let control = SqlCompileControl::unbounded();
     let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
-    let scope = fixture.root.owner.scope();
+    let scope = fixture.root.statement.clone();
     let connector = ConnectorName::parse("iceberg").unwrap();
     let mut port = crate::query_execution::ddl_properties::DdlPropertyConstantEvaluator {
         catalog: &fixture.catalog,

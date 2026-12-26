@@ -76,7 +76,8 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Worker | `novarocks-worker` | BE 的路由目录、节点写者、入站围栏、准备队列、执行作业与退出监督 | FE 的恢复策略、编译或产品状态 |
 | Worker 执行 | `novarocks-worker-execution` | 安装共享材料，编译并绑定各 Task 的本地程序，衔接执行内核 | Task 协议裁决、FE 调度或 RPC 监听 |
 | 协调运行时 | `novarocks-coordination-runtime` | 角色的协调线程、作业调度与退出收取 | 查询语义、协议状态与失败裁决 |
-| Workload Control | `novarocks-workload-control` | 语句资源组、进程内 scope、责任及实际结果保留观察 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
+| Query Admission | `novarocks-query-admission` | 语句排队、授予、取消与成功共用的决定 | 结果引用、业务发布和执行作业 |
+| Query Results | `novarocks-query-results` | 结果窗口和实际保留字节 | 准入策略、终页交付和后台调度 |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
 | RPC/Trino adapter | `novarocks-coordinator-rpc`、`novarocks-worker-rpc`、`novarocks-rpc-transport`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
@@ -224,7 +225,7 @@ session。进程崩溃可能丢失清单，不承诺确定回收。分离工作�
 筛选候选对象。每次真实的批删或单文件调用另须取得原语句授权，见[维护指南](../../user-guide/connectors/iceberg/maintenance.md)。
 
 资源只有实际 owner：CPU pool 拥有 worker 和队列，Transport 拥有 process/target 的
-queued bytes/items，Workload 持有原语句许可并观察仍活结果字节。完整 D 与原 factory
+queued bytes/items，原语句保管准入许可，Query Results 观察仍活结果字节。完整 D 与原 factory
 身份保留，但不再叠加工作类别或依赖域配额，也不要求逐个 SDK 对象图预付 invoice。
 
 普通 Full 沿原队列可取消等待，同输入保持稳定且只处理一次。出队可以归还 queue 位置；
@@ -263,7 +264,7 @@ Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒
 Server 先验证配置、secret/connector；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
-关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
+关闭时先停止新领取和授予。FE 依次检查未结算语句和待首次交付的终页，在原截止点内排空并关闭服务。见 [ADR-0414](../../../../adr/ADR-0414-own-statement-admission-delivery-and-execution-separately.md)。Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
 all-in-one 沿用相同角色，不增加进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner

@@ -34,6 +34,7 @@ use crate::query_execution::{
     table_exists_source::TableExistsSource,
 };
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -56,7 +57,6 @@ use novarocks_sql::{
 use novarocks_sql_parser::ast::{
     AstVec, ObjectName as ParsedObjectName, StatementProperty, StatementSaveMode, TrinoCreateTable,
 };
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -547,7 +547,7 @@ impl GovernedStatementAction for Action {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "table preparation residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         let tail = self.tail.as_mut().expect("same original table residual");

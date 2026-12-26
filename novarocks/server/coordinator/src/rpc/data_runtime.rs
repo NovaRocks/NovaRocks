@@ -67,8 +67,10 @@ impl CoordinatorDataRuntime {
     /// predicted layout of their records or SDK pointees.
     pub(crate) fn installed_runtime_sources(
         &self,
-    ) -> Result<crate::workload::ProcessCapacitySources, novarocks_workload_control::WorkError>
-    {
+    ) -> Result<
+        crate::workload::ProcessCapacitySources,
+        novarocks_query::statement_error::StatementError,
+    > {
         Ok(crate::workload::ProcessCapacitySources {
             transport: self.transport_budget(),
         })
