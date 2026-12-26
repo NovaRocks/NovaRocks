@@ -100,7 +100,7 @@ REFRESH MATERIALIZED VIEW hidden_key;
 
 -- query 15
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.hidden_key,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.hidden_key,publications=1,view=true,full-refreshes=1
 SELECT 1;
 
 -- query 16

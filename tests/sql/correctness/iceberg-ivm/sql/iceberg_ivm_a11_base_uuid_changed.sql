@@ -77,7 +77,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('so
 
 -- query 11
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.source_sum,publications=2,view=true,binding-changes=1,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.source_sum,publications=2,view=true,full-refreshes=2,binding-changes=1,full-refresh-last=true
 REFRESH MATERIALIZED VIEW source_sum;
 
 -- query 12
@@ -88,7 +88,7 @@ SELECT total FROM source_sum;
 
 -- query 13
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.source_sum,publications=2,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.source_sum,publications=2,view=true,full-refreshes=2,binding-changes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW source_sum;
 

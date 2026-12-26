@@ -72,7 +72,7 @@ EXPLAIN SELECT id FROM ${case_db}.noncurrent_probe_source;
 -- query 12
 -- @skip_result_check=true
 -- @result_contains=Materialized view source scans must read Current
--- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=1,view=true
+-- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=1,view=true,full-refreshes=1
 EXPLAIN REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
 
 -- query 13
@@ -82,7 +82,7 @@ REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
 
 -- query 14
 -- @skip_result_check=true
--- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=1,view=true
+-- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=1,view=true,full-refreshes=1
 EXPLAIN REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
 
 -- query 15

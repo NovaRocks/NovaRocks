@@ -116,12 +116,12 @@ EXPLAIN SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY regio
 
 -- query 18
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=1,view=true,full-refreshes=1
 EXPLAIN REFRESH MATERIALIZED VIEW daily;
 
 -- query 19
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,binding-changes=1,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,full-refreshes=2,binding-changes=1,full-refresh-last=true
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 20
@@ -132,7 +132,7 @@ SELECT count(*) AS n FROM daily;
 
 -- query 21
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,full-refreshes=2,binding-changes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW daily;
 
@@ -142,7 +142,7 @@ INSERT INTO orders (id, region, amount) VALUES (3, 'east', 30);
 
 -- query 23
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 24
@@ -186,7 +186,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('by
 
 -- query 29
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.by_region,publications=2,view=true,binding-changes=1,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.by_region,publications=2,view=true,full-refreshes=2,binding-changes=1,full-refresh-last=true
 REFRESH MATERIALIZED VIEW by_region;
 
 -- query 30
@@ -199,7 +199,7 @@ SELECT count(*) AS groups_seen, count(region) AS names_seen, max(n) AS entries F
 
 -- query 31
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.by_region,publications=2,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.by_region,publications=2,view=true,full-refreshes=2,binding-changes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW by_region;
 
@@ -225,7 +225,7 @@ SELECT count(*) AS n, count(region) AS named, sum(id) AS total FROM by_order;
 
 -- query 35
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.by_order,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.by_order,publications=2,view=true,full-refreshes=2,binding-changes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW by_order;
 
@@ -247,7 +247,7 @@ SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42;
 
 -- query 38
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.passed,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.passed,publications=2,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW passed;
 
 -- query 39
@@ -270,7 +270,7 @@ SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42;
 
 -- query 42
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.passed,publications=3,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.passed,publications=3,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW passed;
 
 -- query 43

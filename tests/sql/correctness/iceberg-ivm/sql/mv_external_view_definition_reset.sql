@@ -238,7 +238,7 @@ SELECT * FROM grace_version;
 -- query 14
 -- @skip_result_check=true
 -- @result_contains=MV refresh: InvalidDefinition
--- @mv_rest_document_graph=${case_db}.grace_version,publications=1,view=true
+-- @mv_rest_document_graph=${case_db}.grace_version,publications=1,view=true,full-refreshes=1
 EXPLAIN REFRESH MATERIALIZED VIEW grace_version;
 
 -- query 15
@@ -248,7 +248,7 @@ REFRESH MATERIALIZED VIEW grace_version;
 
 -- query 16
 -- @skip_result_check=true
--- @mv_rest_document_graph=${case_db}.grace_version,publications=1,view=true
+-- @mv_rest_document_graph=${case_db}.grace_version,publications=1,view=true,full-refreshes=1
 SELECT 1;
 
 -- query 17

@@ -90,12 +90,12 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('fa
 
 -- query 9
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.fact_mv_${uuid0},publications=3,view=true,binding-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.fact_mv_${uuid0},publications=3,view=true,full-refreshes=2
 REFRESH MATERIALIZED VIEW fact_mv_${uuid0};
 
 -- query 10
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.fact_mv_${uuid0},publications=3,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.fact_mv_${uuid0},publications=3,view=true,full-refreshes=2
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW fact_mv_${uuid0};
 
@@ -168,7 +168,7 @@ SELECT count(*) AS n, sum(id) AS total FROM one_day;
 
 -- query 20
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.zero_grace,publications=2,view=true,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.zero_grace,publications=2,view=true,full-refreshes=2,full-refresh-last=true
 REFRESH MATERIALIZED VIEW zero_grace;
 
 -- query 21
@@ -223,7 +223,7 @@ EXPLAIN SELECT id FROM fact;
 
 -- query 27
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.zero_grace,publications=3,view=true,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.zero_grace,publications=3,view=true,full-refreshes=3,full-refresh-last=true
 REFRESH MATERIALIZED VIEW zero_grace;
 
 -- query 28

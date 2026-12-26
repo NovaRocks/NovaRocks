@@ -66,7 +66,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('mv
 
 -- query 7
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_${uuid0},publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.mv_${uuid0},publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW mv_${uuid0};
 
@@ -116,12 +116,12 @@ SELECT * FROM inline_aliases;
 -- query 16
 -- @skip_result_check=true
 -- @result_contains=MV refresh: InvalidDefinition
--- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=1,view=true,full-refreshes=1
 EXPLAIN REFRESH MATERIALIZED VIEW positional_mv;
 
 -- query 17
 -- @expect_trino_error=MISMATCHED_COLUMN_ALIASES,USER_ERROR
--- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=1,view=true,full-refreshes=1
 REFRESH MATERIALIZED VIEW positional_mv;
 
 -- query 18
@@ -138,7 +138,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('po
 
 -- query 20
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW positional_mv;
 
@@ -159,12 +159,12 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('wi
 -- query 23
 -- @skip_result_check=true
 -- @result_contains=MV refresh: InvalidDefinition
--- @mv_rest_document_graph=ns_${uuid0}.wildcard,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.wildcard,publications=1,view=true,full-refreshes=1
 EXPLAIN REFRESH MATERIALIZED VIEW wildcard;
 
 -- query 24
 -- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
--- @mv_rest_document_graph=ns_${uuid0}.wildcard,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.wildcard,publications=1,view=true,full-refreshes=1
 REFRESH MATERIALIZED VIEW wildcard;
 
 -- query 25

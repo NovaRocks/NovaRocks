@@ -141,7 +141,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_a11_rename_${uuid0}' AND n
 -- query 18
 -- @skip_result_check=true
 -- @result_contains=rewritten with mv: recovered
--- @mv_rest_document_graph=ns_a11_rename_${uuid0}.recovered,publications=1,view=true
+-- @mv_rest_document_graph=ns_a11_rename_${uuid0}.recovered,publications=1,view=true,full-refreshes=1
 EXPLAIN SELECT id FROM recover WHERE amount > 0;
 
 -- query 19
@@ -172,7 +172,7 @@ INSERT INTO positional (id,a2,b) VALUES (2,1,3);
 
 -- query 23
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_a11_rename_${uuid0}.positional_mv,publications=2,view=true,binding-changes=0
+-- @mv_rest_document_graph=ns_a11_rename_${uuid0}.positional_mv,publications=2,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW positional_mv;
 
 -- query 24

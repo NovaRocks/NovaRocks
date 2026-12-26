@@ -97,7 +97,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('da
 
 -- query 13
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW daily;
 
@@ -107,7 +107,7 @@ INSERT INTO orders (id, region, amount) VALUES (3, 'east', 30);
 
 -- query 15
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,binding-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,full-refreshes=2
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 16
@@ -124,7 +124,7 @@ SET SESSION "ice_rest".incremental_refresh_enabled = false;
 
 -- query 18
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=3,full-refresh-last=true
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 19
@@ -136,7 +136,7 @@ SELECT region, n FROM daily;
 
 -- query 20
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=3
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW daily;
 
@@ -173,7 +173,7 @@ SELECT * FROM positional_mv;
 
 -- query 26
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.positional_mv,publications=2,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW positional_mv;
 
 -- query 27

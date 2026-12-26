@@ -66,7 +66,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('mv
 
 -- query 7
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_${uuid0},publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.mv_${uuid0},publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW mv_${uuid0};
 
@@ -108,7 +108,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('gr
 
 -- query 14
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.grouped_mv,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.grouped_mv,publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW grouped_mv;
 
@@ -118,7 +118,7 @@ INSERT INTO grouped_source (k) VALUES ('east');
 
 -- query 16
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.grouped_mv,publications=2,view=true,binding-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.grouped_mv,publications=2,view=true,full-refreshes=2
 REFRESH MATERIALIZED VIEW grouped_mv;
 
 -- query 17

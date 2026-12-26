@@ -54,13 +54,13 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('pr
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.projected,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.projected,publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW projected;
 
 -- query 7
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.counted,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.counted,publications=1,view=true,full-refreshes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW counted;
 
@@ -100,35 +100,35 @@ EXPLAIN SELECT count(*) AS total FROM source_rows;
 
 -- query 14
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.projected,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.projected,publications=1,view=true,full-refreshes=1
 -- @result_contains=MV binding changed: complete name mapping for source occurrence
 EXPLAIN REFRESH MATERIALIZED VIEW projected;
 
 -- query 15
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.projected,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.projected,publications=2,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW projected;
 
 -- query 16
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.projected,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.projected,publications=2,view=true,full-refreshes=2,binding-changes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW projected;
 
 -- query 17
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.counted,publications=1,view=true
+-- @mv_rest_document_graph=ns_${uuid0}.counted,publications=1,view=true,full-refreshes=1
 -- @result_contains=MV binding changed: complete name mapping for source occurrence
 EXPLAIN REFRESH MATERIALIZED VIEW counted;
 
 -- query 18
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.counted,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.counted,publications=2,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW counted;
 
 -- query 19
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.counted,publications=2,view=true,binding-changes=1
+-- @mv_rest_document_graph=ns_${uuid0}.counted,publications=2,view=true,full-refreshes=2,binding-changes=1
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW counted;
 
