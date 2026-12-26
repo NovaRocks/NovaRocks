@@ -376,6 +376,16 @@ pub(in crate::planner::distributed::build) fn table_fixture(
     };
     (source, binding)
 }
+fn ordered_window_input(child: PhysicalPlanNode) -> PhysicalPlanNode {
+    let input = &child.output_columns[0];
+    let partition = vec![reference(input)];
+    let items = vec![
+        super::fixtures::sort_item(input, true, true),
+        super::fixtures::sort_item(input, true, false),
+    ];
+    super::fixtures::sorted_input(child, partition, items)
+}
+
 pub(in crate::planner::distributed::build) fn window_fixture(
     args: Vec<TypedExpr>,
     function_order_by: Vec<SortItem>,
@@ -453,14 +463,10 @@ pub(in crate::planner::distributed::build) fn window_fixture(
                 window_exprs: vec![window],
                 output_columns: vec![input.clone(), output.clone()],
             }),
-            children: vec![super::fixtures::sorted_input(
-                values(vec![input.clone()], vec![vec![integer(9)]]),
-                vec![reference(&input)],
-                vec![
-                    super::fixtures::sort_item(&input, true, true),
-                    super::fixtures::sort_item(&input, true, false),
-                ],
-            )],
+            children: vec![ordered_window_input(values(
+                vec![input.clone()],
+                vec![vec![integer(9)]],
+            ))],
             output_columns: vec![input, output],
             stats: stats(),
             probe_runtime_filters: vec![],
