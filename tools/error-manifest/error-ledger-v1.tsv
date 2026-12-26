@@ -20,6 +20,7 @@ query.execution.invalid_function_argument	Execution	Active
 query.execution.invalid_window_frame	Execution	Active
 query.execution.invariant	Execution	Active
 query.execution.merge_target_row_multiple_matches	Execution	Active
+query.execution.non_positive_query_priority	Execution	Active
 query.execution.numeric_out_of_range	Execution	Active
 query.execution.query_queue_full	Execution	Active
 query.execution.recursion_depth_exceeded	Execution	Active
