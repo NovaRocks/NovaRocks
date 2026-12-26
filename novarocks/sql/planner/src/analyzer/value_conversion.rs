@@ -127,6 +127,14 @@ pub(super) fn cast_with_trino_mode(
     }
     use novarocks_scalar_types::TrinoCastMode;
     let safe = mode == TrinoCastMode::Try;
+    // An UNKNOWN column has no binary carrier to cast. Lift it into the
+    // selected nominal domain, preserving the source expression for evaluation.
+    if mode == TrinoCastMode::Implicit
+        && source.value_type.data_type() == &DataType::Null
+        && target.logical_type() == novarocks_scalar_types::ValueLogicalType::SetDigest
+    {
+        return cast_to_value_type(source, target, span, finalizer, constant_policy);
+    }
     if matches!(mode, TrinoCastMode::Explicit | TrinoCastMode::Try)
         && let Some(op) = Conversion::sketch(&source.value_type, &target, safe)
     {
