@@ -47,6 +47,7 @@ use novarocks_connector_types::{
     ConnectorError, LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
     LakePublicationStatementTag, LakePublicationTarget,
 };
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -1550,16 +1551,16 @@ impl GovernedStatementResidual for CtasResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         self.local_pending = false;
         if self.retiring {
             return Poll::Ready(Err(self.health.clone()));
         }
         let Some(source) = self.source.as_mut() else {
-            return Poll::Ready(Ok(()));
+            return Poll::Ready(Ok(ResidualDisposition::Retired));
         };
-        if source.busy || source.local_health().is_some() {
-            return Poll::Pending;
+        if let Some(health) = source.local_health() {
+            return Poll::Ready(Err(health));
         }
         source.busy = true;
         let mut pending = false;
@@ -1576,9 +1577,9 @@ impl GovernedStatementResidual for CtasResidual {
         if let Some(call) = source.seal.as_mut() {
             pending |= call.poll_retirement(cx).is_pending();
             if let Some(health) = call.local_health_failure() {
-                source.close_failure = Some(health);
+                source.close_failure = Some(health.clone());
                 source.busy = false;
-                return Poll::Pending;
+                return Poll::Ready(Err(health));
             }
         }
         self.local_pending = pending;
@@ -1679,9 +1680,9 @@ impl GovernedStatementResidual for CtasResidual {
                     pending = true;
                 }
                 Poll::Ready(Err(health)) => {
-                    source.close_failure = Some(health);
+                    source.close_failure = Some(health.clone());
                     source.busy = false;
-                    return Poll::Pending;
+                    return Poll::Ready(Err(health));
                 }
                 Poll::Ready(Ok(observed)) => {
                     if source.continuation_error.is_none() {
@@ -1705,15 +1706,17 @@ impl GovernedStatementResidual for CtasResidual {
                 source.target_disposed = true;
             }
         }
-        if pending {
-            source.busy = false;
+        source.busy = false;
+        if physical_pending {
             return Poll::Pending;
         }
-        source.busy = false;
+        if pending {
+            return Poll::Ready(Ok(ResidualDisposition::Retained));
+        }
         self.retiring = true;
         drop(self.source.take());
         self.retiring = false;
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 #[derive(Debug)]

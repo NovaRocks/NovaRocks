@@ -1381,6 +1381,9 @@ impl QueryReclaimer for Observer {
     fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
         self.0.lock().unwrap().push((query, work));
     }
+    fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+        panic!("unexpected terminal inventory")
+    }
     fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
         panic!("both delivery jobs must have a join")
     }

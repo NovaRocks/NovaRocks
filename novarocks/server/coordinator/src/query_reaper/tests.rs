@@ -248,3 +248,25 @@ async fn drain_waits_for_the_last_monitor_to_hand_off_the_original() {
     );
     assert_eq!(observed(&registry), (0, 1));
 }
+
+#[tokio::test]
+async fn ordinary_terminal_inventory_keeps_the_original_without_a_detachment() {
+    let termination = Termination::coordinator(Duration::from_secs(1));
+    let registry = Registry::new();
+    termination.register(&registry).unwrap();
+    let reaper = QueryReaper::new(
+        CoordinatorDataRuntime::new(tokio::runtime::Handle::current()),
+        termination,
+        &CoordinationExecutor::for_test(tokio::runtime::Handle::current()),
+    );
+    let dropped = Arc::new(AtomicBool::new(false));
+    reaper.hold(query(), Box::new(Witness(dropped.clone())));
+    assert!(
+        reaper
+            .shutdown_until(Instant::now() + Duration::from_secs(5))
+            .await
+    );
+    assert_eq!(reaper.retained_count(), 1);
+    assert_eq!(observed(&registry), (0, 0));
+    assert!(!dropped.load(Ordering::SeqCst));
+}

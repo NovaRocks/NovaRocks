@@ -33,6 +33,7 @@ use crate::query_execution::{
     planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
     table_exists_source::TableExistsSource,
 };
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -204,7 +205,7 @@ impl GovernedStatementResidual for Tail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }
@@ -215,7 +216,7 @@ impl GovernedStatementResidual for Tail {
         std::task::ready!(closed);
         match self.residual.as_mut() {
             Some(residual) => residual.poll_retirement(cx),
-            None => Poll::Ready(Ok(())),
+            None => Poll::Ready(Ok(ResidualDisposition::Retired)),
         }
     }
 }

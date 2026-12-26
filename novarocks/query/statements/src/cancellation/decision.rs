@@ -304,6 +304,14 @@ impl StatementDecision {
 
     /// Only the original task publishes its return. Arrival at a deadline
     /// and return use the same lock, independently of when the join wakes.
+    pub(crate) fn command_pending(&self) -> bool {
+        self.state.lock().unwrap().join_pending
+    }
+
+    pub fn command_receiver_dropped(&self) {
+        let _ = self.requester.request(CancellationReason::OwnerDropped);
+    }
+
     pub fn start_command(self: &Arc<Self>) -> CommandReturn {
         self.state.lock().unwrap().join_pending = true;
         CommandReturn(self.clone())
@@ -362,18 +370,41 @@ impl StatementDecision {
             .collect()
     }
 
+    // Called under the original source lock. Timer readiness alone cannot
+    // take a later local phase or detach an exclusively remote wait.
+    pub(crate) fn cleanup_due_now(&self, local: Option<Instant>) -> Option<Instant> {
+        let state = self.state.lock().unwrap();
+        let now = Instant::now();
+        if let Some(first) = state.first(&self.view) {
+            return (now >= self.cut(&state, &first)).then_some(first.at);
+        }
+        let start = state.settled_at?.max(local?);
+        (now >= start + self.timeout).then_some(start)
+    }
+
     pub async fn cleanup_due(&self, local: Instant) -> Instant {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let settled = self.state.lock().unwrap().settled_at;
+            let settled = {
+                let state = self.state.lock().unwrap();
+                state
+                    .settled_at
+                    .filter(|_| state.first(&self.view).is_none())
+            };
             if let Some(at) = settled {
                 let start = at.max(local);
                 tokio::select! {
                     first = self.due() => return first.at,
-                    _ = tokio::time::sleep_until(start + self.timeout) => return start,
+                    _ = tokio::time::sleep_until(start + self.timeout) => {
+                        if let Some(at) = self.cleanup_due_now(Some(local)) {
+                            return at;
+                        }
+                    }
+                    _ = changed => continue,
                 }
+                continue;
             }
             tokio::select! {
                 first = self.due() => return first.at,

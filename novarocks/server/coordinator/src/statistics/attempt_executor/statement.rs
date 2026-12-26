@@ -20,6 +20,7 @@ use super::super::application::{
     StatisticsTableTarget, StatisticsTargetCapture, StatisticsTargetResolver,
 };
 use super::*;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
     StatementCommandCompletion,
@@ -586,7 +587,9 @@ impl GovernedStatementResidual for StatementResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.original.poll_exit(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.original
+            .poll_exit(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }
