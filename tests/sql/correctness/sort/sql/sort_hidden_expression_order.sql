@@ -39,3 +39,11 @@ SELECT id
 FROM ${case_db}.t_sort_hidden_expression_order
 ORDER BY ABS(COALESCE(base, 0) - COALESCE(delta, 0)) ASC, id DESC
 LIMIT 5;
+
+-- query 5
+SELECT element_at(m,1) AS carried
+FROM (VALUES (2,MAP(ARRAY[1],ARRAY[9])), (1,MAP(ARRAY[1],ARRAY[8]))) t(k,m)
+ORDER BY k + 1;
+
+-- query 6
+SELECT x, dense_rank() OVER (ORDER BY x) AS r FROM (VALUES NULL,1) t(x) ORDER BY x;

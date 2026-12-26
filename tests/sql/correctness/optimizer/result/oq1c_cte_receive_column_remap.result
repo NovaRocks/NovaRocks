@@ -44,7 +44,7 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:SORT BY [k ASC NULLS FIRST]
+1:SORT BY [k ASC NULLS LAST]
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   2:GATHER
       Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}

@@ -49,3 +49,9 @@ FROM (
 ) t
 WHERE rk <= 2
 ORDER BY grp ASC, rk ASC, id ASC;
+
+-- query 5
+SELECT id, r FROM (
+    SELECT id, rank() OVER (PARTITION BY g ORDER BY x + 1) AS r
+    FROM (VALUES (1,1,2),(2,1,2),(3,1,NULL),(4,2,3),(5,2,NULL)) t(id,g,x)
+) t WHERE r <= 1 ORDER BY id;

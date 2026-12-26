@@ -43,3 +43,9 @@ SELECT
     COUNT(v) OVER (PARTITION BY grp ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cnt_v
 FROM ${case_db}.t_analytic_count_window_nulls
 ORDER BY grp, ts;
+
+-- query 4
+SELECT i, count(*) OVER w AS n, count(x) OVER w AS present_n, sum(x) OVER w AS total
+FROM (VALUES (1,BIGINT '2'),(2,NULL),(3,BIGINT '-2'),(4,NULL)) t(i,x)
+WINDOW w AS (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+ORDER BY i;

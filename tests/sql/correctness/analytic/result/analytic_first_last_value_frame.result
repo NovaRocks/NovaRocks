@@ -6,3 +6,9 @@ A	2	6	5	7
 A	3	7	5	7
 B	1	NULL	NULL	9
 B	2	9	NULL	9
+
+-- query 4
+-- types	varchar(1)	double	double	double
+tag	tail_value	head_value	explicit_head
+a	NaN	1.0	1.0
+p	NaN	1.0	1.0

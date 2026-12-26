@@ -50,3 +50,9 @@ SELECT
     ) AS last_v
 FROM ${case_db}.t_analytic_first_last_value_frame
 ORDER BY grp, ts;
+
+-- query 4
+SELECT tag, last_value(d) OVER (ORDER BY d ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS tail_value,
+       first_value(d) OVER (ORDER BY d) AS head_value,
+       first_value(d) OVER (ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS explicit_head
+FROM (VALUES ('p',1e0),('a',nan())) t(tag,d) ORDER BY tag;

@@ -56,3 +56,9 @@ SELECT ts,
 FROM ${case_db}.t_analytic_rows_following_empty_frame
 WINDOW w AS (PARTITION BY grp ORDER BY ts ROWS BETWEEN 1 PRECEDING AND (4-ts) FOLLOWING EXCLUDE CURRENT ROW)
 ORDER BY ts;
+
+-- query 5
+SELECT i, count(*) OVER w AS n, count(x) OVER w AS present_n, sum(x) OVER w AS total
+FROM (VALUES (1,BIGINT '2'),(2,NULL),(3,BIGINT '-2'),(4,NULL)) t(i,x)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)
+ORDER BY i;

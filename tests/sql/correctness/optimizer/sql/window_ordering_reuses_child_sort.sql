@@ -28,5 +28,12 @@ FROM (
         UNION ALL SELECT 1 AS id, 10 AS v
         UNION ALL SELECT 3 AS id, 30 AS v
     ) t
-    ORDER BY id
+    ORDER BY id NULLS FIRST
 ) s;
+
+-- query 2
+-- @explain_contains=SORT BY [id ASC NULLS LAST]
+-- @explain_contains=SORT BY [id ASC NULLS FIRST]
+SELECT id, sum(v) OVER (ORDER BY id NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
+FROM (SELECT id, v FROM (VALUES (NULL,10),(1,20),(2,30)) t(id,v) ORDER BY id) s
+ORDER BY id NULLS FIRST;

@@ -40,3 +40,16 @@ SELECT id, k, s
 FROM ${case_db}.t_topn_null_order_limit_offset
 ORDER BY k ASC NULLS LAST, s DESC NULLS FIRST, id ASC
 OFFSET 1 LIMIT 4;
+
+-- query 5
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x LIMIT 2;
+
+-- query 6
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST LIMIT 2;
+
+-- query 7
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x DESC LIMIT 2;
+
+-- query 8
+SELECT id, k FROM ${case_db}.t_topn_null_order_limit_offset
+ORDER BY k, id OFFSET 2 LIMIT 3;
