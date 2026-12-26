@@ -975,8 +975,8 @@ pub fn program_result(
                     functions,
                     ..
                 } => {
-                    for root in partition_exprs.iter_mut().chain(order_by_exprs) {
-                        *root = next();
+                    for key in partition_exprs.iter_mut().chain(order_by_exprs) {
+                        key.expr = next();
                     }
                     for function in functions {
                         for root in &mut function.args {

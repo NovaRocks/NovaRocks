@@ -236,8 +236,11 @@ impl WindowOperatorFactory {
                 format!("compiled local node {at} is not an Analytic"),
             ));
         };
-        let mut sites = partition_exprs.to_vec();
-        sites.extend_from_slice(order_by_exprs);
+        let mut sites: Vec<_> = partition_exprs
+            .iter()
+            .chain(order_by_exprs)
+            .map(|key| key.expr)
+            .collect();
         let mut calls = Vec::with_capacity(functions.len());
         for (ordinal, function) in functions.iter().enumerate() {
             let call = novarocks_local_program::checked_program_ordinal(ordinal)

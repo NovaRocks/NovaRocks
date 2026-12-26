@@ -173,7 +173,7 @@ impl GroupedTopNOperatorFactory {
         for key in order_by {
             let site = key.expr;
             let ty = root_value_type(&program, site)?;
-            if !comparator.supports_value_type(&ty) {
+            if !comparator.supports_grouped_state_key(&ty) {
                 return Err(program_binding_failure(
                     PlanBindingKind::InvalidAssignment,
                     "GroupedTopN key is outside its exact comparison domain",

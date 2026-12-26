@@ -435,17 +435,13 @@ impl JoinKeyMatch {
     }
 }
 
-/// Complete identity of an ordered value comparison algorithm.
-///
-/// A variant freezes scalar interpretation and equality consistency. Direction
-/// and NULL placement remain properties of the ordered key. Any semantic
-/// change requires a new variant.
+/// Ordered key semantics shared by this release. Direction and NULL placement
+/// belong to each key. Optional reductions install a subset of the domain.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum OrderedComparisonAlgorithm {
-    /// NovaRocks scalar comparison. LARGEINT and Decimal128 compare as signed
-    /// integers, physical Date32 and Timestamp use their Arrow epoch values,
-    /// and text compares by unsigned UTF-8 bytes. Ordered runtime filters
-    /// consume nominal temporal relation keys. The key supplies NULL placement.
+    /// Compare complete declarations. IEEE zero signs and NaN payloads are
+    /// peers, CHAR uses virtual right padding, and temporal values use their
+    /// relation key. ARRAY and ROW compare reachable members in order.
     ScalarOrderV1,
 }
 
@@ -456,9 +452,18 @@ impl OrderedComparisonAlgorithm {
         }
     }
 
-    /// Capability for a complete logical value domain. A signed LARGEINT
-    /// comparison cannot be borrowed by an unrelated binary carrier.
     pub fn supports_value_type(self, ty: &crate::FunctionValueType) -> bool {
+        let Ok(supported) =
+            is_orderable_observed(ty.value_type(), |_| Ok::<_, std::convert::Infallible>(()));
+        supported
+    }
+
+    /// Grouped-state TopN compares plain text bytes and signed scalars.
+    pub fn supports_grouped_state_key(self, ty: &crate::FunctionValueType) -> bool {
+        if matches!(ty.value_type().kind(), ValueKind::BoundedCharacter(character) if character.kind() == CharacterKind::Char)
+        {
+            return false;
+        }
         let identity = if crate::is_largeint_data_type(ty.data_type()) {
             ty.logical_type() == crate::ValueLogicalType::LargeInt
         } else {
@@ -472,17 +477,11 @@ impl OrderedComparisonAlgorithm {
     pub fn supports_runtime_filter_key(self, ty: &crate::FunctionValueType) -> bool {
         match (self, ty.value_type().temporal()) {
             (Self::ScalarOrderV1, Some(temporal)) => temporal.carrier() == *ty.data_type(),
-            (_, None) => self.supports_value_type(ty),
+            (_, None) => self.supports_grouped_state_key(ty),
         }
     }
 
-    /// Reports the exact Arrow scalar domain frozen by this revision.
-    ///
-    /// Floating-point types are excluded until NaN and signed-zero behavior is
-    /// frozen across planning, reduction and execution. Unsigned, nested,
-    /// dictionary, general binary and alternate string or temporal carriers
-    /// likewise require a future explicit algorithm revision.
-    pub fn supports_order_key(self, data_type: &DataType) -> bool {
+    fn supports_order_key(self, data_type: &DataType) -> bool {
         match self {
             Self::ScalarOrderV1 => {
                 matches!(
@@ -629,6 +628,31 @@ mod tests {
     }
 
     #[test]
+    fn ordering_does_not_widen_reduction_or_runtime_filter_eligibility() {
+        use crate::{
+            CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
+            ValueTypeStorageLifetime,
+        };
+        let storage = ValueTypeStorageLifetime::pure();
+        let char_type = FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 3).unwrap()),
+                true,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&DataType::Utf8, storage).unwrap(),
+        )
+        .unwrap();
+        let order = OrderedComparisonAlgorithm::ScalarOrderV1;
+        for ty in [char_type, FunctionValueType::new(DataType::Float64, true)] {
+            assert!(order.supports_value_type(&ty));
+            assert!(!order.supports_runtime_filter_key(&ty));
+            assert!(!order.supports_grouped_state_key(&ty));
+        }
+    }
+
+    #[test]
     fn ordered_runtime_filters_admit_the_typed_temporal_key() {
         use crate::{
             FunctionValueType, TemporalPrecision, TemporalType, ValueKind, ValueLayout,
@@ -651,7 +675,8 @@ mod tests {
             .unwrap();
             assert!(algorithm.supports_runtime_filter_key(&typed));
             if matches!(carrier, DataType::FixedSizeBinary(_)) {
-                assert!(!algorithm.supports_value_type(&typed));
+                assert!(algorithm.supports_value_type(&typed));
+                assert!(!algorithm.supports_grouped_state_key(&typed));
                 let untyped = FunctionValueType::new(carrier, false);
                 assert!(!algorithm.supports_runtime_filter_key(&untyped));
             }
