@@ -403,9 +403,18 @@ impl Access {
 
 #[tokio::test(flavor = "current_thread")]
 async fn refresh_and_explain_check_the_reads_as_the_caller_with_submitted_groups() {
+    assert_refresh_as_caller("mv_owner").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_blank_target_owner_does_not_change_the_caller() {
+    assert_refresh_as_caller(" ").await;
+}
+
+async fn assert_refresh_as_caller(owner: &str) {
     for explain in [false, true] {
         let access = Access::new();
-        let source = access.source(None, definer("mv_owner"));
+        let source = access.source(None, definer(owner));
         let mut statement = Statement::new().await;
         let original = if explain {
             statement.explain(&source)
@@ -496,28 +505,6 @@ async fn a_missing_target_owner_is_refused_before_any_lookup() {
         assert!(reads(&access.policy).is_empty());
         statement.close().await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_blank_target_owner_does_not_change_the_caller() {
-    let access = Access::new();
-    let source = access.source(None, definer(" "));
-    let mut statement = Statement::new().await;
-    let original = statement.explain(&source);
-    assert!(matches!(
-        statement.run(original).await,
-        Ok(MvRefreshPreparationOutput::Explain(_))
-    ));
-    assert!(access.resolved().is_empty());
-    assert_eq!(
-        reads(&access.policy),
-        [(
-            "test-user".into(),
-            vec!["test-group".into()],
-            select("orders")
-        )]
-    );
-    statement.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
