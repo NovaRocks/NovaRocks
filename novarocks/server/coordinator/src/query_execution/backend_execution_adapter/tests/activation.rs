@@ -363,6 +363,7 @@ async fn interrupted(at: Pause, expires: bool) {
         check_projection(computed, &manifest);
         if expires {
             tokio::time::advance(Duration::from_secs(30)).await;
+            control.expire_deadlines();
         } else {
             root.statement
                 .cancel(CancellationReason::ClientDisconnected);

@@ -536,7 +536,13 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     entered = entered => entered.unwrap(),
                     _ = &mut run => panic!("statement escaped property authorization"),
                 }
-                assert!(registration.admission().is_none());
+                // Preparation registers the original statement before it submits to admission.
+                let admission = &registration
+                    .admission()
+                    .expect("claimed statement")
+                    .admission;
+                assert!(admission.queued_at().is_none());
+                assert!(admission.granted_at().is_none());
                 assert_eq!(workload.admission.snapshot().admitted_queries, 0);
                 assert_eq!(workload.admission.snapshot().queued_queries, 0);
                 let checked = control
@@ -573,7 +579,9 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                         "{sql} {calls:?}"
                     );
                 }
-                assert!(registration.admission().is_none());
+                assert!(admission.queued_at().is_none());
+                assert!(admission.granted_at().is_none());
+                assert!(admission.released_at().is_none());
                 assert_eq!(session.selected_queries.lock().unwrap().len(), 1);
                 session.close();
                 assert_eq!(
