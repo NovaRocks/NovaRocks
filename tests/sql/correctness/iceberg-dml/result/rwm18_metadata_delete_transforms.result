@@ -79,52 +79,31 @@ true
 -- query 40
 -- types	bigint
 id
-3
-5
-
--- query 45
--- types	varchar	bigint	boolean	boolean
-operation	physical_rows	removed_data_files	no_new_delete_files
-delete	2	true	true
-
--- query 48
--- types	boolean
-added_positions
-true
-
--- query 49
--- types	boolean
-has_delete_file
-true
-
--- query 50
--- types	bigint
-id
 1
 4
 6
 
--- query 55
+-- query 45
 -- types	varchar	bigint	boolean	boolean
 operation	physical_rows	removed_data_files	no_new_delete_files
 delete	1	true	true
 
--- query 59
+-- query 49
 -- types	boolean
 added_positions
 NULL
 
--- query 60
+-- query 50
 -- types	boolean
 has_delete_file
 false
 
--- query 61
+-- query 51
 -- types	bigint
 id
 3
 
--- query 65
+-- query 55
 -- types	bigint
 id
 3
@@ -133,7 +112,7 @@ id
 9
 10
 
--- query 68
+-- query 58
 -- types	bigint
 id
 3
@@ -141,24 +120,24 @@ id
 8
 10
 
--- query 71
+-- query 61
 -- types	bigint
 id
 3
 5
 8
 
--- query 73
+-- query 63
 -- types	bigint
 snapshots
 1
 
--- query 75
+-- query 65
 -- types	bigint
 snapshots
 1
 
--- query 78
+-- query 68
 -- types	bigint
 id
 1

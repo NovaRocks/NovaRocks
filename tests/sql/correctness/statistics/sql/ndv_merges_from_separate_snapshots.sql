@@ -16,8 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- The nearest sketches of two columns are registered on different snapshots, one
--- by NovaRocks and one by Spark. Queries use both, and an INSERT merges both.
+-- The nearest sketches of two columns are registered on different snapshots. Queries use both, and an INSERT merges both.
 
 -- query 1
 -- @skip_result_check=true
@@ -28,30 +27,14 @@ INSERT INTO ice_rest.ndv_split_${uuid0}.split_rows
 ANALYZE ice_rest.ndv_split_${uuid0}.split_rows WITH (columns = ARRAY['id']);
 INSERT INTO ice_rest.ndv_split_${uuid0}.split_rows
   SELECT 100 + n, 10 + n % 10 FROM TABLE(sequence(1, 100)) AS numbers(n);
+ANALYZE ice_rest.ndv_split_${uuid0}.split_rows WITH (columns = ARRAY['k']);
 
 -- query 2
--- Iceberg's own procedure measures only k, on the second snapshot.
--- @result_contains=NDV_SPLIT_SOURCES_OK
+-- ANALYZE also registers the sketch of id again. Another engine's ANALYZE of k does not.
+-- @result_contains=SKETCHES 1:id=100 2:k=20
 shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-ndv-XXXXXX.scala")"
-trap 'rm -f "$tmp_scala"' EXIT
-cat > "$tmp_scala" <<'SPARK_SCALA'
-import scala.jdk.CollectionConverters._
-import org.apache.iceberg.spark.Spark3Util
-
-spark.sql("CALL ice_rest.system.compute_table_stats(table => 'ndv_split_${uuid0}.split_rows', columns => array('k'))").collect()
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ndv_split_${uuid0}.split_rows")
-val snapshots = table.snapshots().asScala.toSeq.sortBy(_.sequenceNumber()).map(_.snapshotId())
-val columns = table.statisticsFiles().asScala.map(file =>
-  file.snapshotId() -> file.blobMetadata().asScala.flatMap(_.fields().asScala).map(_.toInt).toSet
-).toMap
-require(snapshots.size == 2, "expected two snapshots: " + snapshots)
-require(columns == Map(snapshots(0) -> Set(1), snapshots(1) -> Set(2)), "each snapshot must register one column: " + columns)
-println("NDV_SPLIT_SOURCES_OK")
-SPARK_SCALA
-spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala" 2>&1)"
-printf '%s\n' "$spark_out"
-printf '%s\n' "$spark_out" | grep -F "NDV_SPLIT_SOURCES_OK"
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ndv_split_${uuid0}' 'split_rows' keep-sketch k
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ndv_split_${uuid0}' 'split_rows' sketches
 
 -- query 3
 -- id is 100: the second hundred was written without statistics and never

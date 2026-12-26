@@ -70,7 +70,6 @@ heavy = { reason = "fixture", detail = "Coordinator restart with a private REST 
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_backing_table_physical_purge]
-spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
@@ -136,7 +135,6 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_partition_affinity]
-spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
@@ -422,34 +420,37 @@ heavy = { reason = "fixture", detail = "Coordinator restart with a private REST 
 sequential_reason = { kind = "derived" }
 
 [case_conditions.novarocks_mv_recursive_schema]
-spark = true
 explicit_only = false
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_mv_visible_content_encodings]
 spark = true
-explicit_only = false
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark writes the Parquet encodings that the refresh compares" }
 
 [case_conditions.novarocks_rest_minio_mv_table_read_by_spark]
 spark = true
-explicit_only = false
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark reads the MV storage table" }
 
 [case_conditions.spark_mv_pending_external_maintenance]
 spark = true
-explicit_only = false
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "derived" }
+heavy = { reason = "fixture", detail = "Spark maintains the MV storage table from outside" }
 
 [case_conditions.spark_rest_minio_v3_mv_direct_read]
 spark = true
-explicit_only = false
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark reads the MV storage table" }
 
 [case_conditions.trino_mv_column_names]
 explicit_only = false

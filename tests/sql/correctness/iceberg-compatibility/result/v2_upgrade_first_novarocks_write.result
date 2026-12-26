@@ -1,5 +1,11 @@
--- query 3
+-- query 4
 -- types	varchar(12)	bigint	bigint	bigint
 first_write	total_rows	assigned_rows	unique_rows
 empty-insert	4	0	0
 insert	5	5	5
+
+-- query 7
+-- types	varchar(13)	array(bigint)
+source	row_ids
+partitioned	[0,1,2,3,4]
+unpartitioned	[0,1,2,3,4]

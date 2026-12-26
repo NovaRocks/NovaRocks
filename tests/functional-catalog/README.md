@@ -585,6 +585,7 @@ Applying already-published delete records during scans belongs to iceberg.delete
 - `sql-case:iceberg-dml/rwm18_explain_delete`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_existing_deletes`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_identity`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_nanosecond_transform`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_null_partition`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_partition_evolution`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_row_level_fallback`
@@ -611,6 +612,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 **SQL primary**
 
 - `sql-case:iceberg-dml/connector_data_mutation_add_files`
+- `sql-case:iceberg-dml/connector_data_mutation_add_files_legacy_layouts`
 - `sql-case:iceberg-dml/connector_data_mutation_add_files_nested`
 - `sql-case:iceberg-dml/create_insert_select`
 - `sql-case:iceberg-dml/ctas`
@@ -678,7 +680,8 @@ Iceberg metadata and data compatibility across engines
 
 **SQL primary**
 
-- `sql-case:iceberg-compatibility/java_timestamptz_write_adaptation`
+- `sql-case:iceberg-compatibility/append_without_sketches_keeps_ndv`
+- `sql-case:iceberg-compatibility/composite_scan_units`
 - `sql-case:iceberg-compatibility/java_uuid_write_rejected`
 - `sql-case:iceberg-compatibility/java_variant_bounds_hint`
 - `sql-case:iceberg-compatibility/java_variant_dv_delete`
@@ -686,22 +689,19 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/java_variant_shredded_read`
 - `sql-case:iceberg-compatibility/java_variant_timestamp_render`
 - `sql-case:iceberg-compatibility/java_variant_unshredded_read`
-- `sql-case:iceberg-compatibility/java_variant_write_rejected`
 - `sql-case:iceberg-compatibility/novarocks_affine_write_read_by_spark`
 - `sql-case:iceberg-compatibility/novarocks_mor_lineage_spark_read`
 - `sql-case:iceberg-compatibility/novarocks_rest_minio_v2_position_delete_read_by_spark`
+- `sql-case:iceberg-compatibility/row_group_scan_units`
 - `sql-case:iceberg-compatibility/rwm16_append_manifests_read_by_spark`
 - `sql-case:iceberg-compatibility/rwm16_row_delta_manifests_read_by_spark`
 - `sql-case:iceberg-compatibility/rwm18_metadata_delete_read_by_spark`
-- `sql-case:iceberg-compatibility/spark_append_keeps_ndv`
 - `sql-case:iceberg-compatibility/spark_fixed_width_writes`
 - `sql-case:iceberg-compatibility/spark_multi_dv_puffin_novarocks_dml`
 - `sql-case:iceberg-compatibility/spark_rest_delete_applicability`
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
-- `sql-case:iceberg-compatibility/spark_rest_minio_composite_scan_units`
-- `sql-case:iceberg-compatibility/spark_rest_minio_row_group_scan_units`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_metadata_tables`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_partition_evolution`
@@ -714,9 +714,11 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_schema_readd`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_timestamp_ns`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_update_merge`
-- `sql-case:iceberg-compatibility/spark_v2_upgrade_first_novarocks_write`
 - `sql-case:iceberg-compatibility/spark_v2_upgrade_lineage_mor`
+- `sql-case:iceberg-compatibility/timestamptz_write_adaptation`
 - `sql-case:iceberg-compatibility/trc6c_temporal_add_files_range`
+- `sql-case:iceberg-compatibility/v2_upgrade_first_novarocks_write`
+- `sql-case:iceberg-compatibility/variant_write_rejected`
 - `sql-case:iceberg-compatibility/writer_wide_page`
 - `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
 
@@ -2139,6 +2141,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/analyze_target_replaced`
 - `sql-case:statistics/ancestor_ndv_survives_table_advance`
 - `sql-case:statistics/collect_on_write_snapshot_truth`
+- `sql-case:statistics/collect_on_write_spark_parent`
 - `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
 - `sql-case:statistics/insert_updates_only_columns_with_ndv`
 - `sql-case:statistics/ndv_merges_from_separate_snapshots`

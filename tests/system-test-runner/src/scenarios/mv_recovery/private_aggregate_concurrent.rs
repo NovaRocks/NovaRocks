@@ -584,7 +584,7 @@ fn verify_compaction_race(
         .scenario_root()
         .join("aggregate-compaction-position-proof");
     fs::create_dir_all(&dir)?;
-    let compacted = super::private_aggregate_maintenance::spark_rewrite(
+    let compaction = super::private_aggregate_maintenance::compact_state(
         context,
         fixture,
         "ns",
@@ -592,6 +592,7 @@ fn verify_compaction_race(
         old_head,
         &dir,
     )?;
+    let compacted = compaction.after;
     let replacement = load_metadata(context, rest, "ns", &race.state)?;
     ensure!(
         window_snapshot(&replacement)? == compacted
@@ -663,8 +664,7 @@ fn verify_compaction_race(
         rewrite_oracle::CompactionOracle {
             state: &race.state,
             result: &race.storage,
-            old_state: old_head,
-            compacted_state: compacted,
+            compaction: &compaction,
             applied_state: published.t,
             result_snapshot: published.s,
             count_column: "n",
@@ -677,7 +677,7 @@ fn verify_compaction_race(
         &dir,
     )?;
     let file = strict_replay_marker_field(&position, "file")
-        .context("Spark DV proof has no referenced data file")?;
+        .context("the position proof has no data file")?;
     ensure!(
         b_trace
             .objects
@@ -691,7 +691,7 @@ fn verify_compaction_race(
         &json!({
             "a": actor_a.trace(a_offset)?, "b": b_trace, "actual_late_a": late.trace(),
             "t_uuid": race.state_uuid, "old_t": old_head, "compacted_t": compacted,
-            "pinned_java_dv_receipt": position, "publication": published,
+            "physical_dv_receipt": position, "publication": published,
             "terminal": {"query_id": terminal.query_id, "pages": terminal.pages, "update_count": terminal.update_count},
         }),
     )?;

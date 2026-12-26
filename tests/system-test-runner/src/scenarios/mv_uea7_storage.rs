@@ -95,7 +95,8 @@ impl Scenario for MvStorageContract {
         deadline: Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let (rest, launch) =
-            ManagedMvRestFixture::start_recorded(scenario_root, CATALOG, deadline)?;
+            ManagedMvRestFixture::start_with_spark_unbound(scenario_root, deadline)?
+                .launch_recorded(scenario_root, CATALOG)?;
         let barrier_dir = scenario_root.join("mv-rewrite-final-barrier");
         fs::create_dir_all(&barrier_dir).context("create final MV rewrite barrier directory")?;
         let mut fixture = self

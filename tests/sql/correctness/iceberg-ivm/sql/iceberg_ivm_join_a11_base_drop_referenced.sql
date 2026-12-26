@@ -55,15 +55,10 @@ FROM join_mv_${uuid0}
 ORDER BY id, label;
 
 -- query 5
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-join-a11-drop-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.join_right_${uuid0} DROP COLUMN label;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'join_right_${uuid0}' drop-column label
 
 -- query 6
 -- @skip_result_check=true

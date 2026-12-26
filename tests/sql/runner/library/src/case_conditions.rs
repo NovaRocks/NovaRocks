@@ -204,6 +204,10 @@ impl CaseRequirements {
             !self.explicit_only() || c.heavy.is_some(),
             "explicit_only requires a heavy declaration"
         );
+        ensure!(
+            c.spark != Some(true) || self.explicit_only(),
+            "spark requires explicit_only: the default scope runs without Spark"
+        );
         if let Some(heavy) = &c.heavy {
             ensure!(!heavy.detail.trim().is_empty(), "heavy requires detail");
         }

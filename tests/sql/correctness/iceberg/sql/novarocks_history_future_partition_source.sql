@@ -17,15 +17,15 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- Official SDK commits write snapshot S0 under schema0 (`id BIGINT` only) and
--- tag it; afterwards `future INT` is added and identity(future) becomes the
+-- NovaRocks writes snapshot S0 under schema0 (`id BIGINT` only) and tags it;
+-- afterwards the REST catalog adds `future INT` and makes identity(future) the
 -- default partition spec. Both evolution steps are metadata-only, so S0 stays
 -- the only and current snapshot. Historical reads of S0 return schema0 and the
 -- complete S0 bag instead of resolving the current default spec against
 -- schema0; Current UPDATE/MERGE retain their existing supported partition-moving
--- behavior and commit using the current schema and default spec. The SDK
--- independently checks current values, partition placement and retained S0.
--- S0's snapshot id is assigned by the SDK at run time and the runner has no
+-- behavior and commit using the current schema and default spec. The catalog
+-- metadata independently shows the current spec and the retained S0.
+-- NovaRocks assigns S0's snapshot id at run time and the runner has no
 -- variable capture, so the numeric selector is reached through
 -- FOR SYSTEM_TIME AS OF: S0 is the only snapshot-log entry, which resolves to
 -- the same SnapshotId(S0) selector the tag and a literal id produce.
@@ -36,103 +36,89 @@ USE ice_rest.${case_db};
 SET SESSION novarocks_enable_materialized_view_rewrite = false;
 
 -- query 2
--- @skip_result_check=true
--- @result_contains=FUTURE_PARTITION_SOURCE_READY
-shell: set -eu
-uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:?resolved fixture publication required}")"
-uea_receipts="$uea_workspace/tests/sql/.runtime/iceberg-read-policy/${uuid0}"
-mkdir -p "$uea_receipts"
-uea_scala="$uea_receipts/evolved.scala"
-uea_log="$uea_receipts/evolved.log"
-cat "$uea_workspace/tests/sql/fixtures/iceberg-delete-applicability/generate.scala" "$uea_workspace/tests/sql/fixtures/iceberg-read-policy/fixture.scala" > "$uea_scala"
-cat >> "$uea_scala" <<'SCALA'
-try {
-    DeleteApplicabilityFixture.initialize(org.apache.spark.sql.SparkSession.active, "${case_db}", "future_partition_source")
-    MetadataHistoryFixture.futureSourceInitialize("${case_db}")
-} catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
-SCALA
-if ! "$uea_workspace/docker/iceberg-rest/spark-shell.sh" "$uea_scala" > "$uea_log" 2>&1; then tail -80 "$uea_log" >&2; exit 1; fi
-grep -q '^FUTURE_PARTITION_SOURCE_READY$' "$uea_log" || { tail -80 "$uea_log" >&2; exit 1; }
-grep '^UEA4G_RECEIPT ' "$uea_log" > "$uea_receipts/evolved.jsonl"
-printf 'FUTURE_PARTITION_SOURCE_READY\n'
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'future_partition_source' create id 'long!' --property format-version=3 --property write.row-lineage=true --property novarocks.update.mode=merge-on-read
 
 -- query 3
+-- @skip_result_check=true
+INSERT INTO future_partition_source VALUES (1);
+ALTER TABLE future_partition_source EXECUTE create_tag(name => 'future_before_partition', replace => false, if_not_exists => false);
+
+-- query 4
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'future_partition_source' add-column future int
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'future_partition_source' add-partition-field 'identity(future)'
+
+-- query 5
 -- Tag read of S0: the relation is schema0, whose only visible column is `id`.
 SELECT * FROM future_partition_source FOR VERSION AS OF 'future_before_partition';
 
--- query 4
+-- query 6
 SELECT id, typeof(id) AS id_type FROM future_partition_source FOR VERSION AS OF 'future_before_partition' ORDER BY id;
 
--- query 5
+-- query 7
 -- Snapshot-log resolution of the same SnapshotId(S0) selector.
 SELECT * FROM future_partition_source FOR TIMESTAMP AS OF '2999-12-31 00:00:00';
 
--- query 6
+-- query 8
 -- The Current relation reads S0 through the current schema.
 SELECT id, future FROM future_partition_source ORDER BY id;
 
--- query 7
+-- query 9
 SELECT count() AS snapshot_count FROM "future_partition_source$snapshots";
 
--- query 8
+-- query 10
 -- @skip_result_check=true
 UPDATE future_partition_source SET future = 7 WHERE id = 1;
 
--- query 9
+-- query 11
 -- @skip_result_check=true
 MERGE INTO future_partition_source AS t
 USING (SELECT 1 AS id, 9 AS future) AS s
 ON t.id = s.id
 WHEN MATCHED THEN UPDATE SET future = s.future;
 
--- query 10
+-- query 12
 SELECT count() AS snapshot_count FROM "future_partition_source$snapshots";
 
--- query 11
+-- query 13
 SELECT id, future FROM future_partition_source ORDER BY id;
 
--- query 12
+-- query 14
 SELECT * FROM future_partition_source FOR VERSION AS OF 'future_before_partition';
 
--- query 13
--- @skip_result_check=true
--- @result_contains=FUTURE_PARTITION_SOURCE_CURRENT
-shell: set -eu
-uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:?resolved fixture publication required}")"
-uea_receipts="$uea_workspace/tests/sql/.runtime/iceberg-read-policy/${uuid0}"
-mkdir -p "$uea_receipts"
-uea_scala="$uea_receipts/current.scala"
-uea_log="$uea_receipts/current.log"
-cat "$uea_workspace/tests/sql/fixtures/iceberg-delete-applicability/generate.scala" "$uea_workspace/tests/sql/fixtures/iceberg-read-policy/fixture.scala" > "$uea_scala"
-cat >> "$uea_scala" <<'SCALA'
-try {
-    DeleteApplicabilityFixture.initialize(org.apache.spark.sql.SparkSession.active, "${case_db}", "future_partition_source")
-    MetadataHistoryFixture.futureSourceObserveCurrent("${case_db}")
-} catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
-SCALA
-if ! "$uea_workspace/docker/iceberg-rest/spark-shell.sh" "$uea_scala" > "$uea_log" 2>&1; then tail -80 "$uea_log" >&2; exit 1; fi
-grep -q '^FUTURE_PARTITION_SOURCE_CURRENT$' "$uea_log" || { tail -80 "$uea_log" >&2; exit 1; }
-grep '^UEA4G_RECEIPT ' "$uea_log" > "$uea_receipts/current.jsonl"
-python3 - "$uea_receipts/evolved.jsonl" "$uea_receipts/current.jsonl" <<'PY'
-import json, sys
-def pointer(path, record):
-    rows = [json.loads(line.split(" ", 1)[1]) for line in open(path) if line.startswith("UEA4G_RECEIPT ")]
-    rows = [row for row in rows if row.get("record") == record]
-    if len(rows) != 1:
-        sys.exit(f"expected exactly one {record} receipt in {path}, found {len(rows)}")
-    return rows[0]
-before = pointer(sys.argv[1], "future_partition_source_evolved")
-after = pointer(sys.argv[2], "future_partition_source_current")
-if before["table_uuid"] != after["table_uuid"] or before["historical_snapshot"] != after["historical_snapshot"]:
-    sys.exit("partition-moving DML changed the table or historical snapshot identity")
-if before["metadata_file"] == after["metadata_file"] or before["snapshot"] == after["snapshot"]:
-    sys.exit("partition-moving DML did not produce a new committed state")
-PY
-printf 'FUTURE_PARTITION_SOURCE_CURRENT\n'
+-- query 15
+-- The rows are now in the file of the current partition.
+SELECT f."partition".future AS future, f.record_count
+FROM "future_partition_source$files" AS f WHERE f.content = 0 AND f."partition".future = 9;
 
--- query 14
+-- query 16
+-- @result_contains=FUTURE_PARTITION_SOURCE_CURRENT
+shell: python3 - '${iceberg_rest_uri}/v1/namespaces/${case_db}/tables/future_partition_source' <<'PYTHON'
+import json
+import sys
+from urllib.request import urlopen
+
+with urlopen(sys.argv[1], timeout=15) as response:
+    metadata = json.load(response)["metadata"]
+schemas = {schema["schema-id"]: schema["fields"] for schema in metadata["schemas"]}
+specs = {spec["spec-id"]: spec["fields"] for spec in metadata["partition-specs"]}
+tagged = metadata["refs"]["future_before_partition"]["snapshot-id"]
+historical, = [item for item in metadata["snapshots"] if item["snapshot-id"] == tagged]
+history = [entry["snapshot-id"] for entry in metadata["snapshot-log"]]
+assert len(history) == len(metadata["snapshots"]) == 3 and history[0] == tagged
+assert metadata["current-snapshot-id"] == history[-1] != tagged
+assert [field["name"] for field in schemas[historical["schema-id"]]] == ["id"]
+identifier, future = schemas[metadata["current-schema-id"]]
+assert (identifier["name"], future["name"], future["type"], future["required"]) == ("id", "future", "int", False)
+field, = specs[metadata["default-spec-id"]]
+assert (field["source-id"], field["transform"]) == (future["id"], "identity")
+assert [] in specs.values()
+print("FUTURE_PARTITION_SOURCE_CURRENT")
+PYTHON
+
+-- query 17
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.${case_db}.future_partition_source ;

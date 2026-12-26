@@ -16,29 +16,17 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Spark writes one Parquet data file with deliberately small row groups. The
+-- NovaRocks writes one Parquet data file with deliberately small row groups. The
 -- native BEs must service the row-group-sized workload through typed readers.
 
 -- query 1
--- @result_contains=SPARK_SQL_OK
-shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-row-group-units-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-CREATE NAMESPACE IF NOT EXISTS ice_rest.${case_db};
-DROP TABLE IF EXISTS ice_rest.${case_db}.row_group_units_${uuid0};
-CREATE TABLE ice_rest.${case_db}.row_group_units_${uuid0} (id BIGINT, payload STRING)
-USING iceberg
-TBLPROPERTIES (
-  'format-version' = '3',
-  'write.format.default' = 'parquet',
-  'write.parquet.row-group-size-bytes' = '65536');
-INSERT INTO ice_rest.${case_db}.row_group_units_${uuid0}
-SELECT id, sha2(CAST(id AS STRING), 256)
-FROM range(0, 50000, 1, 1) AS source(id);
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+-- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.row_group_units_${uuid0} (id BIGINT, payload VARCHAR)
+WITH (format_version = 3, parquet_writer_row_group_size = '64kB');
+INSERT INTO ice_rest_add_files.${case_db}.row_group_units_${uuid0}
+SELECT id, lower(to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))))
+FROM TABLE(sequence(0, 49999)) AS source(id);
 
 -- query 2
 SELECT count(*) AS n_data_files

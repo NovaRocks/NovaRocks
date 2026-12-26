@@ -44,61 +44,51 @@ rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_refresh_strategy]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_add_unrelated_column]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_drop_add_same_name]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_drop_referenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_drop_unreferenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_rename_referenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_rename_unreferenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_reorder_columns]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_type_change_referenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_uuid_changed]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -109,7 +99,6 @@ rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_target_field_id_mismatch]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -125,25 +114,21 @@ rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_a11_base_nullability_change_referenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_a11_base_rename_group_key]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_a11_base_rename_measure]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_base_partition_evolution]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -257,9 +242,11 @@ rest_isolation = "mv"
 
 [case_conditions.iceberg_ivm_delete_applicability]
 spark = true
+explicit_only = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Official Iceberg Java writers publish equality deletes, deletion vectors and file removal through the Spark container." }
 
 [case_conditions.iceberg_ivm_fan_in_aggregate_union]
 catalogs = ["ice_rest"]
@@ -277,13 +264,11 @@ rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_a11_base_drop_referenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_a11_base_type_change_referenced]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -294,19 +279,16 @@ rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_a11_base_rename_group_key]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_a11_base_rename_join_key]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_base_partition_evolution]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -347,7 +329,6 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 
 [case_conditions.iceberg_ivm_optimize_truncate_projection_refresh]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -396,7 +377,6 @@ env_inputs = []
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_mv_delete_verification_insufficient]
-spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
@@ -415,7 +395,6 @@ env_inputs = []
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_rest_ivm_change_op_delta_source]
-spark = true
 catalogs = ["ice_rest", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
@@ -476,8 +455,10 @@ rest_isolation = "mv"
 
 [case_conditions.spark_rest_minio_v3_mv_refresh]
 spark = true
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark writes the base table that NovaRocks refreshes from." }
 
 [functional]
 primary = "mv.refresh"

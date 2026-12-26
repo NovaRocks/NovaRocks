@@ -1,9 +1,3 @@
--- query 2
--- shell
-0
-IRU9_EMPTY_INT_OK rows=0 snapshot=absent id=optional-int v=optional-variant
-IRU9_FIXTURE_COMPLETE
-
 -- query 4
 -- types	varchar	varchar	boolean	boolean	boolean	boolean
 object_value	array_value	embedded_null	sql_null_value	variant_is_sql_null	sql_is_null

@@ -261,6 +261,17 @@ pub enum ScenarioFixture {
     PrivatePaimonWithSpark,
 }
 
+impl ScenarioFixture {
+    /// Whether the fixture starts Spark or needs a Spark image. The default
+    /// scenarios must run without either.
+    pub(crate) fn uses_spark(self) -> bool {
+        matches!(
+            self,
+            Self::PrivateRestWithSpark | Self::PrivatePaimonWithSpark
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ScenarioConditions {
     #[serde(skip_serializing_if = "Option::is_none")]

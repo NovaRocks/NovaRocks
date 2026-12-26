@@ -94,7 +94,9 @@ impl Scenario for LargeSchemaStatements {
             .lock()
             .map_err(|_| anyhow::anyhow!("large schema fixture lock poisoned"))?;
         ensure!(slot.is_none(), "large schema fixture already running");
-        let rest = slot.insert(IsolatedIcebergRestFixture::start_until(root, deadline)?);
+        let rest = slot.insert(IsolatedIcebergRestFixture::start_with_spark_until(
+            root, deadline,
+        )?);
         fs::write(
             root.join("large-schema-runtime.json"),
             serde_json::to_vec_pretty(&rest.runtime_identity()?)?,

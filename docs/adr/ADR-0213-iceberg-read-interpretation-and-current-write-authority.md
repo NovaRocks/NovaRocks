@@ -15,7 +15,7 @@ code-anchors:
   - "novarocks/fs/src/physical_reader/parquet.rs (ParquetMetadataInspection)"
   - "novarocks/connector/iceberg/src/planning_facts.rs (PlanningAuthority)"
   - "novarocks/connector/iceberg/src/metadata_json.rs (bounded complete metadata decoding)"
-  - "tests/sql/fixtures/iceberg-read-policy/fixture.scala (MetadataHistoryFixture)"
+  - "tests/sql/correctness/iceberg/sql/novarocks_history_future_partition_source.sql"
 ---
 
 [ADR-0247](ADR-0247-footer-derived-parquet-reader-representation.md) 部分替代本记录对 supplied schema 的否决，允许 FS 从真实 footer 的标准解释派生并校验 reader 局部字节载体。原始事实、按政策隔离的解释缓存与 Current/Historical 权威继续按本记录执行。

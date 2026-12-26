@@ -792,7 +792,7 @@ prepare_root="$test_root/prepare-owner"
 mkdir -p "$prepare_root/docker/fixture-inputs" "$prepare_root/docker/iceberg-rest/runtime/local"
 cat >"$prepare_root/docker/fixture-inputs/provision.sh" <<'PROVISION'
 #!/usr/bin/env bash
-printf 'provision %s\n' "$2" >>"$PREPARE_CALLS"
+printf 'provision %s\n' "$2${5:+ $5}" >>"$PREPARE_CALLS"
 exit 0
 PROVISION
 chmod +x "$prepare_root/docker/fixture-inputs/provision.sh"
@@ -808,31 +808,36 @@ NOVAROCKS_ICEBERG_REST_MV_URI=mv
 NOVA_ENV_REST_ENV_FILE=env
 AWS_S3_ENDPOINT=s3
 ENVIRONMENT
-for expected in 0 75 23; do
+# Only the default scope leaves Spark out of the images and the services.
+for prepared in 'default 0' 'default 75' 'default 23' 'full 0' 'partial 0'; do
+  scope="${prepared% *}"; expected="${prepared#* }"
+  if [ "$scope" = default ]; then image=' --without-spark'; services=' rest rest-mv'; else image=; services=; fi
   code=0
   (
-    CI_RUN_DIR="$test_root/prepare-$expected"; mkdir -p "$CI_RUN_DIR"
+    CI_SCOPE="$scope"
+    CI_RUN_DIR="$test_root/prepare-$scope-$expected"; mkdir -p "$CI_RUN_DIR"
     CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
     export PREPARE_CALLS="$CI_RUN_DIR/calls" PREPARE_EXIT="$expected"
     REPO_ROOT="$prepare_root"
     python3() { printf 'config\n' >>"$PREPARE_CALLS"; }
     docker() {
-      [ "${*: -4}" = 'up -d --wait --no-recreate' ] || return 91
+      [[ "$*" = *" up -d --wait --no-recreate$services" ]] || return 91
       printf 'up\n' >>"$PREPARE_CALLS"
       return "$PREPARE_EXIT"
     }
     cd "$prepare_root"
     prepare_runtime
-  ) >"$test_root/prepare-$expected.log" 2>&1 || code=$?
+  ) >"$test_root/prepare-$scope-$expected.log" 2>&1 || code=$?
   [ "$code" = "$expected" ]
-  calls="$(cat "$test_root/prepare-$expected/calls")"
+  calls="$(cat "$test_root/prepare-$scope-$expected/calls")"
+  provisions="provision iceberg-rest$image"$'\n'"provision iceberg-rest-exclusive$image"
   if [ "$expected" = 0 ]; then
-    [ "$calls" = $'provision iceberg-rest\nprovision iceberg-rest-exclusive\nup\nconfig' ]
-    grep -F '| prepare runtime | PASS |' "$test_root/prepare-$expected/summary.md" >/dev/null
+    [ "$calls" = "$provisions"$'\nup\nconfig' ]
+    grep -F '| prepare runtime | PASS |' "$test_root/prepare-$scope-$expected/summary.md" >/dev/null
   else
-    [ "$calls" = $'provision iceberg-rest\nprovision iceberg-rest-exclusive\nup' ]
-    grep -F '| prepare runtime | FAIL |' "$test_root/prepare-$expected/summary.md" >/dev/null
-    ! grep -F 'BLOCKED' "$test_root/prepare-$expected/summary.md" >/dev/null
+    [ "$calls" = "$provisions"$'\nup' ]
+    grep -F '| prepare runtime | FAIL |' "$test_root/prepare-$scope-$expected/summary.md" >/dev/null
+    ! grep -F 'BLOCKED' "$test_root/prepare-$scope-$expected/summary.md" >/dev/null
   fi
 done
 # Cargo-only reaches its original gates without creating or diagnosing a fixture.

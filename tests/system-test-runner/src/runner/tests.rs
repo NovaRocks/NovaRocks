@@ -24,7 +24,7 @@ mod observed_presentation;
 mod settlement;
 
 use super::*;
-use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioFeatures, ScenarioFixture};
 
 fn declarations_for_test(
     scenarios: &[Box<dyn Scenario>],
@@ -218,6 +218,53 @@ fn invalid_features_report_all_members_and_reasons() {
     ] {
         assert!(error.contains(expected), "{error}");
     }
+}
+
+struct SparkFixture {
+    explicit: bool,
+    fixture: ScenarioFixture,
+}
+
+impl Scenario for SparkFixture {
+    fn name(&self) -> &'static str {
+        "fixture/spark"
+    }
+
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("limit")
+    }
+
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenario::ScenarioDeclaration::container("src/scenarios/test_fixture.rs")
+            .with_fixture(self.fixture)
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        self.explicit
+    }
+
+    fn run(&self, _: &mut ScenarioContext) -> Result<()> {
+        panic!("registry validation must not run a scenario")
+    }
+}
+
+#[test]
+fn only_an_explicit_scenario_may_depend_on_spark() {
+    let validate = |explicit, fixture| {
+        validate_features(&[Box::new(SparkFixture { explicit, fixture }) as Box<dyn Scenario>])
+    };
+    for fixture in [
+        ScenarioFixture::PrivateRestWithSpark,
+        ScenarioFixture::PrivatePaimonWithSpark,
+    ] {
+        validate(true, fixture).unwrap();
+        let error = validate(false, fixture).unwrap_err().to_string();
+        assert!(
+            error.contains("default System scenario fixture/spark depends on Spark"),
+            "{error}"
+        );
+    }
+    validate(false, ScenarioFixture::PrivateRest).unwrap();
 }
 
 #[test]

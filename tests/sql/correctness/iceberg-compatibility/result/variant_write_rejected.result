@@ -1,0 +1,6 @@
+-- query 18
+-- types	integer	boolean	varchar
+id	v_is_null	note_renamed
+1	true	NULL
+2	true	NULL
+3	true	NULL

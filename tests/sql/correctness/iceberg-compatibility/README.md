@@ -23,9 +23,11 @@ This suite validates cross-engine Iceberg compatibility.
 
 本地 MinIO 模式下，runner 为本次 suite 启动独有的 REST Catalog 和 MinIO，并将原 fixture env-file、端点和凭据投影给 Spark 与 NovaRocks；node-local 模式保留原 publication 与能力检查。各 case 在本次 namespace 内生成数据，不依赖共享预置表；隔离时由原 fixture handle 提供存储权限并负责清理。此 suite 应单独调用，不与普通共享环境 suite 混跑。
 
-The cases create Iceberg format-v3 tables with Spark through the workspace REST
-Catalog and MinIO object store, then read the tables through NovaRocks. Current
-coverage includes:
+Cases that need Spark or the Iceberg Java API to write or read a table are
+explicit. The default members reach the same reader and writer boundaries with
+NovaRocks, REST catalog requests and checked-in files. The explicit cases create
+Iceberg format-v3 tables with Spark through the workspace REST Catalog and MinIO
+object store, then read the tables through NovaRocks. Their coverage includes:
 
 - basic Parquet reads
 - primitive/date/timestamp/decimal/NULL reads
@@ -53,27 +55,28 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 
 The `java_variant_*` cases use the pinned Java API fixture in
 `tests/sql/fixtures/iceberg-variant/` to read unshredded/shredded Variant,
-exercise the manifest-statistics hint, isolate nested projection, and check
-Variant write refusal and DV deletion. `java_variant_write_rejected` also checks
+exercise the manifest-statistics hint, isolate nested projection, and check DV
+deletion. The default case `variant_write_rejected` adds a Variant column through
+the REST catalog and checks Variant write refusal. It also checks
 default/v3 CTAS, LIKE, new top-level/nested Variant definitions and ordinary-to-
 Variant type evolution refusals. Its existing external table remains usable for
 ordinary ADD/rename/comment/drop/property changes and same-type Variant MODIFY;
-the final Java snapshot/data-file check permits those metadata changes while
-refusing accidental data publication. `java_variant_dv_delete` retains its exact
+the final catalog check permits those metadata changes while refusing another
+snapshot or a leftover table. `java_variant_dv_delete` retains its exact
 post-DV row oracle and continues through ordinary-id equality deletion and
 TRUNCATE. Existing Variant tables are not made wholly read-only.
 `java_uuid_write_rejected` checks UUID write/equality-key refusal while retaining
 supported deletion; the Variant creation policy does not alter UUID operations.
-`java_timestamptz_write_adaptation` writes to a Java-authored target under a
+`timestamptz_write_adaptation` writes to a target created through REST under a
 non-UTC session timezone and exercises the same target in equality deletion.
 The exhaustive independent footer and Spark type matrices are waived for this
 IRU-9 execution; these cases do not claim that validation.
 
-The same fixture's `empty-int`, `empty-bigint`, and `empty-region` modes supply
-the three `iceberg-dml/variant_*` cases. Spark and NovaRocks bind these
-tables to the suite's REST catalog. Empty tables keep the original field nullability and have no data files or snapshot,
-including for the row-lineage and region-partition targets. NovaRocks subscript
-and CAST cases exercise row selection, value conversion and write refusal.
+The three `iceberg-dml/variant_*` cases and `iceberg/variant_get` create their
+empty tables through the REST catalog and bind them to `ice_rest`. The tables
+keep nullable fields and have no snapshot, including the row-lineage and
+region-partition targets. NovaRocks subscript and CAST cases exercise row
+selection, value conversion and write refusal.
 The `trino-interop/encoding-conformance` scenario exercises the two populated
 Java layouts and checks their exact primitive types through VARIANT_BINARY.
 

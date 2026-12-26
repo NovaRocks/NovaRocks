@@ -15,8 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{
+    self, Cell, PhysicalTable, TableReader, total_bytes, total_rows,
+};
 use super::distinct_fixture::{
-    Publication, integral_k_paths, manifest_paths, require_parent, run_manifest_oracle, uuid,
+    PhysicalPublication, Publication, integral_k_paths, long_rows, object_paths, require_parent,
+    retain_proof, uuid,
 };
 use super::*;
 use novarocks_observation_markers::{MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED};
@@ -564,68 +568,178 @@ fn independent_oracle(
     files: &Files,
     published: &[Published],
 ) -> Result<()> {
-    let mut sections = Vec::new();
-    for item in published {
-        let initial = &item.initial;
-        let publication = Publication {
-            storage: &initial.storage,
-            source_uuid,
-            state: &initial.state,
-            state_uuid: &initial.state_uuid,
-            result_uuid: &initial.result_uuid,
-            source_from,
-            source_to,
-            state_from: initial.h,
-            state_to: item.t,
-            result_from: initial.s0,
-            result_to: item.s,
-        };
-        sections.push(
-            publication
-                .render(include_str!("scoped_extrema.scala"))?
-                .replace("__FUNCTION__", initial.case.function)
-                .replace("__DV_TO__", &dv_to.to_string())
-                .replace("__REMOVE_HEAD__", &removed_head.to_string())
-                .replace("__OLD__", &initial.case.old_value.to_string())
-                .replace("__SURVIVING__", &initial.case.surviving.to_string())
-                .replace("__COLD_ROWS__", &COLD_ROWS.to_string()),
+    let tables = TableReader::new(fixture);
+    retain_proof(context, "scoped-extrema-manifests", || {
+        let mut evidence = BTreeMap::new();
+        for item in published {
+            let initial = &item.initial;
+            let publication = Publication {
+                storage: &initial.storage,
+                source_uuid,
+                state: &initial.state,
+                state_uuid: &initial.state_uuid,
+                result_uuid: &initial.result_uuid,
+                source_from,
+                source_to,
+                state_from: initial.h,
+                state_to: item.t,
+                result_from: initial.s0,
+                result_to: item.s,
+            };
+            let physical = publication.open(context, &tables, SOURCE)?;
+            let proof = prove_one(&physical, &publication, removed_head, dv_to, files, item)
+                .with_context(|| format!("prove {}", initial.case.function))?;
+            evidence.insert(initial.case.function, proof);
+        }
+        Ok(((), json!(evidence)))
+    })
+}
+
+fn prove_one(
+    tables: &PhysicalPublication,
+    publication: &Publication<'_>,
+    removed_head: i64,
+    dv_to: i64,
+    files: &Files,
+    item: &Published,
+) -> Result<Value> {
+    let source = &tables.source;
+    source.require_window(dv_to, publication.source_to)?;
+    source.require_parent(publication.source_to, removed_head)?;
+    source.require_parent(removed_head, publication.source_from)?;
+    let key = source.long_field("k")?;
+    source.long_field("operand")?;
+    let partition = |files: &physical_table::Files, value: i64| -> Result<physical_table::Files> {
+        let mut selected = physical_table::Files::new();
+        for (path, file) in files {
+            if file.sole_identity(key)? == Cell::Long(value) {
+                selected.insert(path.clone(), file.clone());
+            }
+        }
+        Ok(selected)
+    };
+    let old = source.files(publication.source_from)?;
+    let after_remove = source.files(removed_head)?;
+    let repaired = source.files(publication.source_to)?;
+    let with_dv = source.files(dv_to)?;
+    let mut removed = old.clone();
+    removed.retain(|path, _| !repaired.contains_key(path));
+    let survivor = partition(&repaired, 1)?;
+    let cold = partition(&repaired, 2)?;
+    ensure!(
+        old.values()
+            .chain(repaired.values())
+            .all(|file| file.deletes.is_empty()),
+        "the positive window must have no row-level deletes"
+    );
+    let united = |hot: &physical_table::Files| {
+        cold.keys()
+            .chain(hot.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    };
+    ensure!(
+        after_remove.keys().eq(cold.keys())
+            && old.keys().cloned().collect::<BTreeSet<_>>() == united(&removed)
+            && repaired.keys().cloned().collect::<BTreeSet<_>>() == united(&survivor)
+            && survivor.keys().all(|path| !old.contains_key(path))
+            && removed.len() == 1
+            && survivor.len() == 1
+            && !cold.is_empty()
+            && partition(&removed, 1)?.len() == removed.len(),
+        "the rosters did not observe a whole old hot file removed and a new hot file added"
+    );
+    ensure!(
+        total_rows(removed.values()) == 4
+            && total_rows(survivor.values()) == 2
+            && total_rows(cold.values()) == u64::try_from(COLD_ROWS)?,
+        "the old and new data files differ from the declared complete and single-row controls"
+    );
+    let hot_bytes = total_bytes(survivor.values());
+    let cold_bytes = total_bytes(cold.values());
+    ensure!(hot_bytes > 0 && cold_bytes > hot_bytes);
+    // The physical reader accepts no delete other than a Puffin vector.
+    ensure!(
+        with_dv.keys().eq(repaired.keys())
+            && cold.keys().all(|path| with_dv[path].deletes.is_empty())
+            && survivor.keys().all(|path| {
+                matches!(with_dv[path].deletes.as_slice(), [vector] if vector.file.record_count() == 1)
+            }),
+        "the later window did not change just the preserved hot file's real v3 DV closure"
+    );
+
+    let case = &item.initial.case;
+    const STATE: [&str; 5] = [
+        "_mv_key_0",
+        "_mv_group_count",
+        "_mv_state_0_0",
+        "_mv_state_0_1",
+        "_mv_state_0_2",
+    ];
+    let cold_state = [2, COLD_ROWS, 50, COLD_ROWS, COLD_ROWS];
+    ensure!(
+        tables.state.bag(publication.state_from, &STATE)?
+            == long_rows(&[[1, 4, case.old_value, 1, 4], cold_state])
+            && tables.state.bag(publication.state_to, &STATE)?
+                == long_rows(&[[1, 2, case.surviving, 1, 2], cold_state]),
+        "the stored representative, row count, witness multiplicity or repaired state is wrong"
+    );
+    for (from, result, hot) in [
+        (
+            publication.source_from,
+            publication.result_from,
+            case.old_value,
+        ),
+        (publication.source_to, publication.result_to, case.surviving),
+    ] {
+        let visible = tables.result.bag(result, &["k", "n"])?;
+        ensure!(
+            visible == extrema_by_key(source, from, case.function)?
+                && visible == long_rows(&[[1, hot], [2, 50]]),
+            "the visible bag at {result} differs from the full source at {from}: {visible:?}"
         );
     }
-    run_manifest_oracle(
-        context,
-        fixture,
-        "scoped-extrema-manifests",
-        &sections.join("\n"),
-        |stdout| {
-            let mut evidence = BTreeMap::new();
-            for item in published {
-                let function = item.initial.case.function;
-                let removed = manifest_paths(stdout, &format!("MV_EXTREMA_{function}_REMOVED "))?;
-                let surviving =
-                    manifest_paths(stdout, &format!("MV_EXTREMA_{function}_SURVIVING "))?;
-                let cold = manifest_paths(stdout, &format!("MV_EXTREMA_{function}_COLD "))?;
-                let marker = format!("MV_EXTREMA_{function}_PROVED ");
-                let witnesses: Vec<_> = stdout
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| line.starts_with(&marker))
-                    .collect();
-                let [witness] = witnesses.as_slice() else {
-                    bail!("missing exact independent {function} manifest witness");
-                };
-                let hot_bytes = strict_replay_marker_field(witness, "hot_to_bytes")
-                    .context("missing Spark hot To byte quote")?
-                    .parse::<u64>()?;
-                ensure!(
-                    integral_k_paths(&removed) == integral_k_paths(&files.retired)
-                        && integral_k_paths(&surviving) == integral_k_paths(&files.surviving)
-                        && integral_k_paths(&cold) == integral_k_paths(&files.cold)
-                        && hot_bytes == item.to_bytes,
-                    "Spark physical file proof differs from relay or scoped quote: {witness}",
-                );
-                evidence.insert(function, json!({"witness": witness, "removed": removed, "surviving": surviving, "cold": cold}));
-            }
-            Ok(((), json!(evidence)))
-        },
-    )
+
+    let removed = object_paths(removed.keys())?;
+    let survivor = object_paths(survivor.keys())?;
+    let cold = object_paths(cold.keys())?;
+    ensure!(
+        integral_k_paths(&removed) == integral_k_paths(&files.retired)
+            && integral_k_paths(&survivor) == integral_k_paths(&files.surviving)
+            && integral_k_paths(&cold) == integral_k_paths(&files.cold)
+            && hot_bytes == item.to_bytes,
+        "the physical files differ from the relay or the scoped quote {}: hot {hot_bytes}, removed {removed:?}, surviving {survivor:?}, cold {cold:?}",
+        item.to_bytes
+    );
+    Ok(json!({
+        "publication": publication, "dv_to": dv_to, "hot_to_bytes": hot_bytes,
+        "cold_bytes": cold_bytes, "removed": removed, "surviving": survivor, "cold": cold,
+    }))
+}
+
+/// `MIN(operand)` or `MAX(operand)` by `k`, computed from the stored rows.
+fn extrema_by_key(source: &PhysicalTable, snapshot: i64, function: &str) -> Result<Vec<Vec<Cell>>> {
+    let minimum = match function {
+        "MIN" => true,
+        "MAX" => false,
+        other => bail!("unknown extremum {other}"),
+    };
+    let mut groups = BTreeMap::<Cell, Option<i64>>::new();
+    for row in source.rows(snapshot, &["k", "operand"])? {
+        let best = groups.entry(row.cells[0].clone()).or_default();
+        if row.cells[1] != Cell::Null {
+            let value = row.cells[1].as_long()?;
+            *best = Some(best.map_or(value, |best| {
+                if minimum {
+                    best.min(value)
+                } else {
+                    best.max(value)
+                }
+            }));
+        }
+    }
+    Ok(groups
+        .into_iter()
+        .map(|(key, best)| vec![key, best.map_or(Cell::Null, Cell::Long)])
+        .collect())
 }

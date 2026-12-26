@@ -210,7 +210,7 @@ pub(super) fn verify(
         left: l1,
         right: r1,
     };
-    let storage_reader = StorageRowOracle::new(fixture)?;
+    let storage_reader = StorageRowOracle::new(fixture);
     let exact_storage = CapturedStorage::capture(context, rest, RESULT)?;
     ensure!(exact_storage.name == storage, "the JOIN view changed its S");
     exact_storage.assert_aggregate_rows(

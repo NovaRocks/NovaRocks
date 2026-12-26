@@ -1,8 +1,18 @@
 # Iceberg ADD FILES verification inputs
 
-The Spark helper uses the selected Iceberg compatibility fixture to author source
-files and inspect published snapshots through Iceberg's table and file APIs. Each
-SQL case owns its namespace and the fixture's allocated object-store prefix.
+`fixture.scala` registers the two layouts that only another writer publishes, for the
+explicit case `connector_data_mutation_add_files_legacy_layouts`. The other cases copy
+files that NovaRocks wrote, or place the checked-in files below, with
+`tests/sql/fixtures/object_store.py`. Each SQL case owns its namespace and the fixture's
+allocated object-store prefix.
+
+`no-field-id.parquet.b64` holds the row `(33, 'gamma')` in the optional columns
+`id: INT64` and `note: STRING` without field IDs. `mixed-field-id.parquet.b64` holds
+`(1, 'mixed')` in the same columns, and only `id` has a field ID, which is 1. PyArrow
+23.0.1 wrote both without compression, dictionary encoding or an embedded Arrow schema.
+The decoded SHA-256 values are
+`6f7e3f582511ecb82645aea16751c80106c1293d92faa8e4811fada081e94872` and
+`1f9c9dc03d446175404ed57432b1b9f4314e4089f176d66b42dadbb0ef663ab6`.
 
 `metrics.parquet.b64` decodes to the exact RWM-17c P01 Parquet input. PyArrow
 23.0.1 wrote two row groups of two rows each. The author removed only the

@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Spark appends without writing sketches. Queries keep the older distinct count,
+-- An append writes no sketches, as another engine would. Queries keep the older distinct count,
 -- and the next NovaRocks INSERT continues from it.
 
 -- query 1
@@ -26,37 +26,27 @@ CREATE TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} (id BIGINT) WITH 
 INSERT INTO ice_rest_add_files.${case_db}.append_ndv_${uuid0} VALUES 1, 2, 3;
 
 -- query 2
--- @result_contains=SPARK_APPEND_WITHOUT_STATISTICS_OK
-shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-ndv-XXXXXX.scala")"
-trap 'rm -f "$tmp_scala"' EXIT
-cat > "$tmp_scala" <<'SPARK_SCALA'
-import scala.jdk.CollectionConverters._
-import org.apache.iceberg.spark.Spark3Util
-
-spark.sql("INSERT INTO ice_rest.${case_db}.append_ndv_${uuid0} VALUES (4), (5)").collect()
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.${case_db}.append_ndv_${uuid0}")
-val current = table.currentSnapshot().snapshotId()
-require(table.statisticsFiles().asScala.nonEmpty, "the first write must have registered statistics")
-require(table.statisticsFiles().asScala.forall(_.snapshotId() != current), "Spark registered statistics for its append")
-println("SPARK_APPEND_WITHOUT_STATISTICS_OK")
-SPARK_SCALA
-spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala" 2>&1)"
-printf '%s\n' "$spark_out"
-printf '%s\n' "$spark_out" | grep -F "SPARK_APPEND_WITHOUT_STATISTICS_OK"
+-- @skip_result_check=true
+ALTER TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} SET PROPERTIES statistics_collect_on_write = false;
+INSERT INTO ice_rest_add_files.${case_db}.append_ndv_${uuid0} VALUES 4, 5;
+ALTER TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} SET PROPERTIES statistics_collect_on_write = true;
 
 -- query 3
-SHOW STATS FOR ice_rest_add_files.${case_db}.append_ndv_${uuid0};
+-- @result_contains=SKETCHES 1:id=3 2:-
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'append_ndv_${uuid0}' sketches
 
 -- query 4
+SHOW STATS FOR ice_rest_add_files.${case_db}.append_ndv_${uuid0};
+
+-- query 5
 -- @skip_result_check=true
 INSERT INTO ice_rest_add_files.${case_db}.append_ndv_${uuid0} VALUES 6;
 
--- query 5
+-- query 6
 -- 4 and 5 were never measured. The next ANALYZE counts them.
 SHOW STATS FOR ice_rest_add_files.${case_db}.append_ndv_${uuid0};
 
--- query 6
+-- query 7
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.append_ndv_${uuid0};

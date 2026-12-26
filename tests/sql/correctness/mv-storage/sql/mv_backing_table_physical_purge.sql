@@ -17,7 +17,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- Independent Spark FileIO checks both backing tables and a separate control table.
+-- Requests to the object store check both backing tables and a separate control table.
 
 -- query 1
 -- @skip_result_check=true
@@ -31,52 +31,38 @@ REFRESH MATERIALIZED VIEW purge_mv;
 -- query 2
 -- @result_contains=MV_PURGE_FILES_EXIST
 shell: set -eu
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-purge-before-XXXXXX")"
-trap 'rm -f "$script"' EXIT
-paths="${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.txt"
-: > "$paths"
-storage="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' purge_mv --name)"
-state="$(curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/${case_db}/tables' | python3 -c '
-import json, re, sys
-names = [i["name"] for i in json.load(sys.stdin)["identifiers"]]
-state = [name for name in names if re.fullmatch(r"__novarocks_mv_state_[0-9a-f]{32}", name)]
-assert len(state) == 1
-print(state[0])
-')"
-sed "s/__RESULT_NAME__/$storage/;s/__STATE_NAME__/$state/" > "$script" <<'SCALA'
-try {
-  import org.apache.iceberg.HasTableOperations
-  import org.apache.iceberg.spark.Spark3Util
-  val tables = Seq(
-    "S" -> "ice_rest.${case_db}.__RESULT_NAME__",
-    "T" -> "ice_rest.${case_db}.__STATE_NAME__",
-    "control" -> "ice_rest.${case_db}.purge_control"
-  ).map { case (label, name) => (label, Spark3Util.loadIcebergTable(spark, name)) }
-  val locations = tables.map(_._2.location().stripSuffix("/") + "/")
-  require(locations.distinct.size == 3 && !locations.combinations(2).exists {
-    case Seq(left, right) => left.startsWith(right) || right.startsWith(left)
-    case _ => false
-  })
-  tables.foreach { case (label, table) =>
-    if (label == "T") { table.updateProperties().set("gc.enabled", "true").commit(); table.refresh() }
-    require(table.properties().get("gc.enabled") == "true")
-    val metadata = table.asInstanceOf[HasTableOperations].operations().current().metadataFileLocation()
-    val scan = table.newScan().planFiles()
-    val data = try scan.iterator().next().file().location() finally scan.close()
-    for ((kind, path) <- Seq("metadata" -> metadata, "data" -> data)) {
-      require(path.startsWith(table.location().stripSuffix("/") + "/"))
-      require(table.io().newInputFile(path).exists(), path)
-      println(s"MV_PURGE_PATH $label $kind $path")
-    }
-  }
-} catch { case t: Throwable => t.printStackTrace(); System.exit(1) }
-SCALA
-status=0
-spark="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script" 2>&1)" || status=$?
-test "$status" = 0 || { printf '%s\n' "$spark" >&2; exit "$status"; }
-printf '%s\n' "$spark" | awk '$1=="MV_PURGE_PATH" {print $2, $3, $4}' > "$paths"
-test "$(wc -l < "$paths" | tr -d ' ')" = 6
-printf '%s\n' MV_PURGE_FILES_EXIST
+fixtures="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures"
+storage="$(python3 "$fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' purge_mv --name)"
+PYTHONPATH="$fixtures" python3 - '${iceberg_rest_uri}' '${case_db}' "$storage" \
+  "${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.json" <<'PYTHON'
+import json
+import re
+import sys
+
+import iceberg_table
+import object_store
+
+rest, namespace, storage, output = sys.argv[1:]
+tables = iceberg_table.request("GET", f"{rest}/v1/namespaces/{namespace}/tables")["identifiers"]
+state, = [table["name"] for table in tables
+          if re.fullmatch(r"__novarocks_mv_state_[0-9a-f]{32}", table["name"])]
+iceberg_table.Table(rest, namespace, state).set_properties({"gc.enabled": "true"})
+paths, locations = {}, []
+for label, name in (("S", storage), ("T", state), ("control", "purge_control")):
+    loaded = iceberg_table.request("GET", iceberg_table.Table(rest, namespace, name).url)
+    location = loaded["metadata"]["location"].rstrip("/") + "/"
+    assert loaded["metadata"]["properties"]["gc.enabled"] == "true", name
+    assert loaded["metadata-location"].startswith(location), name
+    objects = object_store.list_objects(location)
+    data = [path for path in objects if path.endswith(".parquet")]
+    assert data and loaded["metadata-location"] in objects, (name, objects)
+    paths[label] = [loaded["metadata-location"], *data]
+    assert not any(location.startswith(other) or other.startswith(location) for other in locations)
+    locations.append(location)
+with open(output, "w", encoding="utf-8") as file:
+    json.dump(paths, file)
+print("MV_PURGE_FILES_EXIST")
+PYTHON
 
 -- query 3
 -- @skip_result_check=true
@@ -85,30 +71,20 @@ DROP MATERIALIZED VIEW purge_mv;
 -- query 4
 -- @result_contains=MV_PURGE_FILES_GONE_CONTROL_EXISTS
 shell: set -eu
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-purge-after-XXXXXX")"
-trap 'rm -f "$script"' EXIT
-paths="${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.txt"
-python3 - "$paths" '${case_db}' > "$script" <<'PYTHON'
-import json, sys
+PYTHONPATH="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures" python3 - \
+  "${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.json" <<'PYTHON'
+import json
+import sys
+
+import object_store
 
 with open(sys.argv[1], encoding="utf-8") as file:
-    entries = [line.split() for line in file]
-assert {(label, kind) for label, kind, _ in entries} == {
-    (label, kind) for label in ("S", "T", "control") for kind in ("data", "metadata")
-}
-table = json.dumps(f"ice_rest.{sys.argv[2]}.purge_control")
-print("try {")
-print(f"val io = org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark, {table}).io()")
-for label, kind, path in entries:
-    expected = "true" if label == "control" else "false"
-    print(f'require(io.newInputFile({json.dumps(path)}).exists() == {expected}, "{label} {kind} {path}")')
-print('println("MV_PURGE_FILES_GONE_CONTROL_EXISTS")')
-print("} catch { case t: Throwable => t.printStackTrace(); System.exit(1) }")
+    paths = json.load(file)
+for label, expected in (("S", False), ("T", False), ("control", True)):
+    for path in paths[label]:
+        assert object_store.exists(path) == expected, (label, path)
+print("MV_PURGE_FILES_GONE_CONTROL_EXISTS")
 PYTHON
-status=0
-spark="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script" 2>&1)" || status=$?
-test "$status" = 0 || { printf '%s\n' "$spark" >&2; exit "$status"; }
-printf '%s\n' "$spark" | grep -Fx MV_PURGE_FILES_GONE_CONTROL_EXISTS
 
 -- query 5
 SELECT count(*) AS control_rows FROM purge_control;
@@ -116,7 +92,7 @@ SELECT count(*) AS control_rows FROM purge_control;
 -- query 6
 -- @cleanup=true
 -- @skip_result_check=true
-shell: rm -f "${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.txt"
+shell: rm -f "${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.json"
 
 -- query 7
 -- @cleanup=true

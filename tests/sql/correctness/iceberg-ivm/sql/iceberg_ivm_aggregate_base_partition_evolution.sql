@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg aggregate MV refresh treats base partition evolution as transparent when schema contract remains compatible.
--- Method: Create an unpartitioned base, refresh aggregate MV, evolve base to PARTITION BY region through Spark, write new rows, refresh, and compare with base aggregate.
+-- Method: Create an unpartitioned base, refresh aggregate MV, evolve base to PARTITION BY region through the REST catalog, write new rows, refresh, and compare with base aggregate.
 -- Scope: Iceberg target MV, single-base aggregate, base partition evolution.
 
 -- query 1
@@ -42,15 +42,10 @@ REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 SELECT region, c, s FROM agg_mv_${uuid0} ORDER BY region;
 
 -- query 4
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-agg-part-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.orders ADD PARTITION FIELD region;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'orders' add-partition-field 'identity(region)'
 
 -- query 5
 -- @skip_result_check=true

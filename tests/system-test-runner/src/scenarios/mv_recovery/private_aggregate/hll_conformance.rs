@@ -15,11 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::distinct_fixture::{require_parent, run_manifest_oracle, uuid};
+use super::super::physical_table::{Cell, PhysicalTable, TableReader};
+use super::distinct_fixture::{require_parent, retain_proof, uuid};
 use super::*;
+use novarocks_iceberg::iceberg::spec::{PrimitiveType, Type};
 use novarocks_observation_markers::{MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &str = "aggregate_sketch_source";
 const RESULT: &str = "aggregate_sketch_mv";
@@ -352,34 +354,59 @@ pub(super) fn verify(
 
     let (precision, arity) = overload.header();
     let source_uuid = uuid(&source_fixed)?;
-    let scala = include_str!("hll_conformance.scala")
-        .replace("__SOURCE_UUID__", source_uuid)
-        .replace("__STATE_UUID__", &state_uuid)
-        .replace("__RESULT_NAME__", &storage)
-        .replace("__RESULT_UUID__", result_uuid)
-        .replace("__STATE__", &state)
-        .replace("__T0__", &initial.t.to_string())
-        .replace("__T1__", &append.t.to_string())
-        .replace("__T2__", &fixed.t.to_string())
-        .replace("__S2__", &fixed.s.to_string())
-        .replace("__TO__", &fixed_to.to_string())
-        .replace("__PRECISION__", &precision.to_string())
-        .replace("__ARITY__", &arity.to_string())
-        .replace("__COLD_ROWS__", &COLD_ROWS.to_string())
-        .replace("__APPENDED_ROWS__", &APPENDED_ROWS.to_string());
-    let expected = format!(
-        "state={} result={} to={fixed_to} precision={precision} arity={arity}",
-        fixed.t, fixed.s
-    );
-    run_manifest_oracle(context, fixture, "hll-external-state", &scala, |stdout| {
-        let mut records = stdout
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("MV_HLL_STATE_PROVED "));
+    retain_proof(context, "hll-external-state", || {
+        let tables = TableReader::new(fixture);
+        let source = tables.open(context, "ns", SOURCE)?;
+        let physical_state = tables.open(context, "ns", &state)?;
+        let physical_result = tables.open(context, "ns", &storage)?;
+        source.require_uuid(source_uuid)?;
+        physical_state.require_uuid(&state_uuid)?;
+        physical_result.require_uuid(result_uuid)?;
+        source.require_head(fixed_to)?;
+        physical_state.require_head(fixed.t)?;
+        physical_result.require_head(fixed.s)?;
+        let sketch = physical_state.field("_mv_state_0_0")?;
         ensure!(
-            records.next() == Some(expected.as_str()) && records.next().is_none(),
-            "the external state codec oracle did not prove the layout"
+            sketch.required && *sketch.field_type == Type::Primitive(PrimitiveType::Binary),
+            "Trino sketch must be required Iceberg binary"
         );
-        Ok(((), json!({"receipt":expected})))
+        let first = sketches(&physical_state, initial.t)?;
+        let appended = sketches(&physical_state, append.t)?;
+        let repaired = sketches(&physical_state, fixed.t)?;
+        for lanes in [&first, &appended, &repaired] {
+            ensure!(lanes.keys().eq([1, 2, 3].map(Cell::Int).iter()));
+            for (_, bytes) in lanes.values() {
+                ensure!(
+                    bytes.len() >= 6 && bytes[..5] == [78, 72, 2, precision, arity],
+                    "private T changed the ordinary overload's sketch encoding"
+                );
+            }
+            let [two, three] = [2, 3].map(Cell::Int);
+            ensure!(
+                lanes[&two].0 == COLD_ROWS
+                    && lanes[&three].0 == 1
+                    && lanes[&two].1 == first[&two].1
+                    && lanes[&three].1 == first[&three].1,
+                "unchanged cold and all-NULL groups changed durable bytes"
+            );
+        }
+        let hot = |lanes: &BTreeMap<Cell, (i64, Vec<u8>)>| {
+            let (rows, bytes) = &lanes[&Cell::Int(1)];
+            (*rows, bytes[5])
+        };
+        ensure!(
+            hot(&first) == (2, 0)
+                && hot(&appended) == (i64::try_from(APPENDED_ROWS)? + 2, 1)
+                && hot(&repaired) == (2, 0),
+            "hot sketch did not transition sparse to dense and back through original full To"
+        );
+        Ok((
+            (),
+            json!({
+                "state": fixed.t, "result": fixed.s, "to": fixed_to,
+                "precision": precision, "arity": arity,
+            }),
+        ))
     })?;
     fs::write(
         context.scenario_root().join("hll-publication.json"),
@@ -392,6 +419,19 @@ pub(super) fn verify(
         }))?,
     )?;
     Ok(())
+}
+
+/// Row count and sketch bytes of every group in one exact T snapshot.
+fn sketches(state: &PhysicalTable, snapshot: i64) -> Result<BTreeMap<Cell, (i64, Vec<u8>)>> {
+    let mut lanes = BTreeMap::new();
+    for row in state.rows(snapshot, &["_mv_key_0", "_mv_group_count", "_mv_state_0_0"])? {
+        let lane = (row.cells[1].as_long()?, row.cells[2].as_bytes()?.to_vec());
+        ensure!(
+            lanes.insert(row.cells[0].clone(), lane).is_none(),
+            "duplicate sketch group at exact T {snapshot}"
+        );
+    }
+    Ok(lanes)
 }
 
 fn compare_to(

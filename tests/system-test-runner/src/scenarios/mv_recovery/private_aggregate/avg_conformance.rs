@@ -15,14 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::distinct_fixture::{
-    Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
-};
+use super::super::physical_table::{Cell, PhysicalTable, TableReader, total_bytes};
+use super::distinct_fixture::{Publication, object_paths, require_parent, retain_proof, uuid};
 use super::*;
 use crate::{actors::trino_protocol::TrinoClient, scenarios::trino_protocol as raw_trino};
 use novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &str = "aggregate_bigint_avg_source";
 const RESULT: &str = "aggregate_bigint_avg_mv";
@@ -270,39 +269,22 @@ pub(super) fn verify(
         result_from: s0,
         result_to: s,
     };
-    let scala = publication
-        .render(include_str!("avg_conformance.scala"))?
-        .replace("__COLD_ROWS__", &COLD_ROWS.to_string());
-    run_manifest_oracle(context, fixture, "bigint-avg-spark", &scala, |stdout| {
-        let manifest_hot = manifest_paths(stdout, "MV_AVG_HOT_FILE ")?;
-        let manifest_appended = manifest_paths(stdout, "MV_AVG_APPENDED_FILE ")?;
-        let manifest_cold = manifest_paths(stdout, "MV_AVG_COLD_FILE ")?;
-        let manifest_null = manifest_paths(stdout, "MV_AVG_NULL_FILE ")?;
-        let verified = stdout
-            .lines()
-            .filter(|line| line.trim().starts_with("MV_AVG_ORDINARY_BITS_PROVED "))
-            .collect::<Vec<_>>();
-        // The relay records URL paths for the direct ASCII k partition.
-        // Spark prints the original Iceberg object locations.
-        let object_paths = |paths: &BTreeSet<String>| {
-            paths
-                .iter()
-                .map(|path| path.replace("/k%3D", "/k=").replace("/k%3d", "/k="))
-                .collect::<BTreeSet<_>>()
-        };
-        ensure!(
-            manifest_hot == object_paths(&hot)
-                && manifest_cold == object_paths(&cold)
-                && manifest_null == object_paths(&null_group)
-                && manifest_appended == object_paths(&appended)
-                && verified.len() == 1,
-            "independent AVG proof differs: hot {manifest_hot:?}/{hot:?}, cold {manifest_cold:?}/{cold:?}, all NULL {manifest_null:?}/{null_group:?}, appended {manifest_appended:?}/{appended:?}, markers {verified:?}"
-        );
-        Ok((
-            (),
-            json!({"hot":manifest_hot,"cold":manifest_cold,"all_null":manifest_null,"appended":manifest_appended,"proof":verified}),
-        ))
-    })?;
+    let files = physical_proof(context, fixture, &publication)?;
+    // The relay records URL paths for the direct ASCII k partition, while
+    // manifests hold the original Iceberg object locations.
+    let relayed = |paths: &BTreeSet<String>| {
+        paths
+            .iter()
+            .map(|path| path.replace("/k%3D", "/k=").replace("/k%3d", "/k="))
+            .collect::<BTreeSet<_>>()
+    };
+    ensure!(
+        files.hot == relayed(&hot)
+            && files.cold == relayed(&cold)
+            && files.all_null == relayed(&null_group)
+            && files.appended == relayed(&appended),
+        "independent AVG proof differs: {files:?}, hot {hot:?}, cold {cold:?}, all NULL {null_group:?}, appended {appended:?}"
+    );
     fs::write(
         artifact.join("publication.json"),
         serde_json::to_vec_pretty(&json!({
@@ -380,6 +362,139 @@ pub(super) fn verify(
         "drop the isolated AVG source",
         &format!("DROP TABLE {FULL_SOURCE}"),
     )
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ProvedFiles {
+    hot: BTreeSet<String>,
+    cold: BTreeSet<String>,
+    all_null: BTreeSet<String>,
+    appended: BTreeSet<String>,
+}
+
+/// Prove the append window, T's binary64 state and the ordinary AVG of S from
+/// the stored files alone.
+fn physical_proof(
+    context: &ScenarioContext,
+    fixture: &ManagedMvRestFixture,
+    publication: &Publication<'_>,
+) -> Result<ProvedFiles> {
+    retain_proof(context, "bigint-avg-physical", || {
+        let tables = publication.open(context, &TableReader::new(fixture), SOURCE)?;
+        let source = &tables.source;
+        source.require_window(publication.source_to, publication.source_from)?;
+        let key = source.field("k")?.id;
+        let history = source.files(publication.source_from)?;
+        let to = source.files(publication.source_to)?;
+        let mut groups = BTreeMap::<Cell, BTreeSet<String>>::new();
+        let mut appended = BTreeSet::new();
+        let mut hot_to = Vec::new();
+        for (path, file) in history.iter().chain(&to) {
+            ensure!(
+                file.deletes.is_empty(),
+                "the observed AVG group slice has row-level deletes: {path}"
+            );
+            file.sole_identity(key)?;
+        }
+        for (path, file) in &history {
+            groups
+                .entry(file.sole_identity(key)?)
+                .or_default()
+                .insert(path.clone());
+        }
+        for (path, file) in &to {
+            let hot = file.sole_identity(key)? == Cell::text("hot");
+            if hot {
+                hot_to.push(file);
+            }
+            if !history.contains_key(path) {
+                ensure!(hot, "the actual AVG window is not a hot append: {path}");
+                appended.insert(path.clone());
+            }
+        }
+        ensure!(
+            groups
+                .keys()
+                .eq(["all_null", "cold", "hot"].map(Cell::text).iter())
+                && history.keys().all(|path| to.contains_key(path))
+                && !appended.is_empty(),
+            "the actual AVG window is not an append to three known groups"
+        );
+        let cold_bytes = total_bytes(
+            groups[&Cell::text("cold")]
+                .iter()
+                .map(|path| &history[path]),
+        );
+        let hot_bytes = total_bytes(hot_to);
+        ensure!(
+            cold_bytes > hot_bytes && hot_bytes > 0,
+            "cold history did not provide a real physical cost distinction"
+        );
+
+        let [all_null, cold, hot] = ["all_null", "cold", "hot"].map(Cell::text);
+        let state = |hot_rows, mean: f64| {
+            vec![
+                vec![all_null.clone(), Cell::Long(1), Cell::Null],
+                vec![cold.clone(), Cell::Long(COLD_ROWS), Cell::double(1.0)],
+                vec![hot.clone(), Cell::Long(hot_rows), Cell::double(mean)],
+            ]
+        };
+        const STATE: [&str; 3] = ["_mv_key_0", "_mv_group_count", "_mv_state_0_0"];
+        let initial_hot = 9_007_199_254_740_992.0;
+        ensure!(
+            tables.state.bag(publication.state_from, &STATE)? == state(1, initial_hot)
+                && tables.state.bag(publication.state_to, &STATE)? == state(3, 0.0),
+            "private T did not preserve ordinary DOUBLE and complete group cardinality"
+        );
+        let result = |mean: f64| {
+            vec![
+                vec![all_null.clone(), Cell::Null],
+                vec![cold.clone(), Cell::double(1.0)],
+                vec![hot.clone(), Cell::double(mean)],
+            ]
+        };
+        let visible = tables.result.bag(publication.result_to, &["k", "mean"])?;
+        ensure!(
+            tables.result.bag(publication.result_from, &["k", "mean"])? == result(initial_hot)
+                && visible == ordinary_average(source, publication.source_to)?
+                && visible == result(0.0),
+            "ordinary exact AVG did not keep its binary64 result and NULL group: {visible:?}"
+        );
+        let files = ProvedFiles {
+            hot: object_paths(&groups[&hot])?,
+            cold: object_paths(&groups[&cold])?,
+            all_null: object_paths(&groups[&all_null])?,
+            appended: object_paths(&appended)?,
+        };
+        let evidence = json!({
+            "files": files, "cold_bytes": cold_bytes, "hot_bytes": hot_bytes, "visible": visible,
+        });
+        Ok((files, evidence))
+    })
+}
+
+/// `AVG(v)` by `k` as an ordinary engine computes it: a binary64 running sum
+/// over the stored source rows, divided by the count of non-NULL values.
+fn ordinary_average(source: &PhysicalTable, snapshot: i64) -> Result<Vec<Vec<Cell>>> {
+    let mut groups = BTreeMap::<Cell, (f64, u32)>::new();
+    for row in source.rows(snapshot, &["k", "v"])? {
+        let (sum, count) = groups.entry(row.cells[0].clone()).or_default();
+        if row.cells[1] != Cell::Null {
+            *sum += row.cells[1].as_long()? as f64;
+            *count += 1;
+        }
+    }
+    Ok(groups
+        .into_iter()
+        .map(|(key, (sum, count))| {
+            let mean = if count == 0 {
+                Cell::Null
+            } else {
+                Cell::double(sum / f64::from(count))
+            };
+            vec![key, mean]
+        })
+        .collect())
 }
 
 fn visible_bits(
