@@ -83,6 +83,7 @@ pub mod aggregate_map_core;
 mod aggregate_map_source_failure;
 mod aggregate_public_hll;
 mod aggregate_public_qdigest;
+mod aggregate_public_setdigest;
 mod aggregate_public_tdigest;
 mod public_digest_registration;
 

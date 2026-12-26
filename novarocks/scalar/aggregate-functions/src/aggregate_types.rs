@@ -644,6 +644,7 @@ fn aggregate_type_recipes_core<'a>(
             (scalar(DataType::Int64), scalar(DataType::Int64))
         }
         "checksum" => (binary(), scalar(DataType::Int64)),
+        "make_set_digest" if argument_count == 1 => (binary(), binary()),
         "approx_set"
             if argument_count == 1
                 && matches!(
@@ -669,7 +670,7 @@ fn aggregate_type_recipes_core<'a>(
         {
             (binary(), binary())
         }
-        "merge_hyperloglog" | "merge_tdigest"
+        "merge_hyperloglog" | "merge_tdigest" | "merge_set_digest"
             if argument_count == 1 && first == &DataType::Binary =>
         {
             (binary(), binary())

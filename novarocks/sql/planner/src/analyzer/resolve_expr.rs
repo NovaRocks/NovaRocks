@@ -2183,6 +2183,19 @@ impl<'a> super::AnalyzerContext<'a> {
             ));
         }
 
+        // The named merge has a single nominal input, even for UNKNOWN.
+        if name == "merge_set_digest" && arg_types.as_slice() == [DataType::Null] {
+            let target = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
+                DataType::Binary,
+                true,
+                novarocks_scalar_types::ValueLogicalType::SetDigest,
+            )
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+            let argument = self.coerce_common_value(args_typed.remove(0), &target, func.span)?;
+            args_typed.push(argument);
+            arg_types[0] = DataType::Binary;
+        }
+
         // Trino has several digest families. UNKNOWN cannot choose a merge family.
         if name == "merge" && arg_types.as_slice() == [DataType::Null] {
             return Err(AnalyzeError::ambiguous_function_call(
@@ -4607,7 +4620,24 @@ pub(super) fn resolve_aggregate_function_call_with_order(
         },
         finalizer.control,
     )
-    .map_err(map_error)?;
+    .map_err(|error| {
+        // Selection found the public generic signature. Only failure to
+        // specialize its physical argument has this Trino error identity.
+        if name == "make_set_digest"
+            && matches!(
+                error,
+                novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
+            )
+        {
+            AnalyzeError::at(
+                AnalyzeErrorKind::FunctionImplementationMissing,
+                format!("Unsupported type parameters for make_set_digest: {error}"),
+                span,
+            )
+        } else {
+            map_error(error)
+        }
+    })?;
     let ignores_order = logical
         .aggregate_semantics()
         .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order);

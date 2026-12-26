@@ -51,6 +51,7 @@ macro_rules! digest_reader {
 }
 
 mod qdigest;
+mod setdigest;
 mod tdigest;
 
 pub struct DigestFunctions;
@@ -75,7 +76,8 @@ impl FunctionBundleContributor for DigestFunctions {
             Cardinality,
         )?;
         qdigest::register(builder)?;
-        tdigest::register(builder)
+        tdigest::register(builder)?;
+        setdigest::register(builder)
     }
 }
 
