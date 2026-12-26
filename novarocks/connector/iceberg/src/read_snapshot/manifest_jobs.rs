@@ -32,7 +32,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::task::{JoinError, JoinHandle, JoinSet};
+use tokio::task::{JoinError, JoinSet};
 
 use super::owned_backing::{self, ChargedVec, ScanBacking};
 use super::scoped_capture::{CaptureScope, ReadFailure, active as check_scoped_active};
@@ -52,7 +52,7 @@ use crate::resources::IcebergCatalogRuntime;
 
 /// Fewer manifests are read in place, so a small table never waits behind the
 /// reads of other statements. Trino's statistics reader uses the same number.
-pub(super) const MIN_PARALLEL_MANIFESTS: usize = 4;
+pub(crate) const MIN_PARALLEL_MANIFESTS: usize = 4;
 
 /// Everything the conversion of one manifest needs besides the manifest.
 pub(super) struct ObservationInputs {
@@ -335,13 +335,7 @@ impl ObservationInputs {
 pub(crate) struct ManifestJobs {
     runtime: IcebergCatalogRuntime,
     slots: Arc<Semaphore>,
-}
-
-/// Held by one job until its read and conversion have ended.
-struct JobCustody {
-    _slot: OwnedSemaphorePermit,
-    // Dropped last, so the activity never ends before the slot returns.
-    _activity: Option<ActivityGuard>,
+    concurrency: usize,
 }
 
 impl ManifestJobs {
@@ -349,6 +343,7 @@ impl ManifestJobs {
         Self {
             runtime,
             slots: Arc::new(Semaphore::new(concurrency)),
+            concurrency,
         }
     }
 
@@ -367,71 +362,12 @@ impl ManifestJobs {
         P: ObservedDataFileProjection + Send + 'static,
     {
         let owned_context = Arc::new(context.clone());
-        let mut outcomes = Outcomes::new(selected.len());
-        let mut running = JoinSet::new();
-        'claim: for (position, descriptor) in selected.iter().enumerate() {
-            let claim = until_interrupted(context, Arc::clone(&self.slots).acquire_owned());
-            tokio::pin!(claim);
-            let slot = loop {
-                tokio::select! {
-                    biased;
-                    Some(ended) = running.join_next(), if !running.is_empty() => {
-                        outcomes.record(ended);
-                        if outcomes.failure.is_some() {
-                            break 'claim;
-                        }
-                    }
-                    slot = &mut claim => break slot,
-                }
-            };
-            let slot = match slot {
-                Ok(slot) => slot.expect("the generation never closes its manifest slots"),
-                Err(interrupted) => {
-                    outcomes.fail(position, interrupted);
-                    break 'claim;
-                }
-            };
-            let custody = JobCustody {
-                _slot: slot,
-                _activity: self
-                    .runtime
-                    .activity()
-                    .map(|activity| activity.enter(CatalogActivityPhase::ManifestRead)),
-            };
-            self.start(
-                &mut running,
-                position,
-                (*descriptor).clone(),
-                Arc::clone(inputs),
-                Arc::clone(&owned_context),
-                custody,
-            );
-        }
-        while let Some(ended) = running.join_next().await {
-            outcomes.record(ended);
-        }
-        outcomes.finish()
-    }
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "read_all joins every job before it returns; a dropped read_all aborts the object reads"
-    )]
-    fn start<P>(
-        &self,
-        running: &mut JoinSet<JobOutcome<P>>,
-        position: usize,
-        descriptor: ManifestFile,
-        inputs: Arc<ObservationInputs>,
-        context: Arc<ConnectorRequestContext>,
-        custody: JobCustody,
-    ) where
-        P: ObservedDataFileProjection + Send + 'static,
-    {
-        let handle = self.runtime.handle().clone();
-        running.spawn_on(
-            async move {
-                let read = async {
+        let jobs = (0..selected.len()).map(|position| {
+            let inputs = Arc::clone(inputs);
+            let context = Arc::clone(&owned_context);
+            move |custody: JobCustody| {
+                let descriptor = selected[position].clone();
+                async move {
                     let encoded = until_interrupted(
                         &context,
                         EncodedManifest::read(
@@ -441,50 +377,163 @@ impl ManifestJobs {
                         ),
                     )
                     .await??;
-                    convert_on_blocking_thread(
-                        &handle,
-                        encoded,
-                        descriptor,
-                        inputs,
-                        Arc::clone(&context),
-                        custody,
-                    )
-                    .await
-                    .map_err(job_failure)?
-                };
-                (position, read.await)
+                    custody
+                        .convert(move || {
+                            let manifest = encoded.decode(&inputs.table)?;
+                            let (records, _) = inputs.records::<P>(
+                                &descriptor,
+                                manifest,
+                                Some(context.as_ref()),
+                                None,
+                            )?;
+                            Ok::<_, ReadFailure>(records)
+                        })
+                        .await
+                }
+            }
+        });
+        let mut outcomes = Outcomes::new(selected.len());
+        let lost = run_each(
+            &self.runtime,
+            Some(self),
+            context,
+            jobs,
+            |position, result| {
+                match result {
+                    Ok(records) => outcomes.records[position] = Some(records),
+                    Err(failure) => outcomes.fail(position, failure),
+                }
+                outcomes.failure.is_none()
             },
-            self.runtime.handle(),
-        );
+        )
+        .await;
+        if let Some(error) = lost {
+            // The position is lost with the task. Any known failure wins.
+            outcomes.fail(usize::MAX, original_scan_failure(error));
+        }
+        outcomes.finish()
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the job awaits this thread; if the job is dropped, the slot and activity guard stay here until it ends"
-)]
-fn convert_on_blocking_thread<P>(
-    handle: &tokio::runtime::Handle,
-    encoded: EncodedManifest,
-    descriptor: ManifestFile,
-    inputs: Arc<ObservationInputs>,
-    context: Arc<ConnectorRequestContext>,
-    custody: JobCustody,
-) -> JoinHandle<Result<ManifestRecords<P>, ReadFailure>>
-where
-    P: ObservedDataFileProjection + Send + 'static,
-{
-    handle.spawn_blocking(move || {
-        let _custody = custody;
-        let manifest = encoded.decode(&inputs.table)?;
-        let (records, original) =
-            inputs.records(&descriptor, manifest, Some(context.as_ref()), None)?;
-        drop(original);
-        Ok(records)
-    })
+impl From<ConnectorError> for ReadFailure {
+    fn from(error: ConnectorError) -> Self {
+        original_scan_failure(error)
+    }
 }
 
-type JobOutcome<P> = (usize, Result<ManifestRecords<P>, ReadFailure>);
+/// Held by one job until its read and conversion have ended.
+pub(crate) struct JobCustody {
+    handle: tokio::runtime::Handle,
+    slot: Option<OwnedSemaphorePermit>,
+    // Dropped last, so the activity never ends before the slot returns.
+    activity: Option<ActivityGuard>,
+}
+
+impl JobCustody {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the job awaits this thread; if the job is dropped, the slot and activity guard stay here until it ends"
+    )]
+    pub(crate) async fn convert<T, E>(
+        self,
+        convert: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<ConnectorError> + Send + 'static,
+    {
+        let Self {
+            handle,
+            slot,
+            activity,
+        } = self;
+        handle
+            .spawn_blocking(move || {
+                let _custody = (slot, activity);
+                convert()
+            })
+            .await
+            .map_err(job_failure)?
+    }
+}
+
+type JobOutcome<T, E> = (usize, Result<T, E>);
+
+/// Start jobs in input order and deliver owned results in completion order.
+/// A false callback stops new starts but all in-flight jobs are delivered.
+/// Only an abnormal exit without a position is reported separately.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "run_each joins every job before it returns; dropping it aborts the object reads"
+)]
+pub(crate) async fn run_each<T, E, J, F>(
+    runtime: &IcebergCatalogRuntime,
+    slots: Option<&ManifestJobs>,
+    context: &ConnectorRequestContext,
+    jobs: impl IntoIterator<Item = J>,
+    mut consume: impl FnMut(usize, Result<T, E>) -> bool,
+) -> Option<ConnectorError>
+where
+    T: Send + 'static,
+    E: From<ConnectorError> + Send + 'static,
+    J: FnOnce(JobCustody) -> F,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+{
+    let mut lost = None;
+    let mut deliver = |ended: Result<JobOutcome<T, E>, JoinError>| match ended {
+        Ok((position, result)) => consume(position, result),
+        Err(error) => {
+            lost.get_or_insert_with(|| job_failure(error));
+            false
+        }
+    };
+    // Completed jobs can have returned their slots before their results are
+    // delivered. Count those results against this call's width as well.
+    let width = slots.map_or(1, |jobs| jobs.concurrency);
+    let mut running = JoinSet::new();
+    'start: for (position, job) in jobs.into_iter().enumerate() {
+        let claim = until_interrupted(context, async {
+            let jobs = slots?;
+            Some(
+                Arc::clone(&jobs.slots)
+                    .acquire_owned()
+                    .await
+                    .expect("the generation never closes its manifest slots"),
+            )
+        });
+        tokio::pin!(claim);
+        let slot = loop {
+            tokio::select! {
+                biased;
+                Some(ended) = running.join_next(), if !running.is_empty() => {
+                    if !deliver(ended) {
+                        break 'start;
+                    }
+                }
+                slot = &mut claim, if running.len() < width => break slot,
+            }
+        };
+        let slot = match slot {
+            Ok(slot) => slot,
+            Err(interrupted) => {
+                deliver(Ok((position, Err(interrupted.into()))));
+                break;
+            }
+        };
+        let work = job(JobCustody {
+            handle: runtime.handle().clone(),
+            slot,
+            activity: runtime
+                .activity()
+                .map(|activity| activity.enter(CatalogActivityPhase::ManifestRead)),
+        });
+        running.spawn_on(async move { (position, work.await) }, runtime.handle());
+    }
+    while let Some(ended) = running.join_next().await {
+        deliver(ended);
+    }
+    lost
+}
 
 struct Outcomes<P> {
     records: Vec<Option<ManifestRecords<P>>>,
@@ -497,15 +546,6 @@ impl<P> Outcomes<P> {
         Self {
             records: (0..jobs).map(|_| None).collect(),
             failure: None,
-        }
-    }
-
-    fn record(&mut self, ended: Result<JobOutcome<P>, JoinError>) {
-        match ended {
-            Ok((position, Ok(records))) => self.records[position] = Some(records),
-            Ok((position, Err(failure))) => self.fail(position, failure),
-            // The position is lost with the task. Any known failure wins.
-            Err(error) => self.fail(usize::MAX, job_failure(error)),
         }
     }
 
@@ -531,22 +571,22 @@ impl<P> Outcomes<P> {
     }
 }
 
-fn job_failure(error: JoinError) -> ReadFailure {
-    original_scan_failure(ConnectorError::new(
+fn job_failure(error: JoinError) -> ConnectorError {
+    ConnectorError::new(
         ConnectorErrorKind::Internal,
         format!("Iceberg manifest read job failed: {error}"),
-    ))
+    )
 }
 
 /// Drop `work` as soon as the request stops or its deadline passes.
-async fn until_interrupted<T>(
+pub(crate) async fn until_interrupted<T>(
     context: &ConnectorRequestContext,
     work: impl Future<Output = T>,
-) -> Result<T, ReadFailure> {
+) -> Result<T, ConnectorError> {
     tokio::pin!(work);
     let control = context.original_operation_control();
     loop {
-        context.check_active().map_err(original_scan_failure)?;
+        context.check_active()?;
         let deadline = control.deadline();
         tokio::select! {
             biased;
