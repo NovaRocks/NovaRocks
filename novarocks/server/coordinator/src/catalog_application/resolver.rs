@@ -262,35 +262,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use novarocks_catalog::{
-        CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind,
-        CatalogApplicationPort, CatalogCreateCommand, CatalogDropCommand,
-        CatalogRuntimeObservation,
-    };
+    use novarocks_catalog::{CatalogAdmission, CatalogApplicationPort, CatalogRuntimeObservation};
 
     struct AbsentCatalogApplication;
 
     impl CatalogApplicationPort for AbsentCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: CatalogDropCommand,
-        ) -> Result<(), CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
         fn admit_catalog(
             &self,
             _catalog_name: &novarocks_connector_types::CatalogName,
@@ -314,26 +290,6 @@ mod tests {
     }
 
     impl CatalogApplicationPort for ReadyCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: CatalogDropCommand,
-        ) -> Result<(), CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
         fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission {
             CatalogAdmission::Ready(CatalogRuntimeObservation {
                 source_entry_id: uuid::Uuid::nil(),

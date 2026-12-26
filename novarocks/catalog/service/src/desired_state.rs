@@ -39,7 +39,7 @@ use uuid::Uuid;
 use crate::{CatalogApplicationError, CatalogApplicationErrorKind};
 
 mod dev_memory;
-pub use dev_memory::{DevMemoryCatalogEntry, DevMemoryCatalogSource, PreparedDevMemoryCatalog};
+pub use dev_memory::{DevMemoryCatalogSource, PreparedDevMemoryCatalog};
 
 /// Domain separator for the snapshot identity digest.
 const SNAPSHOT_IDENTITY_DOMAIN: &[u8] = b"novarocks/coordinator/catalog/desired-state/snapshot/v3";
@@ -624,14 +624,8 @@ impl CatalogDesiredStateSource {
     pub fn enumerate(&self) -> Result<CatalogDesiredStateSnapshot, CatalogApplicationError> {
         match &self.authority {
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.clone()),
-            CatalogDesiredStateAuthority::DevMemory(source) => {
-                CatalogDesiredStateSnapshot::try_new(
-                    self.mode,
-                    source
-                        .snapshot()?
-                        .into_iter()
-                        .map(|entry| entry.desired().clone()),
-                )
+            CatalogDesiredStateAuthority::DevMemory(_) => {
+                CatalogDesiredStateSnapshot::try_new(self.mode, std::iter::empty())
             }
         }
     }
@@ -642,9 +636,7 @@ impl CatalogDesiredStateSource {
     ) -> Result<Option<CatalogDesiredStateEntry>, CatalogApplicationError> {
         match &self.authority {
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(catalog_name)),
-            CatalogDesiredStateAuthority::DevMemory(source) => Ok(source
-                .locate(catalog_name)?
-                .map(|entry| entry.desired().clone())),
+            CatalogDesiredStateAuthority::DevMemory(_) => Ok(None),
         }
     }
 
@@ -767,11 +759,14 @@ mod tests {
         .unwrap();
         let prepared = desired.prepare_create(config).unwrap();
         assert!(source.enumerate().unwrap().is_empty());
-        let entry = desired.publish(prepared).unwrap();
-        let enumerated = source.enumerate().unwrap().catalog_properties().unwrap();
-        assert_eq!(enumerated.as_slice(), &[entry.properties().clone()]);
-        let located = source.locate(&name).unwrap().unwrap();
-        assert_eq!(located.identity(), entry.desired().identity());
+        assert!(source.locate(&name).unwrap().is_none());
+        assert_eq!(
+            prepared
+                .desired()
+                .catalog_properties(source.mode())
+                .unwrap(),
+            *prepared.properties()
+        );
 
         let restarted = CatalogDesiredStateSource::development_memory(
             novarocks_cluster_types::testkit::coordinator_process_id(),

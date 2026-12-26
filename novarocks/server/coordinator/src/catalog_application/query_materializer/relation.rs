@@ -766,21 +766,6 @@ pub(super) mod tests {
         }
     }
     impl novarocks_catalog::CatalogApplicationPort for ObservedCatalogAdmission {
-        fn create_catalog(
-            &self,
-            _: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            unreachable!("catalog mutation is not part of admission")
-        }
-        fn drop_catalog(
-            &self,
-            _: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            unreachable!("catalog mutation is not part of admission")
-        }
         fn admit_catalog(
             &self,
             _: &novarocks_connector_types::CatalogName,

@@ -1347,6 +1347,38 @@ fn trino_catalog_refuses_authorization_and_delimited_connector_names() {
 }
 
 #[test]
+fn trino_catalog_checks_connector_syntax_after_property_evaluation_without_factory_lookup() {
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
+    let prepare = |source: &str| {
+        let TrinoStatement::CreateCatalog(statement) = parse_statement(source).unwrap() else {
+            panic!("real CREATE CATALOG")
+        };
+        prepare_trino_create_catalog(
+            source,
+            &statement,
+            &mut Port::new(vec![]),
+            &Control::default(),
+        )
+    };
+    let malformed = "CREATE CATALOG warehouse USING _bad";
+    assert_eq!(
+        prepare(malformed).unwrap_err().kind(),
+        QueryServiceErrorKind::InvalidValue
+    );
+    let invalid_property = prepare(&format!("{malformed} WITH (warehouse = DEFAULT)")).unwrap_err();
+    assert_eq!(
+        invalid_property.user_error().unwrap().message(),
+        "Catalog property DEFAULT is not supported"
+    );
+    assert_eq!(
+        prepare("CREATE CATALOG warehouse USING missing_plugin")
+            .unwrap()
+            .connector_name,
+        "missing_plugin"
+    );
+}
+
+#[test]
 fn trino_schema_properties_use_the_scope_declaration_and_original_value_slot() {
     use novarocks_sql::semantic::CatalogSqlCommand;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};

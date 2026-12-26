@@ -16,10 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogCreateCommand,
-    CatalogDropCommand, CatalogRuntimeObservation,
-};
+use novarocks_catalog::CatalogAdmission;
 use novarocks_connector_types::CatalogName;
 use novarocks_resource_api::stop::StopSource;
 use novarocks_sql::compiler::CatalogLookupTarget;
@@ -34,7 +31,6 @@ struct ActualPortDependency {
     drop_started: mpsc::Sender<()>,
     drop_release: Mutex<mpsc::Receiver<()>>,
     calls: Arc<AtomicUsize>,
-    other_calls: Arc<AtomicUsize>,
     exact: Arc<AtomicBool>,
     returned: Arc<AtomicBool>,
     destroyed: Arc<AtomicBool>,
@@ -71,23 +67,6 @@ impl CatalogApplicationPort for HeldCatalogApplication {
         CatalogAdmission::Unavailable {
             reason: "actual held admission is unavailable".into(),
         }
-    }
-    fn create_catalog(
-        &self,
-        _: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        self.0.other_calls.fetch_add(1, Ordering::AcqRel);
-        Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "readonly fixture cannot create a catalog",
-        ))
-    }
-    fn drop_catalog(&self, _: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        self.0.other_calls.fetch_add(1, Ordering::AcqRel);
-        Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "readonly fixture cannot drop a catalog",
-        ))
     }
 }
 
@@ -190,7 +169,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         assert_eq!(observation.snapshot().result_windows.held_positions, [0; 4]);
     }
     let calls = Arc::new(AtomicUsize::new(0));
-    let other_calls = Arc::new(AtomicUsize::new(0));
     let exact = Arc::new(AtomicBool::new(false));
     let returned = Arc::new(AtomicBool::new(false));
     let destroyed = Arc::new(AtomicBool::new(false));
@@ -215,7 +193,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         drop_started,
         drop_release: Mutex::new(drop_held),
         calls: calls.clone(),
-        other_calls: other_calls.clone(),
         exact: exact.clone(),
         returned: returned.clone(),
         destroyed: destroyed.clone(),
@@ -387,7 +364,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         && watchdog_joined
         && held
         && calls.load(Ordering::Acquire) == 1
-        && other_calls.load(Ordering::Acquire) == 0
         && drops.load(Ordering::Acquire) == 1
         && exact.load(Ordering::Acquire)
         && destroyed.load(Ordering::Acquire)
@@ -420,7 +396,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
     // Source retains this EXACT Root and result owner through callback and Drop.
     assert!(held);
     assert_eq!(calls.load(Ordering::Acquire), 1);
-    assert_eq!(other_calls.load(Ordering::Acquire), 0);
     assert_eq!(drops.load(Ordering::Acquire), 1);
     assert!(exact.load(Ordering::Acquire) && destroyed.load(Ordering::Acquire));
     assert!(bindings_unchanged && !delivered.load(Ordering::Acquire));

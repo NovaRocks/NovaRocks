@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Development catalog removal owns one local generation and one mutation receipt.
+//! Development catalog removal owns one local generation and one original publication.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -311,27 +311,30 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
     let catalog_name = catalog(name);
     fixture
         .application
-        .create_catalog(create_command(name))
+        .create_catalog_in_memory(
+            create_command(name),
+            novarocks_catalog::test_support::memory_mutation(true).0,
+        )
+        .await
         .expect("CREATE CATALOG");
     let original = fixture
         .control
         .observe_current_control_runtime(&catalog_name)
         .unwrap();
 
-    let (receipt, commits) = novarocks_catalog::test_support::memory_receipt(true);
+    let (mutation, commits) = novarocks_catalog::test_support::memory_mutation(true);
     fixture
         .application
-        .drop_catalog_in_memory(drop_command(name), &receipt)
+        .drop_catalog_in_memory(drop_command(name), mutation)
         .await
         .expect("DROP CATALOG");
-    assert!(receipt.has_committed_effect());
-    assert_eq!(commits.load(Ordering::SeqCst), 1);
+    assert_eq!(commits.committed.load(Ordering::SeqCst), 1);
     assert!(matches!(
         fixture.application.admit_catalog(&catalog_name),
         CatalogAdmission::Absent
     ));
 
-    let (missing_receipt, missing_commits) = novarocks_catalog::test_support::memory_receipt(true);
+    let (missing, missing_commits) = novarocks_catalog::test_support::memory_mutation(true);
     fixture
         .application
         .drop_catalog_in_memory(
@@ -339,12 +342,12 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
                 catalog_name: catalog_name.clone(),
                 if_exists: true,
             },
-            &missing_receipt,
+            missing,
         )
         .await
         .expect("DROP CATALOG IF EXISTS on the removed catalog");
-    assert!(!missing_receipt.has_committed_effect());
-    assert_eq!(missing_commits.load(Ordering::SeqCst), 0);
+    assert_eq!(missing_commits.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(missing_commits.committed.load(Ordering::SeqCst), 0);
     assert_eq!(*fixture.publisher.retired.lock().unwrap(), [original]);
 }
 
@@ -355,25 +358,37 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
     let other_instance = catalog("catalog.raw");
     fixture
         .application
-        .create_catalog(create_command(catalog_name.as_str()))
+        .create_catalog_in_memory(
+            create_command(catalog_name.as_str()),
+            novarocks_catalog::test_support::memory_mutation(true).0,
+        )
+        .await
         .expect("CREATE CATALOG");
     let original = fixture
         .control
         .observe_current_control_runtime(&catalog_name)
         .unwrap();
-    let other = fixture
-        .application
-        .create_catalog(create_command(other_instance.as_str()))
-        .expect("CREATE CATALOG");
-
-    let (receipt, commits) = novarocks_catalog::test_support::memory_receipt(true);
     fixture
         .application
-        .drop_catalog_in_memory(drop_command(catalog_name.as_str()), &receipt)
+        .create_catalog_in_memory(
+            create_command(other_instance.as_str()),
+            novarocks_catalog::test_support::memory_mutation(true).0,
+        )
+        .await
+        .expect("CREATE CATALOG");
+
+    let other = fixture
+        .application
+        .admit_catalog(&other_instance)
+        .require_ready(&other_instance)
+        .unwrap();
+    let (mutation, commits) = novarocks_catalog::test_support::memory_mutation(true);
+    fixture
+        .application
+        .drop_catalog_in_memory(drop_command(catalog_name.as_str()), mutation)
         .await
         .expect("DROP CATALOG");
-    assert!(receipt.has_committed_effect());
-    assert_eq!(commits.load(Ordering::SeqCst), 1);
+    assert_eq!(commits.committed.load(Ordering::SeqCst), 1);
     assert!(matches!(
         fixture.application.admit_catalog(&catalog_name),
         CatalogAdmission::Absent

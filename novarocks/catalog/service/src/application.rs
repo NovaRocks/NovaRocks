@@ -206,82 +206,19 @@ impl novarocks_failure_types::FailureProjection for CatalogApplicationError {
     }
 }
 
-/// Built-in system names never enter external catalog mutation admission.
-/// These pure checks are reused before process admission and by the domain
-/// mutation author, so source mode or malformed properties cannot hide them.
-pub fn validate_catalog_create_name(
-    selected_catalog_name: &novarocks_connector_types::CatalogName,
-) -> Result<(), CatalogApplicationError> {
-    if selected_catalog_name
-        .as_str()
-        .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
-    {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::AlreadyExists,
-            "the built-in system catalog already exists",
-        ));
-    }
-    Ok(())
-}
-pub fn validate_catalog_drop_name(
-    selected_catalog_name: &novarocks_connector_types::CatalogName,
-) -> Result<(), CatalogApplicationError> {
-    if selected_catalog_name
-        .as_str()
-        .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
-    {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::UnsupportedOperation,
-            "the built-in system catalog is read-only",
-        ));
-    }
-    Ok(())
+pub(crate) fn builtin(name: &novarocks_connector_types::CatalogName) -> bool {
+    use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
+    [DEFAULT_CATALOG, SYSTEM_CATALOG]
+        .iter()
+        .any(|builtin| name.as_str().eq_ignore_ascii_case(builtin))
 }
 
-// Design: ADR-0343 (docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)
-/// Shared by the statement and its service call. Once a memory change is
-/// published, subsequent materialization failures cannot undo that effect.
-pub struct CatalogMutationReceipt {
-    publication: novarocks_connector_api::connector::ConnectorPublication,
-    committed: std::sync::Mutex<bool>,
-}
-
-impl CatalogMutationReceipt {
-    pub fn for_memory_publication(
-        publication: novarocks_connector_api::connector::ConnectorPublication,
-    ) -> Self {
-        Self {
-            publication,
-            committed: std::sync::Mutex::new(false),
-        }
-    }
-
-    pub(crate) fn authorize_memory_mutation(
-        &self,
-    ) -> Result<(), novarocks_connector_types::ConnectorError> {
-        self.publication.authorize()
-    }
-
-    pub fn has_committed_effect(&self) -> bool {
-        *self.committed.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(crate) fn record_memory_refusal(&self) {
-        self.publication.observe(
-            Some(novarocks_connector_types::LakePublicationDisposition::KnownUncommitted),
-            false,
-            true,
-        );
-    }
-
-    pub(crate) fn record_memory_commit(&self) {
-        *self.committed.lock().unwrap_or_else(|p| p.into_inner()) = true;
-        self.publication.observe(
-            Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted),
-            false,
-            true,
-        );
-    }
+/// Original statement authority and stop signal for a single development DDL.
+/// The connector request may have its own deadline even for an unlimited statement.
+pub struct DevelopmentMutation {
+    pub request: novarocks_connector_api::connector::ConnectorRequestContext,
+    pub cancelled: futures::future::BoxFuture<'static, ()>,
+    pub deadline: Option<std::time::Instant>,
 }
 
 pub(crate) fn memory_mutation_unsupported() -> CatalogApplicationError {
@@ -324,26 +261,18 @@ pub trait CatalogApplicationPort: Send + Sync {
         ))
     }
 
-    fn create_catalog(
-        &self,
-        command: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError>;
-
-    fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError>;
-
     fn create_catalog_in_memory<'a>(
         &'a self,
         _command: CatalogCreateCommand,
-        _receipt: &'a CatalogMutationReceipt,
-    ) -> futures::future::BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>>
-    {
+        _mutation: DevelopmentMutation,
+    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }
 
     fn drop_catalog_in_memory<'a>(
         &'a self,
         _command: CatalogDropCommand,
-        _receipt: &'a CatalogMutationReceipt,
+        _mutation: DevelopmentMutation,
     ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }

@@ -29,9 +29,9 @@ use crate::metrics::{
     mv_reconciliation::{Metrics, Outcome},
 };
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationPort,
-    CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogCreateCommand,
-    CatalogDropCommand, CatalogLogicalConfig, CatalogRuntimeObservation, ConnectorControlHost,
+    CatalogAdmission, CatalogApplicationPort, CatalogConfigurationAdmission,
+    CatalogConfigurationObservation, CatalogLogicalConfig, CatalogRuntimeObservation,
+    ConnectorControlHost,
 };
 use novarocks_connector_api::connector::{
     CatalogScopeIdentity, ConnectorControlResolver, ConnectorControlRoleBindingFactory,
@@ -63,15 +63,6 @@ use std::{
 struct Application(Mutex<BTreeMap<Catalog, CatalogConfigurationObservation>>);
 
 impl CatalogApplicationPort for Application {
-    fn create_catalog(
-        &self,
-        _: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        unreachable!()
-    }
-    fn drop_catalog(&self, _: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        unreachable!()
-    }
     fn admit_catalog(&self, _: &Catalog) -> CatalogAdmission {
         unreachable!()
     }

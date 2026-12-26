@@ -163,32 +163,36 @@ fn unsupported() -> ConnectorError {
     )
 }
 
-/// One statement publication. Count only completed, committed memory changes.
-pub fn memory_receipt(
-    allowed: bool,
-) -> (
-    crate::CatalogMutationReceipt,
-    Arc<std::sync::atomic::AtomicUsize>,
-) {
+#[derive(Default)]
+pub struct MemoryPublication {
+    pub opened: std::sync::atomic::AtomicUsize,
+    pub authorized: std::sync::atomic::AtomicUsize,
+    pub committed: std::sync::atomic::AtomicUsize,
+}
+
+/// Supply the same authority interface used by an original statement.
+pub fn memory_mutation(allowed: bool) -> (crate::DevelopmentMutation, Arc<MemoryPublication>) {
     use novarocks_connector_api::connector::{
         ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
     };
     use novarocks_connector_types::LakePublicationDisposition;
     use novarocks_resource_api::stop::StopSource;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     #[derive(Clone)]
     struct Gate {
         allowed: bool,
-        commits: Arc<AtomicUsize>,
+        events: Arc<MemoryPublication>,
     }
     impl ConnectorPublicationAuthority for Gate {
         fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+            self.events.opened.fetch_add(1, Ordering::SeqCst);
             Some(Arc::new(self.clone()))
         }
     }
     impl ConnectorPublicationOperation for Gate {
         fn authorize(&self) -> bool {
+            self.events.authorized.fetch_add(1, Ordering::SeqCst);
             self.allowed
         }
         fn observe(
@@ -199,11 +203,11 @@ pub fn memory_receipt(
         ) {
             assert!(self.allowed && finished && !deleted);
             assert_eq!(effect, Some(LakePublicationDisposition::KnownCommitted));
-            self.commits.fetch_add(1, Ordering::SeqCst);
+            self.events.committed.fetch_add(1, Ordering::SeqCst);
         }
     }
 
-    let commits = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(MemoryPublication::default());
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
         StopSource::new().view(),
@@ -212,11 +216,16 @@ pub fn memory_receipt(
     .unwrap()
     .with_statement_publication(Some(Arc::new(Gate {
         allowed,
-        commits: commits.clone(),
+        events: events.clone(),
     })));
-    let receipt =
-        crate::CatalogMutationReceipt::for_memory_publication(context.open_publication().unwrap());
-    (receipt, commits)
+    (
+        crate::DevelopmentMutation {
+            request: context,
+            deadline: None,
+            cancelled: Box::pin(std::future::pending()),
+        },
+        events,
+    )
 }
 
 fn published_catalog(binding: &ConnectorControlBinding) -> crate::control_host::PublishedCatalog {

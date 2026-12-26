@@ -1964,23 +1964,6 @@ mod tests {
     }
 
     impl novarocks_catalog::CatalogApplicationPort for ChangingCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            unreachable!("create is not part of this fixture")
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            unreachable!("drop is not part of this fixture")
-        }
-
         fn admit_catalog(
             &self,
             _catalog_name: &novarocks_connector_types::CatalogName,
@@ -1995,29 +1978,6 @@ mod tests {
     }
 
     impl novarocks_catalog::CatalogApplicationPort for UnavailableCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            Err(novarocks_catalog::CatalogApplicationError::new(
-                novarocks_catalog::CatalogApplicationErrorKind::Unavailable,
-                "projection is stale",
-            ))
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            Err(novarocks_catalog::CatalogApplicationError::new(
-                novarocks_catalog::CatalogApplicationErrorKind::Unavailable,
-                "projection is stale",
-            ))
-        }
-
         fn admit_catalog(
             &self,
             _catalog_name: &novarocks_connector_types::CatalogName,
