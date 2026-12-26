@@ -1537,7 +1537,7 @@ async fn deadline_returns_only_the_usage_already_observed_on_the_original_statem
 }
 
 #[tokio::test]
-async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() {
+async fn withdrawing_an_unclaimed_place_returns_only_an_existing_grant() {
     for granted in [false, true] {
         let fixture = Fixture::with_workload(
             None,
@@ -1550,15 +1550,15 @@ async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() 
         let holder = fixture.session(&first);
         let second = fixture.post(None);
         let next = fixture.session(&second);
-        let admission = fixture.workload.clone();
+        let admission = &fixture.workload;
         let _running = fixture
             .service
-            .begin_queued_governed_query_statement(holder.token(), &admission, None, None, None)
+            .begin_queued_governed_query_statement(holder.token(), admission, None, None, None)
             .await
             .unwrap();
         let mut waiting = Box::pin(fixture.service.begin_queued_governed_query_statement(
             next.token(),
-            &admission,
+            admission,
             None,
             None,
             None,
@@ -1573,8 +1573,16 @@ async fn withdrawing_an_unclaimed_place_records_usage_only_if_already_granted() 
                 .settle_client_query(&first, user_canceled(), fixture.at(1))
                 .unwrap();
         }
-        assert_eq!(decision.settle_admission(), granted);
+        let facts = decision.place.observation();
+        assert_eq!(facts.granted_at().is_some(), granted);
+        assert!(facts.released_at().is_none());
+        // The outstanding claim owns withdrawal. No execution has started,
+        // so later publication cannot settle it again or report Task usage.
+        drop(waiting);
+        let released = facts.released_at();
+        assert_eq!(released.is_some(), granted);
         assert!(!decision.settle_admission());
-        assert_eq!(received.try_iter().count(), usize::from(granted));
+        assert_eq!(facts.released_at(), released);
+        assert_eq!(received.try_iter().count(), 0);
     }
 }
