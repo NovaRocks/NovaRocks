@@ -301,6 +301,13 @@ impl StatementActionReady {
         {
             return Err("command result belongs to another statement");
         }
+        // Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
+        // An action may leave publication reporting to the original decision.
+        // Read its live or frozen facts before moving the statement owner.
+        let effect = match (ready.external_effect, &ready.result) {
+            (None, Ok(_)) => ready.owner.decision().facts().disposition,
+            (effect, _) => effect,
+        };
         let ready = source.take().expect("checked original receiver");
         let mut output = match ready.result {
             Ok(StatementActionValue::Rows(execution)) => {
@@ -328,7 +335,7 @@ impl StatementActionReady {
                 ready.owner,
             )),
         };
-        output.retain_original_external_effect(ready.external_effect);
+        output.retain_original_external_effect(effect);
         *target = Some(output);
         Ok(())
     }

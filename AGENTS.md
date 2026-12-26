@@ -209,7 +209,9 @@ SQL client
   两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
-  FE 不开本地数据库。开发目录发布、进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
+  开发目录在 `novarocks/catalog/service/src/service/development.rs` 物化一次再切换控制代，DROP 按锁内当前名字撤销。
+  `QueryTableBindingStore` 按目录名核对同一句各轮的代次，已绑定的读者保留原代，见 [ADR-0412](docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md)。
+  FE 不开本地数据库。进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
 
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
@@ -389,6 +391,10 @@ SQL client
   ADR-0315、ADR-0328、ADR-0350 和 [ADR-0383](docs/adr/ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
+
+- `novarocks/server/coordinator/src/query/mv_maintenance_action.rs` 在原语句内按结果表、状态表顺序执行
+  ALTER MATERIALIZED VIEW EXECUTE，汇总同名指标。`mv/domain/maintenance.rs` 确认当前归属并在每表操作前复核，
+  Iceberg 保护结果发布路径并在孤儿扫描前核对相互引用。见 [ADR-0411](docs/adr/ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md)。
 
 - `novarocks/server/coordinator/src/query/{mv_action,mv_read_action}.rs` 与
   `novarocks/server/coordinator/src/mv/service.rs`

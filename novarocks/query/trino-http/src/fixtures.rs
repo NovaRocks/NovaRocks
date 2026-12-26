@@ -87,6 +87,7 @@ pub(crate) enum OutputMode {
     CallRows,
     CallEmpty,
     Completion,
+    DropCatalog,
     Counted(u64),
     NoCount,
     InvalidHeaders,
@@ -574,6 +575,7 @@ impl QuerySession for Session {
             OutputMode::Completion | OutputMode::InvalidHeaders => {
                 (StatementKind::Use, StatementOutputShape::Empty)
             }
+            OutputMode::DropCatalog => (StatementKind::DropCatalog, StatementOutputShape::Empty),
             OutputMode::Counted(_)
             | OutputMode::NoCount
             | OutputMode::Failure(_)
@@ -647,6 +649,7 @@ impl QuerySession for Session {
             | OutputMode::CallRows
             | OutputMode::CallEmpty
             | OutputMode::Completion
+            | OutputMode::DropCatalog
             | OutputMode::Counted(_)
             | OutputMode::NoCount
             | OutputMode::InvalidHeaders => None,
@@ -701,7 +704,7 @@ impl QuerySession for Session {
             )
         } else if matches!(
             self.state.mode,
-            OutputMode::Counted(_) | OutputMode::NoCount
+            OutputMode::Counted(_) | OutputMode::NoCount | OutputMode::DropCatalog
         ) && cancellation.reason().is_none()
         {
             use novarocks_query::session_control::{
@@ -710,6 +713,7 @@ impl QuerySession for Session {
             let completion = match self.state.mode {
                 OutputMode::Counted(n) => StatementCommandCompletion::new(n),
                 OutputMode::NoCount => StatementCommandCompletion::no_count(),
+                OutputMode::DropCatalog => StatementCommandCompletion::empty(),
                 _ => unreachable!(),
             };
             let mut ready = Some(StatementActionReady::new(
@@ -717,7 +721,7 @@ impl QuerySession for Session {
                 statement,
             ));
             ready.as_mut().unwrap().prepare_completion(
-                StatementOutputShape::Rows,
+                shape,
                 *self
                     .input
                     .presentation()
@@ -725,7 +729,7 @@ impl QuerySession for Session {
             );
             let mut output = None;
             StatementActionReady::transfer_protocol_in(&mut ready, &mut output).unwrap();
-            (output.unwrap(), StatementKind::Insert)
+            (output.unwrap(), kind)
         } else if matches!(
             self.state.mode,
             OutputMode::Completion | OutputMode::InvalidHeaders | OutputMode::CallEmpty

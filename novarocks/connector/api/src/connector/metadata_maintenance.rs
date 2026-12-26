@@ -140,16 +140,30 @@ pub struct ConnectorExpireSnapshotsExecute {
     pub clean_expired_metadata: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorMvStorageRole {
+    Result,
+    AggregateState,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvMaintenanceTarget {
+    pub role: ConnectorMvStorageRole,
+    pub object: super::ConnectorTableObjectId,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorMetadataMaintenanceOperation {
     RewriteMetadataLayout {
         table: ConnectorTableHandle,
+        mv_target: Option<ConnectorMvMaintenanceTarget>,
         sql_execute: bool,
     },
     ExpireTableVersions {
         table: ConnectorTableHandle,
         older_than_ms: Option<i64>,
         retain_last: Option<u32>,
+        mv_target: Option<ConnectorMvMaintenanceTarget>,
         sql_execute: Option<ConnectorExpireSnapshotsExecute>,
     },
 }
@@ -158,6 +172,7 @@ impl ConnectorMetadataMaintenanceOperation {
     pub fn rewrite_metadata_layout(table: ConnectorTableHandle) -> Result<Self, ConnectorError> {
         Ok(Self::RewriteMetadataLayout {
             table,
+            mv_target: None,
             sql_execute: false,
         })
     }
@@ -171,6 +186,7 @@ impl ConnectorMetadataMaintenanceOperation {
             table,
             older_than_ms,
             retain_last,
+            mv_target: None,
             sql_execute: None,
         };
         value.validate()?;
@@ -180,6 +196,7 @@ impl ConnectorMetadataMaintenanceOperation {
     pub fn optimize_manifests(table: ConnectorTableHandle) -> Self {
         Self::RewriteMetadataLayout {
             table,
+            mv_target: None,
             sql_execute: true,
         }
     }
@@ -194,10 +211,26 @@ impl ConnectorMetadataMaintenanceOperation {
             table,
             older_than_ms: Some(older_than_ms),
             retain_last,
+            mv_target: None,
             sql_execute: Some(inputs),
         };
         value.validate()?;
         Ok(value)
+    }
+
+    pub fn with_mv_target(mut self, target: ConnectorMvMaintenanceTarget) -> Self {
+        match &mut self {
+            Self::RewriteMetadataLayout { mv_target, .. }
+            | Self::ExpireTableVersions { mv_target, .. } => *mv_target = Some(target),
+        }
+        self
+    }
+
+    pub fn mv_target(&self) -> Option<&ConnectorMvMaintenanceTarget> {
+        match self {
+            Self::RewriteMetadataLayout { mv_target, .. }
+            | Self::ExpireTableVersions { mv_target, .. } => mv_target.as_ref(),
+        }
     }
 
     pub const fn kind(&self) -> &'static str {
@@ -243,6 +276,14 @@ impl ConnectorMetadataMaintenanceOperation {
         digest_bytes(hash, self.kind().as_bytes());
         digest_bytes(hash, self.table().owner().as_str().as_bytes());
         digest_bytes(hash, self.table().payload());
+        if let Some(target) = self.mv_target() {
+            hash.update(b"mv-storage");
+            hash.update([match target.role {
+                ConnectorMvStorageRole::Result => 1,
+                ConnectorMvStorageRole::AggregateState => 2,
+            }]);
+            digest_bytes(hash, target.object.as_bytes());
+        }
         match self {
             Self::ExpireTableVersions {
                 older_than_ms,

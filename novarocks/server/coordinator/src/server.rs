@@ -244,7 +244,6 @@ async fn build_coordinator_role_products(
     let unified_statistics = Arc::new(crate::connector::UnifiedStatisticsResolver::default());
     let catalog_application = host.catalog_application_port();
     let function_catalog = host.function_catalog();
-    let catalog_projection = host.catalog_runtime_projection();
     let connector_control = host.connector_control_registry();
     // Constructor-supplied, exactly once: query preparation receives the
     // registry here and never resolves it from the host at request time.
@@ -297,12 +296,6 @@ async fn build_coordinator_role_products(
     );
     let maintenance_service: Arc<dyn crate::query_execution::maintenance::TableMaintenanceService> =
         Arc::new(maintenance_service);
-
-    core_capabilities::bind_catalog_runtime_projection(
-        catalog_projection.as_ref(),
-        Arc::clone(&catalog_service),
-    )
-    .map_err(CoordinatorApplicationError::server)?;
 
     let mv_product_service = Arc::new(MvKeyedProductService::default());
     let mv_rewrite = Arc::new(crate::mv::service::MvRewritePorts {
@@ -2027,8 +2020,99 @@ mod tests {
     }
 
     #[cfg(novarocks_dev_controls)]
+    async fn assert_development_catalog_permissions(
+        factory: &dyn QuerySessionFactory,
+        products: &super::CoordinatorRoleProducts,
+        warehouse: &novarocks_connector_types::CatalogName,
+    ) {
+        use novarocks_access_control::{AccessError, SystemAction};
+        use novarocks_access_control_testkit::{Call, TestPolicy};
+        use novarocks_query::session_control::GovernedStatementFinishOutcome;
+
+        let original = products.catalog_application.admit_catalog(warehouse);
+        assert!(matches!(original, CatalogAdmission::Ready(_)));
+        let absent = novarocks_connector_types::CatalogName::parse("absent").unwrap();
+        assert_eq!(
+            products.catalog_application.admit_catalog(&absent),
+            CatalogAdmission::Absent
+        );
+        let policy = Arc::new(TestPolicy::default());
+        policy.decide(|_, call| match call {
+            Call::System(SystemAction::CreateCatalog(_) | SystemAction::DropCatalog(_)) => {
+                Err(AccessError::Denied("catalog DDL denied".into()))
+            }
+            _ => Ok(()),
+        });
+        for name in [warehouse.as_str(), absent.as_str()] {
+            for (sql, action) in [
+                (
+                    format!(
+                        "CREATE CATALOG IF NOT EXISTS {name} USING iceberg WITH (warehouse = DEFAULT)"
+                    ),
+                    SystemAction::CreateCatalog(name.into()),
+                ),
+                (
+                    format!("DROP CATALOG IF EXISTS {name}"),
+                    SystemAction::DropCatalog(name.into()),
+                ),
+            ] {
+                let (id, identity, value) =
+                    test_statement_request(&products.query_control, "reader").into_parts();
+                let request = StatementSessionRequest::new(id, identity, value, policy.clone());
+                let subject = request.access().subject;
+                let before = policy.calls().len();
+                let session = factory.open_statement_session(request).unwrap();
+                let (output, terminal) =
+                    session.execute_statement(&sql).await.unwrap().into_parts();
+                assert_eq!(output.external_effect_disposition(), None, "{sql}");
+                let StatementResult::GovernedError(result) = output else {
+                    panic!("catalog access must be rejected before execution: {sql}");
+                };
+                let (error, mut owner) = result.into_parts();
+                assert_eq!(
+                    error.kind(),
+                    QueryServiceErrorKind::PermissionDenied,
+                    "{sql}: {error}"
+                );
+                assert_eq!(
+                    owner.cancellation().decision().unwrap().facts().disposition,
+                    None,
+                    "{sql}"
+                );
+                assert_eq!(owner.fail(), GovernedStatementFinishOutcome::ProtocolFailed);
+                terminal.complete();
+                session.close();
+                assert!(
+                    policy.calls()[before..].contains(&(subject, Call::System(action))),
+                    "{sql}"
+                );
+                assert_eq!(
+                    products.catalog_application.admit_catalog(warehouse),
+                    original,
+                    "{sql}"
+                );
+                assert_eq!(
+                    products.catalog_application.admit_catalog(&absent),
+                    CatalogAdmission::Absent,
+                    "{sql}"
+                );
+            }
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn development_catalog_ddl_uses_the_same_role_source() {
+        use novarocks_query::{
+            api::StatementExternalEffectDisposition::KnownCommitted,
+            cancellation::QueryCancellationReason,
+            session_control::{
+                GovernedStatementFinishOutcome, GovernedStatementVisibilitySealOutcome,
+                StatementCommandCompletion,
+            },
+        };
+        use novarocks_workload_control::CancellationReason;
+
         let mut host_receiving_9 = None;
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_9,
@@ -2079,12 +2163,10 @@ mod tests {
             .await
             .expect("CREATE CATALOG publishes the development definition");
         settle_governed_completion(result);
-        assert!(matches!(
-            products.catalog_application.admit_catalog(&catalog_name),
-            CatalogAdmission::Ready(_)
-        ));
         session.close();
         drop(session);
+        assert_development_catalog_permissions(session_factory.as_ref(), &products, &catalog_name)
+            .await;
         let property_probe = || {
             StatementSessionRequest::new(
                 products.query_control.mint_client_query_id(),
@@ -2130,7 +2212,30 @@ mod tests {
             .execute_statement("DROP CATALOG warehouse")
             .await
             .expect("DROP CATALOG retires the development catalog");
-        settle_governed_completion(result);
+        let (output, terminal) = result.into_parts();
+        let StatementResult::GovernedCompletion(result) = output else {
+            panic!("DROP CATALOG must deliver a governed completion");
+        };
+        let (completion, rows, mut protocol) = result.into_parts_with_rows();
+        assert_eq!(completion, StatementCommandCompletion::Empty);
+        assert!(rows.is_none());
+        let cancellation = protocol.cancellation();
+        let decision = cancellation.decision().unwrap();
+        assert_eq!(decision.facts().disposition, Some(KnownCommitted));
+        assert_eq!(protocol.external_effect_disposition(), Some(KnownCommitted));
+        session.cancel_current(QueryCancellationReason::ClientCancelRequested);
+        assert_eq!(
+            protocol.seal_success_visibility(),
+            GovernedStatementVisibilitySealOutcome::Cancelled(
+                CancellationReason::ClientCancelRequested
+            )
+        );
+        assert_eq!(
+            protocol.settle_cancellation(),
+            GovernedStatementFinishOutcome::Cancelled(CancellationReason::ClientCancelRequested)
+        );
+        terminal.complete();
+        assert_eq!(decision.facts().disposition, Some(KnownCommitted));
         assert!(matches!(
             products.catalog_application.admit_catalog(&catalog_name),
             CatalogAdmission::Absent

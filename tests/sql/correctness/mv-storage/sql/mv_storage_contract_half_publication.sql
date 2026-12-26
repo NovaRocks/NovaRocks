@@ -89,7 +89,7 @@ SELECT amount FROM half_pair_source WHERE amount > 0;
 -- query 15
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=half_pair_source,logical-rows=3
+-- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=half_pair_source,logical-rows=3
 REFRESH MATERIALIZED VIEW half_pair_mv;
 
 -- query 16
@@ -165,7 +165,7 @@ SELECT amount FROM half_pair_source WHERE amount > 0;
 -- query 30
 -- @skip_result_check=true
 -- @expect_update_count=4
--- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=half_pair_source,logical-rows=4
+-- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=half_pair_source,logical-rows=4
 REFRESH MATERIALIZED VIEW half_pair_mv;
 
 -- query 31
@@ -241,7 +241,7 @@ SELECT amount FROM half_pair_source WHERE amount > 0;
 -- query 45
 -- @skip_result_check=true
 -- @expect_update_count=5
--- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=half_pair_source,logical-rows=5
+-- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=half_pair_source,logical-rows=5
 REFRESH MATERIALIZED VIEW half_pair_mv;
 
 -- query 46
@@ -317,7 +317,7 @@ SELECT amount FROM half_pair_source WHERE amount > 0;
 -- query 60
 -- @skip_result_check=true
 -- @expect_update_count=6
--- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=half_pair_source,logical-rows=6
+-- @mv_rest_document_graph=ns_${uuid0}.half_pair_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=half_pair_source,logical-rows=6
 REFRESH MATERIALIZED VIEW half_pair_mv;
 
 -- query 61

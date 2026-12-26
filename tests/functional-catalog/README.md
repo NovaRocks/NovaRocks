@@ -897,6 +897,9 @@ Iceberg REST catalog integration and request behavior
 - `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -1058,14 +1061,20 @@ Materialized view definition eligibility and explicit capability rejection
 - `sql-case:materialized-view/iceberg_rest_mv_ddl_errors`
 - `sql-case:materialized-view/iceberg_rest_mv_storage_capability_required`
 - `sql-case:materialized-view/trino_mv_aggregate_admission`
+- `sql-case:mv-storage/mv_manual_maintenance`
 
 **System primary**
 
 - `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.aggregate`
 
 Incremental aggregate state, repair, and refresh continuation
+
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
 
 **System primary**
 
@@ -1162,6 +1171,12 @@ Materialized view reconstruction and recovery after interrupted or lost state
 - `system-scenario:mv/lake-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/name-grace-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/staged-published-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+
+**System secondary**
+
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 
 ### `mv.refresh`
 
@@ -1271,6 +1286,9 @@ Materialized view refresh strategies and incremental result maintenance
 **System secondary**
 
 - `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 
 ### `mv.rewrite`
 
@@ -1294,6 +1312,10 @@ Query substitution using materialized views and rewrite eligibility
 - `sql-case:mv-rewrite/mv_rewrite_switches`
 - `sql-case:mv-rewrite/mv_rewrite_unordered_alias_expr`
 - `sql-case:mv-rewrite/mv_view_version_blocks_rewrite`
+
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
 
 **System primary**
 
@@ -1338,6 +1360,10 @@ Materialized view storage identities, layout, and result read contracts
 - `sql-case:mv-storage/spark_rest_minio_v3_mv_direct_read`
 - `sql-case:mv-storage/trino_mv_column_names`
 
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
+
 **System primary**
 
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
@@ -1345,7 +1371,14 @@ Materialized view storage identities, layout, and result read contracts
 - `system-scenario:mv/document-consistent-read` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
 - `system-scenario:mv/document-expiry-channel` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
 - `system-scenario:mv/document-keyed-writes` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/storage-contract` · [definition](../system-test-runner/src/scenarios/mv_uea7_storage.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `object-storage`
 
@@ -2095,6 +2128,7 @@ SQL session configuration and property semantics
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
@@ -2236,6 +2270,10 @@ Snapshot expiration, file compaction, and maintenance procedures
 - `sql-case:iceberg/optimize_parameters`
 - `sql-case:iceberg/optimize_trino_selection`
 
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
+
 **System primary**
 
 - `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
@@ -2243,6 +2281,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 **System secondary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/expiry-concurrency` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 
 ### `task.lifecycle`
@@ -2329,6 +2368,7 @@ Compatibility with Trino clients and independent Trino oracles
 **System secondary**
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
@@ -2358,6 +2398,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)

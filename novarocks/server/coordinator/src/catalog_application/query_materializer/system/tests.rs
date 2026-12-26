@@ -136,21 +136,6 @@ struct AbsentCatalogAdmission {
     calls: AtomicUsize,
 }
 impl novarocks_catalog::CatalogApplicationPort for AbsentCatalogAdmission {
-    fn create_catalog(
-        &self,
-        _: novarocks_catalog::CatalogCreateCommand,
-    ) -> Result<
-        novarocks_catalog::CatalogRuntimeObservation,
-        novarocks_catalog::CatalogApplicationError,
-    > {
-        unreachable!("definition lookup must not create a catalog")
-    }
-    fn drop_catalog(
-        &self,
-        _: novarocks_catalog::CatalogDropCommand,
-    ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-        unreachable!("definition lookup must not drop a catalog")
-    }
     fn admit_catalog(
         &self,
         catalog_name: &novarocks_connector_types::CatalogName,

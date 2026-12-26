@@ -524,7 +524,7 @@ fn ref_requirement(name: &str, snapshot_id: Option<i64>) -> TableRequirement {
 }
 
 #[test]
-fn committed_expiry_keeps_cleanup_failure_and_replays_without_republishing() {
+fn committed_expiry_keeps_cleanup_failure_and_releases_the_exited_source() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table =
@@ -571,7 +571,7 @@ fn committed_expiry_keeps_cleanup_failure_and_replays_without_republishing() {
     let first = executor.block_on(execution.wait()).unwrap();
     assert_eq!(
         execution.cleanup_responsibility(),
-        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Disposed
     );
     let ExternalMutationOutcome::KnownCommitted {
         effect: ExternalMutationEffect::Applied,
@@ -596,7 +596,7 @@ fn committed_expiry_keeps_cleanup_failure_and_replays_without_republishing() {
         std::fs::read(blocked.join("retain")).unwrap(),
         b"unreclaimed"
     );
-    assert_eq!(executor.block_on(lease.execute(execute())).unwrap(), first);
+    assert_eq!(execution.retained_result().unwrap().unwrap(), first);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -1501,6 +1501,11 @@ fn clean_expired_metadata_replans_dictionary_only_commit_on_confirmed_conflict()
 
 #[test]
 fn dictionary_only_expiration_unknown_requires_the_original_marker() {
+    exercise_dictionary_reply_loss(false);
+    exercise_dictionary_reply_loss(true);
+}
+
+fn exercise_dictionary_reply_loss(applied: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);
@@ -1508,12 +1513,19 @@ fn dictionary_only_expiration_unknown_requires_the_original_marker() {
     executor.block_on(seed_expiry_dictionaries(&base, table.identifier()));
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = calls.clone();
-    let owner = crate::catalog::admission_test_support::all_admitted_recording_with_lost_reply(
-        Arc::clone(base.runtime.novarocks_catalog()),
-        Arc::new(move |_, _| {
-            counted.fetch_add(1, Ordering::SeqCst);
-        }),
-    );
+    let record = Arc::new(move |_: &[TableRequirement], _: &[TableUpdate]| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let catalog = Arc::clone(base.runtime.novarocks_catalog());
+    let owner = if applied {
+        crate::catalog::admission_test_support::all_admitted_recording_with_lost_reply(
+            catalog, record,
+        )
+    } else {
+        crate::catalog::admission_test_support::all_admitted_recording_with_snapshot_trace_and_send_fault(
+            catalog,record,Arc::default(),Arc::new(Mutex::new(Some(crate::iceberg::ErrorKind::Unexpected))),
+        )
+    };
     let runtime = IcebergMetadataContext::with_catalog_for_test(
         base.runtime.control_state().clone(),
         base.runtime.resources().clone(),
@@ -1532,45 +1544,28 @@ fn dictionary_only_expiration_unknown_requires_the_original_marker() {
         )
         .unwrap()
     };
-    let ExternalMutationOutcome::CommitUnknown { evidence, failure } =
-        executor.block_on(lease.execute(request())).unwrap()
-    else {
-        panic!("a lost reply preserves the original dictionary-only Unknown")
-    };
-    assert!(
-        failure
-            .connector_source()
-            .unwrap()
-            .public_failure_detail()
-            .unwrap()
-            .starts_with("Failed to commit during expire_snapshots: [CommitUnknown]",)
-    );
-    let (journal, entry) = PublicationJournal::<MaintenancePublication>::from_evidence(&evidence)
-        .unwrap()
-        .unwrap();
-    let descriptor = journal.entry_descriptor(entry).unwrap();
+    let outcome = executor.block_on(lease.execute(request())).unwrap();
     let after = executor.block_on(
         crate::catalog::admission_test_support::load_static_fixture_table(
             &base.runtime,
             table.identifier(),
         ),
     );
-    let mut raw = serde_json::to_value(after.metadata()).unwrap();
+    let raw = serde_json::to_value(after.metadata()).unwrap();
+    if !applied {
+        assert!(matches!(
+            outcome,
+            ExternalMutationOutcome::CommitUnknown { .. }
+        ));
+        assert!(after.metadata().schema_by_id(1).is_some());
+        assert!(after.metadata().partition_spec_by_id(1).is_some());
+        assert!(raw["properties"].get(MARKER_PROPERTY).is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        return;
+    }
     assert!(after.metadata().schema_by_id(1).is_none());
     assert!(after.metadata().partition_spec_by_id(1).is_none());
-    raw["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove(MARKER_PROPERTY)
-        .unwrap();
-    let without_marker = serde_json::from_value(raw).unwrap();
-    assert!(
-        descriptor
-            .attribution
-            .observe_table_metadata(&without_marker)
-            .is_none()
-    );
-    let outcome = executor.block_on(lease.execute(request())).unwrap();
+    assert!(raw["properties"].get(MARKER_PROPERTY).is_some());
     assert!(matches!(
         outcome,
         ExternalMutationOutcome::KnownCommitted {

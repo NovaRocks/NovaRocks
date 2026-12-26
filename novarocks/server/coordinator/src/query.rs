@@ -105,6 +105,7 @@ pub(crate) mod insert_action;
 mod maintenance_action;
 pub(crate) mod mutation_action;
 pub(crate) mod mv_action;
+mod mv_maintenance_action;
 pub(crate) mod mv_property_action;
 pub(crate) mod mv_read_action;
 mod property_action_tail;

@@ -488,11 +488,44 @@ async fn alter_table_metadata(
                     )?,
                     SetTableProperties {
                         properties,
+                        mv_scope,
                         expected_mv,
                         ..
                     } => {
                         validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
-                        prepare_set_table_properties(metadata, properties, &request.context)?
+                        let change =
+                            prepare_set_table_properties(metadata, properties, &request.context)?;
+                        if let Some(scope) = mv_scope {
+                            let other = if let Some(peer) = &scope.peer {
+                                let peer_table = connector
+                                    .runtime()
+                                    .observe_table_classified_for_request_with_snapshots_async(
+                                        &peer.table.namespace,
+                                        &peer.table.table,
+                                        &request.context,
+                                        crate::catalog::SnapshotLoading::Refs,
+                                    )
+                                    .await
+                                    .map_err(|(kind, message)| ConnectorError::new(kind, message))?
+                                    .into_table();
+                                crate::document_storage::observation::validate_expected_object(
+                                    &peer.object,
+                                    peer_table.metadata(),
+                                )?;
+                                Some(crate::catalog_control::staged_create::mv_storage_locations(
+                                    peer_table.metadata(),
+                                ))
+                            } else {
+                                None
+                            };
+                            check_mv_property_locations(
+                                metadata,
+                                &change,
+                                other.as_ref(),
+                                &scope.view_metadata,
+                            )?;
+                        }
+                        change
                     }
                     AlterSchema { .. } => {
                         let change = table_column_comment(&request.operation)

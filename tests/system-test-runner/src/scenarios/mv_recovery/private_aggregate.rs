@@ -63,7 +63,7 @@ pub(super) fn hold_directory(root: &Path, phase: &str) -> PathBuf {
     root.join(format!("aggregate-cold-{phase}"))
 }
 
-fn with_successor<T>(
+pub(super) fn with_successor<T>(
     context: &mut ScenarioContext,
     fixture: &ManagedMvRestFixture,
     token: &str,
@@ -565,6 +565,23 @@ fn seed_source(
     objects: &S3WriteFault,
     cold_key: &str,
 ) -> Result<(Value, std::collections::BTreeSet<String>)> {
+    let history = seed_history(context, conn, rest, objects, cold_key)?;
+    execute(
+        context,
+        conn,
+        "seed independent east orders",
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
+    )?;
+    Ok(history)
+}
+
+pub(super) fn seed_history(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    objects: &S3WriteFault,
+    cold_key: &str,
+) -> Result<(Value, std::collections::BTreeSet<String>)> {
     execute(
         context,
         conn,
@@ -587,12 +604,6 @@ fn seed_source(
         !historical_files.is_empty(),
         "no historical source file write reached the object proxy"
     );
-    execute(
-        context,
-        conn,
-        "seed independent east orders",
-        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
-    )?;
     Ok((source_storage, historical_files))
 }
 
@@ -1117,7 +1128,7 @@ fn verify_new_window(
     Ok(conn)
 }
 
-fn require_full(metadata: &Value, parent: i64) -> Result<()> {
+pub(super) fn require_full(metadata: &Value, parent: i64) -> Result<()> {
     super::private_aggregate_concurrent::verify_result_topology(
         metadata,
         parent,
@@ -1126,7 +1137,7 @@ fn require_full(metadata: &Value, parent: i64) -> Result<()> {
     )?;
     Ok(())
 }
-fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
+pub(super) fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
     let current = window_snapshot(metadata)?;
     super::private_aggregate_concurrent::verify_result_topology(
         metadata,
@@ -1468,7 +1479,7 @@ fn task_counts(cluster: &novarocks_cluster_harness::CrossProcessCluster) -> Resu
         .collect()
 }
 
-fn require_strategy(
+pub(super) fn require_strategy(
     cluster: &novarocks_cluster_harness::CrossProcessCluster,
     expected: &str,
 ) -> Result<String> {

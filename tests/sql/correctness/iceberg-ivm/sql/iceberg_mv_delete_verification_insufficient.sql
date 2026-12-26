@@ -39,7 +39,7 @@ DELETE FROM source_rows WHERE rid = 1;
 INSERT INTO source_rows VALUES ROW(3, 30, true, 'lost');
 
 -- query 3
--- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=1,view=true,table-commits=3,full-refreshes=1,logical-rows=2
 -- @skip_result_check=true
 -- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
@@ -53,7 +53,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 REFRESH MATERIALIZED VIEW verified_mv;
 
 -- query 5
--- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=4,full-refreshes=1
 -- The source still contains the injected missing row. The next steps read S under a fixed table name.
 SELECT k FROM source_rows WHERE include_row ORDER BY k;
 
@@ -86,7 +86,7 @@ REFRESH MATERIALIZED VIEW verified_mv;
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" unchanged '${iceberg_rest_uri}' 'ns_${uuid0}' verified_mv "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/verified_mv"
 
 -- query 12
--- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=4,full-refreshes=1
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
@@ -102,7 +102,7 @@ SET SESSION novarocks_enable_materialized_view_rewrite = false;
 SET SESSION ice_rest.incremental_refresh_enabled = false;
 
 -- query 15
--- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=4,full-refreshes=1
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
@@ -110,7 +110,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 -- query 16
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=4,full-refreshes=2,source=source_rows,full-refresh-last=true,logical-rows=1,total-records=1
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=5,full-refreshes=2,source=source_rows,full-refresh-last=true,logical-rows=1,total-records=1
 REFRESH MATERIALIZED VIEW verified_mv;
 
 -- query 17
@@ -126,7 +126,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 -- query 19
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=4,full-refreshes=2,source=source_rows,logical-rows=1,total-records=1
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=5,full-refreshes=2,source=source_rows,logical-rows=1,total-records=1
 REFRESH MATERIALIZED VIEW verified_mv;
 
 -- query 20

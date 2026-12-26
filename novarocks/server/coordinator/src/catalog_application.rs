@@ -15,24 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coordinator-local catalog runtime projection and query bindings.
-//!
-//! The Catalog application owns catalog commands, desired-state truth, and
-//! admission contracts. Coordinator only projects an admitted runtime into its
-//! local query catalog.
+//! Catalog admission notifications and query bindings.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use futures::future::BoxFuture;
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
-    CatalogConfigurationAdmission, CatalogCreateCommand, CatalogDropCommand,
-    CatalogRuntimeObservation, CatalogRuntimePublisherSink,
+    CatalogApplicationError, CatalogApplicationErrorKind, CatalogRuntimePublisherSink,
 };
 use novarocks_connector_types::CatalogName;
-#[cfg(test)]
-use uuid::Uuid;
 
 pub mod command;
 pub mod create_table_ddl;
@@ -46,26 +36,6 @@ pub mod resolver;
 pub mod statement;
 pub(crate) mod statement_action;
 
-/// The query catalog registry this projection publishes admitted runtimes into.
-///
-/// Coordinator opens its catalog controller before the engine exists, so the
-/// registry arrives later and any observation published in the meantime is
-/// replayed under the same lock that guards the publication set.
-struct QueryCatalogBinding {
-    service: Arc<crate::catalog_application::query_catalog::QueryCatalogService>,
-}
-
-impl QueryCatalogBinding {
-    fn register(&self, observation: &CatalogRuntimeObservation) {
-        self.service
-            .register_catalog(observation.catalog_name.as_str());
-    }
-
-    fn unregister(&self, catalog_name: &CatalogName) {
-        self.service.unregister_catalog(catalog_name.as_str());
-    }
-}
-
 /// A consumer of the moment a catalog runtime becomes admitted.
 ///
 /// Notification is best-effort and deliberately returns nothing: admission has
@@ -75,41 +45,20 @@ pub trait CatalogAdmissionObserver: Send + Sync {
     fn catalog_admitted(&self, catalog_name: &CatalogName);
 }
 
-/// Coordinator-owned exact runtime publication set.
-///
-/// Coordinator publishes only after a local Connector control generation is
-/// installed and unpublishes before retiring it. Core wraps the Coordinator
-/// application port with this set so a stale or partially installed local
-/// projection can never be admitted into query materialization.
-// Design: ADR-0115 (docs/adr/ADR-0115-catalog-desired-state-source-modes.md)
+/// Weak subscribers to admission of a new control generation.
 pub struct CatalogRuntimeProjection {
-    published: Mutex<BTreeMap<CatalogName, CatalogRuntimeObservation>>,
-    query_catalog: Mutex<Option<QueryCatalogBinding>>,
     admission_observers: Mutex<Vec<std::sync::Weak<dyn CatalogAdmissionObserver>>>,
 }
 
 impl CatalogRuntimeProjection {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            published: Mutex::new(BTreeMap::new()),
-            query_catalog: Mutex::new(None),
             admission_observers: Mutex::new(Vec::new()),
         })
     }
 
-    /// Register a consumer of catalog admission.
-    ///
-    /// A catalog is admitted whenever the controller converges it, which is
-    /// not only at startup: this fixture's catalogs are created by SQL long
-    /// after the process opened. A consumer that swept once at startup would
-    /// therefore sweep an empty set and never look again, so admission is
-    /// delivered as it happens instead.
-    ///
-    /// The registration is weak, and that is a lifetime statement rather than
-    /// an optimisation: this publication set belongs to the host and outlives
-    /// the role graph, so an observer it owned would keep that graph -- and
-    /// every connector handle inside it -- alive past shutdown. The registrant
-    /// keeps its own reference for exactly as long as it wants to be called.
+    /// Keep the role graph alive only while the subscriber owns the observer.
+    /// Catalogs created after startup use the same notification as static ones.
     pub fn bind_admission_observer(
         &self,
         observer: &Arc<dyn CatalogAdmissionObserver>,
@@ -126,9 +75,7 @@ impl CatalogRuntimeProjection {
         Ok(())
     }
 
-    /// Notify observers outside every publication lock. The work an observer
-    /// does is connector I/O, and holding the publication set across it would
-    /// stall every other catalog in the process.
+    /// Call observers after releasing the subscription lock.
     fn notify_admitted(&self, catalog_name: &CatalogName) {
         let observers = match self.admission_observers.lock() {
             Ok(mut observers) => {
@@ -143,233 +90,14 @@ impl CatalogRuntimeProjection {
         }
     }
 
-    /// Binds the engine's query catalog registry and replays every runtime the
-    /// Coordinator controller already published. Engine open calls this once; a
-    /// second bind is rejected so two engines cannot share one publication set.
-    pub fn bind_query_catalog(
-        &self,
-        service: Arc<crate::catalog_application::query_catalog::QueryCatalogService>,
-    ) -> Result<(), CatalogApplicationError> {
-        let published = self.published.lock().map_err(|_| {
-            CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Internal,
-                "catalog runtime publication lock is poisoned",
-            )
-        })?;
-        let mut binding = self.query_catalog.lock().map_err(|_| {
-            CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Internal,
-                "catalog runtime query catalog lock is poisoned",
-            )
-        })?;
-        if binding.is_some() {
-            return Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Conflict,
-                "catalog runtime projection is already bound to a query catalog",
-            ));
-        }
-        let bound = QueryCatalogBinding { service };
-        for observation in published.values() {
-            bound.register(observation);
-        }
-        *binding = Some(bound);
-        Ok(())
-    }
-
     pub fn publisher(self: &Arc<Self>) -> Arc<dyn CatalogRuntimePublisherSink> {
         Arc::clone(self) as Arc<dyn CatalogRuntimePublisherSink>
-    }
-
-    pub fn bind_application(
-        self: &Arc<Self>,
-        application: Arc<dyn CatalogApplicationPort>,
-    ) -> Arc<dyn CatalogApplicationPort> {
-        Arc::new(PublishedCatalogApplicationPort {
-            application,
-            projection: Arc::clone(self),
-        })
-    }
-
-    fn require_exact(
-        &self,
-        observation: &CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError> {
-        let published = self.published.lock().map_err(|_| {
-            CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "catalog runtime publication lock is poisoned",
-            )
-        })?;
-        match published.get(&observation.catalog_name) {
-            Some(current) if current == observation => Ok(()),
-            Some(_) => Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "catalog runtime publication does not match the admitted catalog generation",
-            )),
-            None => Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "catalog runtime is not published into Coordinator",
-            )),
-        }
     }
 }
 
 impl CatalogRuntimePublisherSink for CatalogRuntimeProjection {
     fn catalog_runtime_admitted(&self, catalog_name: &CatalogName) {
         self.notify_admitted(catalog_name);
-    }
-
-    fn publish_catalog_runtime(
-        &self,
-        observation: CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError> {
-        let mut published = self.published.lock().map_err(|_| {
-            CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Internal,
-                "catalog runtime publication lock is poisoned",
-            )
-        })?;
-        match published.get(&observation.catalog_name) {
-            Some(current) if current == &observation => Ok(()),
-            Some(_) => Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Conflict,
-                "catalog runtime must be unpublished before publishing another generation",
-            )),
-            None => {
-                // The SQL name only becomes resolvable after the local control
-                // generation is registered, so query admission can never see a
-                // catalog without a binding.
-                if let Some(binding) = self
-                    .query_catalog
-                    .lock()
-                    .map_err(|_| {
-                        CatalogApplicationError::new(
-                            CatalogApplicationErrorKind::Internal,
-                            "catalog runtime query catalog lock is poisoned",
-                        )
-                    })?
-                    .as_ref()
-                {
-                    binding.register(&observation);
-                }
-                published.insert(observation.catalog_name.clone(), observation);
-                Ok(())
-            }
-        }
-    }
-
-    fn unpublish_catalog_runtime(
-        &self,
-        catalog_name: &CatalogName,
-        generation: u64,
-    ) -> Result<(), CatalogApplicationError> {
-        let mut published = self.published.lock().map_err(|_| {
-            CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Internal,
-                "catalog runtime publication lock is poisoned",
-            )
-        })?;
-        if published
-            .get(catalog_name)
-            .is_some_and(|current| current.generation == generation)
-        {
-            published.remove(catalog_name);
-
-            // Revoking the SQL name before the caller retires its local
-            // generation is what stops new admission for a dropped catalog.
-            if let Some(binding) = self
-                .query_catalog
-                .lock()
-                .map_err(|_| {
-                    CatalogApplicationError::new(
-                        CatalogApplicationErrorKind::Internal,
-                        "catalog runtime query catalog lock is poisoned",
-                    )
-                })?
-                .as_ref()
-            {
-                binding.unregister(catalog_name);
-            }
-        }
-        Ok(())
-    }
-}
-
-struct PublishedCatalogApplicationPort {
-    application: Arc<dyn CatalogApplicationPort>,
-    projection: Arc<CatalogRuntimeProjection>,
-}
-
-impl CatalogApplicationPort for PublishedCatalogApplicationPort {
-    fn require_catalog_mutation_admission(&self) -> Result<(), CatalogApplicationError> {
-        self.application.require_catalog_mutation_admission()
-    }
-
-    fn create_catalog_in_memory<'a>(
-        &'a self,
-        command: CatalogCreateCommand,
-        receipt: &'a novarocks_catalog::CatalogMutationReceipt,
-    ) -> BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>> {
-        Box::pin(async move {
-            let observation = self
-                .application
-                .create_catalog_in_memory(command, receipt)
-                .await?;
-            self.projection.require_exact(&observation)?;
-            Ok(observation)
-        })
-    }
-
-    fn drop_catalog_in_memory<'a>(
-        &'a self,
-        command: CatalogDropCommand,
-        receipt: &'a novarocks_catalog::CatalogMutationReceipt,
-    ) -> BoxFuture<'a, Result<(), CatalogApplicationError>> {
-        self.application.drop_catalog_in_memory(command, receipt)
-    }
-
-    fn create_catalog(
-        &self,
-        command: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        let observation = self.application.create_catalog(command)?;
-        self.projection.require_exact(&observation)?;
-        Ok(observation)
-    }
-
-    fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        self.application.drop_catalog(command)
-    }
-
-    fn admit_catalog_configuration(
-        &self,
-        catalog_name: &CatalogName,
-    ) -> CatalogConfigurationAdmission {
-        match self.application.admit_catalog_configuration(catalog_name) {
-            CatalogConfigurationAdmission::Ready(facts) => {
-                match self.projection.require_exact(&facts.runtime) {
-                    Ok(()) => CatalogConfigurationAdmission::Ready(facts),
-                    Err(error) => CatalogConfigurationAdmission::Unavailable {
-                        reason: error.to_string(),
-                    },
-                }
-            }
-            admission => admission,
-        }
-    }
-
-    fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission {
-        match self.application.admit_catalog(catalog_name) {
-            CatalogAdmission::Ready(observation) => {
-                match self.projection.require_exact(&observation) {
-                    Ok(()) => CatalogAdmission::Ready(observation),
-                    Err(error) => CatalogAdmission::Unavailable {
-                        reason: error.to_string(),
-                    },
-                }
-            }
-            admission => admission,
-        }
     }
 }
 
@@ -379,9 +107,9 @@ mod drop_reference_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
+    use novarocks_catalog::{CatalogAdmission, CatalogRuntimeObservation};
     use novarocks_connector_types::ConnectorName;
+    use uuid::Uuid;
 
     use super::*;
 
@@ -420,185 +148,5 @@ mod tests {
                 .generation,
             7
         );
-    }
-
-    struct FixedApplication {
-        admission: Mutex<CatalogAdmission>,
-        configuration: Mutex<CatalogConfigurationAdmission>,
-    }
-
-    impl CatalogApplicationPort for FixedApplication {
-        fn create_catalog(
-            &self,
-            _command: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            self.admission
-                .lock()
-                .expect("admission lock")
-                .clone()
-                .require_ready(&_command.catalog_name)
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: CatalogDropCommand,
-        ) -> Result<(), CatalogApplicationError> {
-            Ok(())
-        }
-
-        fn admit_catalog(&self, _catalog_name: &CatalogName) -> CatalogAdmission {
-            self.admission.lock().expect("admission lock").clone()
-        }
-
-        fn admit_catalog_configuration(
-            &self,
-            _catalog_name: &CatalogName,
-        ) -> CatalogConfigurationAdmission {
-            self.configuration
-                .lock()
-                .expect("configuration lock")
-                .clone()
-        }
-    }
-
-    #[test]
-    fn configuration_admission_requires_exact_publication_and_preserves_original_facts() {
-        use novarocks_catalog::{CatalogConfigurationObservation, CatalogLogicalConfig};
-
-        let projection = CatalogRuntimeProjection::new();
-        let current = observation();
-        let configuration = Arc::new(
-            CatalogLogicalConfig::try_new(
-                current.catalog_name.clone(),
-                current.connector_name.clone(),
-                "warehouse",
-                vec![
-                    ("type".into(), "iceberg".into()),
-                    (
-                        "warehouse".into(),
-                        "file:///owned-configuration-fixture".into(),
-                    ),
-                ],
-                Vec::new(),
-                1,
-            )
-            .expect("validated original configuration"),
-        );
-        let facts = CatalogConfigurationObservation {
-            runtime: current.clone(),
-            control_runtime_id: novarocks_connector_types::testkit::connector_control_runtime_id(),
-            configuration: Arc::clone(&configuration),
-            session_defaults: Arc::default(),
-            binding_key: novarocks_connector_types::LocalConnectorBindingKey {
-                catalog_name: current.catalog_name.clone(),
-                incarnation: novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes(
-                    [7; 16],
-                ),
-            },
-        };
-        let application = Arc::new(FixedApplication {
-            admission: Mutex::new(CatalogAdmission::Ready(current.clone())),
-            configuration: Mutex::new(CatalogConfigurationAdmission::Ready(facts.clone())),
-        });
-        let bound = projection.bind_application(application.clone());
-        assert!(matches!(
-            bound.admit_catalog_configuration(&current.catalog_name),
-            CatalogConfigurationAdmission::Unavailable { .. }
-        ));
-        projection
-            .publish_catalog_runtime(current.clone())
-            .expect("publish the admitted runtime");
-        let observed = bound
-            .admit_catalog_configuration(&current.catalog_name)
-            .require_ready(&current.catalog_name)
-            .expect("forward the exact published configuration");
-        assert_eq!(observed.runtime, current);
-        assert_eq!(observed.binding_key, facts.binding_key);
-        assert!(Arc::ptr_eq(&observed.configuration, &configuration));
-
-        let mut another_generation = facts.clone();
-        another_generation.runtime.generation += 1;
-        *application
-            .configuration
-            .lock()
-            .expect("configuration lock") =
-            CatalogConfigurationAdmission::Ready(another_generation);
-        assert!(matches!(
-            bound.admit_catalog_configuration(&current.catalog_name),
-            CatalogConfigurationAdmission::Unavailable { reason }
-                if reason.contains("does not match the admitted catalog generation")
-        ));
-
-        let unavailable = CatalogConfigurationAdmission::Unavailable {
-            reason: "the original configuration is unavailable".to_owned(),
-        };
-        *application
-            .configuration
-            .lock()
-            .expect("configuration lock") = unavailable.clone();
-        assert_eq!(
-            bound.admit_catalog_configuration(&current.catalog_name),
-            unavailable
-        );
-        *application
-            .configuration
-            .lock()
-            .expect("configuration lock") = CatalogConfigurationAdmission::Absent;
-        assert_eq!(
-            bound.admit_catalog_configuration(&current.catalog_name),
-            CatalogConfigurationAdmission::Absent
-        );
-
-        *application
-            .configuration
-            .lock()
-            .expect("configuration lock") = CatalogConfigurationAdmission::Ready(facts);
-        projection
-            .unpublish_catalog_runtime(&current.catalog_name, current.generation)
-            .expect("withdraw the original publication");
-        assert!(matches!(
-            bound.admit_catalog_configuration(&current.catalog_name),
-            CatalogConfigurationAdmission::Unavailable { .. }
-        ));
-    }
-
-    #[test]
-    fn runtime_projection_requires_exact_publish_and_unpublishes_exact_generation() {
-        let projection = CatalogRuntimeProjection::new();
-        let current = observation();
-        let application: Arc<dyn CatalogApplicationPort> = Arc::new(FixedApplication {
-            admission: Mutex::new(CatalogAdmission::Ready(current.clone())),
-            configuration: Mutex::new(CatalogConfigurationAdmission::Unavailable {
-                reason: "fixture does not supply configuration".to_owned(),
-            }),
-        });
-        let bound = projection.bind_application(application);
-
-        assert!(matches!(
-            bound.admit_catalog(&current.catalog_name),
-            CatalogAdmission::Unavailable { .. }
-        ));
-        projection
-            .publish_catalog_runtime(current.clone())
-            .expect("publish current runtime");
-        assert_eq!(
-            bound.admit_catalog(&current.catalog_name),
-            CatalogAdmission::Ready(current.clone())
-        );
-
-        projection
-            .unpublish_catalog_runtime(&current.catalog_name, current.generation + 1)
-            .expect("ignore stale unpublish");
-        assert_eq!(
-            bound.admit_catalog(&current.catalog_name),
-            CatalogAdmission::Ready(current.clone())
-        );
-        projection
-            .unpublish_catalog_runtime(&current.catalog_name, current.generation)
-            .expect("unpublish current runtime");
-        assert!(matches!(
-            bound.admit_catalog(&current.catalog_name),
-            CatalogAdmission::Unavailable { .. }
-        ));
     }
 }

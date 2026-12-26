@@ -1732,6 +1732,91 @@ fn execution_rendering_matches_original_public_author_without_rewriting_effect_s
 }
 
 #[test]
+fn cancellation_reserves_one_complete_retry_warning_only_when_truncated() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use StatementExternalEffectDisposition::{CommitUnknown, KnownCommitted};
+
+    for (effect, expected) in [
+        (KnownCommitted, "KnownCommitted"),
+        (CommitUnknown, "CommitUnknown"),
+    ] {
+        let suffix = format!(
+            " (external effect disposition={expected} do_not_retry=true; do not retry statement)"
+        );
+        let budget = MAX_MESSAGE_JSON_BYTES - 2 - suffix.len();
+        let unit = "\"\\\n中😀\u{0000}";
+        let cost = serde_json::to_string(unit).unwrap().len() - 2;
+        let prefix = format!(
+            "{}{}",
+            unit.repeat(budget / cost),
+            "a".repeat(budget % cost)
+        );
+        let project = |message: &str| {
+            query_error_for_query_with_effect(
+                "canceled-query",
+                TrinoErrorSource::Cancellation {
+                    reason: &QueryCancellationReason::ClientCancelRequested,
+                    message,
+                },
+                Some(effect),
+            )
+        };
+        assert_eq!(project(unit).message, format!("{unit}{suffix}"));
+        // Exact fit, truncation in the suffix, and truncation in the body.
+        for extra in ["", "😀", &unit.repeat(100)] {
+            let wire = project(&format!("{prefix}{extra}"));
+            assert_wire(&wire, "USER_CANCELED");
+            assert_eq!(wire.message, format!("{prefix}{suffix}"));
+            assert_eq!(
+                serde_json::to_string(&wire.message).unwrap().len(),
+                MAX_MESSAGE_JSON_BYTES
+            );
+        }
+    }
+}
+
+#[test]
+fn service_truncation_preserves_the_combined_effect_once() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use StatementExternalEffectDisposition::{CommitUnknown, KnownCommitted, KnownUncommitted};
+
+    let body = "中\u{0000}\"\\😀".repeat(MAX_MESSAGE_JSON_BYTES / 4);
+    for (attached, companion, expected) in [
+        (KnownCommitted, Some(CommitUnknown), "KnownCommitted"),
+        (CommitUnknown, Some(KnownCommitted), "KnownCommitted"),
+        (CommitUnknown, Some(KnownUncommitted), "CommitUnknown"),
+        (CommitUnknown, None, "CommitUnknown"),
+    ] {
+        let suffix = format!(
+            " (external effect disposition={expected} do_not_retry=true; do not retry statement)"
+        );
+        for message in ["short", body.as_str()] {
+            let error = QueryServiceError::new(QueryServiceErrorKind::Internal, message)
+                .attach_external_effect_disposition(attached);
+            let wire = query_error_for_query_with_effect(
+                "service-query",
+                TrinoErrorSource::Service {
+                    error: &error,
+                    sql: "",
+                },
+                companion,
+            );
+            assert_wire(&wire, "GENERIC_INTERNAL_ERROR");
+            let prefix = wire
+                .message
+                .strip_suffix(&suffix)
+                .expect("complete retry warning");
+            assert!(message.starts_with(prefix));
+            assert!(serde_json::to_string(&wire.message).unwrap().len() <= MAX_MESSAGE_JSON_BYTES);
+            if let Some(next) = message[prefix.len()..].chars().next() {
+                let longer = format!("{prefix}{next}{suffix}");
+                assert!(serde_json::to_string(&longer).unwrap().len() > MAX_MESSAGE_JSON_BYTES);
+            }
+        }
+    }
+}
+
+#[test]
 fn full_original_diagnostic_and_client_query_id_are_logged_only_when_truncated() {
     use std::{
         collections::BTreeMap,
@@ -1778,7 +1863,7 @@ fn full_original_diagnostic_and_client_query_id_are_logged_only_when_truncated()
         ),
     );
     let small = QueryServiceError::new(QueryServiceErrorKind::Internal, "short diagnostic");
-    tracing::subscriber::with_default(capture.clone(), || {
+    let wire = tracing::subscriber::with_default(capture.clone(), || {
         query_error_for_query(
             "20261028_120000_00001_abcde",
             TrinoErrorSource::Service {
@@ -1797,12 +1882,35 @@ fn full_original_diagnostic_and_client_query_id_are_logged_only_when_truncated()
             error: &original,
             sql: "SELECT 1",
         });
+        query_error_for_query_with_effect(
+            "committed-query",
+            TrinoErrorSource::Service {
+                error: &original,
+                sql: "INSERT INTO t SELECT 1",
+            },
+            Some(StatementExternalEffectDisposition::KnownCommitted),
+        )
     });
     let events = capture.0.lock().unwrap();
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), 2);
     assert_eq!(events[0]["client_query_id"], "20261028_120000_00001_abcde");
     assert_eq!(events[0]["full_error"], original.message());
     assert!(events[0]["full_error"].ends_with("FULL_ORIGINAL_DIAGNOSTIC_END"));
+    let suffix =
+        " (external effect disposition=KnownCommitted do_not_retry=true; do not retry statement)";
+    assert_eq!(events[1]["client_query_id"], "committed-query");
+    assert_eq!(
+        events[1]["full_error"],
+        format!("{}{suffix}", original.message())
+    );
+    assert_eq!(
+        events[1]["client_message_json_bytes"],
+        serde_json::to_string(&wire.message)
+            .unwrap()
+            .len()
+            .to_string()
+    );
+    assert!(wire.message.ends_with(suffix));
 }
 
 #[test]
@@ -2320,8 +2428,100 @@ fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
 }
 
 #[test]
+fn catalog_ddl_uses_the_complete_public_name_from_its_direct_cause() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use novarocks_failure_types::SharedFailureCause;
+
+    let check = |ddl: CatalogDdlFailure, code: &str, message: &str| {
+        let error = QueryServiceError::from_failure_cause(SharedFailureCause::new(ddl));
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: "",
+        });
+        assert_wire(&wire, code);
+        assert_eq!(wire.message, message);
+    };
+
+    let long_name = "a".repeat(600);
+    for name in [long_name.as_str(), "system", "default_catalog"] {
+        let duplicate = format!("Catalog '{name}' already exists");
+        check(
+            CatalogDdlFailure::CatalogAlreadyExists(duplicate.clone()),
+            "ALREADY_EXISTS",
+            &duplicate,
+        );
+    }
+    let missing = format!("Catalog '{long_name}' not found");
+    check(
+        CatalogDdlFailure::CatalogNotFound(missing.clone()),
+        "CATALOG_NOT_FOUND",
+        &missing,
+    );
+    let oversized = format!("Catalog '{}' not found", "a".repeat(MAX_MESSAGE_JSON_BYTES));
+    check(
+        CatalogDdlFailure::CatalogNotFound(oversized.clone()),
+        "CATALOG_NOT_FOUND",
+        &oversized[..MAX_MESSAGE_JSON_BYTES - 2],
+    );
+    for name in ["system", "default_catalog"] {
+        let denied = format!("Dropping {name} catalog is not allowed");
+        check(
+            CatalogDdlFailure::NotSupported(denied.clone()),
+            "NOT_SUPPORTED",
+            &denied,
+        );
+    }
+}
+
+#[test]
+fn catalog_lookup_and_mv_rename_preserve_their_original_diagnostics() {
+    use novarocks_failure_types::{FailureReason, SharedFailureCause};
+    use std::num::NonZeroU16;
+
+    for (class, number, code, descriptor) in [
+        (
+            FailureClass::Dependency,
+            901,
+            "REMOTE_TASK_ERROR",
+            "query.execution.dependency",
+        ),
+        (
+            FailureClass::Data,
+            902,
+            "ALREADY_EXISTS",
+            "query.execution.invalid_data",
+        ),
+    ] {
+        let reason = FailureReason::new(domain::METADATA, NonZeroU16::new(number).unwrap());
+        let error = QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
+            FailureFact::new(class, reason),
+            SafeDetail::truncating("catalog lookup"),
+            ExecutionFailureSite::Coordinator,
+        ));
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: "",
+        });
+        assert_wire(&wire, code);
+        assert_eq!(wire.message, format!("[{descriptor}] catalog lookup"));
+    }
+
+    let ddl = CatalogDdlFailure::CatalogNotFound("Target catalog 'absent' not found".into());
+    let error = QueryServiceError::from_failure_cause(SharedFailureCause::new(ddl))
+        .attach_external_effect_disposition(StatementExternalEffectDisposition::KnownUncommitted);
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "ALTER MATERIALIZED VIEW mv RENAME TO absent.db.target",
+    });
+    assert_wire(&wire, "CATALOG_NOT_FOUND");
+    assert_eq!(
+        wire.message,
+        "Target catalog 'absent' not found (external effect disposition=KnownUncommitted)"
+    );
+}
+
+#[test]
 fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
-    use novarocks_execution_types::failure::connector_reason::CatalogDdlFailure;
     use novarocks_failure_types::SharedFailureCause;
 
     for message in [

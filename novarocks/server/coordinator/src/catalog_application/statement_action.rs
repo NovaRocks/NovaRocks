@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Development catalog mutation and its receipt belong to the original SQL action.
+//! Development catalog mutation belongs to the original SQL action.
 
 use super::command::{CatalogCommandExecutor, lower_semantic_create_catalog};
 use novarocks_catalog::{CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand};
@@ -45,7 +45,7 @@ enum Mutation {
 }
 struct State {
     application: Arc<dyn novarocks_catalog::CatalogApplicationPort>,
-    receipt: Arc<novarocks_catalog::CatalogMutationReceipt>,
+    request: novarocks_connector_api::connector::ConnectorRequestContext,
     delivery: Option<ResultWindowAlias>,
     input: Option<Mutation>,
     future: Option<Business>,
@@ -69,18 +69,6 @@ fn health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
         Arc::new(cause),
     )
 }
-/// Reuse the original pure name admission before property computation and
-/// again before the catalog mutation. No placeholder command is required.
-pub(crate) fn admit_create_catalog_name(
-    name: &str,
-) -> Result<novarocks_connector_types::CatalogName, SharedFailureCause> {
-    let selected_catalog_name = novarocks_connector_types::CatalogName::parse(name)
-        .map_err(|error| invalid(error.to_string()))?;
-    novarocks_catalog::validate_catalog_create_name(&selected_catalog_name)
-        .map_err(SharedFailureCause::new)?;
-    Ok(selected_catalog_name)
-}
-
 pub(crate) fn prepare(
     executor: &CatalogCommandExecutor,
     command: CatalogSqlCommand,
@@ -88,7 +76,6 @@ pub(crate) fn prepare(
 ) -> Result<Box<dyn GovernedStatementAction>, SharedFailureCause> {
     let input = match command {
         CatalogSqlCommand::CreateCatalog(command) => {
-            admit_create_catalog_name(&command.name)?;
             Mutation::Create(lower_semantic_create_catalog(&command).map_err(invalid)?)
         }
         CatalogSqlCommand::DropCatalog { name, if_exists } => Mutation::Drop(CatalogDropCommand {
@@ -102,15 +89,6 @@ pub(crate) fn prepare(
             ));
         }
     };
-    match &input {
-        Mutation::Create(command) => {
-            novarocks_catalog::validate_catalog_create_name(&command.catalog_name)
-        }
-        Mutation::Drop(command) => {
-            novarocks_catalog::validate_catalog_drop_name(&command.catalog_name)
-        }
-    }
-    .map_err(SharedFailureCause::new)?;
     let application = executor
         .original_catalog_application()
         .ok_or_else(|| invalid("catalog application is unavailable"))?;
@@ -126,14 +104,7 @@ pub(crate) fn prepare(
     Ok(Box::new(Action {
         state: Some(State {
             application,
-            receipt: Arc::new(
-                novarocks_catalog::CatalogMutationReceipt::for_memory_publication(
-                    context
-                        .connector_context()
-                        .open_publication()
-                        .map_err(SharedFailureCause::new)?,
-                ),
-            ),
+            request: context.connector_context().clone(),
             delivery: Some(delivery),
             input: Some(input),
             future: None,
@@ -142,12 +113,6 @@ pub(crate) fn prepare(
     }))
 }
 impl State {
-    fn external_effect(&self) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
-        use novarocks_query::api::StatementExternalEffectDisposition as Effect;
-        self.receipt
-            .has_committed_effect()
-            .then_some(Effect::KnownCommitted)
-    }
     fn poll_business(&mut self, cx: &mut Context<'_>) {
         if let Some(future) = self.future.as_mut()
             && let Poll::Ready(outcome) = future.as_mut().poll(cx)
@@ -182,15 +147,23 @@ impl State {
         }
         if let Some(input) = self.input.take() {
             let application = self.application.clone();
-            let receipt = self.receipt.clone();
+            let cancellation = owner.cancellation().clone();
+            let mutation = novarocks_catalog::DevelopmentMutation {
+                request: self.request.clone(),
+                deadline: cancellation.deadline().map(tokio::time::Instant::into_std),
+                cancelled: Box::pin(async move {
+                    cancellation.cancelled().await;
+                }),
+            };
             self.future = Some(Box::pin(async move {
                 match input {
-                    Mutation::Create(command) => application
-                        .create_catalog_in_memory(command, &receipt)
-                        .await
-                        .map(|_| ()),
+                    Mutation::Create(command) => {
+                        application
+                            .create_catalog_in_memory(command, mutation)
+                            .await
+                    }
                     Mutation::Drop(command) => {
-                        application.drop_catalog_in_memory(command, &receipt).await
+                        application.drop_catalog_in_memory(command, mutation).await
                     }
                 }
             }));
@@ -207,9 +180,26 @@ impl State {
             Ok(()) => Ok(StatementActionValue::Ok(
                 novarocks_query::session_control::StatementCommandCompletion::empty(),
             )),
-            Err(error) => Err(QueryServiceError::from_failure_cause(
-                SharedFailureCause::new(error.clone()),
-            )),
+            Err(error) => {
+                use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+                // The application diagnostic is bounded. Preserve only typed,
+                // public catalog names directly for the protocol projection.
+                let cause = match error.source_failure() {
+                    Some(cause)
+                        if matches!(
+                            cause.downcast_ref::<CatalogDdlFailure>(),
+                            Some(
+                                CatalogDdlFailure::CatalogNotFound(_)
+                                    | CatalogDdlFailure::CatalogAlreadyExists(_)
+                            )
+                        ) =>
+                    {
+                        cause.clone()
+                    }
+                    _ => SharedFailureCause::new(error.clone()),
+                };
+                Err(QueryServiceError::from_failure_cause(cause))
+            }
         })
     }
 }
@@ -220,18 +210,7 @@ impl GovernedStatementAction for Action {
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         let state = self.state.as_mut().expect("same catalog action");
-        match state.poll_action(owner, cx) {
-            Poll::Ready(Err(error)) => Poll::Ready(Err(match state.external_effect() {
-                Some(effect) => error.attach_external_effect_disposition(effect),
-                None => error,
-            })),
-            other => other,
-        }
-    }
-    fn external_effect_disposition(
-        &self,
-    ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
-        self.state.as_ref().and_then(State::external_effect)
+        state.poll_action(owner, cx)
     }
     fn handoff_residual_in(
         &mut self,

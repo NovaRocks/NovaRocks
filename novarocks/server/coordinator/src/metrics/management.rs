@@ -944,21 +944,6 @@ mod tests {
         sources: Vec<novarocks_connector_api::connector::CatalogActivitySource>,
     }
     impl novarocks_catalog::CatalogApplicationPort for ActivityCatalogPort {
-        fn create_catalog(
-            &self,
-            _: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            panic!("management may not mutate catalogs")
-        }
-        fn drop_catalog(
-            &self,
-            _: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            panic!("management may not mutate catalogs")
-        }
         fn admit_catalog(
             &self,
             _: &novarocks_connector_types::CatalogName,

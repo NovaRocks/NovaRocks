@@ -27,20 +27,17 @@ fn completed() -> ConnectorMetadataMaintenanceOutcome {
         cleanup: ExternalMutationFinalization::Complete,
     }
 }
-fn row() -> (Arc<Active>, Arc<Terminal>, Arc<MaintenanceExecution>) {
+fn row() -> (Arc<Active>, Arc<MaintenanceExecution>) {
     let active = Arc::new(Mutex::new(HashMap::new()));
-    let terminal = Arc::new(Mutex::new(HashMap::new()));
     let row = Arc::new(MaintenanceExecution::new(
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
-        [7; 32],
         Arc::downgrade(&active),
-        Arc::clone(&terminal),
     ));
     active
         .lock()
         .unwrap()
         .insert(row.operation, Arc::clone(&row));
-    (active, terminal, row)
+    (active, row)
 }
 
 struct PendingPhysical {
@@ -69,7 +66,7 @@ impl Drop for PendingPhysical {
 
 #[tokio::test]
 async fn cancelled_borrow_keeps_original_active_future_until_actual_exit() {
-    let (active, terminal, row) = row();
+    let (active, row) = row();
     let ready = Arc::new(AtomicBool::new(false));
     let drops = Arc::new(AtomicUsize::new(0));
     row.install(Box::pin(PendingPhysical {
@@ -90,7 +87,7 @@ async fn cancelled_borrow_keeps_original_active_future_until_actual_exit() {
         &row
     ));
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(terminal.lock().unwrap().is_empty());
+    assert!(row.retained_result().is_none());
     ready.store(true, Ordering::SeqCst);
     assert!(matches!(
         execution.wait().await.unwrap(),
@@ -103,15 +100,7 @@ async fn cancelled_borrow_keeps_original_active_future_until_actual_exit() {
         execution.cleanup_responsibility(),
         novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Disposed
     );
-    assert_eq!(
-        terminal
-            .lock()
-            .unwrap()
-            .get(&row.operation)
-            .unwrap()
-            .plan_digest,
-        [7; 32]
-    );
+    assert!(row.retained_result().is_some());
 }
 
 struct PanicPayload(Arc<AtomicUsize>);
@@ -122,8 +111,6 @@ impl Drop for PanicPayload {
 }
 struct ReadyDropPanic {
     row: Weak<MaintenanceExecution>,
-    terminal: Arc<Terminal>,
-    operation: ConnectorMutationOperationId,
     payload_drops: Arc<AtomicUsize>,
 }
 impl Future for ReadyDropPanic {
@@ -137,19 +124,16 @@ impl Drop for ReadyDropPanic {
         let row = self.row.upgrade().unwrap();
         assert!(row.state.try_lock().is_ok());
         assert!(row.retained_result().is_some());
-        assert!(self.terminal.lock().unwrap().contains_key(&self.operation));
         std::panic::panic_any(PanicPayload(self.payload_drops.clone()));
     }
 }
 
 #[tokio::test]
 async fn terminal_precedes_future_drop_panic_and_original_cause_stays_in_active_row() {
-    let (active, terminal, row) = row();
+    let (active, row) = row();
     let payload_drops = Arc::new(AtomicUsize::new(0));
     row.install(Box::pin(ReadyDropPanic {
         row: Arc::downgrade(&row),
-        terminal: terminal.clone(),
-        operation: row.operation,
         payload_drops: payload_drops.clone(),
     }));
     let mut execution = ConnectorMetadataMaintenanceExecution::from_source(row.clone());

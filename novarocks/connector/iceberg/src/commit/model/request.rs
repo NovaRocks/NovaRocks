@@ -30,6 +30,8 @@ use crate::iceberg::{Result, TableIdent, TableRequirement, TableUpdate};
 pub enum RequestShape {
     SnapshotProducing,
     MetadataOnly,
+    /// Bind a newly published empty result to the confirmed public UUID.
+    MvCreateBinding,
     RefRetention,
     DocumentExpiry,
     Create,
@@ -120,6 +122,7 @@ impl FrozenRequest {
                 },
                 RequestShape::SnapshotProducing
                 | RequestShape::MetadataOnly
+                | RequestShape::MvCreateBinding
                 | RequestShape::RefRetention
                 | RequestShape::DocumentExpiry,
             ) => {
@@ -164,6 +167,24 @@ impl FrozenRequest {
                     if !parts.requirements.contains(&cas) {
                         return Err(invalid(
                             "Snapshot-producing request must assert its exact target-ref parent",
+                        ));
+                    }
+                } else if parts.shape == RequestShape::MvCreateBinding {
+                    if parent.is_some()
+                        || parts.target_ref != "main"
+                        || !parts
+                            .requirements
+                            .contains(&TableRequirement::RefSnapshotIdMatch {
+                                r#ref: "main".into(),
+                                snapshot_id: None,
+                            })
+                        || !matches!(
+                            parts.updates.as_slice(),
+                            [TableUpdate::SetProperties { .. }]
+                        )
+                    {
+                        return Err(invalid(
+                            "Initial MV binding requires an empty main and one property update",
                         ));
                     }
                 } else if parts.shape == RequestShape::MetadataOnly
@@ -550,6 +571,50 @@ mod tests {
             assert_eq!(request.to_rest_json().unwrap(), json);
         }
         assert_eq!(request.ref_snapshot_after("main"), None);
+    }
+
+    #[test]
+    fn creation_binding_only_freezes_a_property_change_on_the_original_empty_main() {
+        let empty_main = || {
+            let mut input = parts(RequestShape::MvCreateBinding);
+            let BaseIdentity::Existing { parent, .. } = &mut input.base else {
+                unreachable!()
+            };
+            *parent = None;
+            input
+                .requirements
+                .push(TableRequirement::RefSnapshotIdMatch {
+                    r#ref: "main".into(),
+                    snapshot_id: None,
+                });
+            input.updates.push(TableUpdate::SetProperties {
+                updates: HashMap::from([("root".into(), "bound".into())]),
+            });
+            input
+        };
+        let frozen = FrozenRequest::new(empty_main()).unwrap();
+        assert!(matches!(
+            frozen.updates(),
+            [TableUpdate::SetProperties { .. }]
+        ));
+        let mut wrong = empty_main();
+        wrong.requirements.pop();
+        assert!(FrozenRequest::new(wrong).is_err());
+        let mut wrong = empty_main();
+        wrong.requirements.remove(0);
+        assert!(FrozenRequest::new(wrong).is_err());
+        let mut wrong = empty_main();
+        wrong.updates.push(set_ref("main", 10));
+        assert!(FrozenRequest::new(wrong).is_err());
+        let mut published = parts(RequestShape::MvCreateBinding);
+        published
+            .requirements
+            .push(TableRequirement::RefSnapshotIdMatch {
+                r#ref: "main".into(),
+                snapshot_id: Some(10),
+            });
+        published.updates = empty_main().updates;
+        assert!(FrozenRequest::new(published).is_err());
     }
 
     #[test]

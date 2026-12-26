@@ -35,6 +35,154 @@ fn lake() -> Catalog {
     Catalog::parse("lake").unwrap()
 }
 
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn development_admission_wakes_real_discovery_and_scans_only_the_current_warehouse() {
+    use super::{
+        CoordinatorMetricsRegistry, Fixture, NS, Outcome, RestTestCatalog, Sources, empty, scripted,
+    };
+    use crate::catalog_application::CatalogRuntimeProjection;
+    use novarocks_catalog::{
+        CatalogApplicationPort, CatalogApplicationService, CatalogCreateCommand,
+        CatalogDesiredStateSource, CatalogDesiredStateSourceInput, CatalogDropCommand,
+        ConnectorControlHost, test_support::memory_mutation,
+    };
+    use std::sync::Arc;
+
+    enum AfterAdmission {
+        Keep,
+        Drop,
+        Recreate,
+    }
+    use AfterAdmission::*;
+    for action in [Keep, Drop, Recreate] {
+        let original = RestTestCatalog::with_script(scripted().on("GET", NS, empty()));
+        let replacement = RestTestCatalog::with_script(scripted().on("GET", NS, empty()));
+        let controls = Arc::new(
+            ConnectorControlHost::with_role_factories(vec![Arc::new(Fixture::iceberg_factory())])
+                .unwrap(),
+        );
+        let projection = CatalogRuntimeProjection::new();
+        let service = Arc::new(CatalogApplicationService::new(
+            CatalogDesiredStateSource::from_input(
+                CatalogDesiredStateSourceInput::DevMemory,
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            )
+            .unwrap(),
+            controls.clone(),
+            projection.publisher(),
+            tokio::runtime::Handle::current(),
+        ));
+        let wake = Arc::new(AdmissionWake::default());
+        let observer: Arc<dyn CatalogAdmissionObserver> = wake.clone();
+        projection.bind_admission_observer(&observer).unwrap();
+        let desired = service.clone();
+        let sources = Sources {
+            controls_test: None,
+            application: service.clone(),
+            controls,
+            index: Default::default(),
+            wake,
+            desired: Arc::new(move || {
+                desired
+                    .desired_catalogs()
+                    .map_err(|error| error.to_string())
+            }),
+        };
+        let metrics = CoordinatorMetricsRegistry::new()
+            .unwrap()
+            .install_mv_reconciliation(|| 0)
+            .unwrap();
+        let mut schedule = Schedule::new(Duration::from_secs(3600));
+        let first = schedule.next(&sources.wake).await.unwrap();
+        assert_eq!(first.trigger, Regular);
+        let (outcome, updates) = sources
+            .reconcile(&first, &schedule, &metrics)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Complete);
+        schedule.finish(first.trigger, updates).unwrap();
+        assert!(sources.index.partition_counts().is_empty());
+        assert!(schedule.next(&sources.wake).now_or_never().is_none());
+
+        let create = |warehouse: &RestTestCatalog| CatalogCreateCommand {
+            catalog_name: lake(),
+            display_name: "lake".into(),
+            connector_name: "iceberg".into(),
+            properties: warehouse.catalog_properties().to_vec(),
+            if_not_exists: false,
+        };
+        service
+            .create_catalog_in_memory(create(&original), memory_mutation(true).0)
+            .await
+            .unwrap();
+        let current = || {
+            service
+                .admit_catalog_configuration(&lake())
+                .require_ready(&lake())
+                .unwrap()
+                .control_runtime_id
+        };
+        let original_id = current();
+        if !matches!(action, Keep) {
+            service
+                .drop_catalog_in_memory(
+                    CatalogDropCommand {
+                        catalog_name: lake(),
+                        if_exists: false,
+                    },
+                    memory_mutation(true).0,
+                )
+                .await
+                .unwrap();
+        }
+        if matches!(action, Recreate) {
+            service
+                .create_catalog_in_memory(create(&replacement), memory_mutation(true).0)
+                .await
+                .unwrap();
+            assert_ne!(current(), original_id);
+        }
+        // No test-issued request and no time advance. Only the real CREATE
+        // notification can make this poll ready before the next regular scan.
+        let batch = schedule
+            .next(&sources.wake)
+            .now_or_never()
+            .expect("missing admission")
+            .unwrap();
+        assert_eq!(batch.trigger, CatchUp);
+        assert_eq!(batch.targets, BTreeSet::from([lake()]));
+        let (outcome, updates) = sources
+            .reconcile(&batch, &schedule, &metrics)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Complete);
+        schedule.finish(batch.trigger, updates).unwrap();
+        assert!(schedule.next(&sources.wake).now_or_never().is_none());
+        let scans = (
+            original.requests_to("GET", NS).len(),
+            replacement.requests_to("GET", NS).len(),
+        );
+        match action {
+            Drop => {
+                assert_eq!(scans, (0, 0));
+                assert!(sources.index.partition_counts().is_empty());
+            }
+            Keep | Recreate => {
+                assert_eq!(
+                    scans,
+                    if matches!(action, Keep) {
+                        (1, 0)
+                    } else {
+                        (0, 1)
+                    }
+                );
+                assert_eq!(sources.index.partition_counts(), [(lake(), current(), 0)]);
+            }
+        }
+    }
+}
+
 async fn take_after(schedule: &mut Schedule, wake: &AdmissionWake, millis: u64) -> Batch {
     advance(Duration::from_millis(millis - 1)).await;
     assert!(schedule.next(wake).now_or_never().is_none());

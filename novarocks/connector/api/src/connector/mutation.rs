@@ -415,6 +415,7 @@ pub enum ConnectorCatalogMutationOperation {
         table: ConnectorTableIdentity,
         properties: Arc<[(Arc<str>, super::DdlPropertyChange)]>,
         /// Exact named MV observation when the original statement named an MV.
+        mv_scope: Option<Box<super::ConnectorMvStorageScope>>,
         expected_mv: Option<(ConnectorTableObjectId, ConnectorCommittedVersion)>,
     },
     AlterProperties {

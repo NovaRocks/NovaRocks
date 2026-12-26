@@ -17,9 +17,9 @@
 
 //! Discovery reads desired identities before any runtime is installed.
 use novarocks_catalog::{
-    CatalogApplicationError, CatalogApplicationService, CatalogDesiredStateEntry,
+    CatalogApplicationPort, CatalogApplicationService, CatalogDesiredStateEntry,
     CatalogDesiredStateSnapshot, CatalogDesiredStateSource, CatalogDesiredStateSourceMode,
-    CatalogRuntimeObservation, CatalogRuntimePublisherSink, ConnectorControlHost,
+    CatalogRuntimePublisherSink, ConnectorControlHost,
 };
 use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 use std::collections::BTreeMap;
@@ -28,19 +28,8 @@ use std::sync::Arc;
 struct NoPublication;
 
 impl CatalogRuntimePublisherSink for NoPublication {
-    fn publish_catalog_runtime(
-        &self,
-        _: CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError> {
-        panic!("discovery must not publish a runtime")
-    }
-
-    fn unpublish_catalog_runtime(
-        &self,
-        _: &CatalogName,
-        _: u64,
-    ) -> Result<(), CatalogApplicationError> {
-        panic!("discovery must not retire a runtime")
+    fn catalog_runtime_admitted(&self, _: &CatalogName) {
+        panic!("discovery must not admit a runtime")
     }
 }
 
@@ -73,7 +62,7 @@ async fn static_snapshot_is_complete_before_admission_and_unavailability_is_not_
             runtime.clone(),
         );
         assert_eq!(service.desired_catalogs().unwrap(), expected);
-        assert_eq!(service.projection_count(), 0);
+        assert!(service.current_catalog_names().unwrap().is_empty());
     }
     assert!(
         CatalogApplicationService::unavailable(control, Arc::new(NoPublication), runtime)

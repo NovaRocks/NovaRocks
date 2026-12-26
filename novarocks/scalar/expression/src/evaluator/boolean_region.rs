@@ -21,6 +21,30 @@ use super::*;
 use arrow::array::{Array, BooleanArray};
 use novarocks_scalar_types::EvaluationDemand;
 
+pub(super) fn boolean_values<'a>(
+    output: &'a SelectedValues<'_>,
+) -> Result<&'a BooleanArray, KernelFailure> {
+    output
+        .values()
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .ok_or_else(|| invalid("Boolean operand differs from its frozen carrier"))
+}
+
+pub(super) fn decision(
+    value: Option<bool>,
+    shape: ControlShape,
+    demand: EvaluationDemand,
+) -> Option<bool> {
+    match value {
+        None if shape == ControlShape::Conjunction && demand == EvaluationDemand::TruthOnly => {
+            Some(false)
+        }
+        Some(value) if value == (shape == ControlShape::Disjunction) => Some(value),
+        _ => None,
+    }
+}
+
 pub(super) struct BooleanRows {
     decided: Vec<Option<bool>>,
     saw_null: Vec<bool>,
@@ -49,11 +73,7 @@ impl BooleanRows {
         terminal: &mut BTreeMap<usize, RowDataError>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Vec<usize>, KernelFailure> {
-        let values = output
-            .values()
-            .as_any()
-            .downcast_ref::<BooleanArray>()
-            .ok_or_else(|| invalid("Boolean operand differs from its frozen carrier"))?;
+        let values = boolean_values(output)?;
         self.consume_rows(
             output.errors(),
             ordinals,
@@ -97,7 +117,6 @@ impl BooleanRows {
     ) -> Result<Vec<usize>, KernelFailure> {
         let mut errors = errors.iter().peekable();
         let mut remaining = Vec::with_capacity(ordinals.len());
-        let deciding = shape == ControlShape::Disjunction;
         for (ordinal, &parent) in ordinals.iter().enumerate() {
             if errors
                 .peek()
@@ -108,20 +127,12 @@ impl BooleanRows {
                     .ok_or_else(|| internal("missing actual Boolean operand error"))?;
                 terminal.insert(parent, error.with_selected_ordinal(parent));
             } else {
-                match value_at(ordinal)? {
-                    None if shape == ControlShape::Conjunction
-                        && demand == EvaluationDemand::TruthOnly =>
-                    {
-                        self.decided[parent] = Some(false);
-                    }
-                    None => {
-                        self.saw_null[parent] = true;
-                        remaining.push(parent);
-                    }
-                    Some(value) if value == deciding => {
-                        self.decided[parent] = Some(deciding);
-                    }
-                    Some(_) => remaining.push(parent),
+                let value = value_at(ordinal)?;
+                if let Some(result) = decision(value, shape, demand) {
+                    self.decided[parent] = Some(result);
+                } else {
+                    self.saw_null[parent] |= value.is_none();
+                    remaining.push(parent);
                 }
             }
             work.step()?;

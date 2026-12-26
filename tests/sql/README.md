@@ -78,7 +78,7 @@ HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输
 
 `--list-suites` 列出注册套件，包括 explicit-only。`--list-declarations` 输出 schema 1，包含成员及其功能、自有输入、环境输入、重项依据和暂停原因。列举不启动集群。`--suite all` 按原生 manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合。`--list-extensions` 列出 runner 指令。执行前提供选中套件所需配置与 fixture，隔离 REST 套件仍由 runner 启停私有 fixture。 [SQL 文法扩展](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md) · [fixture 操作](../../docker/iceberg-rest/README.md)
 
-一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务。独占 MV 成员可使用 [OSS 独占项目](../../docker/iceberg-rest/README.md#阿里云-oss)，例如 `iceberg-ivm/iceberg_mv_demand_filter`。此时按独占配置绑定角色凭据和存储类型。要求 READY 数据集、静态 MinIO 凭据或发布 hook 的成员仍需相应输入。
+一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务。独占 MV 成员可使用 [OSS 独占项目](../../docker/iceberg-rest/README.md#阿里云-oss-开发机)，例如 `iceberg-ivm/iceberg_mv_demand_filter`。此时按独占配置绑定角色凭据和存储类型。要求 READY 数据集、静态 MinIO 凭据或发布 hook 的成员仍需相应输入。
 
 `-- @tags=test-capability:mv-index-first-scan-hold` 仅用于本用例明确重启的 FE。runner 在该代启动前授权，首轮在读取目录名单前等待。把标签放在需要冷索引或独占前台故障的首、末步骤上，单步只标一次。该代最后一个标记步骤后释放，下一代须独立声明。自动发现和后台发布顺序由 System 场景验证。
 

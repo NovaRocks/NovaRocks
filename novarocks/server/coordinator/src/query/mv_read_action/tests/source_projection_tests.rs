@@ -537,6 +537,8 @@ impl SourceFixture {
             version,
             version_timestamp_ms: None,
             kind: ConnectorObjectKind::View,
+            creation_operation: None,
+            metadata_location: None,
             storage_catalog_present: false,
             metadata: Ok(ConnectorViewMetadataValue {
                 execution_mode: ViewExecutionMode::Definer {
@@ -946,7 +948,8 @@ impl SourceFixture {
                 .with_user_groups(access.groups.clone());
         }
         let host = Arc::new(host);
-        host.register_role_binding(
+        novarocks_catalog::test_support::register_role_binding(
+            &host,
             ConnectorControlRoleBinding::try_new(
                 std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 NormalizedCatalogProperties::try_new(control.catalog_properties().unwrap().clone())

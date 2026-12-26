@@ -3080,7 +3080,11 @@ fn run_successful_step_domain_oracles(
                     );
                     let counts = control.mutation_counts(namespace, table);
                     let expected_commits = expectation.table_commits.unwrap_or(
-                        publications + expectation.slot_changes + expectation.storage_resets + 1,
+                        publications
+                            + expectation.slot_changes
+                            + expectation.storage_resets
+                            + 1
+                            + usize::from(expectation.view),
                     );
                     anyhow::ensure!(
                         counts.stage_create_forwarded == 1
@@ -6841,6 +6845,7 @@ fn check_selected_run_inputs(
     let mut errors = selected.load_errors();
     let storage_kind = FixtureEndpoints::storage_kind(config)
         .with_context(|| format!("resolve fixture storage for {member_ids}"))?;
+    let exclusive_config = FixtureEndpoints::exclusive_config(config);
     let cluster_mode = cli.cluster_mode;
     let backend_count = cli.cluster_size.unwrap_or(1);
     let external = cli.prepare_fixture_catalogs.is_some() || cli.external_fixture_proof.is_some();
@@ -6934,7 +6939,8 @@ fn check_selected_run_inputs(
 
         let effective_storage =
             if req.conditions.rest_isolation == Some(case_conditions::RestIsolation::Mv) {
-                FixtureEndpoints::exclusive_storage(config)?
+                FixtureEndpoints::storage_kind(&exclusive_config)
+                    .context("resolve exclusive fixture storage")?
             } else {
                 storage_kind
             };
@@ -6990,8 +6996,11 @@ fn check_selected_run_inputs(
                 );
             }
             if variant.fixture.exclusive() {
-                let missing =
-                    FixtureEndpoints::missing_exclusive_keys(config, variant.fixture.mv_hook);
+                let missing = FixtureEndpoints::missing_exclusive_keys(
+                    config,
+                    effective_storage,
+                    variant.fixture.mv_hook,
+                );
                 if !missing.is_empty() {
                     issues.add(suite, case, "exclusive fixture", "missing_input");
                     errors.push(format!(
@@ -7035,12 +7044,16 @@ fn check_selected_run_inputs(
         .any(|(_, variant)| variant.fixture.exclusive());
     let shared = has_shared.then(|| FixtureEndpoints::from_runner_config(config));
     let exclusive = has_exclusive.then(|| FixtureEndpoints::from_exclusive_fixture(config));
-    let shared_catalogs = shared.as_ref().and_then(|endpoints| {
-        endpoints
-            .as_ref()
-            .ok()
-            .map(FixtureEndpoints::role_local_catalog_access)
-    });
+    let catalog_access = |selected: &Option<Result<FixtureEndpoints>>| {
+        selected.as_ref().and_then(|endpoints| {
+            endpoints
+                .as_ref()
+                .ok()
+                .map(FixtureEndpoints::role_local_catalog_access)
+        })
+    };
+    let shared_catalogs = catalog_access(&shared);
+    let exclusive_catalogs = catalog_access(&exclusive);
     let mut prepared_paths = BTreeMap::new();
     let mut references = BTreeMap::new();
     let mut hms_input = None;
@@ -7084,15 +7097,18 @@ fn check_selected_run_inputs(
                     "exclusive_fixture.publication_hook_control_uri",
                 );
             }
+        } else if let Some(Err(error)) = &shared {
+            record(Err(anyhow::anyhow!("{error:#}")), "shared fixture");
+        }
+        let access = if variant.exclusive() {
+            &exclusive_catalogs
         } else {
-            if let Some(Err(error)) = &shared {
-                record(Err(anyhow::anyhow!("{error:#}")), "shared fixture");
-            }
-            if !req.catalogs().is_empty()
-                && let Some(Err(error)) = &shared_catalogs
-            {
-                record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
-            }
+            &shared_catalogs
+        };
+        if !req.catalogs().is_empty()
+            && let Some(Err(error)) = access
+        {
+            record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
         }
         let bound = bindings.entry(format!("{suite}/{case}")).or_default();
         let endpoints = if variant.exclusive() {
@@ -7590,15 +7606,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let batch_plan = batches
         .iter()
         .enumerate()
-        .map(|(index, batch)| {
-            let storage = if batch.variant.fixture.exclusive() {
-                FixtureEndpoints::exclusive_storage(&runner_config)?
-            } else {
-                storage_kind
-            };
-            Ok(batch.record(index, storage))
-        })
-        .collect::<Result<Vec<_>>>()?;
+        .map(|(index, batch)| batch.record(index))
+        .collect::<Vec<_>>();
     run_record["selection"]["batches"] = serde_json::json!(batch_plan);
     if let Some(first) = batches.first() {
         let profile = if batches
@@ -8894,7 +8903,7 @@ struct FixtureLaunchBatch {
 }
 
 impl FixtureLaunchBatch {
-    fn record(&self, index: usize, storage: config::FixtureStorageKind) -> serde_json::Value {
+    fn record(&self, index: usize) -> serde_json::Value {
         let members = self
             .cases
             .iter()
@@ -8908,7 +8917,7 @@ impl FixtureLaunchBatch {
             "index": index + 1,
             "profile": launch_profile_name(self.variant.profile),
             "fixture": self.variant.fixture.label(),
-            "storage": storage.label(),
+            "storage": self.variant.fixture.storage.label(),
             "suites": self.cases.keys().collect::<Vec<_>>(),
             "members": members,
         })

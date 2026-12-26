@@ -289,33 +289,6 @@ pub(crate) fn connector_schema_position(position: AddPosition) -> ConnectorColum
     }
 }
 
-pub(crate) fn execute_drop_catalog_statement(
-    context: &impl CatalogDropContext,
-    catalog_name: &str,
-    if_exists: bool,
-) -> Result<StatementResult, CommandError> {
-    let catalog_name = CatalogName::parse(catalog_name)
-        .map_err(|error| format!("invalid catalog name: {error}"))?;
-    novarocks_catalog::validate_catalog_drop_name(&catalog_name).map_err(|error| {
-        CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
-    })?;
-    let application = context.catalog_application().ok_or_else(|| {
-        "catalog statements require a configured coordinator catalog application".to_string()
-    })?;
-    // The catalog application removes the exact desired entry and retires its generation.
-    application
-        .drop_catalog(novarocks_catalog::CatalogDropCommand {
-            catalog_name,
-            if_exists,
-        })
-        .map_err(|error| {
-            CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
-        })?;
-    Ok(StatementResult::Ok)
-}
-
 pub(crate) fn execute_drop_database_statement(
     context: &impl CatalogDropContext,
     name: &ObjectName,
@@ -1529,16 +1502,6 @@ mod drop_table_if_exists_tests {
                     FailureClass::Unsupported
                 );
             }
-            let error = super::execute_drop_catalog_statement(
-                &RefuseBeforeExternalAdmission,
-                "SYSTEM",
-                if_exists,
-            )
-            .unwrap_err();
-            assert_eq!(
-                error.failure_cause().unwrap().failure_fact().class(),
-                FailureClass::Unsupported
-            );
         }
     }
 
@@ -1941,10 +1904,7 @@ pub(crate) mod external_listing_tests {
     };
     use std::sync::{Arc, Mutex};
 
-    use novarocks_catalog::{
-        CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogCreateCommand,
-        CatalogDropCommand, CatalogRuntimeObservation,
-    };
+    use novarocks_catalog::{CatalogAdmission, CatalogApplicationPort, CatalogRuntimeObservation};
     use novarocks_connector_api::connector::*;
 
     use super::{CatalogDropContext, execute_drop_database_statement};
@@ -2084,17 +2044,6 @@ pub(crate) mod external_listing_tests {
     }
 
     impl CatalogApplicationPort for ListingFixture {
-        fn create_catalog(
-            &self,
-            _: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            unreachable!("listing must not create a catalog")
-        }
-
-        fn drop_catalog(&self, _: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-            unreachable!("listing must not drop a catalog")
-        }
-
         fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission {
             assert_eq!(catalog_name, &self.connector.descriptor.catalog_name);
             CatalogAdmission::Ready(CatalogRuntimeObservation {

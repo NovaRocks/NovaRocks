@@ -180,6 +180,8 @@ def render_spark(output, name, storage, endpoints):
 
 def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None, render=True):
     exclusive_suffix = "-exclusive" if exclusive else ""
+    # Both OSS projects use the same verified images, with separate ports,
+    # networks, volumes and warehouse prefixes.
     compose_env = output / ("compose.env" if cloud else f"compose{exclusive_suffix}.env")
     values = read_compose_env(compose_env) | os.environ
     if exclusive:
@@ -375,8 +377,8 @@ def generate(workspace, output, *, include_exclusive, object_store_config, datas
     if include_exclusive:
         exclusive, exclusive_exports, _ = fixture_inputs(output, fixture_dir, env_id, exclusive=True, cloud=cloud)
         if cloud:
-            exclusive_exports["NOVA_ENV_OBJECT_STORE_CONFIG"] = object_store_config
             exclusive.update({f"{name}_etc_dir": str(path) for name, path in role_paths.items()})
+            exclusive_exports["NOVA_ENV_OBJECT_STORE_CONFIG"] = object_store_config
         else:
             for key in ("NOVA_FIXTURE_EXCLUSIVE_OSS_AK", "NOVA_FIXTURE_EXCLUSIVE_OSS_SK"):
                 exports[key] = exclusive_exports[key]

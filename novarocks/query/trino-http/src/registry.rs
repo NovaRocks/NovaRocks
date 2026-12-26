@@ -1363,6 +1363,7 @@ fn command_update_type(
                     | StatementKind::Optimize
                     | StatementKind::RewriteManifests
                     | StatementKind::ExpireSnapshots
+                    | StatementKind::MaterializedViewExecute
                     | StatementKind::RemoveOrphanFiles
             ) =>
         {
@@ -1382,6 +1383,13 @@ mod command_update_type_tests {
 
     #[test]
     fn table_execute_metrics_keep_update_type_with_result_set() {
+        assert_eq!(
+            command_update_type(StatementAdmission {
+                kind: StatementKind::MaterializedViewExecute,
+                shape: StatementOutputShape::ResultSet
+            }),
+            Some("ALTER MATERIALIZED VIEW EXECUTE")
+        );
         for kind in [
             StatementKind::AddFiles,
             StatementKind::Optimize,

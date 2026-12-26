@@ -29,9 +29,9 @@ use crate::metrics::{
     mv_reconciliation::{Metrics, Outcome},
 };
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationPort,
-    CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogCreateCommand,
-    CatalogDropCommand, CatalogLogicalConfig, CatalogRuntimeObservation, ConnectorControlHost,
+    CatalogAdmission, CatalogApplicationPort, CatalogConfigurationAdmission,
+    CatalogConfigurationObservation, CatalogLogicalConfig, CatalogRuntimeObservation,
+    ConnectorControlHost,
 };
 use novarocks_connector_api::connector::{
     CatalogScopeIdentity, ConnectorControlResolver, ConnectorControlRoleBindingFactory,
@@ -63,15 +63,6 @@ use std::{
 struct Application(Mutex<BTreeMap<Catalog, CatalogConfigurationObservation>>);
 
 impl CatalogApplicationPort for Application {
-    fn create_catalog(
-        &self,
-        _: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        unreachable!()
-    }
-    fn drop_catalog(&self, _: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        unreachable!()
-    }
     fn admit_catalog(&self, _: &Catalog) -> CatalogAdmission {
         unreachable!()
     }
@@ -120,7 +111,7 @@ impl Fixture {
         }
     }
 
-    async fn install(&self, catalog: &RestTestCatalog, name: &str) -> (Catalog, Runtime) {
+    fn iceberg_factory() -> novarocks_iceberg::IcebergControlRoleBindingFactory {
         let runtime = tokio::runtime::Handle::current();
         let resources = IcebergMetadataResources::new(
             IcebergReadBinding::new(
@@ -132,6 +123,13 @@ impl Fixture {
             ),
             runtime,
         );
+        novarocks_iceberg::IcebergControlRoleBindingFactory::new(
+            resources,
+            std::num::NonZeroUsize::new(1).unwrap(),
+        )
+    }
+
+    async fn install(&self, catalog: &RestTestCatalog, name: &str) -> (Catalog, Runtime) {
         let connector = ConnectorName::parse("iceberg").unwrap();
         let instance = Catalog::parse(name).unwrap();
         let handle = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([57; 32]));
@@ -147,10 +145,7 @@ impl Fixture {
             vec![],
         )
         .unwrap();
-        let factory = novarocks_iceberg::IcebergControlRoleBindingFactory::new(
-            resources,
-            std::num::NonZeroUsize::new(1).unwrap(),
-        );
+        let factory = Self::iceberg_factory();
         let source_entry_id = uuid::Uuid::now_v7();
         let catalog = factory.open_catalog(CatalogScopeIdentity::new(
             connector.clone(),
@@ -164,7 +159,7 @@ impl Fixture {
             )
             .await
             .unwrap();
-        self.controls.register_role_binding(binding).unwrap();
+        novarocks_catalog::test_support::register_role_binding(&self.controls, binding).unwrap();
         let pin = self.controls.acquire_current(&instance).unwrap();
         let id = pin.control_runtime_id();
         self.application.0.lock().unwrap().insert(
