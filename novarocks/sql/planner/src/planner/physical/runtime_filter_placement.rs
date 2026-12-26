@@ -558,7 +558,11 @@ fn expand_probe_set_across_join(
 ) -> Result<Vec<TypedExpr>, SqlCompileError> {
     let mut expanded = members.to_vec();
     let mut seen: HashSet<ColumnId> = members.iter().filter_map(direct_column_id).collect();
-    let output_cols = child_column_set(join);
+    // The parent binds a visible key. Below an inner join its strict
+    // equal is also a valid probe on its own input, even if pruned above.
+    let inner =
+        matches!(&join.kind, PhysicalPlanKind::HashJoin(hash) if hash.join_type == JoinKind::Inner);
+    let output_cols = (!inner).then(|| child_column_set(join));
 
     for eq in eq_conditions {
         work.step()?;
@@ -591,7 +595,11 @@ fn expand_probe_set_across_join(
                 Some(id) if id == right_col => (left_col, &eq.left),
                 _ => continue,
             };
-            if output_cols.contains(&target.0) && seen.insert(target.0) {
+            if output_cols
+                .as_ref()
+                .is_none_or(|cols| cols.contains(&target.0))
+                && seen.insert(target.0)
+            {
                 expanded.push(target.1.clone());
             }
         }

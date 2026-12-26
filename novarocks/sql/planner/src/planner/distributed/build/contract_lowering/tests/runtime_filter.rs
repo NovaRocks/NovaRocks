@@ -253,7 +253,8 @@ fn runtime_filter_non_scan_occurrence_does_not_attach_an_unbound_fragment() {
 
 #[test]
 fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
-    for has_residual in [false, true] {
+    for (has_residual, publish_keys) in [(false, true), (true, true), (false, false), (true, false)]
+    {
         let left_key = column(1, "probe_key", DataType::Int64, false);
         let right_key = column(2, "build_key", DataType::Int64, false);
         let probe = PhysicalPlanNode {
@@ -279,7 +280,11 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
             Some(JoinExecutionMode::Singleton),
             probe,
             values(vec![right_key.clone()], vec![vec![literal_int(2)]]),
-            vec![left_key.clone(), right_key.clone()],
+            if publish_keys {
+                vec![left_key.clone(), right_key.clone()]
+            } else {
+                vec![]
+            },
         );
         if has_residual {
             let PhysicalPlanKind::HashJoin(hash) = &mut join.kind else {

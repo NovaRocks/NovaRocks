@@ -680,6 +680,7 @@ enum PendingRuntimeFilterBuild {
         key_ordinal: u32,
         build_side: ContractJoinSide,
         build_value: ValueId,
+        probe_column: ColumnId,
         probe_value: ValueId,
         null_semantics: RuntimeFilterNullSemantics,
     },
@@ -859,6 +860,7 @@ fn materialize_runtime_filter(
             build_value,
             probe_value,
             null_semantics,
+            ..
         } => {
             let producer_fragment = fragments
                 .get(fragment)
@@ -2175,11 +2177,23 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ),
                 }
             })?;
-            let value = lowered.columns.get(&column).copied().ok_or_else(|| {
-                ContractLoweringError::InvalidRuntimeFilter {
-                    id: intent.filter_id,
-                    detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
+            // A probe retained at its producing join applies to the input
+            // key, even when the join publishes no columns.
+            let value = match self.runtime_filter_builds.get(&intent.filter_id) {
+                Some(PendingRuntimeFilterBuild::Join {
+                    fragment,
+                    node,
+                    probe_column,
+                    probe_value,
+                    ..
+                }) if (*fragment, *node) == (lowered.fragment, lowered.node) => {
+                    (*probe_column == column).then_some(*probe_value)
                 }
+                _ => lowered.columns.get(&column).copied(),
+            }
+            .ok_or_else(|| ContractLoweringError::InvalidRuntimeFilter {
+                id: intent.filter_id,
+                detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
             })?;
             self.runtime_filter_probes
                 .entry(intent.filter_id)
@@ -5743,9 +5757,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                     &join.condition.keys()[intent.expr_order].left,
                 ),
             };
+            let probe_column = identity_column_ref(expected_probe_expr).ok_or_else(|| {
+                ContractLoweringError::InvalidRuntimeFilter {
+                    id: intent.filter_id,
+                    detail: "join probe key is not a direct column".to_string(),
+                }
+            })?;
             if identity_column_ref(&intent.build_expr) != identity_column_ref(expected_build_expr)
-                || identity_column_ref(&intent.probe_expr)
-                    != identity_column_ref(expected_probe_expr)
+                || identity_column_ref(&intent.probe_expr) != Some(probe_column)
             {
                 return Err(ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
@@ -5758,6 +5777,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 key_ordinal,
                 build_side,
                 build_value,
+                probe_column,
                 probe_value,
                 null_semantics: match intent.null_semantics {
                     crate::planner::runtime_filter::contract::NullSemantics::NeverMatches => {

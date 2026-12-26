@@ -87,7 +87,7 @@ impl LogicalRewriteRule for PruneJoinColumns {
 fn narrow_filtered_input(input: &mut OptExpr, ctx: &RewriteContext) -> Result<(), SqlCompileError> {
     if !matches!(
         input.op,
-        Operator::LogicalFilter(_) | Operator::LogicalScan(_) | Operator::LogicalCTEConsume(_)
+        Operator::LogicalFilter(_) | Operator::LogicalScan(_)
     ) {
         return Ok(());
     }
