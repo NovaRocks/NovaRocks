@@ -3065,7 +3065,6 @@ mod window_evaluation_invocation;
 pub use window_evaluation_invocation::WindowEvaluationInvocation;
 mod window_invocation_scratch;
 pub use window_invocation_scratch::WindowInvocationScratch;
-pub mod window_input_order;
 pub use window_invocation_data::WindowInvocationScope;
 
 pub mod array_backing_geometry;

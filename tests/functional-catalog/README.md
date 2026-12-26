@@ -2421,6 +2421,10 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/trino_offset_window`
 - `sql-case:analytic/window_result_domain_handoff`
 
+**System primary**
+
+- `system-scenario:window/ordered-inputs` · [definition](../system-test-runner/src/scenarios/ordered_window.rs)
+
 ### `worker.membership`
 
 Backend registration, placement eligibility, and process replacement
