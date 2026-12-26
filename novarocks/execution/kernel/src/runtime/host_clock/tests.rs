@@ -46,20 +46,21 @@ fn equal_readings_are_valid_but_a_reversal_cannot_replace_the_total() {
 }
 
 #[test]
-fn concurrent_increments_share_one_checked_task_total() {
+fn concurrent_segments_on_different_threads_share_one_checked_task_total() {
     let task = TaskExecutionMeasurements::default();
+    // Every thread must have read its start before any can read its end.
+    task.set_cpu_readings([Some(100); 4].into_iter().chain([Some(111); 4]));
+    let gate = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                for _ in 0..1000 {
-                    task.add_cpu_time_for_test(5).unwrap();
-                }
+                measure_cpu(Some(&task), || gate.wait()).1.unwrap();
             });
         }
     });
-    assert_eq!(task.snapshot().cpu_time_nanos, Some(20_000));
+    assert_eq!(task.snapshot().cpu_time_nanos, Some(44));
     assert!(task.add_cpu_time_for_test(u64::MAX).is_err());
-    assert_eq!(task.snapshot().cpu_time_nanos, Some(20_000));
+    assert_eq!(task.snapshot().cpu_time_nanos, Some(44));
 }
 
 #[test]
