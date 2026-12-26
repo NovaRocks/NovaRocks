@@ -993,7 +993,6 @@ fn projected_pairs_resolve_only_selected_build_pages_and_size_each_occurrence() 
     let policy = ScanOutputPolicy {
         max_rows: std::num::NonZeroU32::new(3).unwrap(),
         soft_target_new_column_bytes: 32,
-        ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
     };
     let expected_probe = Int64Array::from(vec![Some(10), Some(20), Some(30), None, Some(10)]);
     let domains = ProjectionDomains::PayloadOnly;
