@@ -419,6 +419,7 @@ impl WorkScope {
             }
             let config = &self.inner.config;
             let runnable = state.admitted_queries < config.query_concurrency_limit;
+            // Design: ADR-0406 (docs/adr/ADR-0406-select-statement-groups-before-applying-session-overrides.md)
             let refusal = if state.root_admission_is_closed() {
                 Some(WorkError::Closed)
             } else if !runnable && state.query_queue.len() >= config.waiting_limit {

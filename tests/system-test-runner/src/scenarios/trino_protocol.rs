@@ -1332,6 +1332,7 @@ fn session_time_zone_effects(actor: &TrinoClient) -> Result<()> {
 fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
     let mut configured = actor.clone();
     for (name, default, changed, sql_value) in [
+        ("query_priority", "1", "0", "0"),
         ("query_max_run_time", "45000.00ms", "2s", "'2s'"),
         ("max_recursion_depth", "3", "2", "2"),
         ("enable_dynamic_filtering", "false", "true", "true"),
@@ -2329,6 +2330,53 @@ pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Resul
     Ok(())
 }
 fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+    for estimate in [
+        "CPU_TIME=bad-unit",
+        "CPU_TIME=1s,cpu_time=2s",
+        "PEAK_MEMORY=9EB",
+        "EXECUTION_TIME=1e20s",
+        "CPU_TIME=%zz,CPU_TIME=1s",
+    ] {
+        let response = actor
+            .with_session(&[("x-trino-resource-estimate", estimate)])
+            .submit("SELECT 1")?;
+        ensure!(
+            response.status == 400,
+            "invalid estimate reached query registration"
+        );
+        let body = String::from_utf8_lossy(&response.body);
+        ensure!(
+            body.starts_with("Invalid X-Trino-Resource-Estimate ") && !body.contains(estimate),
+            "expected a redacted estimate error"
+        );
+    }
+    success(
+        &actor.with_session(&[(
+            "x-trino-resource-estimate",
+            "CPU_TIME=bad,CPU_TIME=1%73,cpu_time=1000ms,PEAK_MEMORY=0B",
+        )]),
+        "SELECT 1",
+    )?;
+    let invalid_property = (14, "INVALID_SESSION_PROPERTY", "USER_ERROR");
+    for header in [
+        "query_priority=bad",
+        "query_priority=2147483648",
+        "query_priority=-2147483649",
+    ] {
+        let failed = failed_query(
+            &actor.with_session(&[("x-trino-session", header)]),
+            "SELECT 1",
+            invalid_property,
+        )?;
+        require_no_be_work(&failed)?;
+    }
+    for sql in [
+        "SET SESSION query_priority = 2147483648",
+        "WITH SESSION query_priority = -2147483649 SELECT 1",
+    ] {
+        failed_query(actor, sql, invalid_property)?;
+    }
+    context.action("checked pre-registration estimate errors and signed priority decoding");
     let submit = format!("{}/v1/statement", actor.base());
     let submitted = actor.request(
         Method::POST,

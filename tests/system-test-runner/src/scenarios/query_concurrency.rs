@@ -1589,6 +1589,57 @@ impl Scenario for GroupAdmission {
     }
 }
 
+/// Verify the error and history of the same submission while the holder stays live.
+fn check_priority_refusal(
+    client: &crate::actors::trino_protocol::TrinoClient,
+    sql: &str,
+    expected: (i64, &str, &str),
+) -> Result<()> {
+    use super::trino_protocol::{query_observation::with_original_query, require_error};
+    with_original_query(client, sql, |query| {
+        let page = loop {
+            let response = query.get(client)?;
+            if !query.open {
+                break require_error(&response, expected)?;
+            }
+            response.assert_success()?;
+        };
+        ensure!(page["id"] == query.id, "refusal changed query ID");
+        let info = query.details.read(None)?.assert_success()?;
+        ensure!(
+            info["state"] == "FAILED" && info["errorCode"]["code"] == expected.0,
+            "refusal was not retained in query history: {info}"
+        );
+        let nova = &info["nova"];
+        if expected.1 == "INVALID_SESSION_PROPERTY" {
+            ensure!(
+                info.get("resourceGroupId").is_none()
+                    && nova.get("resourceGroupWaitMillis").is_none(),
+                "invalid properties reached resource admission: {info}"
+            );
+        } else {
+            ensure!(
+                info["resourceGroupId"] == serde_json::json!(["global"])
+                    && nova["resourceGroupWaitMillis"] == 0,
+                "wrong group or wait duration: {info}"
+            );
+            if expected.1 == "GENERIC_INTERNAL_ERROR" {
+                ensure!(
+                    page["error"]["message"] == "Query priority must be positive",
+                    "unexpected refusal: {page}"
+                );
+            }
+        }
+        for event in ["queuedAt", "dequeuedAt", "grantedAt", "releasedAt"] {
+            ensure!(
+                nova.get(event).is_none(),
+                "refused query recorded {event}: {info}"
+            );
+        }
+        Ok(())
+    })
+}
+
 fn single_group(
     context: &mut ScenarioContext,
     actor: &crate::actors::trino_protocol::TrinoClient,
@@ -1612,6 +1663,30 @@ fn single_group(
         })?;
         Ok(())
     };
+    let zero = actor.with_session(&[("x-trino-session", "query_priority=0")]);
+    let mixed = || {
+        check_priority_refusal(
+            actor,
+            "WITH SESSION query_priority = 0, required_workers_count = NULL SELECT 1",
+            (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
+        )
+    };
+    let direct = [
+        (&zero, "SELECT 1"),
+        (actor, "WITH SESSION query_priority = 0 SELECT 1"),
+        (actor, "WITH SESSION query_priority = -1 SELECT 1"),
+    ];
+    mixed()?;
+    for (client, sql) in direct {
+        let pages = super::trino_protocol::success(client, sql)?;
+        let mut rows = Vec::new();
+        for page in pages {
+            if let Some(data) = page.json()?["data"].as_array() {
+                rows.extend_from_slice(data);
+            }
+        }
+        ensure!(rows == [json!([1])], "unexpected direct result for {sql}");
+    }
     with_original_query(actor, MULTI, |holder| {
         let mut count = 0usize;
         let consume =
@@ -1636,6 +1711,30 @@ fn single_group(
         }
         ensure!(count < 4);
         occupied(context, 0)?;
+        mixed()?;
+        occupied(context, 0)?;
+        for (client, sql) in direct.into_iter().chain([
+            (
+                actor,
+                "EXECUTE IMMEDIATE 'WITH SESSION query_priority = ? SELECT 1' USING 0",
+            ),
+            (
+                &actor.with_session(&[(
+                    "x-trino-prepared-statement",
+                    "p=WITH+SESSION+query_priority%3D0+SELECT+1",
+                )]),
+                "EXECUTE p",
+            ),
+        ]) {
+            holder.heartbeat(actor)?;
+            check_priority_refusal(
+                client,
+                sql,
+                (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"),
+            )?;
+            occupied(context, 0)?;
+        }
+        holder.heartbeat(actor)?;
         with_original_query(actor, MISSING, |waiting| {
             let queued = waiting.get(actor)?.assert_success()?;
             ensure!(queued["stats"]["state"] == "QUEUED" && waiting.open);
@@ -1648,6 +1747,18 @@ fn single_group(
                     && info["queryStats"]["executionStartTime"].is_null(),
                 "queued statement was already running: {info}"
             );
+            mixed()?;
+            occupied(context, 1)?;
+            for (client, sql) in direct {
+                holder.heartbeat(actor)?;
+                waiting.heartbeat(actor)?;
+                check_priority_refusal(
+                    client,
+                    sql,
+                    (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
+                )?;
+                occupied(context, 1)?;
+            }
             full(MISSING)?;
             full(&format!(
                 "CALL system.runtime.kill_query(query_id => '{}')",

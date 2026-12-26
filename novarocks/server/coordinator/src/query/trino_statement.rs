@@ -115,6 +115,7 @@ impl CoordinatorQuerySession {
             schema.as_deref(),
         )?;
         drop(snapshots);
+        // Design: ADR-0406 (docs/adr/ADR-0406-select-statement-groups-before-applying-session-overrides.md)
         let inputs = &self.selection_inputs;
         let criteria = novarocks_resource_group_types::SelectionCriteria {
             user: self.identity.user(),

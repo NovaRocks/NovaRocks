@@ -356,6 +356,11 @@ SQL client
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
 
+- `novarocks/query/trino-http/src/request/resource_estimate.rs` 在 POST 登记前解码估计。
+  `novarocks/server/coordinator/src/query/trino_statement.rs::execute_trino_one_statement` 准备后按原身份、
+  完整正文和有效类别选组。顶层查询属性整批生效后申请名额。只有需要入队且有等待位时才要求正优先级。
+  默认组仍按 FIFO，见 [ADR-0406](docs/adr/ADR-0406-select-statement-groups-before-applying-session-overrides.md)。
+
 - `novarocks/resource/workload-control/src/admission.rs` 与 Query Application 的
   `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
   获准后再查表和规划。会话命令、SQL kill_query 与普通读写同组，子计算和发布沿用原许可。
