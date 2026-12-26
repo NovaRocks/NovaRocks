@@ -164,14 +164,6 @@ impl Writer {
                     None => Ok(()),
                 }
             }
-            Message::Diagnostic(id, fact) => {
-                self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                self.fact(*fact)
-            }
-            Message::Profile(id, result) => {
-                self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                self.published(*result)
-            }
             Message::Released(report) => {
                 self.jobs.release = Some(report);
                 Ok(())
@@ -195,7 +187,20 @@ impl Writer {
         self.jobs.statement.get_mut(&action).unwrap().reported = true;
         if !matches!(fact, BackendFact::AttemptActivated { .. }) {
             self.release_unactivated()?;
-        } else if let Some(material) = self.slot.take_material() {
+        } else if let Some(mut material) = self.slot.take_material() {
+            // The collector is registered before the first input that can
+            // settle a fact, so every later failure still waits for its exit.
+            if let Some(collection) = material.collection.take() {
+                self.collector = Some(collection.input);
+                self.rollup = collection.rollup;
+                self.jobs.collecting = true;
+                self.output.jobs.push_back(Request {
+                    key: JobKey::Diagnostics,
+                    control: false,
+                    closing: true,
+                    work: Work::Future(Box::pin(collection.collector.run())),
+                });
+            }
             self.active = Some(Box::new(material));
             let execution = self.activation.execution();
             let active = self.active.as_mut().unwrap();

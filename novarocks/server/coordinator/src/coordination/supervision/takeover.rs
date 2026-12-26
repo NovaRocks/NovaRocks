@@ -52,6 +52,7 @@ pub(super) async fn run(
     writer.slot.probe.stop_at(super::probe::Fault::Supervisor);
     reject_pending(writer);
     writer.counter = None;
+    writer.collector = None;
     if let Some(active) = &mut writer.active {
         active.roster.tighten(end);
         stop(active);
@@ -183,11 +184,6 @@ impl Recovery {
                 self.close_splits(writer);
             }
             active.roster.tighten(end);
-            if !writer.awaiting_release {
-                active
-                    .diagnostics
-                    .detach_lifecycle(active.publications.observation());
-            }
             let ActivatedMaterial {
                 core,
                 roster,
@@ -197,7 +193,7 @@ impl Recovery {
                 members,
                 initial_membership,
                 filters,
-                diagnostics,
+                collection,
                 publications,
                 statement,
                 ..
@@ -227,7 +223,7 @@ impl Recovery {
                     members,
                     initial_membership,
                     filters,
-                    diagnostics,
+                    collection,
                     publications,
                     statement,
                 ))
@@ -334,6 +330,7 @@ impl Recovery {
                 writer.jobs.disposals -= 1;
                 result.map_err(|_| infrastructure("attempt disposal failed"))?;
             }
+            JobKey::Diagnostics => writer.collector_exit(result),
             JobKey::Close(node) => {
                 let (request, mut reply) = self.closes.remove(&node).unwrap();
                 match (result, reply.try_recv()) {

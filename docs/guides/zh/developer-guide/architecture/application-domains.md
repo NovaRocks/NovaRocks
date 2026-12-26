@@ -182,7 +182,8 @@ FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留�
 领域与 Connector 确认的外部提交、语句成功分别取证。
 
 内部结果完成解码、领域 proof 与协议事实闭合、接收方保管已预留后，才能接受一次
-ComputationReady。随后领域业务可立即推进；后端诊断和收敛继续由原 owner 监督。
+ComputationReady。随后领域业务可立即推进，后端收敛继续由原 owner 监督。最终统计由每段执行独立的收集作业读取，
+核心只决定哪些内容可读、观察何时关闭，见 [ADR-0401](../../../../adr/ADR-0401-collect-final-statistics-in-one-job-per-execution.md)。
 普通读取仍保留客户端成功 EOF 的边界。诊断缺失必须显式标注，不能阻挡已完成计算或被当作零。
 
 同一原语句只在默认资源组排队一次。普通读在成功 EOF、原执行完成且没有未发布行后归还许可。

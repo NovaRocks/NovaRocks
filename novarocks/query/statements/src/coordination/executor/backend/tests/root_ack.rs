@@ -454,7 +454,6 @@ async fn writer_records_run_and_ready_without_calling_installed_ports() {
                 activation,
                 root: f.probe.root,
                 cut,
-                diagnostic_deadline: deadline,
                 convergence_deadline: deadline,
                 end: RootResultEnd {
                     sequence: std::num::NonZeroU64::MIN,

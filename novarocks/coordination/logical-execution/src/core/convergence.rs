@@ -151,12 +151,6 @@ impl LogicalExecutionCore {
     }
     fn notify_convergence(&mut self) {
         let cancelled = self.cancellation.map(cancellation_decision);
-        let cut = self
-            .ready
-            .as_ref()
-            .and_then(InternalReady::accepted)
-            .map(|a| a.cut);
-        let retain_diagnostics = self.start.policy.retain_diagnostics;
         let may_begin = self.may_begin_closing();
         let attempt = &mut self.attempt;
         if !attempt.activated || attempt.closing.is_none() {
@@ -198,8 +192,6 @@ impl LogicalExecutionCore {
                 LogicalToAttemptBody::BeginConvergence {
                     mode,
                     remote_deadline,
-                    computation_ready: cut.filter(|c| c.activation == activation),
-                    retain_diagnostics,
                 },
             );
         }
@@ -211,7 +203,7 @@ impl LogicalExecutionCore {
                 .close_deadline
                 .expect("registry close has its original monotonic bound");
             let attempt = &mut self.attempt;
-            if !attempt.diagnostic_emitted
+            if !attempt.cleanup_complete()
                 && let Some(old) = attempt.remote_deadline
                 && bound < old
             {
@@ -345,22 +337,6 @@ impl LogicalExecutionCore {
                 return Ok(());
             }
         }
-        let attempt = &mut self.attempt;
-        if !attempt.diagnostic_emitted && attempt.convergence.cleanup_complete(attempt.remote) {
-            attempt.diagnostic_emitted = true;
-            let activation = attempt.activation;
-            let all_node_executions_closed = attempt.remote.closure_confirmed;
-            let runtime_filters = attempt.runtime_filters.clone();
-            let accepted_failure = self.state.accepted_failure().cloned();
-            self.queue(LogicalEffectBody::AttemptLifecycleDiagnostic(Box::new(
-                crate::effect::AttemptLifecycleDiagnostic {
-                    activation,
-                    accepted_failure,
-                    all_node_executions_closed,
-                    runtime_filters,
-                },
-            )));
-        }
         Ok(())
     }
     fn drive_observations(&mut self) {
@@ -377,22 +353,10 @@ impl LogicalExecutionCore {
         let snapshot = ConvergenceSnapshot {
             all_node_executions_closed: attempt.remote.closure_confirmed,
             remote_tracking_ended: attempt.remote.tracking_complete,
-            local_resources_exited: attempt.convergence.cleanup_complete(attempt.remote),
+            local_resources_exited: attempt.cleanup_complete(),
         };
-        let diagnostics_complete =
-            attempt.profile_published || !self.start.policy.retain_diagnostics;
         let ready = self.ready.as_mut().unwrap();
-        let diagnostics = ready.begin_diagnostics(self.now, diagnostics_complete);
-        let convergence = ready.begin_convergence(self.now, snapshot);
-        if diagnostics {
-            self.queue(LogicalEffectBody::Consumer(
-                ConsumerEffect::PublishDiagnostics {
-                    activation: accepted.cut.activation,
-                    deadline: accepted.cut.diagnostic_deadline,
-                },
-            ));
-        }
-        if convergence {
+        if ready.begin_convergence(self.now, snapshot) {
             self.queue(LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishConvergence {
                     activation: accepted.cut.activation,
@@ -406,7 +370,7 @@ impl LogicalExecutionCore {
     fn drive_final(&mut self) {
         if self.state.conclusion().is_none()
             || self.closing_pass
-            || !self.attempt.diagnostic_emitted
+            || !self.attempt.cleanup_complete()
             || !self.actions.is_empty()
             || !self.outbox.is_empty()
         {
@@ -421,9 +385,7 @@ impl LogicalExecutionCore {
             }
         }
         if self.ready.as_ref().is_some_and(|r| {
-            r.accepted().is_some()
-                && (r.diagnostics() != crate::ready::PublicationState::Published
-                    || r.convergence() != crate::ready::PublicationState::Published)
+            r.accepted().is_some() && r.convergence() != crate::ready::PublicationState::Published
         }) {
             return;
         }
@@ -457,7 +419,7 @@ impl LogicalExecutionCore {
     }
     pub(super) fn protocol_join_ready(&self) -> bool {
         self.state.conclusion().is_some()
-            && self.attempt.diagnostic_emitted
+            && self.attempt.cleanup_complete()
             && self.preparation_retired
             && self.stage_released
             && self.owner_completed
@@ -517,7 +479,7 @@ impl LogicalExecutionCore {
             return Err(InvariantViolation::State);
         }
         if self.retirable
-            && (!self.owner_completed || !self.attempt.diagnostic_emitted || !self.ingress_closed)
+            && (!self.owner_completed || !self.attempt.cleanup_complete() || !self.ingress_closed)
         {
             return Err(InvariantViolation::PrematureRetirement);
         }

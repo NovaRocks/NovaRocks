@@ -21,20 +21,21 @@ pub(crate) mod release;
 
 use super::{
     closing::ClosingRoster,
-    diagnostics::DiagnosticReads,
+    diagnostics::collector::{Collector, CollectorInput, CollectorParts},
     filters::DynamicFilters,
     manifest_projection::{
         AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
         PreparedManifestAttempt, price_task,
     },
     members::Members,
-    profile_diagnostics::TaskFinalInfoCollector,
+    profile_diagnostics::ProfileDiagnosticSnapshot,
     publish::Publications,
     send::{CreationHeaderMaterialPreparation, FrozenSendRequests, SendPayloads, job::SendEnv},
 };
 use crate::{
     coordination::writer::splits::SplitSupply,
     query_execution::{
+        lifecycle_diagnostics::RuntimeFilterTerminalRollupSnapshot,
         logical_binding::OriginalAttemptObservation,
         split_assignment_round::RoundSplitAssignmentPlan,
     },
@@ -59,6 +60,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
+use tokio::sync::{mpsc::UnboundedSender, oneshot, watch};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ActivationRequest {
@@ -75,6 +77,9 @@ pub(crate) struct ActivationSlot {
     #[cfg(test)]
     pub(crate) probe: crate::coordination::supervision::probe::Probe,
     pub(crate) request: ActivationRequest,
+    /// Set once the statement registered this attempt. It outlives a failed
+    /// activation and a failed writer, so release can always conclude the rows.
+    pub(crate) details: OnceLock<StatementExecutionWriter>,
     material: Mutex<Option<ActivatedMaterial>>,
     result: Mutex<Option<BackendFact>>,
     pub(crate) release: Arc<tokio::sync::Mutex<ReleaseInputs>>,
@@ -89,6 +94,7 @@ impl ActivationSlot {
             #[cfg(test)]
             probe: Default::default(),
             request,
+            details: OnceLock::new(),
             material: Mutex::new(None),
             result: Mutex::new(None),
             release: Arc::default(),
@@ -133,10 +139,18 @@ pub(crate) struct ActivatedMaterial {
     pub(crate) initial_membership: MembershipView,
     pub(crate) split: Option<SplitSupply>,
     pub(crate) filters: Option<Arc<DynamicFilters>>,
-    pub(crate) diagnostics: Arc<DiagnosticReads>,
+    /// Present if someone asked for final statistics.
+    pub(crate) collection: Option<Collection>,
     pub(crate) publications: Publications,
     pub(crate) statement: Option<StatementExecutionWriter>,
     pub(crate) next_payload: NonZeroU64,
+}
+
+/// The collector and the writer's ends of it.
+pub(crate) struct Collection {
+    pub(crate) input: UnboundedSender<CollectorInput>,
+    pub(crate) collector: Collector,
+    pub(crate) rollup: Option<oneshot::Receiver<RuntimeFilterTerminalRollupSnapshot>>,
 }
 
 pub(crate) struct Activation<'a> {
@@ -152,7 +166,8 @@ pub(crate) struct Activation<'a> {
     pub(crate) rpc: Arc<RpcTaskResultTransport>,
     pub(crate) feedback: Option<Arc<RuntimeFilterFeedbackState>>,
     pub(crate) observation: Arc<OriginalAttemptObservation>,
-    pub(crate) profile: Option<TaskFinalInfoCollector>,
+    /// Where an EXPLAIN ANALYZE waits for its snapshot.
+    pub(crate) profile: Option<watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -171,13 +186,18 @@ impl Activation<'_> {
                 .expect("payload identity exhausted");
             reference
         };
-        let split = self
+        let has_splits = self
             .split_plan
             .as_ref()
-            .filter(|plan| plan.has_sources())
-            .map(|_| (issue(), Arc::new(OnceLock::new())));
+            .is_some_and(RoundSplitAssignmentPlan::has_sources);
         let dynamic = self.feedback.as_ref().map(|_| issue());
-        let tasks = split.as_ref().map(|_| {
+        let fragments = self
+            .prepared
+            .graph()
+            .tasks()
+            .map(|task| (task.identity(), task.fragment_id()))
+            .collect();
+        let tasks = has_splits.then(|| {
             self.prepared
                 .graph()
                 .tasks()
@@ -196,7 +216,6 @@ impl Activation<'_> {
             self.header,
             self.inputs,
             self.policy,
-            split.as_ref().map(|(reference, _)| *reference),
             dynamic,
             &mut next_payload,
         )
@@ -250,13 +269,41 @@ impl Activation<'_> {
             );
         }
         let (members, initial_membership) = Members::subscribe(self.process, members);
-        let diagnostics = DiagnosticReads::new(
-            &start,
-            split.clone(),
-            self.transport.clone(),
-            self.clock,
-            &mut next_payload,
-        );
+        let statement = publications.protocol.statement_execution().cloned();
+        let (rollup, rollup_reader) = start
+            .observe_lifecycle_diagnostics
+            .then(oneshot::channel)
+            .unzip();
+        let (split_profile, split_reader) = (has_splits && self.profile.is_some())
+            .then(oneshot::channel)
+            .unzip();
+        let wanted = statement.is_some() || self.profile.is_some() || rollup.is_some();
+        let collection = wanted.then(|| {
+            let (input, collector) = Collector::new(CollectorParts {
+                execution: activation.execution(),
+                tasks: fragments,
+                nodes: start
+                    .plan
+                    .headers
+                    .iter()
+                    .filter(|(_, header)| {
+                        header.has_runtime_filter && (self.profile.is_some() || rollup.is_some())
+                    })
+                    .map(|(&node, _)| node)
+                    .collect(),
+                transport: self.transport,
+                clock: self.clock,
+                details: statement.clone(),
+                snapshot: self.profile,
+                rollup,
+                split: split_reader,
+            });
+            Collection {
+                input,
+                collector,
+                rollup: rollup_reader,
+            }
+        });
         let core = Core::new(start, price_task).map_err(|error| {
             projection_message(format!("attempt initialization failed: {error:?}"))
         })?;
@@ -269,21 +316,24 @@ impl Activation<'_> {
                 self.filter_observer,
             )
         });
-        let statement = publications.protocol.statement_execution().cloned();
         let publications = Publications::new(
             self.observation,
             publications,
-            self.profile,
-            diagnostics.clone(),
             #[cfg(novarocks_dev_controls)]
             self.root_observer,
             #[cfg(novarocks_dev_controls)]
             self.data.control_rpc.clone(),
         );
         // Sources leave the plan only after everything that can fail.
-        let split = split.zip(tasks).map(|(profile, tasks)| {
+        let split = tasks.map(|tasks| {
             let plan = self.split_plan.take().expect("nonempty assignment plan");
-            SplitSupply::prepare(activation.execution(), plan, tasks, self.data, profile)
+            SplitSupply::prepare(
+                activation.execution(),
+                plan,
+                tasks,
+                self.data,
+                split_profile,
+            )
         });
         *slot.material.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActivatedMaterial {
             core,
@@ -295,7 +345,7 @@ impl Activation<'_> {
             initial_membership,
             split,
             filters,
-            diagnostics,
+            collection,
             publications,
             statement,
             next_payload,

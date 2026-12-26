@@ -39,9 +39,9 @@ impl AttemptCore for Core {
         [
             self.dispatch.next_deadline(),
             self.subscriptions.next_deadline(),
-            self.execution.diagnostics().deadline(),
             self.convergence.end.filter(|_| {
-                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
+                !self.convergence.reported
+                    || (!self.expired && !self.convergence.observations_closing)
             }),
             self.terminal.next_deadline(),
         ]
@@ -58,17 +58,6 @@ impl Core {
         }
         self.execution.set_now(now)?;
         self.now = now;
-        if self.lifecycle_diagnostics
-            && self.lifecycle_snapshot.is_none()
-            && self.convergence.end.is_some_and(|end| now >= end)
-        {
-            self.lifecycle_snapshot =
-                Some(Arc::new(self.execution.diagnostic_sources.snapshot(now)));
-        }
-        let cancelling = self.terminal.stop_reason().is_some()
-            || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body,Command::Stop{..}));
-        self.execution
-            .with_diagnostics(|c, s| c.before_input(now, cancelling, s));
         if matches!(
             &input,
             AttemptInput::Executor(
@@ -181,7 +170,6 @@ impl Core {
             // StartProtocol. Settle only the original observers and local
             // resources. No protocol publication or business work can start.
             self.drive_observation()?;
-            self.drive_diagnostics()?;
             self.drive_convergence()?;
         }
         Ok(AttemptStep {
@@ -228,26 +216,7 @@ impl Core {
             Command::BeginConvergence {
                 mode,
                 remote_deadline,
-                computation_ready,
-                retain_diagnostics,
             } => {
-                if let Some(ready) = computation_ready {
-                    if ready.activation != self.activation
-                        || ready.root != self.execution.graph().root_identity()
-                    {
-                        return Err(schedule("foreign computation cut"));
-                    }
-                    if retain_diagnostics {
-                        let now = self.now;
-                        self.execution.with_diagnostics(|c, s| {
-                            c.begin(ready)?;
-                            c.before_input(now, self.terminal.stop_reason().is_some(), s);
-                            Ok::<_, Error>(())
-                        })?;
-                    }
-                } else {
-                    self.execution.with_diagnostics(|c, _| c.stop_starting());
-                }
                 self.closing = Some(mode);
                 self.begin_convergence(remote_deadline)?;
                 match mode {
@@ -318,64 +287,8 @@ impl Core {
                 }
                 self.convergence.local_exited = true;
             }
-            F::ActualExit { effect } => {
-                self.info_flights.remove(&effect);
-                if let Some((id, request)) = self.diagnostic_read
-                    && id == effect
-                {
-                    self.execution
-                        .with_diagnostics(|c, _| c.actual_exit(request))?;
-                    self.diagnostic_read = None;
-                }
-            }
-            F::NodeExecutionInfoFinished {
-                request,
-                node_execution,
-                result,
-            } => {
-                if self.info_requests.get(&node_execution) != Some(&request) {
-                    return Err(Error::UnknownOperation);
-                }
-                match result {
-                    Ok(payload) => self.execution.diagnostic_sources.observe_info(
-                        node_execution,
-                        true,
-                        Some(payload),
-                    )?,
-                    Err(_) => self
-                        .execution
-                        .diagnostic_sources
-                        .unavailable(node_execution)?,
-                }
-            }
-            F::DiagnosticsFinished {
-                request,
-                task,
-                result,
-            } => {
-                let dispose = match self
-                    .execution
-                    .with_diagnostics(|c, _| c.result(request, task, result))
-                {
-                    Ok(d) => d,
-                    Err(rejected) => {
-                        let (err, d) = rejected.into_parts();
-                        self.diagnostic_failure.get_or_insert(protocol(err));
-                        d
-                    }
-                };
-                if let Some(d) = dispose {
-                    self.emit(EffectClass::Cleanup, d.into_effect())?;
-                }
-            }
             F::SplitSubmitted(submission) => self.execution.submit_split(submission)?,
             F::SplitAssignmentFailed { failure } => self.fail(failure),
-            F::SplitProfile {
-                source,
-                observation,
-            } => self
-                .execution
-                .observe_split_diagnostic(source, observation)?,
             F::DynamicFiltersRead {
                 request,
                 task,
@@ -405,23 +318,6 @@ impl Core {
         effect: Action,
         result: Result<PublicationApplied, AttemptFailure>,
     ) -> Result<(), Error> {
-        if self.diagnostic_publication == Some(effect) {
-            self.diagnostic_publication = None;
-            match result {
-                Ok(PublicationApplied::Diagnostics) => {
-                    self.port(Output::DiagnosticsPublished)?;
-                }
-                Ok(_) => {
-                    self.diagnostic_failure.get_or_insert_with(|| {
-                        protocol(schedule("wrong diagnostic publication kind"))
-                    });
-                }
-                Err(failure) => {
-                    self.diagnostic_failure.get_or_insert(failure);
-                }
-            }
-            return Ok(());
-        }
         // Only the protocol batch can fail the current round. Other
         // publications report diagnostic failures independently.
         if !self.publication.is_applying(effect) {
@@ -612,7 +508,6 @@ impl Core {
             }
         }
         self.drive_observation()?;
-        self.drive_diagnostics()?;
         self.drive_convergence()?;
         Ok(())
     }

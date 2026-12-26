@@ -298,6 +298,126 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
 }
 
 #[test]
+fn closing_operator_details_concludes_only_tasks_without_a_result() {
+    use StatementDetailMissingReason as Missing;
+    use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey};
+    use novarocks_workload_control::ResultWindowClass;
+
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        .unwrap()
+        .owner;
+    workload.mark_ready().unwrap();
+    let statement = fixture
+        .service
+        .begin_governed_statement_with_result(
+            session.token(),
+            &workload.root_admission(),
+            WorkClass::Management,
+            None,
+            None,
+            None,
+            ResultWindowClass::Internal,
+        )
+        .unwrap();
+    let window = statement.result_window_alias().unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let read = task(1, 1, 1, backend);
+    let failed = task(1, 1, 2, backend);
+    let stopped_only = task(1, 1, 3, backend);
+    let running = task(1, 1, 4, backend);
+    let never_taken = task(1, 1, 5, backend);
+    let attempt = read.query_execution_id();
+    // An attempt that was never registered has nothing to conclude.
+    writer.close_operator_details(attempt);
+    let bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(5, 0)]).unwrap();
+    writer
+        .register_retained_attempt(
+            read,
+            one_stage(&[read, failed, stopped_only, running, never_taken], true),
+            true,
+            None,
+            window.track_payload_bytes(bytes).unwrap(),
+        )
+        .unwrap();
+    let observe = |fact| writer.observe_counter(attempt, &fact).unwrap();
+    observe(CounterObservation::Expected(
+        [read, failed, stopped_only, running].into(),
+    ));
+    let work = TaskExecutionCounters::no_work();
+    for task in [read, failed, stopped_only] {
+        observe(CounterObservation::Stopped(stopped(task, work)));
+    }
+    let info = |task| {
+        let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
+        Arc::new(FinalTaskInfo::try_new(key, Vec::new(), false).unwrap())
+    };
+    let original = info(read);
+    writer.observe_final_task_info(original.clone()).unwrap();
+    writer
+        .observe_missing_task_info(failed, Missing::StorageUnavailable)
+        .unwrap();
+    let operators = || {
+        let ClientQueryDetailLookup::Found(detail) = fixture.service.observe_client_query_detail(
+            "root",
+            registration.id().as_str(),
+            false,
+            fixture.at(1),
+        ) else {
+            panic!("the live query is visible")
+        };
+        detail.attempts[0].stages[0]
+            .tasks
+            .iter()
+            .map(|row| (row.identity, row.operators.clone()))
+            .collect::<Vec<_>>()
+    };
+    let assert_missing = |expected: [(TaskIdentity, Missing); 4]| {
+        let rows = operators();
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().any(|(task, row)| *task == read
+            && matches!(row, StatementDetailOperators::Available(info) if Arc::ptr_eq(info, &original))));
+        for (task, reason) in expected {
+            assert!(
+                rows.iter().any(|(row, operators)| *row == task
+                    && matches!(operators, StatementDetailOperators::Missing(found) if *found == reason)),
+                "{task}: {reason:?}"
+            );
+        }
+    };
+    assert_missing([
+        (failed, Missing::StorageUnavailable),
+        (stopped_only, Missing::Pending),
+        (running, Missing::Pending),
+        (never_taken, Missing::Unavailable),
+    ]);
+    let concluded = [
+        (failed, Missing::StorageUnavailable),
+        (stopped_only, Missing::Lost),
+        (running, Missing::Lost),
+        (never_taken, Missing::Unavailable),
+    ];
+    writer.close_operator_details(attempt);
+    assert_missing(concluded);
+    writer.close_operator_details(attempt);
+    assert_missing(concluded);
+
+    observe(CounterObservation::Stopped(stopped(running, work)));
+    writer.observe_final_task_info(info(running)).unwrap();
+    writer.observe_final_task_info(info(stopped_only)).unwrap();
+    writer
+        .observe_missing_task_info(running, Missing::Unavailable)
+        .unwrap();
+    assert_missing(concluded);
+}
+
+#[test]
 fn local_memory_history_retains_only_the_authorized_original_public_message() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,

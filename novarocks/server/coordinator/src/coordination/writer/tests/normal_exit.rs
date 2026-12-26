@@ -18,10 +18,7 @@
 //! Real joins, node closure and registry progress are distinct observations.
 
 use super::*;
-use crate::task_execution::{
-    activation::release::{ReleaseInputs, ResourceExit},
-    send::tests::action,
-};
+use crate::task_execution::activation::release::{ReleaseInputs, ResourceExit};
 use futures::task::AtomicWaker;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
@@ -55,12 +52,9 @@ async fn a_pending_statement_job_does_not_hold_local_release_after_the_last_atte
     let logical = fixtures::Logical::new(false);
     jobs.statement
         .insert(logical.action, Running::new(StatementJob::Backend));
-    let id = action(1);
-    let mut job = Running::new(AttemptJob::Profile);
-    job.reported = true;
-    jobs.attempt.insert(id, job);
+    jobs.collecting = true;
     assert!(!jobs.attempt_exited());
-    jobs.attempt.remove(&id);
+    jobs.collecting = false;
     jobs.disposals = 1;
     assert!(!jobs.attempt_exited());
     jobs.disposals = 0;

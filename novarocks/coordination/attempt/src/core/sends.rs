@@ -305,9 +305,7 @@ impl Core {
             self.execution.begin_terminal_cleanup();
             // The failed page is final immediately. A retained statement
             // may still receive the original stop facts during cleanup.
-            if self.execution.diagnostics().observes_statement_details() && !self.counters_closed {
-                self.failure_counters = true;
-            } else {
+            if !self.demand.details {
                 self.close_counter_observation()?;
             }
         }
@@ -646,7 +644,6 @@ impl Core {
                     EffectClass::Publication,
                     EffectBody::Publish(Publication::Counter(CounterObservation::NotTaken(task))),
                 )?;
-                self.execution.with_diagnostics(|c, _| c.unavailable(task));
             }
             self.info_candidates.insert(p);
         }

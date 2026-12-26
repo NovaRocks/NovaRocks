@@ -19,11 +19,11 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn activation_reader_and_send_panics_retire_the_registered_query() {
-    for fault in [
-        Fault::ActivateJob,
-        Fault::Reader,
-        Fault::SendBeforeReport,
-        Fault::SendAfterReport,
+    for (fault, expected) in [
+        (Fault::ActivateJob, Retired::BySupervisor),
+        (Fault::Reader, Retired::ByWriter),
+        (Fault::SendBeforeReport, Retired::ByWriter),
+        (Fault::SendAfterReport, Retired::ByWriter),
     ] {
         let mut rig = Rig::new().await;
         let mut c = rig.start(None).await;
@@ -45,7 +45,7 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
         }
         let error = c.outcome(&[fault]).await.unwrap_err();
         assert!(error.execution_failure().is_some(), "{error:?}");
-        rig.finish(c, false).await;
+        rig.finish(c, expected).await;
         if send {
             assert_eq!(rig.peer.control_requests(), 1);
             use novarocks_proto::novarocks::task_operation::Operation;
@@ -74,11 +74,13 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
 async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
     let mut rig = Rig::new().await;
     let split = Arc::new(OriginalSplitObservation::default());
-    let mut c = rig.start(Some(split.clone())).await;
+    let (mut c, details) = rig.start_observed(Some(split.clone()), false).await;
+    let root = c.root();
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
     assert!(c.outcome(&[Fault::Split]).await.is_err());
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::ByWriter).await;
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
     // The panic took the source with it, so nobody could close it.
     assert_eq!(split.closes.load(Ordering::Acquire), 0);
     assert_eq!(split.drops.load(Ordering::Acquire), 1);
@@ -86,14 +88,17 @@ async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn a_failed_diagnostic_read_leaves_the_original_result_intact() {
+async fn a_collector_panic_costs_statistics_but_not_the_result() {
     let mut rig = Rig::new().await;
-    let mut c = rig
-        .start_with(None, true, ResultWindowClass::Internal)
-        .await;
+    let (mut c, details) = rig.start_observed(None, true).await;
+    let (root, mut snapshot) = (c.root(), c.snapshot());
     rig.worker(&c);
     c.outcome(&[Fault::Diagnostic]).await.unwrap();
-    rig.finish(c, false).await;
+    // The waiting EXPLAIN learns at once that no snapshot can arrive.
+    assert!(rig.drive(snapshot.changed()).await.is_err());
+    assert!(snapshot.published().is_none());
+    rig.finish(c, Retired::ByWriter).await;
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
     assert!(rig.peer.single_root_release_observed());
     rig.drain(false).await;
 }

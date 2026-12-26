@@ -167,7 +167,6 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         novarocks_coordination_types::MonotonicInstant::ORIGIN,
         crate::ids::OperationIds::new(crate::ids::IdSeed::new(100, 1)),
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
-        None,
         15 * 1024 * 1024 + 5,
     )
     .unwrap()

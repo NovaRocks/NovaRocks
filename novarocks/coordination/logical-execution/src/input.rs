@@ -134,7 +134,6 @@ pub enum ConsumerFact {
     EndSettled,
     OutputExposed,
     ReadyHandedOff,
-    DiagnosticsPublished,
     ConvergencePublished,
     Failed(QueryExecutionError),
 }

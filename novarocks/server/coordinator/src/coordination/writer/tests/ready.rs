@@ -217,7 +217,6 @@ async fn run(domain_error: bool, streamed: bool) {
             &run.data,
             descriptor,
             None,
-            Duration::from_secs(1),
             Duration::from_secs(10),
         ));
         start_originals(run, streamed);

@@ -62,7 +62,6 @@ impl Logical {
                 } else {
                     LogicalFinishBoundary::TaskCompletion
                 },
-                retain_diagnostics: false,
                 root_carrier: stream.then(|| novarocks_logical_execution::start::RootCarrier {
                     kind: novarocks_result_types::RootOutputKind::ClientRows,
                     client_rows: Some(
@@ -74,7 +73,6 @@ impl Logical {
             budgets: LogicalBudgets {
                 remote_cleanup_timeout: Duration::from_secs(1),
                 observation: ObservationBudgets {
-                    diagnostics: Duration::from_millis(10),
                     convergence: Duration::from_secs(1),
                 },
             },

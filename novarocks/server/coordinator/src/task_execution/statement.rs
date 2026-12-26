@@ -17,12 +17,11 @@
 
 //! Statement lifecycle and counter window observations.
 
-use crate::query_execution::logical_binding::OriginalAttemptObservation;
 use novarocks_attempt::{
     failure::AttemptFailure,
     port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody},
 };
-use novarocks_coordination_types::{AttemptConvergenceClosure, RuntimeFilterDiagnostic};
+use novarocks_coordination_types::{AttemptActivationIdentity, AttemptConvergenceClosure};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::query_control::StatementExecutionWriter;
 use std::sync::Arc;
@@ -63,7 +62,6 @@ pub(crate) fn record_create_rejection(
 pub(crate) struct ConvergenceObservation {
     local: bool,
     closure: Option<Arc<AttemptConvergenceClosure>>,
-    lifecycle: Option<Arc<RuntimeFilterDiagnostic>>,
 }
 
 impl ConvergenceObservation {
@@ -71,7 +69,6 @@ impl ConvergenceObservation {
         let AttemptToLogicalBody::ConvergenceProgress {
             local_exited,
             closure,
-            lifecycle_runtime_filters,
         } = &message.body
         else {
             return None;
@@ -79,7 +76,6 @@ impl ConvergenceObservation {
         Some(Self {
             local: *local_exited,
             closure: closure.clone(),
-            lifecycle: lifecycle_runtime_filters.clone(),
         })
     }
 
@@ -88,9 +84,8 @@ impl ConvergenceObservation {
     pub(crate) fn committed(
         self,
         writer: Option<&StatementExecutionWriter>,
-        observation: &OriginalAttemptObservation,
+        activation: AttemptActivationIdentity,
     ) {
-        let activation = observation.activation();
         let execution = activation.execution();
         if let Some(AttemptConvergenceClosure::RemoteTrackingEnded {
             exact_node_executions,
@@ -115,7 +110,6 @@ impl ConvergenceObservation {
                 tracing::error!(?activation, %error, "Original statement observation exit conflicts");
             }
         }
-        observation.select_lifecycle(self.lifecycle);
     }
 }
 

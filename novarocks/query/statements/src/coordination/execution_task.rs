@@ -319,7 +319,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             return fail_uninstalled_start(pending_owner, reply, error);
         }
     };
-    let (installer, attempts, observations, retain_diagnostics) = composition.into_parts();
+    let (installer, attempts, observations) = composition.into_parts();
     let actor = reservation.actor_instance();
     let activation = AttemptActivationIdentity::from_parts(actor.get(), initial_execution, 1);
     let carrier = row_carrier.map(
@@ -354,7 +354,6 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
                     LogicalFinishBoundary::ComputationReady
                 }
             },
-            retain_diagnostics,
             root_carrier: carrier,
             internal_plan: internal.then_some(LogicalPlanIdentity(*version.as_bytes())),
         },
@@ -362,7 +361,6 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             remote_cleanup_timeout: config.remote_cleanup_timeout,
 
             observation: ObservationBudgets {
-                diagnostics: config.diagnostic_timeout,
                 convergence: config.remote_cleanup_timeout,
             },
         },

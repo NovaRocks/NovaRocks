@@ -21,11 +21,9 @@ use super::jobs::SplitJobId;
 use crate::query_execution::split_assignment::{ScanNodeKey, source::SplitJobResult};
 use crate::task_execution::{
     filters::FilterResult,
-    publish::PublicationResult,
     send::report::SendReport,
     subscription::read_record::{FrameContent, StreamKey, SubscriptionEvent},
 };
-use novarocks_attempt::input::ExecutorFact;
 use novarocks_coordination_types::{AttemptActionId, LogicalToAttempt};
 use novarocks_logical_execution::{
     LogicalActionId,
@@ -53,8 +51,6 @@ pub(super) enum Message {
     SplitWake(ScanNodeKey, SplitJobId),
     Released(Box<crate::task_execution::activation::release::ReleaseReport>),
     Filter(AttemptActionId, Box<FilterResult>),
-    Diagnostic(AttemptActionId, Box<ExecutorFact>),
-    Profile(AttemptActionId, Box<PublicationResult>),
 }
 
 #[derive(Default)]

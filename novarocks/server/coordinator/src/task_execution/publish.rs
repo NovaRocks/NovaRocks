@@ -18,10 +18,7 @@
 //! Publication of protocol facts to the original statement.
 
 use super::{
-    diagnostics::{DiagnosticReads, ProfileJob},
-    error::TaskExecutionError,
-    manifest_projection::ManifestPublications,
-    profile_diagnostics::TaskFinalInfoCollector,
+    error::TaskExecutionError, manifest_projection::ManifestPublications,
     protocol_facts::AttemptProtocolFactsPublisher,
 };
 use crate::query_execution::logical_binding::OriginalAttemptObservation;
@@ -30,13 +27,12 @@ use novarocks_attempt::{
     failure::{
         AttemptFailure, AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure,
     },
-    input::{ExecutorFact, FinalTaskInfoRef, PublicationApplied},
-    publication::DiagnosticPublication,
+    input::{ExecutorFact, PublicationApplied},
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
-    api::{ComputationReadyToken, QueryExecutionError},
+    api::ComputationReadyToken,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
     query_control::{StatementExecutionError, StatementExecutionWriter},
 };
@@ -44,13 +40,9 @@ use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Debug)]
 pub(crate) enum PublicationError {
-    MissingProfileObserver,
-    MissingOriginalComputationCut,
     ForeignOriginalComputationCut,
-    MissingInformation(FinalTaskInfoRef),
     Protocol(Box<TaskExecutionError>),
     Statement(StatementExecutionError),
-    Observation(QueryExecutionError),
 }
 
 impl std::fmt::Display for PublicationError {
@@ -58,10 +50,6 @@ impl std::fmt::Display for PublicationError {
         match self {
             Self::Protocol(error) => write!(f, "original attempt publication failed: {error}"),
             Self::Statement(error) => write!(f, "original statement publication failed: {error}"),
-            Self::Observation(error) => write!(f, "original observation receipt failed: {error}"),
-            Self::MissingInformation(reference) => {
-                write!(f, "missing final Task information: {reference:?}")
-            }
             other => write!(f, "attempt publication invariant failed: {other:?}"),
         }
     }
@@ -72,7 +60,6 @@ impl std::error::Error for PublicationError {
         match self {
             Self::Protocol(error) => Some(error.as_ref()),
             Self::Statement(error) => Some(error),
-            Self::Observation(error) => Some(error),
             _ => None,
         }
     }
@@ -130,9 +117,6 @@ pub(crate) struct Publications {
     observation: Arc<OriginalAttemptObservation>,
     protocol: AttemptProtocolFactsPublisher,
     unobserved: Option<(StatementExecutionWriter, bool)>,
-    profile: Option<TaskFinalInfoCollector>,
-    reads: Arc<DiagnosticReads>,
-    ready: Option<ComputationReadyToken>,
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -143,8 +127,6 @@ impl Publications {
     pub(crate) fn new(
         observation: Arc<OriginalAttemptObservation>,
         publications: ManifestPublications,
-        profile: Option<TaskFinalInfoCollector>,
-        diagnostics: Arc<DiagnosticReads>,
         #[cfg(novarocks_dev_controls)] root_observer: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
@@ -153,13 +135,10 @@ impl Publications {
         >,
     ) -> Self {
         Self {
-            activation: observation.activation(),
+            activation: observation.activation,
             observation,
             protocol: publications.protocol,
             unobserved: publications.unobserved_statement,
-            profile,
-            reads: diagnostics,
-            ready: None,
             #[cfg(novarocks_dev_controls)]
             root_observer,
             #[cfg(novarocks_dev_controls)]
@@ -171,10 +150,6 @@ impl Publications {
         self.protocol.statement_execution()
     }
 
-    pub(crate) fn observation(&self) -> &OriginalAttemptObservation {
-        &self.observation
-    }
-
     /// Only a started attempt can make unavailable statistics visible.
     pub(crate) fn note_unobserved_attempt(&mut self) {
         if let Some((writer, output)) = self.unobserved.take() {
@@ -183,33 +158,14 @@ impl Publications {
     }
 
     pub(crate) fn register_computation_cut(
-        &mut self,
+        &self,
         ready: ComputationReadyToken,
     ) -> Result<(), PublicationError> {
-        if ready.activation() != self.activation || self.ready.is_some_and(|held| held != ready) {
-            return Err(PublicationError::ForeignOriginalComputationCut);
-        }
         self.observation
             .commit_registered_cut(ready)
             .map_err(|_| PublicationError::ForeignOriginalComputationCut)?;
-        self.ready = Some(ready);
         self.observation.notify_cut_registered();
         Ok(())
-    }
-
-    pub(crate) fn prepare_profile(
-        &mut self,
-        effect: AttemptActionId,
-        cut: DiagnosticPublication,
-    ) -> ProfileJob {
-        ProfileJob {
-            effect,
-            observation: self.observation.clone(),
-            ready: self.ready,
-            profile: self.profile.take(),
-            reads: self.reads.clone(),
-            cut,
-        }
     }
 
     pub(crate) fn publish(
@@ -266,40 +222,7 @@ impl Publications {
                 }
                 Ok(PublicationApplied::ProtocolBatch { published })
             }
-            Publication::TaskSummary(summary) => {
-                use novarocks_attempt::effect::TaskSummaryPublication;
-                let writer = self.protocol.statement_execution();
-                let recorded = match *summary {
-                    TaskSummaryPublication::Available {
-                        reference,
-                        retain_for_profile,
-                    } => {
-                        let info = self.reads.information(reference, retain_for_profile)?;
-                        writer.map(|writer| writer.observe_final_task_info(info))
-                    }
-                    TaskSummaryPublication::Missing { task, reason } => {
-                        use novarocks_attempt::publication::DiagnosticMissing;
-                        use novarocks_execution_types::OperationOutcome;
-                        use novarocks_query::query_control::StatementDetailMissingReason as Missing;
-                        let projected = match reason {
-                            DiagnosticMissing::Unavailable(OperationOutcome::Gone)
-                            | DiagnosticMissing::ReadFailed => Missing::Lost,
-                            DiagnosticMissing::Unavailable(OperationOutcome::ResourceExhausted) => {
-                                Missing::StorageUnavailable
-                            }
-                            _ => Missing::Unavailable,
-                        };
-                        writer.map(|writer| writer.observe_missing_task_info(task, projected))
-                    }
-                };
-                if let Some(Err(error)) = recorded {
-                    return Err(PublicationError::Statement(error));
-                }
-                Ok(PublicationApplied::TaskSummary)
-            }
-            Publication::Diagnostics(_) => {
-                unreachable!("profiles are assembled on the data runtime")
-            }
+            Publication::Node(_) => unreachable!("node facts go to the collector"),
             Publication::DevRootObservation {
                 task,
                 status_version,

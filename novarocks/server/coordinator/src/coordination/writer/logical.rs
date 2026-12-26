@@ -123,19 +123,24 @@ impl Writer {
                                 BackendFact::Applied,
                             ) => {
                                 let ready = ComputationReadyToken::from_runtime_cut(*cut);
-                                if let Err(error) =
-                                    self.active().publications.register_computation_cut(ready)
-                                {
-                                    let input = error.preparation_input();
-                                    fact = BackendFact::Failed {
-                                        execution: cut.activation.execution(),
-                                        failure: FailureReport {
-                                            error: QueryExecutionError::from_execution(
-                                                input.clone(),
-                                            ),
-                                            original_attempt_failure: Some(Box::new(input)),
-                                        },
-                                    };
+                                match self.active().publications.register_computation_cut(ready) {
+                                    Ok(()) => {
+                                        self.collect(CollectorInput::Ready(ready));
+                                        #[cfg(test)]
+                                        self.slot.probe.stop_at(Fault::ReadyCollected);
+                                    }
+                                    Err(error) => {
+                                        let input = error.preparation_input();
+                                        fact = BackendFact::Failed {
+                                            execution: cut.activation.execution(),
+                                            failure: FailureReport {
+                                                error: QueryExecutionError::from_execution(
+                                                    input.clone(),
+                                                ),
+                                                original_attempt_failure: Some(Box::new(input)),
+                                            },
+                                        };
+                                    }
                                 }
                             }
                             _ => {}
@@ -244,14 +249,6 @@ impl Writer {
                 } else {
                     LogicalJoinReadiness::WaitingForConvergence
                 });
-            }
-            Effect::AttemptLifecycleDiagnostic(original) => {
-                self.active
-                    .as_ref()
-                    .expect("lifecycle belongs to an active attempt")
-                    .publications
-                    .observation()
-                    .publish_lifecycle(&self.lifecycle, *original)?;
             }
             Effect::Retirable => {
                 self.executors.cancel.stop();

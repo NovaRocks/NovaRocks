@@ -25,7 +25,7 @@ use crate::task_execution::{
     subscription::{read_record::StreamKey, reader::Reader},
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
-use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
+use novarocks_execution_types::TaskIdentity;
 use novarocks_logical_execution::LogicalActionId;
 use novarocks_query::api::LogicalFuture;
 
@@ -44,9 +44,6 @@ pub(super) enum AttemptJob {
     Reader(StreamKey),
     ReadFilter(AttemptRequestToken, TaskIdentity),
     AdmitFilter(AttemptRequestToken, TaskIdentity),
-    NodeInfo(AttemptRequestToken, NodeExecutionRef),
-    TaskInfo(AttemptRequestToken, TaskIdentity),
-    Profile,
 }
 
 /// Counted by the split assignment, apart from the core's actions.
@@ -76,6 +73,8 @@ pub(super) enum JobKey {
     Tail(novarocks_query::coordination::executor::OriginalTailKind),
     RetireProducer,
     Dispose,
+    /// The one job that reads and publishes final statistics.
+    Diagnostics,
     Close(novarocks_execution_types::NodeExecutionRef),
     RecoverApplication,
 }

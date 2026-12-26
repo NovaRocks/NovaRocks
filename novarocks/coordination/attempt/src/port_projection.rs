@@ -432,7 +432,6 @@ pub fn project_attempt_message(
     };
     let body = match &message.body {
         In::HeadersReady => lp::AttemptToLogicalBody::HeadersReady,
-        In::DiagnosticsPublished => lp::AttemptToLogicalBody::DiagnosticsPublished,
         In::RootStatus(original) => lp::AttemptToLogicalBody::RootStatus(original.clone()),
         In::SealResult { result } => lp::AttemptToLogicalBody::SealResult {
             result: match result {
@@ -462,7 +461,6 @@ pub fn project_attempt_message(
         In::ConvergenceProgress {
             local_exited,
             closure,
-            lifecycle_runtime_filters,
         } => lp::AttemptToLogicalBody::ConvergenceProgress {
             local_exited: *local_exited,
             closure: closure.as_deref().map(|v| match v {
@@ -473,7 +471,6 @@ pub fn project_attempt_message(
                     ..
                 } => lp::RemoteClosure::TrackingEnded,
             }),
-            lifecycle_runtime_filters: lifecycle_runtime_filters.clone(),
         },
     };
     Ok(lp::AttemptToLogical {

@@ -160,6 +160,7 @@ impl Writer {
             Effect::CloseObservations => {
                 self.observations_closed = true;
                 self.counter = None;
+                self.collector = None;
                 self.reception.close_all();
             }
             Effect::OpenSubscription(request) => {
@@ -265,65 +266,28 @@ impl Writer {
                     false,
                 );
             }
-            Effect::CollectNodeExecutionInfo {
-                request,
-                node_execution,
-                deadline,
-            } => {
-                let reads = self.active().diagnostics.clone();
-                self.request(
-                    id,
-                    AttemptJob::NodeInfo(request, node_execution),
-                    Work::Future(Box::pin(async move {
-                        let fact = reads.read_node(id, request, node_execution, deadline).await;
-                        sender.emit(Message::Diagnostic(id, Box::new(fact)));
-                    })),
-                    false,
-                    true,
-                );
-            }
-            Effect::CollectDiagnostics {
-                request,
-                task,
-                stop_version,
-                deadline,
-            } => {
-                let reads = self.active().diagnostics.clone();
-                self.request(
-                    id,
-                    AttemptJob::TaskInfo(request, task),
-                    Work::Future(Box::pin(async move {
-                        let fact = reads
-                            .read_task(id, request, task, stop_version, deadline)
-                            .await;
-                        sender.emit(Message::Diagnostic(id, Box::new(fact)));
-                    })),
-                    false,
-                    true,
-                );
-            }
-            Effect::DisposeDiagnosticInfo { information, .. } => {
-                let info = self.active().diagnostics.discard_information(information);
-                self.dispose(move || drop(info));
-            }
             Effect::ReleaseCreationPayload { task, payload } => {
                 let original = self.active().payloads.take(task, payload);
                 self.dispose(move || drop(original));
             }
-            Effect::Publish(Publication::Diagnostics(cut)) => {
-                let job = self.active().publications.prepare_profile(id, cut);
-                self.request(
-                    id,
-                    AttemptJob::Profile,
-                    Work::Blocking(Box::new(move || {
-                        sender.emit(Message::Profile(id, Box::new(job.run())));
-                    })),
-                    false,
-                    true,
-                );
-            }
+            Effect::Publish(Publication::Node(fact)) => self.collect(CollectorInput::Node(fact)),
             Effect::Publish(publication) => {
                 let result = self.active().publications.publish(id, &publication);
+                // The statement row must know the stop before its details arrive.
+                if let Publication::Counter(fact) = publication
+                    && result.cause.is_none()
+                {
+                    #[cfg(test)]
+                    let stopped = matches!(
+                        fact,
+                        novarocks_coordination_types::CounterObservation::Stopped(_)
+                    );
+                    self.collect(CollectorInput::Counter(fact));
+                    #[cfg(test)]
+                    if stopped {
+                        self.slot.probe.stop_at(Fault::StopCollected);
+                    }
+                }
                 self.published(result)?;
             }
         }

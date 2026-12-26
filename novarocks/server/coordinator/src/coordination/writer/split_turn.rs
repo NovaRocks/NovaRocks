@@ -106,10 +106,8 @@ impl SplitTurn<'_> {
         if let Some(discarded) = self.splits.take_discarded() {
             dispose(self.jobs, self.output, move || drop(discarded));
         }
-        match self.splits.take_profile(self.jobs.split.is_empty()) {
-            Some(profile) => self.fact(profile),
-            None => Ok(()),
-        }
+        self.splits.publish_profile(self.jobs.split.is_empty());
+        Ok(())
     }
 
     pub(super) fn wake(&mut self, scan: ScanNodeKey, job: SplitJobId) {

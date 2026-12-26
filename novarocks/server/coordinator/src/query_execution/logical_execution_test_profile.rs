@@ -178,5 +178,5 @@ impl BackendInstalledAttemptPort for Uninstalled {
 }
 
 pub(crate) fn uninstalled_runtime() -> LogicalRuntimeComposition {
-    LogicalRuntimeComposition::new(Arc::new(Uninstalled), Arc::new(Uninstalled), None, false)
+    LogicalRuntimeComposition::new(Arc::new(Uninstalled), Arc::new(Uninstalled), None)
 }

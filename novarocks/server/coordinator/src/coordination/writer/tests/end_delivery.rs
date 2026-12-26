@@ -20,7 +20,7 @@
 
 use crate::coordination::supervision::{
     probe::{Fault, Step},
-    tests::{Case, Rig},
+    tests::{Case, Retired, Rig},
 };
 use novarocks_attempt::input::{ObservationEvent, ObservationFact};
 use novarocks_coordination_types::{
@@ -81,7 +81,7 @@ async fn run_behind(
     case.launch();
     let read = read_to_the_end(&mut case).await;
     assert!(slot.probe.behind.lock().is_empty(), "{step:?} was reached");
-    rig.finish(case, false).await;
+    rig.finish(case, Retired::ByWriter).await;
     rig.drain(false).await;
     read
 }
@@ -118,7 +118,7 @@ async fn an_end_refused_by_the_consumer_fails_the_query() {
     assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
     assert_eq!(slot.probe.fired(), [Fault::EndRefused]);
     // The nodes are aborted: a recorded success would release them.
-    rig.finish(case, false).await;
+    rig.finish(case, Retired::ByWriter).await;
     assert!(rig.peer.single_root_abort_observed());
     rig.drain(false).await;
 }
@@ -157,7 +157,7 @@ async fn root_success_and_end_deliver_once_in_either_order() {
         .await
         .expect("the first of both facts was applied");
         assert_eq!(read_to_the_end(&mut case).await, Ok(1));
-        rig.finish(case, false).await;
+        rig.finish(case, Retired::ByWriter).await;
         rig.drain(false).await;
     }
 }

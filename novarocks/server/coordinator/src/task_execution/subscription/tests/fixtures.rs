@@ -427,7 +427,6 @@ pub(super) fn activated(
                 control_response_limit_field_bytes: response_field(true),
             },
             retry: Default::default(),
-            split_profile: None,
             dynamic_filters: None,
             require_all_task_terminals: false,
         },

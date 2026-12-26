@@ -67,7 +67,6 @@ pub fn now(millis: u64) -> MonotonicInstant {
 pub const PLAN: LogicalPlanIdentity = LogicalPlanIdentity([97; 16]);
 pub fn budgets() -> ObservationBudgets {
     ObservationBudgets {
-        diagnostics: Duration::from_millis(20),
         convergence: Duration::from_millis(90),
     }
 }

@@ -588,6 +588,7 @@ impl StatementExecutionWriter {
             return Ok(());
         }
         let graph = state.attempt_mut(task.query_execution_id())?;
+        let closed = graph.operators_closed;
         let row = graph.task_mut(task)?;
         if row
             .final_counters
@@ -601,7 +602,7 @@ impl StatementExecutionWriter {
             }
             return Ok(());
         }
-        if matches!(row.profile, TaskProfileObservation::Missing(_)) {
+        if closed || matches!(row.profile, TaskProfileObservation::Missing(_)) {
             return Ok(());
         }
         let retained = graph.retention.as_ref().is_some_and(|retention| {
@@ -628,15 +629,26 @@ impl StatementExecutionWriter {
         if !state.accepts_optional_details() {
             return Ok(());
         }
-        let row = state
-            .attempt_mut(task.query_execution_id())?
-            .task_mut(task)?;
-        if reason != StatementDetailMissingReason::Pending
+        let graph = state.attempt_mut(task.query_execution_id())?;
+        let closed = graph.operators_closed;
+        let row = graph.task_mut(task)?;
+        if !closed
+            && reason != StatementDetailMissingReason::Pending
             && matches!(row.profile, TaskProfileObservation::Unobserved)
         {
             row.profile = TaskProfileObservation::Missing(reason);
         }
         Ok(())
+    }
+
+    /// Nothing will deliver operator details for this attempt any more. A row
+    /// without one stops being pending, and later deliveries are ignored.
+    /// An attempt that never registered has no row to conclude.
+    pub fn close_operator_details(&self, attempt: QueryExecutionId) {
+        let mut state = self.0.lock_for_update();
+        if let Some(graph) = state.attempts.get_mut(&attempt) {
+            graph.operators_closed = true;
+        }
     }
 
     /// The owned observation Source has actually drained. Metrics that never
@@ -1264,6 +1276,7 @@ struct AttemptObservation {
     closure: Option<Arc<AttemptConvergenceClosure>>,
     installation_refused: bool,
     local_observation_closed: bool,
+    operators_closed: bool,
     expected_known: bool,
     pending_counters: usize,
     detail_plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
@@ -1338,6 +1351,7 @@ impl AttemptObservation {
             closure: None,
             installation_refused: false,
             local_observation_closed: false,
+            operators_closed: false,
             retention: retention.map(StatementObservationBacking::new),
             detail_plan: Err(StatementDetailMissingReason::Unavailable),
             analyzed: false,
@@ -1361,7 +1375,11 @@ impl AttemptObservation {
                 let tasks = if pruned {
                     Box::default()
                 } else {
-                    stage.tasks.iter().map(|row| row.detail(closed)).collect()
+                    stage
+                        .tasks
+                        .iter()
+                        .map(|row| row.detail(self.operator_pending(row)))
+                        .collect()
                 };
                 let upstream = if pruned {
                     Box::default()
@@ -1435,10 +1453,11 @@ impl AttemptObservation {
     }
 
     fn detail_pending(&self, now: Instant) -> bool {
-        self.pending(now)
-            || self
-                .tasks()
-                .any(|row| row.operator_pending(self.observation_closed()))
+        self.pending(now) || self.tasks().any(|row| self.operator_pending(row))
+    }
+
+    fn operator_pending(&self, row: &TaskObservation) -> bool {
+        !self.operators_closed && row.operator_pending(self.observation_closed())
     }
 
     // Incomplete stage status is no longer a live progress sample after
@@ -1676,7 +1695,7 @@ impl TaskObservation {
             && !self.unavailable
     }
 
-    fn detail(&self, closed: bool) -> StatementDetailTask {
+    fn detail(&self, operator_pending: bool) -> StatementDetailTask {
         use StatementDetailMissingReason as Missing;
         let operators = match &self.profile {
             TaskProfileObservation::Available(info) => {
@@ -1686,7 +1705,7 @@ impl TaskObservation {
             TaskProfileObservation::Unobserved => {
                 let reason = if self.create == CreateEvidence::Rejected {
                     Missing::Unavailable
-                } else if self.operator_pending(closed) {
+                } else if operator_pending {
                     Missing::Pending
                 } else {
                     Missing::Lost

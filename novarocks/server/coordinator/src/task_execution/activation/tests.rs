@@ -30,7 +30,6 @@ use crate::{
     },
     query_execution::split_assignment::ScanNodeKey,
 };
-use novarocks_attempt::start::PayloadRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::StatementBackendHealthFailure;
 use release::Release;
@@ -96,7 +95,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
         plan(source, &data),
         Default::default(),
         &data,
-        (PayloadRef(NonZeroU64::MIN), Arc::default()),
+        None,
     );
     let credentials = QueryCredentialLeases::empty().into_storage();
     let observed = Arc::downgrade(&credentials);

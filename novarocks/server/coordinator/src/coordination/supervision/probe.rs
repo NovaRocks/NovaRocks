@@ -38,6 +38,12 @@ pub(crate) enum Fault {
     RootAckClaimed,
     Supervisor,
     ActivateJob,
+    /// The collector already owns the Task's stop.
+    StopCollected,
+    /// The collector already owns the readiness credential.
+    ReadyCollected,
+    /// Activation returns an error instead of panicking.
+    RefuseActivation,
     SendBeforeReport,
     SendAfterReport,
     Reader,

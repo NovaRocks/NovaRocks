@@ -41,17 +41,16 @@ use crate::{
         feedback::InitialSplitFeedbackWait,
         scan_inquiry::{ScanAnswer, ScanInquiry},
     },
-    task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    task_execution::{
+        blocking_io::ConnectorBlockingIoSupervisor,
+        profile_diagnostics::{ProfileSplitDiagnostic, ProfileSplitDiagnosticMissing},
+    },
 };
-use novarocks_attempt::{
-    publication::SplitDiagnosticObservation,
-    split_delivery::{SplitDeliverySettlement, TaskSplitSnapshot},
-    start::PayloadRef,
-};
+use novarocks_attempt::split_delivery::{SplitDeliverySettlement, TaskSplitSnapshot};
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_execution_types::{QueryExecutionId, TaskIdentity};
-use std::{sync::OnceLock, task::Wake, time::Duration};
+use std::{task::Wake, time::Duration};
 use tokio::sync::oneshot;
 
 const STOPPED: &str = "the split assignment stopped";
@@ -116,7 +115,9 @@ pub(crate) struct SplitSupply {
     discarded: Vec<Box<dyn Send>>,
     profile: SplitSourceProfile,
     profile_lost: bool,
-    published: Option<(PayloadRef, Arc<OnceLock<SplitSourceProfile>>)>,
+    /// Where an EXPLAIN ANALYZE waits for the counters. Dropping it says that
+    /// none will come.
+    published: Option<oneshot::Sender<ProfileSplitDiagnostic>>,
 }
 
 impl SplitSupply {
@@ -125,7 +126,7 @@ impl SplitSupply {
         mut plan: RoundSplitAssignmentPlan,
         tasks: BTreeMap<UniqueId, TaskIdentity>,
         runtime: &CoordinatorDataRuntime,
-        profile: (PayloadRef, Arc<OnceLock<SplitSourceProfile>>),
+        published: Option<oneshot::Sender<ProfileSplitDiagnostic>>,
     ) -> Self {
         let (opened, deferred) = plan.take_sources();
         let targets = plan.take_targets();
@@ -199,7 +200,7 @@ impl SplitSupply {
             discarded: Vec::new(),
             profile: SplitSourceProfile::default(),
             profile_lost: false,
-            published: Some(profile),
+            published,
         }
     }
 
@@ -625,29 +626,29 @@ impl SplitSupply {
         id
     }
 
-    /// The counters of every source, once none is open.
-    pub(super) fn take_profile(&mut self, jobs_exited: bool) -> Option<ExecutorFact> {
+    /// Hands over the counters of every source, once none is open.
+    pub(super) fn publish_profile(&mut self, jobs_exited: bool) {
         let settled = jobs_exited
             && self.retired.is_empty()
             && self
                 .sources
                 .values()
                 .all(|state| matches!(state, SourceState::Done));
-        let (source, slot) = self.published.take_if(|_| settled)?;
-        let observation = if self.profile_lost {
-            SplitDiagnosticObservation::Failed
-        } else {
-            assert!(slot.set(self.profile).is_ok(), "one split profile");
-            SplitDiagnosticObservation::Available(source)
+        let Some(reader) = self.published.take_if(|_| settled) else {
+            return;
         };
-        Some(ExecutorFact::SplitProfile {
-            source,
-            observation,
-        })
+        let observation = if self.profile_lost {
+            ProfileSplitDiagnostic::Missing(ProfileSplitDiagnosticMissing::Failed)
+        } else {
+            ProfileSplitDiagnostic::Available(self.profile)
+        };
+        // The collector may have finished without it.
+        let _ = reader.send(observation);
     }
 
     /// Closes the sources of an execution that never started.
     pub(crate) async fn close_unstarted(mut self) {
+        drop(self.published.take());
         self.stop();
         for (scan, reason, source) in std::mem::take(&mut self.retired) {
             let result = source::close(self.blocking_io.clone(), source).await;

@@ -36,12 +36,16 @@ use super::{
     message::{Applied, Inbox, Message, Readiness},
 };
 use crate::{
-    query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
+    query_execution::lifecycle_diagnostics::{
+        CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceSnapshot,
+        RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
+    },
     task_execution::{
         activation::{
             ActivatedMaterial, ActivationSlot,
             release::{Release, ReleaseReport},
         },
+        diagnostics::collector::CollectorInput,
         send::report::{SendFailures, SendState},
         subscription::read_record::{ReadPermit, Reception, StreamKey},
     },
@@ -71,6 +75,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub(super) type Result<T = ()> = std::result::Result<T, QueryExecutionError>;
 
@@ -96,6 +101,7 @@ pub(super) struct Jobs {
     pub(super) exits: VecDeque<JobExit<JobKey, ()>>,
     pub(super) release: Option<Box<ReleaseReport>>,
     pub(super) disposals: usize,
+    pub(super) collecting: bool,
 }
 
 #[derive(Default)]
@@ -126,11 +132,15 @@ pub(super) struct Writer {
     pub(super) release: Release,
     pub(super) unproven: Option<StatementBackendHealthFailure>,
     pub(super) counter: Option<LogicalFuture<'static, ()>>,
+    /// Held only while the attempt can still settle facts. Dropping it tells
+    /// the collector that no further fact exists.
+    pub(super) collector: Option<UnboundedSender<CollectorInput>>,
+    rollup: Option<oneshot::Receiver<RuntimeFilterTerminalRollupSnapshot>>,
     pub(super) conclusion: Option<novarocks_logical_execution::start::LogicalConclusion>,
     pub(super) in_attempt: bool,
     pub(super) stopped: bool,
     pub(super) retiring: bool,
-    pub(super) lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
+    lifecycle: Option<Arc<CoordinatorLifecycleDiagnostics>>,
     #[cfg(novarocks_dev_controls)]
     pub(super) memory_observer:
         Option<std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
@@ -174,11 +184,13 @@ impl Writer {
             release: Release::default(),
             unproven: None,
             counter: None,
+            collector: None,
+            rollup: None,
             conclusion: None,
             in_attempt: false,
             stopped: false,
             retiring: false,
-            lifecycle,
+            lifecycle: Some(lifecycle),
             #[cfg(novarocks_dev_controls)]
             memory_observer: None,
             #[cfg(novarocks_dev_controls)]
@@ -222,6 +234,7 @@ impl Writer {
             self.finish_reads()?;
             self.drive()?;
             self.withdraw_memory();
+            self.publish_lifecycle();
             while let Some(action) = self.actions.pop_front() {
                 match action {
                     Action::Statement(effect) => self.statement_action(effect)?,
@@ -235,6 +248,14 @@ impl Writer {
             if !self.attempt_dirty && self.actions.is_empty() {
                 return Ok(());
             }
+        }
+    }
+
+    /// Hand one settled fact to the collector. It may have exited already.
+    /// Whatever it did not read is reported before the attempt is released.
+    fn collect(&self, input: CollectorInput) {
+        if let Some(collector) = &self.collector {
+            let _ = collector.send(input);
         }
     }
 
@@ -306,6 +327,42 @@ impl Writer {
         {
             crate::cluster_memory::observe_conclusion(&facts);
         }
+    }
+
+    /// A development observation of the settled attempt. It cannot fail the
+    /// query. The collector delivered the rollup before it exited, and release
+    /// waits for that exit. An attempt that never activated has none.
+    fn publish_lifecycle(&mut self) {
+        let attempt = self.logical.as_ref().unwrap().facts().attempt();
+        if !attempt.cleanup_complete {
+            return;
+        }
+        let Some(lifecycle) = self.lifecycle.take() else {
+            return;
+        };
+        let execution_id = self.activation.execution();
+        if !lifecycle.observes(execution_id) {
+            return;
+        }
+        let rollup = self
+            .rollup
+            .take()
+            .and_then(|mut rollup| rollup.try_recv().ok());
+        if self.active.is_some() && rollup.is_none() {
+            tracing::warn!(
+                ?execution_id,
+                "Activated attempt has no runtime filter rollup to observe"
+            );
+        }
+        lifecycle.publish(QueryLifecycleConvergenceSnapshot {
+            execution_id,
+            primary_error: None,
+            failure: attempt.accepted_failure.cloned(),
+            worker_node_executions_converged: attempt.all_node_executions_closed,
+            runtime_filter: rollup.unwrap_or(RuntimeFilterTerminalRollupSnapshot::Unavailable(
+                RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete,
+            )),
+        });
     }
 }
 

@@ -80,7 +80,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
                 LogicalOutputMode::InternalResultStream => LogicalFinishBoundary::ComputationReady,
                 LogicalOutputMode::CompletionOnly => LogicalFinishBoundary::TaskCompletion,
             },
-            retain_diagnostics: false,
             root_carrier: (output != LogicalOutputMode::CompletionOnly)
                 .then(|| carrier(output == LogicalOutputMode::InternalResultStream)),
             internal_plan: (output == LogicalOutputMode::InternalResultStream).then_some(PLAN),
@@ -88,7 +87,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
             observation: ObservationBudgets {
-                diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
             },
         },
@@ -183,7 +181,6 @@ impl Fixture {
         self.port(AttemptToLogicalBody::ConvergenceProgress {
             closure: Some(RemoteClosure::AllClosed),
             local_exited: false,
-            lifecycle_runtime_filters: None,
         });
     }
     pub fn begin_pending(&mut self) {

@@ -71,14 +71,12 @@ pub struct LogicalPolicy {
     pub effect: ExecutionEffect,
     pub output: LogicalOutputMode,
     pub finish: LogicalFinishBoundary,
-    pub retain_diagnostics: bool,
     pub root_carrier: Option<RootCarrier>,
     pub internal_plan: Option<LogicalPlanIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObservationBudgets {
-    pub diagnostics: Duration,
     pub convergence: Duration,
 }
 
@@ -143,9 +141,7 @@ impl LogicalStart {
             (LogicalOutputMode::CompletionOnly, LogicalFinishBoundary::TaskCompletion) => {}
             _ => return Err(StartRefusal::InvalidLifecyclePolicy),
         }
-        if self.budgets.observation.diagnostics.is_zero()
-            || self.budgets.observation.convergence.is_zero()
-        {
+        if self.budgets.observation.convergence.is_zero() {
             return Err(StartRefusal::EmptyObservationBudget);
         }
         Ok(())

@@ -234,20 +234,17 @@ pub struct LogicalRuntimeComposition {
     installer: Arc<dyn LogicalRuntimeInstall>,
     attempts: Arc<dyn BackendInstalledAttemptPort>,
     observations: Option<Arc<dyn ConsumerObservationPort>>,
-    retain_diagnostics: bool,
 }
 
 pub(crate) type LogicalRuntimeCompositionParts = (
     Arc<dyn LogicalRuntimeInstall>,
     Arc<dyn BackendInstalledAttemptPort>,
     Option<Arc<dyn ConsumerObservationPort>>,
-    bool,
 );
 
 impl std::fmt::Debug for LogicalRuntimeComposition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LogicalRuntimeComposition")
-            .field("retain_diagnostics", &self.retain_diagnostics)
             .field("has_observation_owner", &self.observations.is_some())
             .finish_non_exhaustive()
     }
@@ -258,13 +255,11 @@ impl LogicalRuntimeComposition {
         installer: Arc<dyn LogicalRuntimeInstall>,
         attempts: Arc<dyn BackendInstalledAttemptPort>,
         observations: Option<Arc<dyn ConsumerObservationPort>>,
-        retain_diagnostics: bool,
     ) -> Self {
         Self {
             installer,
             attempts,
             observations,
-            retain_diagnostics,
         }
     }
 
@@ -273,11 +268,6 @@ impl LogicalRuntimeComposition {
     }
 
     pub(crate) fn into_parts(self) -> LogicalRuntimeCompositionParts {
-        (
-            self.installer,
-            self.attempts,
-            self.observations,
-            self.retain_diagnostics,
-        )
+        (self.installer, self.attempts, self.observations)
     }
 }

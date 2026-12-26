@@ -68,7 +68,6 @@ use super::{
 use novarocks_coordination_types::MonotonicClock;
 
 static NEXT_PROCESS_QUERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-const DEFAULT_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Explicit process bounds used by the logical execution supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,7 +75,6 @@ pub struct LogicalExecutionSupervisorConfig {
     pub(super) operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub(super) rows: LogicalExecutionRowsConfig,
     pub(super) remote_cleanup_timeout: Duration,
-    pub(super) diagnostic_timeout: Duration,
 }
 
 /// Process-fixed bounds for every row-producing logical execution.
@@ -95,7 +93,8 @@ impl LogicalExecutionRowsConfig {
 
 impl LogicalExecutionSupervisorConfig {
     /// Cleanup starts with its own full remote error budget. The client
-    /// counter window and diagnostic reads run on independent clocks.
+    /// counter window has its own clock. Every other observation of the
+    /// attempt ends with this same budget.
     pub const fn new(
         max_error_duration: Duration,
         operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
@@ -109,14 +108,7 @@ impl LogicalExecutionSupervisorConfig {
             operation_wait_caps,
             rows,
             remote_cleanup_timeout: max_error_duration,
-            diagnostic_timeout: DEFAULT_DIAGNOSTIC_TIMEOUT,
         }
-    }
-
-    pub const fn with_diagnostic_timeout(mut self, timeout: Duration) -> Self {
-        assert!(!timeout.is_zero(), "diagnostic timeout must be nonzero");
-        self.diagnostic_timeout = timeout;
-        self
     }
 
     pub const fn remote_cleanup_timeout(self) -> Duration {

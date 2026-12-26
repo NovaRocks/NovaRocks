@@ -24,12 +24,12 @@ async fn a_blocked_activation_and_a_failed_writer_do_not_interrupt_another_query
     let mut sibling = rig.start(None).await;
     rig.worker(&sibling);
     sibling.outcome(&[]).await.unwrap();
-    rig.finish(sibling, false).await;
+    rig.finish(sibling, Retired::ByWriter).await;
     assert_eq!(
         rig.process.running.remaining(),
         [blocked.slot().activation.execution()]
     );
     assert!(blocked.outcome(&[Fault::Bootstrap]).await.is_err());
-    rig.finish(blocked, false).await;
+    rig.finish(blocked, Retired::BySupervisor).await;
     rig.drain(false).await;
 }
