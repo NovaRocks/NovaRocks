@@ -2700,7 +2700,8 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
         step::NextStep,
     };
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_types::{TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase};
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::TaskFailurePhase;
     use std::num::NonZeroU64;
     for (nested, task_owned) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut packages = packages(&single_plan_with_dop(

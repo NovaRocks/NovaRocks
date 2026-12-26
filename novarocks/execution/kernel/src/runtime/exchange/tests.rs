@@ -67,10 +67,11 @@ use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDemandEntry, ExchangeStreamFacts, ExchangeUnitReceipt,
     ExchangeUnitReceiverFrame,
 };
+use crate::runtime::task_control::TaskConclusionPort;
 use crate::runtime::task_control::test_support::Owner;
 use bytes::Bytes;
 use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
-use novarocks_execution_types::{ExchangeStreamIdentity, TaskConclusionPort, TaskFailurePhase};
+use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase};
 
 /// Explicit fixture declarations author these values; production never learns
 /// semantics from a first payload or Arrow annotations.

@@ -37,11 +37,11 @@ use crate::{
     WorkerLocalWork, WorkerMonotonicClock,
 };
 use novarocks_coordination_runtime::{JobExecutor, JobScope, OutstandingJobs};
+use novarocks_execution::runtime::task_control::TaskConclusionProposal;
 use novarocks_execution_types::{
-    CredentialUpdate, NodeExecutionDomainUpdate, OperationKind, OperationOutcome,
-    TaskConclusionProposal, TaskDomainUpdate, TaskFailureCategory, TaskFailurePhase, TaskIdentity,
-    TaskOperationId, TaskStatus, operation::DomainFailureOutcome,
-    root_lifetime::RootRetentionClose,
+    CredentialUpdate, NodeExecutionDomainUpdate, OperationKind, OperationOutcome, TaskDomainUpdate,
+    TaskFailureCategory, TaskFailurePhase, TaskIdentity, TaskOperationId, TaskStatus,
+    operation::DomainFailureOutcome, root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
     control::HeaderFacts,

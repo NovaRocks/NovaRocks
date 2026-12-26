@@ -27,9 +27,10 @@ use super::{
 use crate::{TaskIngressRetirement, WorkerRequestError};
 use futures::FutureExt;
 use novarocks_execution::runtime::task::ExecutionFailure;
+use novarocks_execution::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
 use novarocks_execution_types::{
-    AbortCause, TaskConclusion, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    TaskState, TaskStatus, failure::FailureFact, root_lifetime::RootRetentionClose,
+    AbortCause, TaskConclusion, TaskFailurePhase, TaskState, TaskStatus, failure::FailureFact,
+    root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
     control::Report,

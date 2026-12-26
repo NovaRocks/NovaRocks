@@ -22,13 +22,15 @@ use super::super::{
 };
 use super::{ExecutionFault, Stage};
 use crate::{WorkerLocalWork, task_conclusion::PreparedTaskConclusion};
+use novarocks_execution::runtime::task_control::{
+    AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
+};
 use novarocks_execution::runtime::{
     observable::Observable, task::ExecutionFailure, task_control::TaskExecutionPort,
     task_measurements::TaskExecutionMeasurements,
 };
 use novarocks_execution_types::{
-    AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskConclusionPort,
-    TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TerminationDetail,
+    AcceptedConclusion, TaskConclusion, TaskFailurePhase, TaskIdentity, TerminationDetail,
     failure::{FailureEvidence, FailureProjection},
 };
 use novarocks_resource_api::stop::StopSource;

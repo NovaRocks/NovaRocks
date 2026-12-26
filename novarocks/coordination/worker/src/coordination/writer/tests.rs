@@ -26,6 +26,7 @@ use crate::{
     root_result_channel::RootResultChannel,
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
+use novarocks_execution::runtime::task_control::TaskConclusionPort;
 use novarocks_execution::runtime::{
     exchange::{ExchangeReceiveEndpoint, ExchangeRefusal, TestEventObserver},
     task::{
@@ -46,8 +47,8 @@ use novarocks_execution_types::{
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeEdgeId, ExchangeTopology,
     FragmentNodeId, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef, OperationIdentity,
     PlanNodeId, QueryExecutionId, QueryId, RuntimeEndpoint, SplitOffer, SplitSequence, StageId,
-    TaskConclusionPort, TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail,
-    UpdateTask, operation::SplitAssignmentIntent, testkit::task_operation_id,
+    TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail, UpdateTask,
+    operation::SplitAssignmentIntent, testkit::task_operation_id,
 };
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
 use novarocks_worker_decisions::node_execution::RequestResult;

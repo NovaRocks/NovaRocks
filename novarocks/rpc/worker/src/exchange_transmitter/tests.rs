@@ -275,16 +275,23 @@ struct CleanupPort {
     events: Arc<std::sync::Mutex<Vec<&'static str>>>,
     stop: Arc<novarocks_execution::runtime::observable::Observable>,
 }
-impl novarocks_execution_types::TaskConclusionPort<ExecutionFailure> for CleanupPort {
+impl novarocks_execution::runtime::task_control::TaskConclusionPort<ExecutionFailure>
+    for CleanupPort
+{
     fn identity(&self) -> TaskIdentity {
         self.task
     }
-    fn submit(&self, _: novarocks_execution_types::TaskConclusionProposal<ExecutionFailure>) {
+    fn submit(
+        &self,
+        _: novarocks_execution::runtime::task_control::TaskConclusionProposal<ExecutionFailure>,
+    ) {
         self.events.lock().unwrap().push("conclusion");
     }
     fn accepted(
         &self,
-    ) -> Option<Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>> {
+    ) -> Option<
+        Arc<novarocks_execution::runtime::task_control::AcceptedTaskConclusion<ExecutionFailure>>,
+    > {
         None
     }
 }

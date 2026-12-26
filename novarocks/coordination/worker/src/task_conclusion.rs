@@ -21,8 +21,9 @@
 use crate::failure_reason::WorkerFailureReason;
 use crate::task_diagnostics::TaskSecondaryDiagnostic;
 use novarocks_execution::runtime::task::ExecutionFailure;
+use novarocks_execution::runtime::task_control::TaskConclusionProposal;
 use novarocks_execution_types::{
-    TaskConclusion, TaskConclusionProposal, TaskFailure, TerminationDetail,
+    TaskConclusion, TaskFailure, TerminationDetail,
     failure::{FailureClass, FailureEvidence, FailureFact, FailureProjection},
 };
 use std::sync::Arc;

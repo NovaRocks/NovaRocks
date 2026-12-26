@@ -16,7 +16,8 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_types::{ExchangeDeliveryRequirement, TaskConclusionPort};
+use novarocks_execution::runtime::task_control::TaskConclusionPort;
+use novarocks_execution_types::ExchangeDeliveryRequirement;
 
 impl RequestKind {
     fn operation_kind(&self) -> OperationKind {

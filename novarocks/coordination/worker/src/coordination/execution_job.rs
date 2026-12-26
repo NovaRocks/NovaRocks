@@ -35,13 +35,14 @@ use crate::{
 };
 pub(crate) use control::Control;
 use novarocks_coordination_runtime::{JobExecutor, JobScope};
+use novarocks_execution::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
 use novarocks_execution::runtime::{
     task::ExecutionFailure,
     task_control::{TaskExecutionControl, TaskExecutionPort},
 };
 use novarocks_execution_types::{
-    TaskConclusionPort, TaskConclusionProposal, TaskCreationInput, TaskDescriptor, TaskFailure,
-    TaskFailurePhase, TaskIdentity, TerminationDetail,
+    TaskCreationInput, TaskDescriptor, TaskFailure, TaskFailurePhase, TaskIdentity,
+    TerminationDetail,
     failure::{FailureClass, FailureFact, FailureProjection},
 };
 use novarocks_worker_decisions::node_execution::TerminalIntent;

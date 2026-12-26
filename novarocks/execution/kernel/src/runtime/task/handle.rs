@@ -658,10 +658,9 @@ mod typed_failure_tests {
     }
     #[test]
     fn fragment_outcome_uses_the_actual_task_acceptance_in_both_cancel_failure_orders() {
+        use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
         use crate::runtime::{runtime_state::RuntimeErrorState, task_control::test_support::Owner};
-        use novarocks_execution_types::{
-            AbortCause, CancelReason, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-        };
+        use novarocks_execution_types::{AbortCause, CancelReason, TaskFailurePhase};
         let owner = Owner::new();
         let control =
             RuntimeErrorState::for_task(Arc::new(owner.view(TaskFailurePhase::Execution)));

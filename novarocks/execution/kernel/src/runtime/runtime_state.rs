@@ -220,8 +220,9 @@ impl RuntimeErrorState {
     /// local execution has no Task authority to inspect or manufacture.
     pub(crate) fn task_conclusion(
         &self,
-    ) -> Option<std::sync::Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>>
-    {
+    ) -> Option<
+        std::sync::Arc<crate::runtime::task_control::AcceptedTaskConclusion<ExecutionFailure>>,
+    > {
         match &self.control {
             RuntimeFailureControl::Task(owner) => owner.accepted(),
             RuntimeFailureControl::Local(_) => None,

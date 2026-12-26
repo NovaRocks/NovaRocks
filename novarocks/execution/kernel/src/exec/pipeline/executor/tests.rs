@@ -297,7 +297,8 @@ fn initial_failure_start_does_not_read_its_own_submission() {
 }
 
 fn check_deferred_initial_failure(refuse: bool) {
-    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
+    use crate::runtime::task_control::TaskConclusionPort;
+    use novarocks_execution_types::TaskFailurePhase;
     let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
     let runtime_state = Arc::new(RuntimeState::new(

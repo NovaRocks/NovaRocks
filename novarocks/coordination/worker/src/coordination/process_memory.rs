@@ -83,10 +83,9 @@ impl ProcessMemoryProtection {
 }
 
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
 use novarocks_execution::runtime::{task::ExecutionFailure, task_control::TaskExecutionPort};
-use novarocks_execution_types::{
-    QueryId, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase, TaskState,
-};
+use novarocks_execution_types::{QueryId, TaskFailurePhase, TaskState};
 use novarocks_memory::{ExternalRef, LocalMemoryManager};
 use std::{cmp::Reverse, sync::Arc};
 /// The directory returns attempts in ordinal order. Keep the first
