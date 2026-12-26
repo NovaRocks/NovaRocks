@@ -40,7 +40,7 @@ def compatibility(channel='1.100.1', home='/home/ubuntu', linker='ld'):
     tools = dict(rust_version=channel, rustc='rustc -vV', cargo='cargo -vV',
                  host='x86_64', target='x86_64', native=dict(linker=linker))
     return build.compatibility(build.layout(home), tools,
-                               dict(channel=channel, profile={'incremental': True}, command=build.COMMAND))
+                               dict(channel=channel, profile={'incremental': True}, command=build.COMMAND), 'aliyun')
 
 
 def enable_snapshots(data):

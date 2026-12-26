@@ -120,23 +120,23 @@ def settings(read):
     return dict(channel=channel, profile=profile, command=COMMAND)
 
 
-def compatibility(paths, toolset, build):
+def compatibility(paths, toolset, build, registry):
     if (toolset['rust_version'] != build['channel'] or not toolset['native']['linker']
             or not all(toolset[k] for k in ('rustc', 'cargo', 'host', 'target'))
             or not all(toolset['native'].values())):
         raise ValueError('candidate and proven image build tools do not match')
-    fields = dict(schema=1, layout=paths, tools=toolset, build=build)
+    fields = dict(schema=1, layout=paths, tools=toolset, build=build, registry=registry)
     return dict(key=digest(fields), fields=fields)
 
 
-def candidate(repo, sha, image, home):
+def candidate(repo, sha, image, home, registry):
     def read(name):
         return output(['git', 'show', sha + ':' + name], cwd=repo)
     if output(['git', 'ls-tree', '-r', '--name-only', sha, '--', '.cargo/config', '.cargo/config.toml'], cwd=repo):
         raise ValueError('cannot derive build settings for a candidate with local Cargo overrides')
     if image.get('home') != home or not image.get('build_tools'):
         raise ValueError('snapshot selection requires image build tool evidence')
-    return compatibility(layout(home), image['build_tools'], settings(read))
+    return compatibility(layout(home), image['build_tools'], settings(read), registry)
 
 
 def source_identity(root, env):
@@ -205,6 +205,7 @@ def isolate_generation(paths, toolset):
 
 
 def prepare(root, home, jobs):
+    from aliyun_ci.instance import dev_registry
     from aliyun_ci.instance.dev_snapshot_cache import existing_outputs
     paths = layout(home, root)
     if root.resolve(strict=True) != root:
@@ -221,7 +222,8 @@ def prepare(root, home, jobs):
                 if set(values) != {'source'} or cargo != Path(paths['cargo_home']):
                     raise ValueError('unverified Cargo build configuration')
     toolset = tools(env)
-    key = compatibility(paths, toolset, build)
+    registry = dev_registry.identify(dev_registry.account_config(Path(paths['cargo_home'])))
+    key = compatibility(paths, toolset, build, registry)
     generation = isolate_generation(paths, toolset)
     return env, key, generation, existing_outputs(paths)
 
@@ -242,6 +244,7 @@ def finish(directory, record_path, owner, identity, binding, generation, env, be
 
 
 def verify_source(record):
+    from aliyun_ci.instance import dev_registry
     fields = record['compatibility']['fields']
     paths = fields['layout']
     root = Path(paths['checkout'])
@@ -249,7 +252,10 @@ def verify_source(record):
     latest = json.loads((root / 'target/.novarocks-build.json').read_bytes())
     if latest != dict(record_sha256=digest(record)) or source_identity(root, env) != record['source']:
         raise ValueError('original build has been superseded')
-    binding = compatibility(paths, tools(env), settings(lambda name: (root / name).read_text()))
+    registry = dev_registry.identify(dev_registry.account_config(Path(paths['cargo_home'])))
+    if registry not in dev_registry.CHOICES:
+        raise ValueError('snapshot publication requires a reproducible public Cargo source')
+    binding = compatibility(paths, tools(env), settings(lambda name: (root / name).read_text()), registry)
     original = {k:v for k, v in record['build'].items() if k != 'generated'}
     if (record['compatibility'] != binding or original != verify_receipt(
             Path(record['build']['directory']), paths, record['source'], env)):

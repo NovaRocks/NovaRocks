@@ -27,6 +27,7 @@ import uuid
 
 from . import dev_cloud as cloud, dev_disk, dev_snapshot as snapshots
 from .config import fields, positive
+from .instance import dev_registry
 from .instance.dev_build import digest, write
 from .lifecycle import UNKNOWN, tag_query, tags_of
 from .plan import parse_time, timestamp
@@ -546,6 +547,8 @@ class Publication:
         if (self.record['record_sha256'] != self.source['record_sha256']
                 or any(self.record['owner'].get(k) != v for k, v in self.source['owner'].items())):
             raise PublicationError('build record changed before reservation')
+        if self.record['compatibility']['fields'].get('registry') not in dev_registry.CHOICES:
+            raise PublicationError('build record lacks a reproducible public Cargo source')
         estimate = self.call('estimate')
         required = dict(scratch=estimate['scratch_required_bytes'], publication=estimate['publication_required_bytes'])
         if self.auth is None:
