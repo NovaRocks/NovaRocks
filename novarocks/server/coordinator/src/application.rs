@@ -1589,6 +1589,11 @@ impl CoordinatorApplicationHost {
     /// startup stops before the public serving cut has ever opened.
     pub(crate) fn mark_serving_stopping(&self) {
         self.execution_runtime_owner.close_root_admission();
+        // Only final cleanup closes execution intake. During client drain
+        // the same grant can still install another computation.
+        if let Some(executions) = &self.executions {
+            executions.running.stop_accepting();
+        }
         if let Some(manager) = &self.memory_manager {
             manager.stop();
         }
@@ -2012,9 +2017,6 @@ impl CoordinatorApplicationHost {
                 primary_error = Some(error);
             }
             self.memory_manager = None;
-        }
-        if let Some(executions) = &self.executions {
-            executions.running.stop_accepting();
         }
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);

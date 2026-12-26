@@ -173,3 +173,76 @@ async fn timed_out_join_retains_original_task_and_first_error_until_catalog_can_
         host.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serving_drain_still_observes_management_and_sql_failures_after_reconciliation_stops() {
+    for sql in [false, true] {
+        let mut host = open_serving_test_host().await;
+        let (request, stop) = role_stop_channel();
+        let timeout = Duration::from_secs(5);
+        let mut management = start_coordinator_management_server(
+            &management_config(),
+            &host,
+            &stop,
+            timeout,
+            timeout,
+        )
+        .unwrap();
+        management.install(&host).unwrap();
+        let mut products = products(&mut host).await;
+        let factory =
+            build_coordinator_query_session_factory_from_role_products(&host, &products, None)
+                .unwrap();
+        let mut trino = novarocks_trino_http::TrinoService::start(
+            tokio::runtime::Handle::current(),
+            &Default::default(),
+            factory,
+            products.query_control.clone(),
+            management.primary_access,
+        );
+        assert!(host.mark_ready_before_stop(&stop).unwrap());
+        request.request();
+        products.reconciliation.stop();
+        products.reconciliation.join = Some(tokio::spawn(async { Ok(()) }));
+        tokio::time::timeout(timeout, async {
+            while !products.reconciliation.finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        host.begin_serving_drain(timeout);
+        trino.begin_drain();
+        assert!(
+            futures::poll!(Box::pin(wait_for_coordinator_listener_failure(
+                &mut management,
+                &mut trino,
+                &host,
+                None,
+            )))
+            .is_pending()
+        );
+        let expected = if sql {
+            trino.finalize();
+            "Trino service exited unexpectedly"
+        } else {
+            management.listener_error = Some("original management failure".into());
+            "original management failure"
+        };
+        let error = tokio::time::timeout(
+            timeout,
+            wait_for_coordinator_listener_failure(&mut management, &mut trino, &host, None),
+        )
+        .await
+        .unwrap();
+        assert!(error.contains(expected), "{error}");
+        trino.finalize();
+        trino.wait_stopped().await.unwrap();
+        drop(trino);
+        shutdown_coordinator_role_products_to_convergence(&mut products, Instant::now() + timeout)
+            .await
+            .unwrap();
+        management.stop().unwrap();
+        host.shutdown().await.unwrap();
+    }
+}

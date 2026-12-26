@@ -131,12 +131,43 @@ pub(crate) enum Phase {
         abandoned: bool,
     },
 }
+/// Access is serialized with the original token and page state. Once the
+/// client leaves, late completion cannot create a new delivery requirement.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum FirstTerminal {
+    #[default]
+    Open,
+    Pending,
+    Done,
+}
+
 pub(crate) struct EntryState {
+    pub(crate) first_terminal: FirstTerminal,
+    pub(crate) cached_at: Option<Instant>,
     pub(crate) phase: Phase,
     pub(crate) next_token: u64,
     pub(crate) retained: Option<(u64, Arc<QueryResultsResponse>)>,
 }
 impl EntryState {
+    pub(crate) fn offer_terminal(&mut self, entry: &QueryEntry) {
+        if self.first_terminal == FirstTerminal::Open && matches!(self.phase, Phase::Executing) {
+            self.first_terminal = FirstTerminal::Pending;
+            entry.pending_terminals.send_modify(|count| *count += 1);
+            #[cfg(test)]
+            if let Some(hook) = entry.reader_test.terminal_offered.lock().unwrap().take() {
+                hook();
+            }
+        }
+    }
+
+    pub(crate) fn end_terminal_wait(&mut self, entry: &QueryEntry) {
+        if std::mem::replace(&mut self.first_terminal, FirstTerminal::Done)
+            == FirstTerminal::Pending
+        {
+            entry.pending_terminals.send_modify(|count| *count -= 1);
+        }
+    }
+
     /// Publish under the request lock before testing the production frontier.
     pub(crate) fn publish_page(
         &mut self,
@@ -183,6 +214,7 @@ pub(crate) struct QueryEntry {
         Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
     pub(crate) progress: Arc<Notify>,
     pub(crate) touched: Mutex<Instant>,
+    pub(crate) pending_terminals: watch::Sender<usize>,
     pub(crate) long_polls: std::sync::atomic::AtomicUsize,
     pub(crate) created: Instant,
     pub(crate) started: Mutex<Option<Instant>>,

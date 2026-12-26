@@ -61,9 +61,9 @@ mod observer;
 struct LongPoll<'a>(&'a QueryEntry);
 impl Drop for LongPoll<'_> {
     fn drop(&mut self) {
-        self.0.touch();
         if self.0.long_polls.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.0.progress.notify_waiters();
+            self.0.requests.notify_one();
         }
     }
 }
@@ -74,6 +74,7 @@ pub(crate) struct TrinoQueryRegistry {
     sessions: Arc<dyn QuerySessionFactory>,
     control: QueryControlService,
     pub(crate) draining: AtomicBool,
+    pending_terminals: watch::Sender<usize>,
     timeout: Duration,
 
     pub(crate) observation: crate::observation::TrinoProtocolObservation,
@@ -91,6 +92,7 @@ impl TrinoQueryRegistry {
             sessions,
             control,
             draining: AtomicBool::new(false),
+            pending_terminals: watch::channel(0).0,
             timeout,
 
             observation: crate::observation::TrinoProtocolObservation::new()
@@ -190,6 +192,8 @@ impl TrinoQueryRegistry {
             registration,
             original_text: Mutex::new(original_text),
             state: tokio::sync::Mutex::new(EntryState {
+                first_terminal: Default::default(),
+                cached_at: None,
                 phase: Phase::Registered,
                 next_token: 0,
                 retained: None,
@@ -202,6 +206,7 @@ impl TrinoQueryRegistry {
             delivery_panic: Mutex::new(None),
             progress: Arc::new(Notify::new()),
             touched: Mutex::new(Instant::now()),
+            pending_terminals: self.pending_terminals.clone(),
             long_polls: Default::default(),
             created: Instant::now(),
             started: Mutex::new(None),
@@ -272,6 +277,13 @@ impl TrinoQueryRegistry {
     ) -> Result<Arc<QueryResultsResponse>, StatusCode> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         let mut long_poll = None;
+        let mut received = || {
+            long_poll.get_or_insert_with(|| {
+                self.client_activity(entry);
+                entry.long_polls.fetch_add(1, Ordering::AcqRel);
+                LongPoll(entry)
+            });
+        };
         loop {
             let mut state = entry.state.lock().await;
             if matches!(state.phase, Phase::Expired) {
@@ -280,7 +292,7 @@ impl TrinoQueryRegistry {
             reconcile(&self.control, entry, &mut state);
             if let Some((last, page)) = &state.retained {
                 if token == *last {
-                    self.client_activity(entry);
+                    received();
                     return Ok(Arc::clone(page));
                 }
                 if token < *last {
@@ -292,7 +304,7 @@ impl TrinoQueryRegistry {
             } = state.phase
             {
                 validate_terminal_token(terminal_token, token)?;
-                self.client_activity(entry);
+                received();
                 state.retained.take();
                 drop(state);
                 return wait_for_terminal_page(entry).await;
@@ -304,8 +316,9 @@ impl TrinoQueryRegistry {
             } = &state.phase
             {
                 if token == *terminal_token || *abandoned {
-                    self.client_activity(entry);
+                    received();
                     let page = Arc::clone(page);
+                    state.end_terminal_wait(entry);
                     state.retained.take();
                     return Ok(page);
                 }
@@ -314,23 +327,27 @@ impl TrinoQueryRegistry {
             if token != state.next_token {
                 return Err(StatusCode::NOT_FOUND);
             }
-            self.client_activity(entry);
+            received();
             // ACK changes logical retention. In-flight bodies keep their own original backing/window.
             state.retained.take();
             entry.production.lock().expect("query pipeline").retained = false;
             entry.progress.notify_waiters();
             if matches!(state.phase, Phase::Registered) {
-                if self.draining.load(Ordering::Acquire) {
+                let claim = {
+                    let _entries = self.entries.lock().expect("query registry");
+                    (!self.draining.load(Ordering::Acquire)).then(|| {
+                        self.control
+                            .claim_client_query(entry.registration(), ClientQueryTime::now())
+                    })
+                };
+                let Some(claim) = claim else {
                     let error = query_error_for_query(
                         entry.id.as_str(),
                         TrinoErrorSource::CoordinatorDraining,
                     );
                     return Ok(registered_terminal(&self.control, entry, &mut state, error));
-                }
-                let claim = match self
-                    .control
-                    .claim_client_query(entry.registration(), ClientQueryTime::now())
-                {
+                };
+                let claim = match claim {
                     ClientQueryStart::Claimed(claim) => claim,
                     ClientQueryStart::Cancelled => {
                         let error = original_cancellation_error(&self.control, entry)
@@ -405,10 +422,6 @@ impl TrinoQueryRegistry {
                 // replay page on every wake, including concurrent DELETE.
                 // Retain this original poll across the wake and reconciliation.
                 // A wake alone does not mean its terminal page was obtained.
-                long_poll.get_or_insert_with(|| {
-                    entry.long_polls.fetch_add(1, Ordering::AcqRel);
-                    LongPoll(entry)
-                });
                 drop(state);
                 let _ = tokio::time::timeout_at(deadline, progress).await;
                 continue;
@@ -473,6 +486,7 @@ impl TrinoQueryRegistry {
             return false;
         }
         self.client_activity(entry);
+        state.end_terminal_wait(entry);
         reconcile(&self.control, entry, &mut state);
         if matches!(state.phase, Phase::Registered | Phase::Executing) {
             cancel_locked(&self.control, entry, &mut state, Disposition::ClientCancel);
@@ -511,6 +525,28 @@ impl TrinoQueryRegistry {
         let _entries = self.entries.lock().expect("query registry");
         self.draining.store(true, Ordering::Release);
     }
+    /// Admission has closed. Observe both sides before inspecting either.
+    /// Settlement makes the terminal visible before removing the claim.
+    pub(crate) async fn wait_for_drain(&self) -> Result<(), String> {
+        let mut business = self
+            .control
+            .subscribe_unsettled_clients()
+            .map_err(|e| format!("observe unsettled statements: {e:?}"))?;
+        let mut pending = self.pending_terminals.subscribe();
+        loop {
+            let active = *business.borrow_and_update();
+            let waiting = *pending.borrow_and_update();
+            if active == 0 && waiting == 0 {
+                return Ok(());
+            }
+            tokio::select! {
+                result = business.changed() => result,
+                result = pending.changed() => result,
+            }
+            .map_err(|_| "statement drain observation closed".to_owned())?;
+        }
+    }
+
     /// Cancellation is already decided on the original roots. Shorten every
     /// wait before waiting for any reader. Only in-flight requests can delay
     /// unmounting the router, never an absent client's next GET.
@@ -530,7 +566,11 @@ impl TrinoQueryRegistry {
                 let progress = entry.progress.notified();
                 tokio::pin!(progress);
                 progress.as_mut().enable();
-                if entry.long_polls.load(Ordering::Acquire) == 0 {
+                // A sealed success may wait only for final statistics.
+                // Its HTTP wait ends with the router, without changing the result.
+                if entry.long_polls.load(Ordering::Acquire) == 0
+                    || matches!(entry.state.lock().await.phase, Phase::Finishing { .. })
+                {
                     break;
                 }
                 progress.await;
@@ -556,6 +596,7 @@ impl TrinoQueryRegistry {
             .for_each_concurrent(None, |entry| async move {
                 let abort_finisher = {
                     let mut state = entry.state.lock().await;
+                    state.end_terminal_wait(&entry);
                     observer::shorten(&entry, cut, true);
                     reconcile(&self.control, &entry, &mut state);
                     if matches!(state.phase, Phase::Registered | Phase::Executing) {
@@ -632,6 +673,7 @@ fn end_delivery(
         },
         entry.external_effect_disposition(),
     );
+    state.offer_terminal(entry);
     let (error, disposition) = settle_client_result(control, entry, Some(error), Disposition::Fail);
     let error = error.expect("delivery deadline requires a failure");
     let abandoned = disposition == Disposition::Abandon;
@@ -756,6 +798,7 @@ fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut
     } else {
         crate::driver::seal_outcome(entry, &mut outcome);
     }
+    state.offer_terminal(entry);
     let delivery = settle_outcome(control, entry, columns, outcome);
     let token = state.next_token;
     let ready = if delivery.error.is_some() {
@@ -935,6 +978,7 @@ fn cancel_locked(
         }
     }
     let error = selected_error.unwrap_or_else(|| protocol_cancellation_error(entry, reason));
+    state.offer_terminal(entry);
     let (error, effective) = settle_client_result(control, entry, Some(error), effective);
     let error = error.expect("cancel settles as a failure");
     let page = terminal_error_page(entry, error, replay_usage);
@@ -1298,10 +1342,17 @@ async fn wait_for_terminal_page(
         let progress = entry.progress.notified();
         tokio::pin!(progress);
         progress.as_mut().enable();
-        match &entry.state.lock().await.phase {
-            Phase::Finishing { .. } => {}
-            Phase::Settled { page, .. } => return Ok(Arc::clone(page)),
-            _ => return Err(StatusCode::NOT_FOUND),
+        {
+            let mut state = entry.state.lock().await;
+            match &state.phase {
+                Phase::Finishing { .. } => {}
+                Phase::Settled { page, .. } => {
+                    let page = Arc::clone(page);
+                    state.end_terminal_wait(entry);
+                    return Ok(page);
+                }
+                _ => return Err(StatusCode::NOT_FOUND),
+            }
         }
         progress.await;
     }
@@ -1323,7 +1374,8 @@ fn finish_success_page(
         let page = delivery.encode(&query, &snapshot);
         let mut state = query.state.lock().await;
         if matches!(state.phase, Phase::Finishing { token: pending } if pending == token) {
-            query.touch();
+            // The cache lifetime is independent of the last client request.
+            state.cached_at = Some(Instant::now());
             install_terminal(&query, &mut state, token, page, false);
         }
     });

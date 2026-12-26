@@ -186,7 +186,19 @@ pub(crate) async fn run_until_shutdown(
         .as_ref()
         .unwrap()
         .begin_final_cleanup(&owner.host, shutdown, cleanup_timeout);
-    let refresh = owner.management.as_mut().unwrap().stop_refresh().await;
+    let deadline = shutdown
+        .final_deadline()
+        .expect("final cleanup established the deadline");
+    let refresh = tokio::time::timeout_at(
+        deadline.into(),
+        owner.management.as_mut().unwrap().stop_refresh(),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(CoordinatorApplicationError::server(
+            "coordinator authentication refresh did not stop before the cleanup deadline",
+        ))
+    });
     let serving = combine(serving, refresh);
     let application_shutdown = {
         let deadline = cleanup(&mut owner.host, serving.is_err());

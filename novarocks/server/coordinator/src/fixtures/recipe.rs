@@ -690,7 +690,7 @@ pub(crate) struct OriginalRecipeDiagnostics {
 
 pub(crate) struct RecipeDormant {
     pub(crate) data: CoordinatorDataRuntime,
-    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     pub(crate) descriptor: WorkerProcessDescriptor,
     pub(crate) eligible: [WorkerProcessId; 1],
     pub(crate) scope: WorkScope,
@@ -1443,7 +1443,6 @@ pub(crate) struct OriginalRecipeContext<'a> {
     pub(crate) fixture: &'a mut CoordinatorFixture,
     pub(crate) process: &'a Arc<Process>,
     pub(crate) data: &'a CoordinatorDataRuntime,
-    pub(crate) clock: &'a Arc<ManualClock>,
     pub(crate) descriptor: WorkerProcessDescriptor,
     pub(crate) client: novarocks_query::api::QueryExecutionClient,
 }
@@ -1625,7 +1624,6 @@ fn install_original_recipe_parts<O>(
         fixture,
         process,
         data,
-        clock,
         descriptor,
         client,
     } = context;
@@ -1657,7 +1655,7 @@ fn install_original_recipe_parts<O>(
     *probe.split.lock().unwrap() = split;
     let recipe = ProtocolRecipe::new(RecipeDormant {
         data: data.clone(),
-        clock: clock.clone(),
+        clock: process.clock.clone(),
         eligible: [descriptor.process_id()],
         descriptor,
         scope,

@@ -756,7 +756,6 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
             fixture: &mut fixture,
             process: &process,
             data: &data,
-            clock: &clock,
             descriptor,
             client,
         },

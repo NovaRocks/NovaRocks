@@ -34,6 +34,7 @@ pub(crate) struct ReaderControl {
     pub(crate) after_end: Pause,
     pub(crate) deny_columns: AtomicBool,
     publish: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) terminal_offered: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl ReaderControl {
     pub(crate) fn before_publication(&self) {

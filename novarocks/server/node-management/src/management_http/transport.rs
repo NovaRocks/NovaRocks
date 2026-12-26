@@ -222,7 +222,11 @@ async fn serve_connection(
                 biased;
                 _ = monitor.disconnected() => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
                 result = router.oneshot(request.map(Body::new)) => {
-                    Ok(writes.wrap(result.expect("HTTP router is infallible")))
+                    let response = result.expect("HTTP router is infallible");
+                    if response.extensions().get::<InterruptedResultPoll>().is_some() {
+                        return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+                    }
+                    Ok(writes.wrap(response))
                 }
             }
         }
@@ -279,6 +283,17 @@ async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
     } else {
         std::future::pending().await
     }
+}
+
+#[derive(Clone, Copy)]
+struct InterruptedResultPoll;
+
+/// Terminate a result poll without sending a synthetic status or page.
+/// The HTTP service consumes this marker before any bytes reach Hyper.
+pub fn interrupt_result_poll() -> Response {
+    let mut response = Response::new(Body::empty());
+    response.extensions_mut().insert(InterruptedResultPoll);
+    response
 }
 
 /// Mark the current HTTP/1 request while the coordinator waits for a result.

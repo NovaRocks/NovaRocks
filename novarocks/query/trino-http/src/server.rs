@@ -75,6 +75,10 @@ impl TrinoService {
     pub fn begin_drain(&self) {
         self.registry.begin_drain();
     }
+    pub fn wait_for_drain(&self) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let registry = self.registry.clone();
+        async move { registry.wait_for_drain().await }
+    }
     pub async fn drain_readers(&self, cut: std::time::Instant) {
         self.registry.drain_readers(cut.into()).await;
     }

@@ -1257,7 +1257,6 @@ async fn run_write_roles(
             fixture: &mut fixture,
             process: &process,
             data: &data,
-            clock: &clock,
             descriptor,
             client,
         },

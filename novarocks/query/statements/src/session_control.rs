@@ -828,6 +828,13 @@ impl QueryControlService {
         Ok((rows, cursor))
     }
 
+    /// The original claimed registrations that have yet to settle.
+    pub fn subscribe_unsettled_clients(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<usize>, QueryControlError> {
+        Ok(self.client_query_lifecycle()?.subscribe_unsettled_clients())
+    }
+
     pub fn subscribe_client_query_history(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Instant>>> {

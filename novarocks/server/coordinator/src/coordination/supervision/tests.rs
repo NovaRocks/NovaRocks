@@ -143,6 +143,24 @@ impl Rig {
         }
     }
 
+    /// Use the serving application's actual intake and writer registry. Only
+    /// the worker and source of time are supplied by the controlled fixture.
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn serving_context<'a>(
+        &'a mut self,
+        host: &crate::application::CoordinatorApplicationHost,
+        process: &'a Arc<Process>,
+    ) -> OriginalRecipeContext<'a> {
+        let b = self.bootstrap.as_mut().unwrap();
+        OriginalRecipeContext {
+            fixture: &mut b.fixture,
+            process,
+            data: &self.data,
+            descriptor: b.descriptor.clone(),
+            client: host.logical_execution_client(),
+        }
+    }
+
     pub(crate) async fn start(&mut self, split: Option<Arc<OriginalSplitObservation>>) -> Case {
         self.start_with(split, false, ResultWindowClass::Internal)
             .await
@@ -225,7 +243,6 @@ impl Rig {
             fixture: &mut b.fixture,
             process: &b.process,
             data: &self.data,
-            clock: &b.clock,
             descriptor: stream.as_ref().map_or_else(
                 || b.descriptor.clone(),
                 |(peer, _)| peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),

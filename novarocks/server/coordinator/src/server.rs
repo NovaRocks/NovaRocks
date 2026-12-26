@@ -890,7 +890,7 @@ pub fn start_coordinator_management_server(
                 host.rpc_trust(),
                 move |endpoint, announcer| {
                     let membership = Arc::clone(&membership);
-                    async move {membership.register_backend(endpoint,announcer).await}
+                    async move { membership.register_backend(endpoint, announcer).await }
                 },
             ))
             .fallback(move |request: axum::extract::Request| {
@@ -898,17 +898,24 @@ pub fn start_coordinator_management_server(
                 use tower::ServiceExt;
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
-                if installed.is_some() && request.method() == axum::http::Method::GET {
+                let result_poll =
+                    installed.is_some() && request.method() == axum::http::Method::GET;
+                if result_poll {
                     novarocks_node_management::management_http::mark_result_poll(&request);
                 }
                 async move {
                     match installed {
                         Some(routes) => tokio::select! {
                             biased;
-                            _ = service.changed() => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            // A page already ready at the cut wins over route removal.
                             result = routes.oneshot(request) => match result {
                                 Ok(response) => response,
                                 Err(never) => match never {},
+                            },
+                            _ = service.changed() => if result_poll {
+                                novarocks_node_management::management_http::interrupt_result_poll()
+                            } else {
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
                             },
                         },
                         None => axum::http::StatusCode::NOT_FOUND.into_response(),
@@ -1225,20 +1232,29 @@ async fn run_client_listeners_with_supervision(
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
                 crate::application::trace_shutdown_stage("client_drain_started");
-                let graceful=tokio::time::timeout_at(limit.into(),
-                    host.workload_observation().wait_until_no_root_responsibilities()).await;
+                // Reconciliation was deliberately stopped. Required services
+                // still own progress while the last client is between GETs.
+                let drained = trino_server.wait_for_drain();
+                let graceful = tokio::select! {
+                    biased;
+                    error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host, None) => Err(error),
+                    result = drained => result.map(|()| true),
+                    _ = tokio::time::sleep_until(limit.into()) => Ok(false),
+                };
                 crate::application::trace_shutdown_stage("client_root_grace_returned");
-                let end=if graceful.is_ok(){Instant::now().min(limit)}else{limit};
-                let deadline=host.begin_final_stop(shutdown,end+cleanup_timeout,false);
-                if graceful.is_err() {
+                let end=if matches!(graceful,Ok(false)) {limit} else {Instant::now().min(limit)};
+                let deadline=host.begin_final_stop(shutdown,end+cleanup_timeout,graceful.is_err());
+                if !matches!(graceful,Ok(true)) {
                     host.cancel_governed_work_at_drain_deadline();
-                    let _=tokio::time::timeout_at(deadline.into(),trino_server.drain_readers(end)).await;
                 }
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
+                if matches!(graceful,Ok(false)) {
+                    let _=tokio::time::timeout_at(deadline.into(),trino_server.drain_readers(end)).await;
+                }
                 host.mark_serving_stopping();
-                Ok(())
+                graceful.map(|_| ()).map_err(CoordinatorApplicationError::server)
             }
-            error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host, reconciliation) => {
+            error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host, Some(reconciliation)) => {
                 reconciliation.stop();
                 host.begin_final_stop(shutdown,Instant::now()+cleanup_timeout,true);
                 management_server.metrics_http_server.begin_drain_at(Instant::now(), cleanup_timeout);
@@ -1300,10 +1316,10 @@ async fn wait_for_coordinator_listener_failure(
     management_server: &mut CoordinatorManagementServer,
     trino_server: &mut novarocks_trino_http::TrinoService,
     host: &CoordinatorApplicationHost,
-    reconciliation: &crate::mv::reconciliation::Reconciler,
+    reconciliation: Option<&crate::mv::reconciliation::Reconciler>,
 ) -> String {
     loop {
-        if reconciliation.finished() {
+        if reconciliation.is_some_and(|service| service.finished()) {
             return "MV reconciliation exited unexpectedly".to_string();
         }
         if let Some(error) = trino_server.poll_failure() {
@@ -1491,7 +1507,7 @@ pub(crate) use tests::{
 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod reconciliation;
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::sync::{Arc, Mutex};
@@ -2491,7 +2507,7 @@ mod tests {
         drop(host);
     }
 
-    async fn open_serving_test_host() -> CoordinatorApplicationHost {
+    pub(crate) async fn open_serving_test_host() -> CoordinatorApplicationHost {
         let mut receiving = None;
         CoordinatorApplicationHost::open_with_role_factories(
             &mut receiving,

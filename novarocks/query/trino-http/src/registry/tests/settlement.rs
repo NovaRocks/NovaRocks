@@ -901,6 +901,8 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
                 ..Production::default()
             }));
             let state = ModelArc::new(ModelMutex::new(EntryState {
+                first_terminal: Default::default(),
+                cached_at: None,
                 phase: Phase::Executing,
                 next_token: 0,
                 retained: None,
@@ -1534,4 +1536,148 @@ async fn irreversible_loss_finishes_early_and_drain_releases_open_observers() {
         assert_eq!(tokio::time::Instant::now(), before);
         fixture.assert_released().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_waits_across_count_publication_and_the_first_terminal_get() {
+    let fixture = Fixture::configured(
+        true,
+        false,
+        OutputMode::Counted(1),
+        Duration::from_secs(60),
+        None,
+    );
+    let (entry, _) = fixture.register_sql("INSERT INTO fixture VALUES (91)".into(), None);
+    let pending = get(&fixture.registry, &entry, 0).await;
+    let token = next(&pending);
+    let business = fixture.state.control.subscribe_unsettled_clients().unwrap();
+    let delivery = fixture.registry.pending_terminals.subscribe();
+    assert_eq!(*business.borrow(), 1);
+    assert_eq!(*delivery.borrow(), 0);
+    fixture.registry.begin_drain();
+    let mut drain = Box::pin(fixture.registry.wait_for_drain());
+    assert!(futures::poll!(&mut drain).is_pending());
+    let (observed, at_handoff) = tokio::sync::oneshot::channel();
+    *entry.reader_test.terminal_offered.lock().unwrap() = Some(Box::new({
+        let business = business.clone();
+        let delivery = delivery.clone();
+        move || {
+            observed
+                .send((*business.borrow(), *delivery.borrow()))
+                .unwrap()
+        }
+    }));
+    fixture.release_execute();
+    let data = get(&fixture.registry, &entry, token).await;
+    assert_eq!(at_handoff.await.unwrap(), (1, 1));
+    assert_eq!(json(&data)["updateCount"], 1);
+    fixture.assert_decided();
+    assert_eq!(*business.borrow(), 0);
+    assert_eq!(*delivery.borrow(), 1);
+    assert!(fixture.registry.heartbeat(&entry, next(&data)).await);
+    assert!(Arc::ptr_eq(
+        &data,
+        &get(&fixture.registry, &entry, token).await
+    ));
+    assert!(futures::poll!(&mut drain).is_pending());
+    let terminal = get(&fixture.registry, &entry, next(&data)).await;
+    assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
+    assert_eq!(json(&terminal)["updateCount"], 1);
+    assert_eq!(*delivery.borrow(), 0);
+    drain.await.unwrap();
+    assert!(Arc::ptr_eq(
+        &terminal,
+        &get(&fixture.registry, &entry, next(&data)).await
+    ));
+    assert_eq!(*delivery.borrow(), 0);
+    drop((pending, data, terminal));
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_statistics_get_protects_delivery_only_until_the_last_reader_leaves() {
+    let fixture = Fixture::configured(
+        true,
+        false,
+        OutputMode::Rows,
+        Duration::from_secs(180),
+        None,
+    );
+    let (entry, token, writer, task) = finish_with_missing_stop(&fixture).await;
+    fixture.registry.begin_drain();
+    let mut first = Box::pin(fixture.registry.get(&entry, token));
+    let mut second = Box::pin(fixture.registry.get(&entry, token));
+    assert!(futures::poll!(&mut first).is_pending());
+    assert!(futures::poll!(&mut second).is_pending());
+    assert_eq!(entry.long_polls.load(Ordering::Acquire), 2);
+    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * fixture.idle_timeout;
+    entry.requests.notify_one();
+    drop(first);
+    tokio::task::yield_now().await;
+    let mut drain = Box::pin(fixture.registry.wait_for_drain());
+    assert!(futures::poll!(&mut drain).is_pending());
+    assert_eq!(entry.long_polls.load(Ordering::Acquire), 1);
+    let cut = tokio::time::Instant::now();
+    fixture.registry.drain_readers(cut).await;
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert!(futures::poll!(&mut second).is_pending());
+    drop(second);
+    drain.await.unwrap();
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert_eq!(
+        fixture.observe(entry.id.as_str(), false).unwrap().state,
+        ClientQueryState::Finished
+    );
+    assert!(entry.command.borrow().is_none());
+    assert!(matches!(
+        entry.state.lock().await.phase,
+        Phase::Finishing { .. }
+    ));
+    publish_stop(&writer, task);
+    wait_settled(&entry).await;
+    assert_eq!(*fixture.registry.pending_terminals.borrow(), 0);
+    fixture.registry.finalize().await;
+    fixture.assert_released().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_deadline_hands_the_original_cancellation_to_an_already_waiting_get() {
+    let fixture = Fixture::configured(true, false, OutputMode::Rows, Duration::from_secs(60), None);
+    let (entry, _) = fixture.register();
+    let mut poll = Box::pin(fixture.registry.get(&entry, 0));
+    assert!(futures::poll!(&mut poll).is_pending());
+    fixture.started().await;
+    fixture.registry.begin_drain();
+    let cut = tokio::time::Instant::now();
+    let mut readers = Box::pin(fixture.registry.drain_readers(cut));
+    assert_eq!(
+        fixture.state.host.cancel_active_roots(
+            novarocks_workload_control::CancellationReason::CoordinatorDrainDeadlineExceeded,
+        ),
+        1
+    );
+    assert!(futures::poll!(&mut readers).is_pending());
+    let terminal = poll.await.unwrap();
+    let wire = json(&terminal);
+    assert_eq!(wire["error"]["errorName"], "EXCEEDED_TIME_LIMIT", "{wire}");
+    assert_eq!(wire["error"]["errorCode"], 131075);
+    assert!(
+        wire["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("COORDINATOR_DRAIN_DEADLINE_EXCEEDED"),
+        "{wire}"
+    );
+    assert!(wire.get("nextUri").is_none());
+    readers.await;
+    fixture.registry.wait_for_drain().await.unwrap();
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert!(Arc::ptr_eq(
+        &terminal,
+        &get(&fixture.registry, &entry, 0).await
+    ));
+    drop(terminal);
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
 }

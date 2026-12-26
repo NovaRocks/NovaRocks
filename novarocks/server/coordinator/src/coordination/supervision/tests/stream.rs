@@ -62,7 +62,6 @@ async fn original_writer_loss_cannot_retract_end_or_a_sealed_page() {
             fixture: &mut b.fixture,
             process: &b.process,
             data: &rig.data,
-            clock: &b.clock,
             descriptor: b.descriptor.clone(),
             client: b.client.clone(),
         };

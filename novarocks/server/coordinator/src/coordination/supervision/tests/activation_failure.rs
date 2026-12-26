@@ -174,7 +174,6 @@ async fn committed_identity_survives_blocked_activation_and_late_completion() {
             fixture: &mut b.fixture,
             process: &b.process,
             data: &rig.data,
-            clock: &b.clock,
             descriptor: b.descriptor.clone(),
             client: b.client.clone(),
         };
@@ -313,7 +312,6 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
             fixture: &mut b.fixture,
             process: &b.process,
             data: &rig.data,
-            clock: &b.clock,
             descriptor: b.descriptor.clone(),
             client: b.client.clone(),
         },
@@ -331,15 +329,10 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
         "original logical runtime Registry source closed"
     );
     let binding = case.binding.writer_binding().expect("writer installed");
-    #[cfg(novarocks_dev_controls)]
-    assert!(
-        !rig.bootstrap
-            .as_ref()
-            .unwrap()
-            .supervisor
-            .memory_registry()
-            .contains_execution(binding.activation.execution())
-    );
+    // A refusal can reach the caller while the original reservation is
+    // still being retired. It must never authorize a memory decision.
+    let registry = rig.bootstrap.as_ref().unwrap().supervisor.memory_registry();
+    assert!(registry.memory_candidates(Default::default()).is_empty());
     let mut exit = case.exit.take().unwrap();
     let receipt = rig.drive(poll_fn(|cx| exit.poll_exit(cx))).await.unwrap();
     assert!(receipt.view().runtime_actor_result().is_none());
@@ -354,6 +347,8 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
         }
     })
     .await;
+    #[cfg(novarocks_dev_controls)]
+    assert!(!registry.contains_execution(binding.activation.execution()));
     assert!(case.probe.activation.lock().unwrap().is_none());
     assert!(rig.peer.applied_requests().is_empty());
     assert_eq!(rig.peer.control_requests(), 0);

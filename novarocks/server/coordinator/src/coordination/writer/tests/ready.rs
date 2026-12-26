@@ -251,7 +251,6 @@ async fn run(domain_error: bool, streamed: bool) {
             fixture: &mut bootstrap.fixture,
             process: &bootstrap.process,
             data,
-            clock: &bootstrap.clock,
             descriptor: bootstrap.descriptor.clone(),
             client: bootstrap.client.clone(),
         },

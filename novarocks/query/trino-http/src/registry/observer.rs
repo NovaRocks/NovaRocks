@@ -84,16 +84,27 @@ pub(super) async fn observe(registry: std::sync::Weak<TrinoQueryRegistry>, entry
         }
 
         let mut expiry = None;
-        if !stop.stopping && !matches!(state.phase, Phase::Expired | Phase::Finishing { .. }) {
-            let deadline = *entry.touched.lock().expect("query clock") + registry.timeout;
-            if Instant::now() >= deadline {
-                if entry.long_polls.load(Ordering::Acquire) != 0 {
-                    entry.touch();
-                } else {
+        if !stop.stopping
+            && !matches!(state.phase, Phase::Expired)
+            && entry.long_polls.load(Ordering::Acquire) == 0
+        {
+            let touched = *entry.touched.lock().expect("query clock");
+            let idle = touched + registry.timeout;
+            let now = Instant::now();
+            if now >= idle {
+                state.end_terminal_wait(&entry);
+            } else if state.first_terminal == crate::entry::FirstTerminal::Pending {
+                expiry = Some(Deadline::from_std(idle));
+            }
+            if !matches!(state.phase, Phase::Finishing { .. }) {
+                let deadline =
+                    state.cached_at.map_or(touched, |at| at.max(touched)) + registry.timeout;
+                if now >= deadline {
                     expire(&registry.control, &entry, &mut state);
+                } else {
+                    let at = Deadline::from_std(deadline);
+                    expiry = Some(expiry.map_or(at, |earlier| earlier.min(at)));
                 }
-            } else {
-                expiry = Some(Deadline::from_std(deadline));
             }
         }
         let registered = matches!(state.phase, Phase::Registered);

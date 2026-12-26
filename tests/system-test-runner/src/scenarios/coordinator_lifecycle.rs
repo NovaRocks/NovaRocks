@@ -679,7 +679,7 @@ fn wait_for_active_statement(context: &mut ScenarioContext) -> Result<()> {
     }
 }
 
-fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
+pub(super) fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
     loop {
         let timeout = context
             .remaining("observe FE drain")?

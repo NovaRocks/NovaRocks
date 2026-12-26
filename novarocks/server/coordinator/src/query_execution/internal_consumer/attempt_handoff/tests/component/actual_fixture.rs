@@ -124,7 +124,6 @@ impl HandoffCase {
                 fixture: &mut fixture,
                 process: &process,
                 data: &data,
-                clock: &clock,
                 descriptor,
                 client,
             },

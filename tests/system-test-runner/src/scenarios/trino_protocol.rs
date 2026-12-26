@@ -76,6 +76,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Case::Session,
         Case::Delete,
         Case::Drain,
+        Case::DrainAfterCount,
         Case::Refusals,
         Case::RowBudget,
         Case::UpdateType,
@@ -102,6 +103,7 @@ enum Case {
     Session,
     Delete,
     Drain,
+    DrainAfterCount,
     Refusals,
     RowBudget,
     UpdateType,
@@ -143,7 +145,11 @@ impl Case {
     fn uses_private_warehouse(self) -> bool {
         matches!(
             self,
-            Self::Session | Self::UpdateType | Self::Completion | Self::QueryObservation
+            Self::Session
+                | Self::UpdateType
+                | Self::Completion
+                | Self::QueryObservation
+                | Self::DrainAfterCount
         )
     }
 }
@@ -159,7 +165,7 @@ impl Scenario for TrinoProtocol {
             Case::Session => ("trino.protocol", &["sql.session"]),
             Case::Delete => ("query.cancel", &["task.lifecycle", "trino.protocol"]),
             Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
-            Case::Drain => ("coordinator.lifecycle", &["trino.protocol"]),
+            Case::Drain | Case::DrainAfterCount => ("coordinator.lifecycle", &["trino.protocol"]),
             Case::Paging
             | Case::Interrupted
             | Case::RowBudget
@@ -180,6 +186,7 @@ impl Scenario for TrinoProtocol {
             Case::Session => "trino-protocol/session-effects",
             Case::Delete => "trino-protocol/delete-cancels",
             Case::Drain => "trino-protocol/drain",
+            Case::DrainAfterCount => "trino-protocol/drain-after-count",
             Case::Refusals => "trino-protocol/refusals",
             Case::RowBudget => "trino-protocol/row-exceeds-page-budget",
             Case::UpdateType => "trino-protocol/ddl-update-type",
@@ -213,6 +220,20 @@ impl Scenario for TrinoProtocol {
         let mut launch = ScenarioLaunchConfig::default();
         let overlay = &mut launch.config_overlay;
         match self.case {
+            Case::DrainAfterCount => {
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.coordinator-drain-timeout-ms",
+                    &COUNT_DRAIN.as_millis().to_string(),
+                );
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "query.max-concurrent-queries",
+                    "1",
+                );
+            }
             Case::Completion => {
                 overlay.set(
                     RoleTarget::AllBe,
@@ -369,6 +390,12 @@ impl Scenario for TrinoProtocol {
             }
             Case::Delete => cancel(context, &actor, &self.statement_controls),
             Case::Drain => drain(context, &actor),
+            Case::DrainAfterCount => {
+                self.prepare_catalog(context, &actor)?;
+                // The FE exits with the ephemeral catalog. Teardown owns
+                // the isolated warehouse even when the assertion fails.
+                return drain_after_count(context, &actor);
+            }
             Case::Refusals => refusals(context, &actor),
             Case::RowBudget => row_budget(context, &actor),
             Case::UpdateType => {
@@ -2268,6 +2295,93 @@ fn lose_running_backend(
         "observed a typed lost Task for query {} from original BE process {original_process}",
         details.id()
     ));
+    Ok(())
+}
+
+// The running-query scenario cannot detect shutdown between settlement
+// and the first terminal GET. This case needs its own FE and warehouse:
+// it exits that FE after one deterministic write and one read of that table.
+// It uses the ordinary protocol fixture and runs with the default scenarios.
+const COUNT_DRAIN: Duration = Duration::from_secs(30);
+
+fn drain_after_count(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+    success(
+        actor,
+        "CREATE TABLE trc1_catalog.first.drain_result (id INT)",
+    )?;
+    let before = observation(context, "before-count")?;
+    let post = actor.submit("INSERT INTO trc1_catalog.first.drain_result VALUES (91)")?;
+    let id = post.assert_success()?["id"].clone();
+    let mut uri = post.next_uri()?.context("missing INSERT continuation")?;
+    loop {
+        context.remaining("obtain the original INSERT count")?;
+        let page = actor.get(&uri)?;
+        let value = page.assert_success()?;
+        ensure!(value["id"] == id, "INSERT identity changed");
+        uri = page
+            .next_uri()?
+            .context("INSERT ended without a separate count page")?;
+        if let Some(rows) = value.get("data") {
+            ensure!(
+                *rows == json!([[1]])
+                    && value["updateType"] == "INSERT"
+                    && value["updateCount"] == 1,
+                "expected one committed row: {value}"
+            );
+            break;
+        }
+        ensure!(
+            value.get("updateCount").is_none(),
+            "premature count: {value}"
+        );
+    }
+    let settled = await_observation(context, "count-settled", |s| s.active == 0)?;
+    ensure!(
+        settled.complete == before.complete + 1,
+        "INSERT was not settled once"
+    );
+    // Only one query can run. This independent read proves both permit
+    // release and the actual committed contents before acknowledging the page.
+    let (_, rows) =
+        result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.drain_result")?;
+    ensure!(rows == [json!([91])], "unexpected committed rows: {rows:?}");
+    let idle = await_observation(context, "between-gets", |s| s.active == 0)?;
+    ensure!(
+        idle.complete == settled.complete + 1,
+        "verification read did not settle"
+    );
+
+    let signal = Instant::now();
+    context.handle().begin_fe_drain()?;
+    super::coordinator_lifecycle::wait_for_drain_observation(context)?;
+    let draining = signal.elapsed();
+    require_no_be_work(&require_error(
+        &actor.submit("SELECT 1")?,
+        (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
+    )?)?;
+    let requested = signal.elapsed();
+    let page = actor.get(&uri)?;
+    let received = signal.elapsed();
+    let value = page.assert_success()?;
+    ensure!(
+        value["id"] == id
+            && value["stats"]["state"] == "FINISHED"
+            && value["updateCount"] == 1
+            && value["updateType"] == "INSERT"
+            && value.get("data").is_none()
+            && page.next_uri()?.is_none(),
+        "expected original terminal result without duplicate rows: {value}"
+    );
+    // The signal precedes drain start. Successful process exit bounds
+    // final cleanup from above without relying on correlated wall clocks.
+    let limit = context.deadline().min(signal + COUNT_DRAIN);
+    context.handle().wait_fe_exit_until(limit)?;
+    let exited = signal.elapsed();
+    ensure!(
+        exited < COUNT_DRAIN,
+        "first terminal delivery did not end drain early"
+    );
+    context.action(format!("INSERT {id} settled once and a second query read [91] in the only slot. Since SIGTERM, Draining at {draining:?}, terminal GET {requested:?}..{received:?}, cleanup and exit by {exited:?}, drain budget {COUNT_DRAIN:?}"));
     Ok(())
 }
 

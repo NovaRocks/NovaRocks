@@ -595,6 +595,7 @@ pub enum KillClientQueryError {
 
 #[doc(hidden)]
 pub trait ClientQueryLifecyclePort: Send + Sync {
+    fn subscribe_unsettled_clients(&self) -> tokio::sync::watch::Receiver<usize>;
     fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals;
     fn register_client_query(
         &self,
@@ -846,6 +847,9 @@ impl LiveQuery {
 pub(super) struct ClientQueries {
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
+    // The first GET owns the statement until its protocol settlement.
+    // Unclaimed registrations and retained history carry no business work.
+    unsettled: tokio::sync::watch::Sender<usize>,
     history: RecentClientQueries,
 }
 
@@ -860,6 +864,7 @@ impl ClientQueries {
         Self {
             brand: Arc::new(()),
             active: BTreeMap::new(),
+            unsettled: tokio::sync::watch::channel(0).0,
             history: RecentClientQueries::new(config),
         }
     }
@@ -984,6 +989,10 @@ impl ClientQueries {
 }
 
 impl ClientQueryLifecyclePort for QueryApplicationControl {
+    fn subscribe_unsettled_clients(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.lock().client_queries.unsettled.subscribe()
+    }
+
     fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals {
         &self.rule_totals
     }
@@ -1053,6 +1062,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return ClientQueryStart::Unavailable;
         }
         query.claimed = Some(time);
+        state
+            .client_queries
+            .unsettled
+            .send_modify(|count| *count += 1);
         ClientQueryStart::Claimed(ClientQueryClaim(registration.clone()))
     }
 
@@ -1186,9 +1199,13 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .as_ref()
             .map(|decision| decision.rule_summaries())
             .unwrap_or_default();
+        let claimed = live.claimed.is_some();
         let released = queries
             .history
             .retain(live, conclusion.failure(), time, execution, rules);
+        if claimed {
+            queries.unsettled.send_modify(|count| *count -= 1);
+        }
         drop(state);
         if let Some(decision) = decision {
             decision.publish_settlement();
