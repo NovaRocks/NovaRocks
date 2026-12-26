@@ -626,23 +626,12 @@ mod tests {
         for _ in 0..workers {
             let (release, gate) = std::sync::mpsc::channel();
             let (started, start) = tokio::sync::oneshot::channel();
-            let input =
-                InternalResultValue::try_produce(binding.scope(), binding.window_alias(), |_| {
-                    Ok(())
-                })
-                .unwrap()
-                .track_actual_exit(&binding)
-                .unwrap();
-            blockers.push(owner.runtime().submit(
-                input,
+            blockers.push(owner.runtime().submit_metadata_barrier(
+                binding.scope(),
+                binding.window_alias(),
                 cancellation.view(),
-                &runtime,
-                Arc::new(NotifyWake::new(Arc::new(tokio::sync::Notify::new()))),
-                move |(), _| {
-                    let _ = started.send(());
-                    gate.recv_timeout(Duration::from_secs(10))
-                        .expect("release CPU gate watchdog");
-                },
+                started,
+                gate,
             ));
             releases.push(release);
             entered.push(start);
@@ -713,7 +702,7 @@ mod tests {
                 .unwrap();
         }
         for mut job in blockers {
-            job.join_closed().await.unwrap();
+            job.close().await.unwrap();
         }
         binding.result_activities_exited().await;
         drop(custody);

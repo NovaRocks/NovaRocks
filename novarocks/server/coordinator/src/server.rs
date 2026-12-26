@@ -2641,10 +2641,12 @@ mod tests {
             shutdown_error.kind(),
             CoordinatorApplicationErrorKind::Shutdown
         );
+        // The first owner to observe the shared cutoff depends on scheduling.
+        let message = shutdown_error.to_string();
         assert!(
-            shutdown_error
-                .to_string()
-                .contains("shutdown deadline exceeded")
+            message.contains("shutdown deadline")
+                || message.contains("query reaper shutdown pending"),
+            "expected an expired shutdown deadline, got {message}"
         );
         drop(host);
     }

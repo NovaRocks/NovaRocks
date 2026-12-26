@@ -1948,6 +1948,28 @@ mod tests {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drops: Arc<std::sync::atomic::AtomicUsize>,
     }
+    impl InternalResultCpu {
+        pub(crate) fn submit_metadata_barrier(
+            &self,
+            scope: &StatementContext,
+            window: ResultWindowAlias,
+            control: QueryCancellationView,
+            started: oneshot::Sender<()>,
+            release: mpsc::Receiver<()>,
+        ) -> ConnectorReadCpuJob {
+            let (input, _) = metadata_canary(Some((started, release)));
+            self.submit_creator_input_with_control(
+                ClosedCreatorInput::ConnectorMetadata(input),
+                window,
+                None,
+                Some(scope.clone()),
+                control,
+                &tokio::runtime::Handle::current(),
+                Arc::new(TestIntakeWake::default()),
+            )
+        }
+    }
+
     fn metadata_canary(
         barrier: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
     ) -> (
