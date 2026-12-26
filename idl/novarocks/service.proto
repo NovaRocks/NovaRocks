@@ -854,13 +854,14 @@ message ReleaseNodeExecutionRequest {
 // Read one task's dynamic filter domains without changing task status.
 message FetchTaskDynamicFiltersRequest {
   TaskIdentity identity = 1;
-  uint64 acknowledged_version = 2;  // 0 means nothing acknowledged yet
+  uint64 acknowledged_version = 2;  // last fully admitted snapshot, zero for the first read
 }
 
 message FetchTaskDynamicFiltersResponse {
   TaskIdentity identity = 1;
   uint64 version = 2;  // never below the version that triggered the fetch
-  repeated TaskDynamicFilterDomain domains = 3;  // <= 16 MiB encoded in total
+  // All retained channels at this version, in no particular order. Frozen snapshots may repeat.
+  repeated TaskDynamicFilterDomain domains = 3;  // <= 16 MiB including field tags and lengths
 }
 
 // Read one Task's operator summary at its first actual-stop receipt version.

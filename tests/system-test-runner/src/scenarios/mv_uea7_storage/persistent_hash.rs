@@ -482,7 +482,7 @@ fn spark_oracle(
     let scala = artifacts.join("persistent-hash.scala");
     let program =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-shell.sh");
-    let spark_fixture = fixture.rest_fixture();
+    let spark_fixture = fixture.rest_fixture()?;
     let environment = spark_fixture.runtime_env_file()?;
     let workspace = spark_fixture.workspace_root();
     fs::write(

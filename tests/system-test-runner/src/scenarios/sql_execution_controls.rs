@@ -609,6 +609,7 @@ impl SqlIntentOwner {
                     && matches!(
                         point,
                         novarocks_dev_controls::HOLD_FE_COMMAND
+                            | novarocks_dev_controls::HOLD_FEEDBACK_READ
                             | novarocks_dev_controls::HOLD_REST_HANDOFF
                             | novarocks_dev_controls::HOLD_COMMITTED_CLEANUP
                     ),

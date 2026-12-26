@@ -35,6 +35,7 @@ use novarocks_attempt::{
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution_types::{DomainVersion, TaskIdentity, TaskOperationId};
 use std::{
+    collections::BTreeMap,
     num::NonZeroU64,
     sync::{
         Arc, Mutex,
@@ -51,13 +52,12 @@ pub(crate) struct FilterResult {
 }
 
 struct Ready {
-    request: AttemptRequestToken,
     task: TaskIdentity,
     payload: PayloadRef,
     read: HostRead,
 }
 
-/// The attempt core selects one read at a time. Only an explicit admission
+/// Each Task may have a read in progress. Only its matching admission
 /// consumes its payload. The core owns advertisement checks and the cursor.
 pub(crate) struct DynamicFilters {
     pump: PayloadRef,
@@ -65,8 +65,10 @@ pub(crate) struct DynamicFilters {
     feedback: Arc<RuntimeFilterFeedbackState>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    #[cfg(novarocks_dev_controls)]
+    read_started: AtomicBool,
     closed: AtomicBool,
-    ready: Mutex<Option<Ready>>,
+    ready: Mutex<BTreeMap<AttemptRequestToken, Ready>>,
 }
 
 impl DynamicFilters {
@@ -78,14 +80,20 @@ impl DynamicFilters {
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Arc<Self> {
+        #[cfg(novarocks_dev_controls)]
+        if observation.is_some() {
+            feedback.observe_publishers();
+        }
         Arc::new(Self {
+            #[cfg(novarocks_dev_controls)]
+            read_started: AtomicBool::new(false),
             pump,
             transport,
             feedback,
             #[cfg(novarocks_dev_controls)]
             observation,
             closed: AtomicBool::new(false),
-            ready: Mutex::new(None),
+            ready: Mutex::default(),
         })
     }
 
@@ -97,6 +105,8 @@ impl DynamicFilters {
     /// deferred sources. A previously issued read still owes its own result.
     pub(crate) fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
+            // StopPump is issued after all emitted admissions have returned.
+            self.ready.lock().expect("dynamic filter payload").clear();
             self.feedback.close();
         }
     }
@@ -110,6 +120,21 @@ impl DynamicFilters {
         acknowledged: Option<DomainVersion>,
         payload: PayloadRef,
     ) -> FilterResult {
+        // Hold only the selected read job. Other Task reads and the writer keep running.
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = &self.observation
+            && !self.read_started.swap(true, Ordering::AcqRel)
+            && let Some(hold) = observer.selected_work_hold()
+            && let Err(error) = hold.wait(novarocks_dev_controls::HOLD_FEEDBACK_READ).await
+        {
+            return self.read_result(
+                action,
+                request,
+                task,
+                payload,
+                Err(DynamicFilterReadError::Refused(error)),
+            );
+        }
         let result = if self.closed.load(Ordering::Acquire) {
             Err(DynamicFilterReadError::Unavailable(
                 "dynamic filter feedback stopped before the original read started".into(),
@@ -134,20 +159,24 @@ impl DynamicFilters {
         let mut cause = None;
         let result = match result {
             Ok(read) => match read.version() {
-                Some(version) => {
+                Some(version) if !read.feedback().is_empty() => {
                     let mut ready = self.ready.lock().expect("dynamic filter payload");
-                    *ready = Some(Ready {
-                        request,
-                        task,
-                        payload,
-                        read,
-                    });
+                    if !self.closed.load(Ordering::Acquire) {
+                        ready.insert(
+                            request,
+                            Ready {
+                                task,
+                                payload,
+                                read,
+                            },
+                        );
+                    }
                     DynamicFilterRead::Available {
                         version,
                         feedback: payload,
                     }
                 }
-                None => DynamicFilterRead::Empty,
+                _ => DynamicFilterRead::Empty,
             },
             Err(DynamicFilterReadError::Unavailable(_)) => DynamicFilterRead::Unavailable(failure),
             Err(DynamicFilterReadError::Refused(detail)) => {
@@ -181,16 +210,19 @@ impl DynamicFilters {
         payload: PayloadRef,
         inquiries: &[ScanInquiry],
     ) -> FilterResult {
-        let ready = self
-            .ready
-            .lock()
-            .expect("dynamic filter payload")
-            .take_if(|held| {
-                held.request == request
-                    && held.task == task
-                    && held.payload == payload
-                    && held.read.version() == Some(version)
-            });
+        let ready = {
+            let mut held = self.ready.lock().expect("dynamic filter payload");
+            match held.entry(request) {
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if entry.get().task == task
+                        && entry.get().payload == payload
+                        && entry.get().read.version() == Some(version) =>
+                {
+                    Some(entry.remove())
+                }
+                _ => None,
+            }
+        };
         let admitted = match ready {
             Some(ready) => self.admit_read(task, ready.read),
             None => Err(TaskExecutionError::Schedule(format!(
@@ -250,6 +282,19 @@ impl DynamicFilters {
                 ),
             };
             return Err(TaskExecutionError::Schedule(detail));
+        }
+        #[cfg(novarocks_dev_controls)]
+        if self.observation.is_some() {
+            let execution = task.query_execution_id();
+            let query = execution.query_id();
+            for value in read.feedback() {
+                tracing::info!(
+                    execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), execution.attempt_id().get()),
+                    worker = %task.worker_process_id(),stage=task.stage_id().get(),task=task.task_id().get(),
+                    channel=value.channel_id(), version=read.version().expect("nonempty feedback").get(),
+                    "{}",novarocks_observation_markers::RF_FEEDBACK_ADMITTED,
+                );
+            }
         }
         Ok(())
     }

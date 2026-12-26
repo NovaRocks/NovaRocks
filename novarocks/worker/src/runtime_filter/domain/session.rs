@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::runtime_filter::participant::RuntimeFilterMemoryDelivery;
@@ -233,6 +233,15 @@ struct BackendInstalledConsumer {
     subscriptions: BackendSubscriptionGroup,
 }
 
+// A remote contribution can finish the reduction before the selected task
+// binds its sink. Whichever arrives second takes the only delivery.
+enum FeedbackDelivery {
+    Waiting,
+    Bound(Weak<dyn WorkerCoordinatorFeedbackSink>),
+    Pending(WorkerCoordinatorFeedbackOutcome),
+    Closed,
+}
+
 /// A channel-wide Backend session. Every expected task of the producer binding
 /// feeds the same strict reduction state.
 pub struct WorkerRuntimeFilterSession {
@@ -246,8 +255,7 @@ pub struct WorkerRuntimeFilterSession {
     consumers: BTreeMap<RuntimeFilterBindingId, BackendInstalledConsumer>,
     reduction: Option<Mutex<BackendReductionState>>,
     materialized_delivery_sink: Mutex<Option<Arc<dyn BackendMaterializedDeliverySink>>>,
-    coordinator_feedback_sink: Mutex<Option<Weak<dyn WorkerCoordinatorFeedbackSink>>>,
-    coordinator_feedback_published: AtomicBool,
+    feedback: Mutex<FeedbackDelivery>,
     events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     memory_delivery: Option<RuntimeFilterMemoryDelivery>,
 }
@@ -328,8 +336,7 @@ impl WorkerRuntimeFilterSession {
             consumers,
             reduction,
             materialized_delivery_sink: Mutex::new(None),
-            coordinator_feedback_sink: Mutex::new(None),
-            coordinator_feedback_published: AtomicBool::new(false),
+            feedback: Mutex::new(FeedbackDelivery::Waiting),
             events,
             memory_delivery: None,
         })
@@ -373,17 +380,30 @@ impl WorkerRuntimeFilterSession {
     }
 
     pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
-        *self
-            .coordinator_feedback_sink
+        let mut delivery = self
+            .feedback
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(sink);
+            .unwrap_or_else(|error| error.into_inner());
+        match &*delivery {
+            FeedbackDelivery::Waiting => *delivery = FeedbackDelivery::Bound(sink),
+            FeedbackDelivery::Pending(_) => {
+                let FeedbackDelivery::Pending(outcome) =
+                    std::mem::replace(&mut *delivery, FeedbackDelivery::Closed)
+                else {
+                    unreachable!()
+                };
+                drop(delivery);
+                self.send_feedback(sink, outcome);
+            }
+            FeedbackDelivery::Bound(_) | FeedbackDelivery::Closed => {}
+        }
     }
 
     pub fn clear_coordinator_feedback_sink(&self) {
         *self
-            .coordinator_feedback_sink
+            .feedback
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = None;
+            .unwrap_or_else(|error| error.into_inner()) = FeedbackDelivery::Closed;
     }
 
     pub const fn policy(&self) -> &BackendInstallPolicy {
@@ -1024,31 +1044,38 @@ impl WorkerRuntimeFilterSession {
             .is_some_and(WorkerCoordinatorFeedbackPublication::publishes_required_scope_presence)
     }
 
-    /// Attempts exactly one terminal feedback publication through a weak receiver.
-    /// Missing optional feedback widens pruning. Missing required feedback
-    /// leaves the original repair scope unavailable to the Coordinator.
     fn publish_coordinator_feedback(&self, outcome: WorkerCoordinatorFeedbackOutcome) {
-        let Some(publication) = self.channel.coordinator_feedback_publication() else {
-            return;
-        };
-        if self
-            .coordinator_feedback_published
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        if self.channel.coordinator_feedback_publication().is_none() {
             return;
         }
-        let sink = self
-            .coordinator_feedback_sink
+        let mut delivery = self
+            .feedback
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .and_then(Weak::upgrade);
-        if let Some(sink) = sink {
+            .unwrap_or_else(|error| error.into_inner());
+        match &*delivery {
+            FeedbackDelivery::Waiting => *delivery = FeedbackDelivery::Pending(outcome),
+            FeedbackDelivery::Bound(sink) => {
+                let sink = sink.clone();
+                *delivery = FeedbackDelivery::Closed;
+                drop(delivery);
+                self.send_feedback(sink, outcome);
+            }
+            FeedbackDelivery::Pending(_) | FeedbackDelivery::Closed => {}
+        }
+    }
+
+    fn send_feedback(
+        &self,
+        sink: Weak<dyn WorkerCoordinatorFeedbackSink>,
+        outcome: WorkerCoordinatorFeedbackOutcome,
+    ) {
+        if let Some(sink) = sink.upgrade() {
             sink.try_publish(
                 self.channel.channel_id(),
                 self.participant.deployment_epoch(),
-                publication,
+                self.channel
+                    .coordinator_feedback_publication()
+                    .expect("feedback selected for publication"),
                 outcome,
             );
         }

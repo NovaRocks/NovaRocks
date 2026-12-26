@@ -1005,6 +1005,10 @@ fn decode_coordinator_feedback_publication(
             )
         })?;
     let publication = WorkerCoordinatorFeedbackPublication::new(
+        decode_unique_id(
+            wire.task_key.as_ref(),
+            publication_path.clone().field("task_key"),
+        )?,
         publisher_owner,
         contract_digest,
         max_encoded_domain_bytes,

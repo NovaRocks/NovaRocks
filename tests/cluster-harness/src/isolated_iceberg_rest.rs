@@ -17,6 +17,7 @@
 
 //! Scenario-owned Iceberg REST services, MinIO, and their exact teardown.
 
+pub mod oss;
 use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
@@ -1193,8 +1194,19 @@ pub struct LoopbackS3RestStorage<'a> {
     pub secret_access_key: &'a str,
 }
 
-/// A private, unauthenticated REST catalog whose FileIO and the test roles use
-/// the same absolute local warehouse.
+struct OssRestStorage<'a> {
+    pub warehouse_uri: &'a str,
+    pub region: &'a str,
+    pub role: &'a str,
+}
+
+enum RestStorage<'a> {
+    File,
+    Loopback(LoopbackS3RestStorage<'a>),
+    Oss(OssRestStorage<'a>),
+}
+
+/// A private REST catalog with a dedicated SQLite database and warehouse.
 pub struct LocalWarehouseRestFixture {
     repository: PathBuf,
     warehouse: PathBuf,
@@ -1212,12 +1224,24 @@ pub struct LocalWarehouseRestFixture {
 
 impl LocalWarehouseRestFixture {
     pub fn start(root: &Path, name: &str, deadline: Instant) -> Result<Self> {
-        Self::start_profile(root, name, PrivateRestInputs::Local, deadline, None)
+        Self::start_profile(
+            root,
+            name,
+            PrivateRestInputs::Local,
+            deadline,
+            RestStorage::File,
+        )
     }
 
     /// Use the prepared storage-table-capable image with the same local FileIO.
     pub fn start_mv(root: &Path, deadline: Instant) -> Result<Self> {
-        Self::start_profile(root, "w6", PrivateRestInputs::LocalMv, deadline, None)
+        Self::start_profile(
+            root,
+            "w6",
+            PrivateRestInputs::LocalMv,
+            deadline,
+            RestStorage::File,
+        )
     }
 
     pub fn start_loopback_s3(
@@ -1231,7 +1255,17 @@ impl LocalWarehouseRestFixture {
             name,
             PrivateRestInputs::Local,
             deadline,
-            Some(storage),
+            RestStorage::Loopback(storage),
+        )
+    }
+
+    fn start_mv_oss(root: &Path, deadline: Instant, storage: OssRestStorage<'_>) -> Result<Self> {
+        Self::start_profile(
+            root,
+            "mv-oss",
+            PrivateRestInputs::LocalMv,
+            deadline,
+            RestStorage::Oss(storage),
         )
     }
 
@@ -1240,7 +1274,7 @@ impl LocalWarehouseRestFixture {
         name: &str,
         profile: PrivateRestInputs,
         deadline: Instant,
-        s3: Option<LoopbackS3RestStorage<'_>>,
+        storage: RestStorage<'_>,
     ) -> Result<Self> {
         ensure!(
             !name.is_empty()
@@ -1276,8 +1310,8 @@ impl LocalWarehouseRestFixture {
                 .chain_update(warehouse.as_os_str().as_encoded_bytes())
                 .finalize(),
         );
-        let warehouse_uri = match &s3 {
-            Some(storage) => {
+        let warehouse_uri = match &storage {
+            RestStorage::Loopback(storage) => {
                 let location = reqwest::Url::parse(storage.warehouse_uri)?;
                 ensure!(
                     location.scheme() == "s3"
@@ -1289,7 +1323,8 @@ impl LocalWarehouseRestFixture {
                 );
                 storage.warehouse_uri.to_owned()
             }
-            None => warehouse_uri,
+            RestStorage::File => warehouse_uri,
+            RestStorage::Oss(oss) => oss.warehouse_uri.to_owned(),
         };
         let container = format!("nr-local-rest-{}", &suffix[..32]);
         let network = format!("nr-local-rest-net-{}", &suffix[..32]);
@@ -1309,7 +1344,7 @@ impl LocalWarehouseRestFixture {
             registration,
             closed: false,
         };
-        let start = fixture.open(&image.image_id, deadline, s3);
+        let start = fixture.open(&image.image_id, deadline, storage);
         if let Err(error) = start {
             return match fixture.shutdown() {
                 Ok(()) => Err(error),
@@ -1321,12 +1356,7 @@ impl LocalWarehouseRestFixture {
         Ok(fixture)
     }
 
-    fn open(
-        &mut self,
-        image: &str,
-        deadline: Instant,
-        s3: Option<LoopbackS3RestStorage<'_>>,
-    ) -> Result<()> {
+    fn open(&mut self, image: &str, deadline: Instant, storage: RestStorage<'_>) -> Result<()> {
         let output = run_docker_until(
             &self.repository,
             &["network", "create", "--label", &self.label, &self.network],
@@ -1336,14 +1366,11 @@ impl LocalWarehouseRestFixture {
             output.status.success(),
             "create the private local REST network"
         );
-        let endpoint_env = s3
-            .as_ref()
-            .map(|storage| self.loopback_s3_endpoint(storage.endpoint, deadline))
-            .transpose()?
-            .map(|endpoint| format!("CATALOG_S3_ENDPOINT={endpoint}"));
+        let mut command = controlled_command("docker");
         let warehouse_env = format!("CATALOG_WAREHOUSE={}", self.warehouse_uri);
-        let mut args = vec![
+        command.args([
             "run",
+            "--pull=never",
             "--detach",
             "--name",
             &self.container,
@@ -1357,55 +1384,81 @@ impl LocalWarehouseRestFixture {
             &warehouse_env,
             "--env",
             "CATALOG_URI=jdbc:sqlite:/tmp/novarocks-local-rest.db",
-        ];
-        let mut command = controlled_command("docker");
+        ]);
         command.current_dir(&self.repository);
-        let local_mount;
-        let local_user;
-        if let (Some(storage), Some(endpoint_env)) = (s3, endpoint_env.as_deref()) {
-            args.extend([
-                "--env",
-                "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
-                "--env",
-                endpoint_env,
-                "--env",
-                "CATALOG_S3_PATH__STYLE__ACCESS=true",
-                "--env",
-                "AWS_REGION=us-east-1",
-                "--env",
-                "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
-                "--env",
-                "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
-                "--env",
-                "AWS_ACCESS_KEY_ID",
-                "--env",
-                "AWS_SECRET_ACCESS_KEY",
-            ]);
-            command
-                .env("AWS_ACCESS_KEY_ID", storage.access_key_id)
-                .env("AWS_SECRET_ACCESS_KEY", storage.secret_access_key);
-        } else {
-            fs::create_dir(&self.warehouse).context("create the private local warehouse")?;
-            self.warehouse_created = true;
-            let path = self
-                .warehouse
-                .to_str()
-                .context("local warehouse path must be UTF-8")?;
-            local_mount = format!("type=bind,source={path},target={path}");
-            args.extend([
-                "--mount",
-                &local_mount,
-                "--env",
-                "CATALOG_IO__IMPL=org.apache.iceberg.hadoop.HadoopFileIO",
-            ]);
-            if cfg!(target_os = "linux") {
-                use std::os::unix::fs::MetadataExt;
-                let owner = fs::metadata(&self.warehouse)?;
-                local_user = format!("{}:{}", owner.uid(), owner.gid());
-                args.extend(["--user", &local_user]);
+        match storage {
+            RestStorage::Oss(oss) => {
+                let region = oss.region;
+                let role = oss.role;
+                let oss_env = [
+                    format!("AWS_REGION={region}"),
+                    format!("CATALOG_S3_ENDPOINT=https://s3.oss-{region}-internal.aliyuncs.com"),
+                    format!("CATALOG_S3_REGION={region}"),
+                    format!("CATALOG_CLIENT_REGION={region}"),
+                    format!("NOVA_OSS_ROLE_NAME={role}"),
+                    format!("CATALOG_CLIENT_CREDENTIALS__PROVIDER_ROLE__NAME={role}"),
+                ];
+                for entry in &oss_env {
+                    command.args(["--env", entry.as_str()]);
+                }
+                for value in [
+                    "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
+                    "CATALOG_S3_PATH__STYLE__ACCESS=false",
+                    "CATALOG_CLIENT_CREDENTIALS__PROVIDER=org.novarocks.fixture.auth.AliyunEcsCredentialsProvider",
+                    "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
+                    "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
+                ] {
+                    command.args(["--env", value]);
+                }
+            }
+            RestStorage::Loopback(storage) => {
+                let endpoint = self.loopback_s3_endpoint(storage.endpoint, deadline)?;
+                let endpoint_env = format!("CATALOG_S3_ENDPOINT={endpoint}");
+                command.args([
+                    "--env",
+                    "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
+                    "--env",
+                    &endpoint_env,
+                    "--env",
+                    "CATALOG_S3_PATH__STYLE__ACCESS=true",
+                    "--env",
+                    "AWS_REGION=us-east-1",
+                    "--env",
+                    "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
+                    "--env",
+                    "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
+                    "--env",
+                    "AWS_ACCESS_KEY_ID",
+                    "--env",
+                    "AWS_SECRET_ACCESS_KEY",
+                ]);
+                command
+                    .env("AWS_ACCESS_KEY_ID", storage.access_key_id)
+                    .env("AWS_SECRET_ACCESS_KEY", storage.secret_access_key);
+            }
+            RestStorage::File => {
+                fs::create_dir(&self.warehouse).context("create the private local warehouse")?;
+                self.warehouse_created = true;
+                let path = self
+                    .warehouse
+                    .to_str()
+                    .context("local warehouse path must be UTF-8")?;
+                let local_mount = format!("type=bind,source={path},target={path}");
+                command.args([
+                    "--mount",
+                    &local_mount,
+                    "--env",
+                    "CATALOG_IO__IMPL=org.apache.iceberg.hadoop.HadoopFileIO",
+                ]);
+                if cfg!(target_os = "linux") {
+                    use std::os::unix::fs::MetadataExt;
+                    let owner = fs::metadata(&self.warehouse)?;
+                    let local_user = format!("{}:{}", owner.uid(), owner.gid());
+                    command.args(["--user", &local_user]);
+                }
             }
         }
-        command.args(args).arg(image);
+        command.arg(image);
         let output = run_managed_command_until(command, deadline)?;
         ensure!(
             output.status.success(),

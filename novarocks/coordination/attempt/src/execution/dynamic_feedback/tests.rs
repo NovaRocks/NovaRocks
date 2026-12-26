@@ -61,9 +61,9 @@ fn advertise(
 }
 
 #[test]
-fn refused_filter_version_does_not_reopen_on_progress() {
+fn refused_filter_version_does_not_retry() {
     let mut execution = execution_with_strict_input();
-    execution.bind_dynamic_feedback(Some(PayloadRef(key(1))));
+    execution.bind_dynamic_feedback(Some(PayloadRef(key(1))), TaskUpdateRetryPolicy::default());
     let task = execution.graph().tasks().next().unwrap().identity();
     advertise(&mut execution, task, 2, 1);
     assert!(matches!(
@@ -82,15 +82,15 @@ fn refused_filter_version_does_not_reopen_on_progress() {
             .observe_dynamic_read(request, task, DynamicFilterRead::Refused(refusal))
             .is_some()
     );
-    execution.signal_dynamic_feedback_progress();
+    assert!(execution.dynamic_feedback_deadline().is_none());
     assert!(advance(&mut execution, true, 3).is_none());
 }
 
 #[test]
-fn unavailable_waits_for_independent_progress_and_only_admitted_feedback_advances_the_cursor() {
+fn a_stalled_read_does_not_block_another_task_and_only_admission_advances_the_cursor() {
     let mut execution = execution_with_strict_input();
     let source = PayloadRef(key(1));
-    execution.bind_dynamic_feedback(Some(source));
+    execution.bind_dynamic_feedback(Some(source), TaskUpdateRetryPolicy::default());
     let (first, second) = {
         let mut tasks = execution.graph().tasks().map(|task| task.identity());
         (tasks.next().unwrap(), tasks.next().unwrap())
@@ -118,8 +118,33 @@ fn unavailable_waits_for_independent_progress_and_only_admitted_feedback_advance
             .observe_dynamic_read(token(100), first, DynamicFilterRead::Empty)
             .is_none()
     );
-    assert!(advance(&mut execution, true, 3).is_none());
-
+    assert!(matches!(advance(&mut execution, true, 3),
+        Some(EffectBody::ReadDynamicFilters { task, request, .. }) if task == second && request == token(3)));
+    assert!(
+        execution
+            .observe_dynamic_read(
+                token(3),
+                second,
+                DynamicFilterRead::Available {
+                    version: version(1),
+                    feedback: PayloadRef(key(44))
+                }
+            )
+            .is_none()
+    );
+    assert!(
+        matches!(advance(&mut execution,true,4),Some(EffectBody::AdmitDynamicFilterFeedback{task,request,..}) if task==second && request==token(3))
+    );
+    assert!(
+        execution
+            .observe_dynamic_admission(token(3), second, Ok(()))
+            .is_none()
+    );
+    assert_eq!(
+        execution.dynamic_feedback.cursors[&second].settled,
+        Some(version(1))
+    );
+    assert_eq!(execution.dynamic_feedback.cursors[&first].settled, None);
     assert!(
         execution
             .observe_dynamic_read(
@@ -129,15 +154,10 @@ fn unavailable_waits_for_independent_progress_and_only_admitted_feedback_advance
             )
             .is_none()
     );
-    assert!(matches!(advance(&mut execution, true, 4),
-        Some(EffectBody::ReadDynamicFilters { task, request, .. }) if task == second && request == token(4)));
-    assert!(
-        execution
-            .observe_dynamic_read(token(4), second, DynamicFilterRead::Empty)
-            .is_none()
-    );
     assert!(advance(&mut execution, true, 5).is_none());
-    execution.signal_dynamic_feedback_progress();
+    execution
+        .set_now(execution.dynamic_feedback_deadline().unwrap())
+        .unwrap();
     assert!(matches!(advance(&mut execution, true, 6),
         Some(EffectBody::ReadDynamicFilters { operation, task, request, advertised, acknowledged: None })
             if operation != first_operation && task == first && request == token(6) && advertised == version(1)));
@@ -184,7 +204,7 @@ fn close_stops_new_feedback_but_waits_for_an_emitted_admission_result() {
         let mut execution = execution_with_strict_input();
         let task = execution.graph().root_identity();
         let source = PayloadRef(key(1));
-        execution.bind_dynamic_feedback(Some(source));
+        execution.bind_dynamic_feedback(Some(source), TaskUpdateRetryPolicy::default());
         advertise(&mut execution, task, 2, 1);
         for n in [1, 2] {
             let effect = execution

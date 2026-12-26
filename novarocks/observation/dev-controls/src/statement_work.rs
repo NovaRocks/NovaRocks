@@ -38,7 +38,8 @@ mod controls {
     use crate::scope::{GrantHandle, ProcessBinding};
     use crate::target_binding::{StatementInputNomination, StatementWorkNomination};
     use crate::{
-        HOLD_COMMITTED_CLEANUP, HOLD_FE_COMMAND, HOLD_REST_HANDOFF, STATEMENT_WORK_HOLD_DOMAIN,
+        HOLD_COMMITTED_CLEANUP, HOLD_FE_COMMAND, HOLD_FEEDBACK_READ, HOLD_REST_HANDOFF,
+        STATEMENT_WORK_HOLD_DOMAIN,
     };
     use serde::Deserialize;
     use std::collections::BTreeMap;
@@ -78,7 +79,10 @@ mod controls {
                     || !matches!(scope.process(), ProcessBinding::Coordinator(_))
                     || !matches!(
                         target.action.as_str(),
-                        HOLD_FE_COMMAND | HOLD_REST_HANDOFF | HOLD_COMMITTED_CLEANUP
+                        HOLD_FE_COMMAND
+                            | HOLD_FEEDBACK_READ
+                            | HOLD_REST_HANDOFF
+                            | HOLD_COMMITTED_CLEANUP
                     )
                     || target.token.is_empty()
                     || !target.directory.is_absolute()

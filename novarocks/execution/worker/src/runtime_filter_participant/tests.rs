@@ -541,6 +541,7 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         panic!("expected membership contract");
     };
     let publication = WorkerCoordinatorFeedbackPublication::new(
+        source_instance,
         BackendMaterializationOwner::DirectSource,
         schema.digest(),
         4096,
@@ -709,8 +710,8 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
 
     // A build scan can arrive before the join and exit before it reduces.
     let scan_instance = UniqueId::new(301, 302);
-    assert!(!source.admits_coordinator_feedback_carrier(scan_instance));
-    assert!(source.admits_coordinator_feedback_carrier(source_instance));
+    assert!(source.feedback_bindings(scan_instance).is_none());
+    assert!(source.feedback_bindings(source_instance).is_some());
 
     let target_context = target
         .session_for_task(execution_id(), consumer_instance, true)

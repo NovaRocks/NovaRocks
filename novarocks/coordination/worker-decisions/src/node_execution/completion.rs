@@ -291,6 +291,7 @@ impl NodeExecutionCore {
         self.decided.insert(
             task,
             DecidedTask {
+                filter: record.filter,
                 applied_watermarks: Some(record.domains.into_watermarks()),
                 status: record.published,
                 diagnostics: record.diagnostics,

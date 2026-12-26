@@ -454,11 +454,20 @@ pub fn encode_dynamic_filter_read(
 ) -> Result<proto::FetchTaskDynamicFiltersResponse, HostRejection> {
     let (version, domains) = match read {
         Some(read) => {
-            let domain = encode_task_dynamic_filter_domain(read.version(), read.payload().as_ref())
+            let domains = read
+                .domains()
+                .iter()
+                .map(|(version, payload)| {
+                    encode_task_dynamic_filter_domain(*version, payload.as_ref())
+                })
+                .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| {
                     HostRejection::from_domain(TaskFailureCategory::Internal, error)
                 })?;
-            (read.version().get(), vec![domain])
+            novarocks_rpc_codec::domain::check_dynamic_filter_list(&domains).map_err(|error| {
+                HostRejection::from_domain(TaskFailureCategory::Internal, error)
+            })?;
+            (read.version().get(), domains)
         }
         None => (0, Vec::new()),
     };

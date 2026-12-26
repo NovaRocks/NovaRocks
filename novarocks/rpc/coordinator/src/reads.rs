@@ -72,7 +72,7 @@ impl DynamicFilterRead {
 /// Why one dynamic filter read produced no answer.
 ///
 /// The two are acted on differently and must not be collapsed. `Unavailable`
-/// means the read did not complete -- the next turn asks again, and the split
+/// means the read did not complete -- the original Task retries after backoff, and the split
 /// source keeps waiting inside its own cap. `Refused` ends this read
 /// without retry, including permanent protocol and capacity failures.
 #[derive(Clone, Debug)]

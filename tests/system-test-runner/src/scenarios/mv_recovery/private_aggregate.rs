@@ -79,8 +79,7 @@ pub(super) fn with_successor<T>(
     let peer_name = format!("aggregate-cold-b-{token}");
     let mut catalog =
         TwoStagePublicationProxy::start(fixture.rest_uri(), context.scenario_root(), &peer_name)?;
-    let mut objects =
-        S3WriteFault::start(fixture.object_store_endpoint(), Duration::from_secs(30))?;
+    let mut objects = fixture.object_proxy()?;
     let outcome = (|| -> Result<T> {
         let proxy = catalog.entry.control()?;
         let mut launch = fixture.static_launch_with_properties(

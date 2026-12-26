@@ -67,8 +67,16 @@ pub fn decode_dynamic_filter_response(
             "{address}: dynamic filter read carries domains under version zero"
         )));
     }
+    novarocks_rpc_codec::domain::check_dynamic_filter_list(&response.domains)
+        .map_err(|err| DynamicFilterReadError::Refused(format!("{address}: {err}")))?;
     let mut feedback = Vec::with_capacity(response.domains.len());
     for domain in &response.domains {
+        if domain.version == 0 || domain.version > response.version {
+            return Err(DynamicFilterReadError::Refused(format!(
+                "{address}: dynamic filter entry version {} outside 1..={}",
+                domain.version, response.version
+            )));
+        }
         let envelope = domain.envelope.as_ref().ok_or_else(|| {
             DynamicFilterReadError::Refused(format!(
                 "{address}: dynamic filter domain carries no envelope"

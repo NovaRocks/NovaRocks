@@ -45,7 +45,7 @@ impl Scenario for AggregateResetColdRecovery {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
@@ -59,9 +59,9 @@ impl Scenario for AggregateResetColdRecovery {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(root, deadline)?;
+        let rest = ManagedMvRestFixture::start_aggregate(root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), root, "l3-cold-a")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(
             &root.join("l3-catalog-snapshot"),
             MvExternallyTriggeredRefresh::CATALOG,

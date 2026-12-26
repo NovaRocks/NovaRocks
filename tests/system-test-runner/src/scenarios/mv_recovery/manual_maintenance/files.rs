@@ -156,7 +156,7 @@ pub(super) fn run(
     ensure!(view_metadata(context, rest, RESULT)? == view);
     for path in old.keys() {
         ensure!(
-            fixture.rest_fixture().object_exists(path)?,
+            fixture.rest_fixture()?.object_exists(path)?,
             "expiry deleted a retained data file {path}"
         );
     }
@@ -284,7 +284,7 @@ fn check_orphans(
     tables: &Tables,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let store = fixture.rest_fixture().object_store();
+    let store = fixture.rest_fixture()?.object_store();
     let reader = TableReader::new(fixture);
     let before = tables.load(context, rest)?;
     let mut baits = Vec::new();
@@ -382,7 +382,7 @@ fn check_conflicts(
     tables: &Tables,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let store = fixture.rest_fixture().object_store();
+    let store = fixture.rest_fixture()?.object_store();
     let original = tables.load(context, rest)?;
     let roots = [location(&original[0])?, location(&original[1])?];
     let baits = roots.map(|root| format!("{root}/data/protected-bait"));
@@ -554,7 +554,7 @@ fn projection_view_overlap(
     let original = load_metadata(context, rest, "ns", &s)?;
     let view = view_metadata(context, rest, name)?;
     let root = location(&view)?;
-    let store = fixture.rest_fixture().object_store();
+    let store = fixture.rest_fixture()?.object_store();
     let bait = format!("{root}/data/view-bait");
     store.write(&bait, b"view".to_vec())?;
     let changed = commit_updates(

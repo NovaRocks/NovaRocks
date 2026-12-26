@@ -126,7 +126,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
     ) -> Result<ScenarioLaunchConfig> {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
@@ -918,7 +918,7 @@ impl Scenario for MvConcurrentExternalRefresh {
     ) -> Result<ScenarioLaunchConfig> {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
@@ -1013,7 +1013,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 "actor-b",
             )?;
             let objects =
-                S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+                S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
             let mut input = rest.static_launch_with_s3(
                 &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
@@ -1396,7 +1396,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                     .as_ref()
                     .context("missing independent object oracle")?
                     .rest
-                    .rest_fixture()
+                    .rest_fixture()?
                     .object_exists(location)
             };
             private_aggregate_concurrent::verify_state_commit_races(
@@ -4216,7 +4216,7 @@ impl Scenario for MvRewriteBindingBarrier {
             .map_or(rest.rest_uri(), PublicationCatalogFixture::uri);
         let objects = self
             .selective_projection
-            .then(|| S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30)))
+            .then(|| S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30)))
             .transpose()?;
         let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("managed-catalog"),
@@ -4224,7 +4224,7 @@ impl Scenario for MvRewriteBindingBarrier {
             endpoint,
             objects
                 .as_ref()
-                .map_or(rest.object_store_endpoint(), S3WriteFault::endpoint),
+                .map_or(rest.object_store_endpoint()?, S3WriteFault::endpoint),
         )?;
         if objects.is_some() {
             disable_observation_caches(&mut launch);

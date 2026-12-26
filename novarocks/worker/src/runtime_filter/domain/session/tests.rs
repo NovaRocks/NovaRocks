@@ -318,6 +318,7 @@ fn only_authorized_content_demand_emits_empty_after_every_producer_closes() {
         .unwrap()
         .with_coordinator_feedback_publication(
             WorkerCoordinatorFeedbackPublication::new(
+                instance(37),
                 BackendMaterializationOwner::Aggregator,
                 digest,
                 1024,
@@ -459,6 +460,7 @@ fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_close
         )
         .unwrap();
         let publication = WorkerCoordinatorFeedbackPublication::new(
+            task,
             BackendMaterializationOwner::DirectSource,
             digest,
             budget,
@@ -492,7 +494,13 @@ fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_close
             .unwrap();
             let install = BackendParticipantInstall::new(identity, 1, [channel.clone()], routing);
             if owner == 1 {
-                assert_eq!(install.unwrap().required_scope_feedback_task(), Some(task));
+                assert_eq!(
+                    install.unwrap().channels()[&id]
+                        .coordinator_feedback_publication()
+                        .unwrap()
+                        .task_key(),
+                    task
+                );
             } else {
                 assert!(install.is_err());
             }
@@ -718,6 +726,7 @@ fn owned_complete_once_session(
             panic!("expected membership contract");
         };
         let publication = WorkerCoordinatorFeedbackPublication::new(
+            instance(37),
             BackendMaterializationOwner::DirectSource,
             schema.digest(),
             budget,
@@ -918,7 +927,9 @@ fn complete_once_feedback_range_includes_keys_after_artifact_exhaustion() {
             owned_complete_once_session(128, profile.clone(), Some(budget));
         let feedback = Arc::new(Feedback::default());
         let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
-        session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
+        if !reverse {
+            session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
+        }
         let RuntimeFilterBindOutcome::Bound(producer) = session
             .open_producer(
                 instance(37),
@@ -950,6 +961,11 @@ fn complete_once_feedback_range_includes_keys_after_artifact_exhaustion() {
         producer
             .close_partition(partition, ProducerSequence::new(2))
             .unwrap();
+        if reverse {
+            assert!(feedback.0.lock().unwrap().is_empty());
+            session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
+        }
+        session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
         let receipts = feedback.0.lock().unwrap();
         let [WorkerCoordinatorFeedbackOutcome::CanonicalDomain(bytes)] = receipts.as_slice() else {
             panic!("one canonical range must be published");
