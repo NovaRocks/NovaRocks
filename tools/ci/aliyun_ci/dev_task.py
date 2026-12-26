@@ -134,12 +134,12 @@ class Actions:
 
 
 def make_request(opening, action, identifier):
+    from .instance.dev_privileged import checkout_path
     task, attempt, number = opening['task'], opening['attempt'], action['slot']
     prep = opening['preparation_sha']
     home = opening['ssh']['home']
-    checkout = f'{home}/.novarocks-dev/{task}/{attempt}/checkout'
     request = {'schema': 1, 'task': task, 'attempt': attempt, 'round': number, 'instance_id': identifier,
-            'user': opening['ssh']['user'], 'home': home, 'checkout': checkout,
+            'user': opening['ssh']['user'], 'home': home,
             'image_id': opening['template']['image_id'], 'image_mode': opening['template']['mode'],
             'test': action['test'], 'sha': action['sha'], 'tree': action['tree'], 'rust_filter': action['rust_filter'],
             'bundle_sha256': action['bundle_sha256'], 'preparation_sha': prep,
@@ -149,6 +149,9 @@ def make_request(opening, action, identifier):
                              'bucket': opening['data']['bucket'],
                              'root_prefix': f"{opening['data']['prefix']}/{task}/{attempt}/"},
             'deadline': opening['deadline'], 'qualify': opening['qualify']}
+    if 'disk_owner' in opening:
+        request['checkout_layout'] = 'fixed'
+    request['checkout'] = str(checkout_path(request, Path(request['round_dir'])))
     if opening.get('image_binding'):
         from .dev_image_binding import digest
         request['image_binding_sha256'] = digest(opening['image_binding'])

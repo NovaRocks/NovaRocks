@@ -110,10 +110,12 @@ def import_bundle(bundle, manifest, destination, *, reuse=False):
     with bundle.open('rb') as source:
         if hashlib.file_digest(source, 'sha256').hexdigest() != manifest['bundle_sha256']:
             raise ValueError('source bundle SHA-256 differs')
+    current = None
     if reuse and destination.exists():
         if destination.is_symlink() or _git(destination, 'rev-parse', '--show-toplevel').decode().strip() != str(destination.resolve()):
             raise ValueError('existing source checkout is not the original worktree root')
         _clean(destination)
+        current = _identity(destination)[0]
     else:
         destination.mkdir(mode=0o750, parents=True, exist_ok=False)
         _git(destination, 'init', '--quiet')
@@ -121,7 +123,9 @@ def import_bundle(bundle, manifest, destination, *, reuse=False):
     _git(destination, 'fetch', '--quiet', '--no-tags', str(bundle), 'HEAD')
     if _git(destination, 'rev-parse', 'FETCH_HEAD^{commit}').decode().strip() != manifest['sha']:
         raise ValueError('source bundle HEAD differs from the requested commit')
-    _git(destination, '-c', 'core.hooksPath=/dev/null', 'checkout', '--no-overwrite-ignore', '--quiet', '--detach', manifest['sha'])
+    # A redundant checkout changes logs/HEAD, a build identity input.
+    if current != manifest['sha']:
+        _git(destination, '-c', 'core.hooksPath=/dev/null', 'checkout', '--no-overwrite-ignore', '--quiet', '--detach', manifest['sha'])
     if _identity(destination) != (manifest['sha'], manifest['tree']):
         raise ValueError('imported source commit/tree differs')
     actual = _members(destination, manifest['sha'])

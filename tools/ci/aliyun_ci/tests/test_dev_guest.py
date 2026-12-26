@@ -40,6 +40,19 @@ class GuestTest(unittest.TestCase):
         self.end = dev_round.packet(self.req, 'end', exit_code=0, sql='passed', cleanup='passed',
                                     writers_exited=True)
 
+    def test_retained_checkout_rejects_redirects_and_unknown_layouts(self):
+        run = self.root / 'task' / '1' / 'rounds' / '1'
+        run.mkdir(parents=True)
+        path = self.root / 'build' / 'checkout'
+        request = dict(checkout_layout='fixed', checkout=str(path))
+        self.assertEqual(path, dev_privileged.verify_checkout(request, run))
+        for bad in (dict(checkout=str(self.root / 'checkout')), dict(checkout_layout='unknown')):
+            with self.assertRaises(ValueError):
+                dev_privileged.verify_checkout({**request, **bad}, run)
+        (self.root / 'build').symlink_to(run)
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            dev_privileged.verify_checkout(request, run)
+
     def test_worker_launch_grants_native_roles_the_local_rust_service_fd_limit(self):
         request = dict(self.req, deadline=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())
         account = SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_name='ubuntu', pw_dir='/home/ubuntu')
@@ -53,7 +66,7 @@ class GuestTest(unittest.TestCase):
         run.mkdir(parents=True)
         store = dict(kind='aliyun-oss', region='cn-beijing', bucket='test-bucket',
                      role_name='test-role', root_prefix='tasks/test/1/')
-        request = dict(self.req, object_store=store, preparation_root=str(self.root),
+        request = dict(self.req, object_store=store, preparation_root=str(self.root), checkout=str(self.root / 'checkout'),
                        preparation_sha=self.req['sha'], image_mode='cold', qualify=False)
         job = workload.Workload(request, run, lambda *args, **kwargs: None)
         publication = job.checkout / 'docker/iceberg-rest/runtime/local'

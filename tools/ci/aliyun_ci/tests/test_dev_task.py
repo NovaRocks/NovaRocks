@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 from aliyun_ci.config import validate_config
 from aliyun_ci import dev_cloud as cloud
-from aliyun_ci.dev_task import close_dev, run_dev, status_dev
+from aliyun_ci.dev_task import close_dev, make_request, run_dev, status_dev
 from aliyun_ci.dev_timing import first_query
 from aliyun_ci.ports import APIError
 from aliyun_ci import source_bundle
@@ -549,6 +549,18 @@ class DevTests(unittest.TestCase):
         self.store.values[key] = cloud.encode(record)
         self.assertTrue(self.run_round()['passed'])
         self.assertNotIn('ImageId', self.ecs.calls_for('RunInstances')[0])
+
+    def test_only_the_checkout_follows_the_work_disk(self):
+        opening = cloud.open_attempt(self.cfg, self.store, 'feature-a', False, lambda: NOW, ecs=self.ecs)
+        action = dict(slot=1, sha=self.sha, tree='b'*40, test='rust', rust_filter=None, bundle_sha256='3'*64)
+        original = make_request(opening, action, 'i-original')
+        self.assertNotIn('checkout_layout', original)
+        first, second = [make_request(dict(opening, disk_owner=1, attempt=n), action, f'i-{n}') for n in (1, 2)]
+        self.assertEqual(first['checkout'], second['checkout'])
+        self.assertEqual(first['home'] + '/.novarocks-dev/build/checkout', first['checkout'])
+        self.assertEqual(original['round_dir'], first['round_dir'])
+        self.assertNotEqual(first['round_dir'], second['round_dir'])
+        self.assertNotEqual(first['object_store'], second['object_store'])
 
     def test_qualification_probe_is_registered_before_guest_dispatch_and_bound_to_original_scope(self):
         self.run_round(qualify=True)

@@ -152,7 +152,8 @@ class Workload:
     def __init__(self, request, directory, event):
         self.request, self.directory, self.event = request, directory, event
         self.preparation = Path(request['preparation_root'])
-        self.checkout = directory.parent.parent / 'checkout'
+        from .dev_privileged import verify_checkout
+        self.checkout = verify_checkout(request, directory)
         self.writers_exited, self.cleanup = True, 'passed'
         self.sql = self.sdk_probe = 'not_run'
         self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', GIT_TERMINAL_PROMPT='0')

@@ -76,6 +76,22 @@ class SourceBundleTests(unittest.TestCase):
         self.assertEqual(4, fact['members_verified'])
         self.assertEqual(manifest, json.loads((self.root / 'carrier/source.json').read_text()))
 
+    def test_reimport_same_commit_verifies_members_without_changing_build_inputs(self):
+        manifest = source_bundle.create(self.repo, self.root / 'carrier')
+        bundle = self.root / 'carrier/source.bundle'
+        dest = self.root / 'checkout'
+        source_bundle.import_bundle(bundle, manifest, dest)
+        inputs = [dest / 'one.txt', dest / '.git/logs/HEAD']
+        before = [(path.stat().st_mtime_ns, path.read_bytes()) for path in inputs]
+        source_bundle.import_bundle(bundle, manifest, dest, reuse=True)
+        self.assertEqual(before, [(path.stat().st_mtime_ns, path.read_bytes()) for path in inputs])
+        with self.assertRaisesRegex(ValueError, 'member manifest'):
+            source_bundle.import_bundle(bundle, dict(manifest, members=[]), dest, reuse=True)
+        (dest / 'pending').write_text('uncommitted')
+        with self.assertRaisesRegex(ValueError, 'untracked'):
+            source_bundle.import_bundle(bundle, manifest, dest, reuse=True)
+        self.assertEqual('uncommitted', (dest / 'pending').read_text())
+
     def test_dirty_or_wrong_sha_is_rejected_before_creating_carrier(self):
         for dirty in ('tracked', 'untracked'):
             with self.subTest(dirty=dirty):
