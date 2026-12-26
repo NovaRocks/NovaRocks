@@ -363,9 +363,10 @@ impl Scenario for ResourceRecoveryPolicy {
             statements.push(join_budget::statement(&case.sql(case.budget.limit()?)));
         }
         statements.push(observed_statement(JOIN_RECOVERY_SQL));
-        Ok(Some(self.intent.freeze(
+        Ok(Some(self.intent.freeze_memory(
             statements,
-            &[],
+            &Default::default(),
+            None,
             cluster_size,
             deadline,
         )?))

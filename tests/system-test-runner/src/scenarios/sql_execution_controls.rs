@@ -829,6 +829,13 @@ impl SqlIntentOwner {
                 }
                 let mut bind = json!({"action":format!("bind-{action}"),"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
                 let mut observe = json!({"action":action,"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"max_events":16384});
+                if matches!(refinement, Some(StatementRefinement::Memory(..)))
+                    && action
+                        == novarocks_observation_markers::ObservationAction::ExchangeSnapshot
+                            .as_str()
+                {
+                    observe["memory_events_only"] = json!(true);
+                }
                 if let Some(attempt) = attempt {
                     ensure!(
                         attempt > 0,
