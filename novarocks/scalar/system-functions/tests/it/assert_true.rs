@@ -303,8 +303,20 @@ fn insert_guard_is_trusted_only_and_fails_both_false_and_unknown() {
         CallBinding::Trusted(&id),
         &args,
     );
-    let conditions: ArrayRef = Arc::new(BooleanArray::from(vec![Some(true), Some(false), None]));
-    let expected: ArrayRef = Arc::new(BooleanArray::from(vec![Some(true), None, None]));
+    let conditions: ArrayRef = Arc::new(BooleanArray::from(vec![
+        Some(true),
+        Some(false),
+        Some(true),
+        None,
+        Some(true),
+    ]));
+    let expected: ArrayRef = Arc::new(BooleanArray::from(vec![
+        Some(true),
+        None,
+        Some(true),
+        None,
+        Some(true),
+    ]));
     let denied = || ExpectedRow::RowError {
         message: INSERT_ROW_FILTER_MESSAGE,
         public_diagnostic: None,
@@ -312,11 +324,17 @@ fn insert_guard_is_trusted_only_and_fails_both_false_and_unknown() {
     };
     check_scalar(&ScalarCase::new(
         call,
-        3,
+        5,
         &[EvaluatedArgument::Column(&conditions)],
         &FunctionValueType::new(DataType::Boolean, false),
         Some(&expected),
-        &[ExpectedRow::Value, denied(), denied()],
+        &[
+            ExpectedRow::Value,
+            denied(),
+            ExpectedRow::Value,
+            denied(),
+            ExpectedRow::Value,
+        ],
     ))
     .unwrap();
 }
