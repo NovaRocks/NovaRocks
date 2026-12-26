@@ -122,6 +122,7 @@ impl<'control> RowWork<'control> {
                     error.failure_fact().reason(),
                     kernel_reason::INVALID_QDIGEST
                         | kernel_reason::INVALID_QDIGEST_QUANTILE
+                        | kernel_reason::INVALID_SETDIGEST
                         | kernel_reason::INVALID_TDIGEST
                         | kernel_reason::INVALID_TDIGEST_QUANTILE
                         | novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
@@ -135,6 +136,68 @@ impl<'control> RowWork<'control> {
             )),
             Ok(value) => Ok(value),
         }
+    }
+
+    /// Extract only the declared HLL slice. Its consumer owns HLL validation.
+    pub fn setdigest_hll<'a>(
+        &self,
+        bytes: &'a [u8],
+        safe: bool,
+    ) -> Result<Option<&'a [u8]>, RowFailure> {
+        self.digest_operation(|control| {
+            match crate::public_setdigest::setdigest_hll_bytes(bytes, control) {
+                Err(error)
+                    if safe
+                        && error.failure_fact().reason() == kernel_reason::INVALID_SETDIGEST =>
+                {
+                    Ok(None)
+                }
+                result => result.map(Some),
+            }
+        })
+    }
+
+    fn read_setdigest(
+        &self,
+        bytes: &[u8],
+    ) -> Result<crate::public_setdigest::PublicSetDigest, RowFailure> {
+        let host = self.host.cloned().ok_or_else(|| {
+            crate::kernel_control::invalid("SetDigest requires an allocation host")
+        })?;
+        self.digest_operation(|control| {
+            crate::public_setdigest::PublicSetDigest::from_bytes(bytes, host, control)
+        })
+    }
+
+    pub fn setdigest_cardinality(&self, bytes: &[u8]) -> Result<i64, RowFailure> {
+        let sketch = self.read_setdigest(bytes)?;
+        self.digest_operation(|control| sketch.cardinality(control))
+    }
+
+    pub fn setdigest_jaccard(&self, left: &[u8], right: &[u8]) -> Result<f64, RowFailure> {
+        let a = self.read_setdigest(left)?;
+        let b = self.read_setdigest(right)?;
+        self.digest_operation(|control| a.jaccard_index(&b, control))
+    }
+
+    pub fn setdigest_intersection(&self, left: &[u8], right: &[u8]) -> Result<i64, RowFailure> {
+        let a = self.read_setdigest(left)?;
+        let b = self.read_setdigest(right)?;
+        self.digest_operation(|control| a.intersection_cardinality(&b, control))
+    }
+
+    /// Keep the allocated sample scoped to this row, including output failure.
+    pub fn setdigest_hash_counts(
+        &self,
+        bytes: &[u8],
+        mut append: impl FnMut(i64, i16) -> Result<(), RowFailure>,
+    ) -> Result<(), RowFailure> {
+        let sketch = self.read_setdigest(bytes)?;
+        for entry in sketch.hash_counts() {
+            self.charge(1)?;
+            append(entry.key, entry.count)?;
+        }
+        Ok(())
     }
 
     /// TDigest decodes on CAST. Only malformed input makes TRY_CAST null.

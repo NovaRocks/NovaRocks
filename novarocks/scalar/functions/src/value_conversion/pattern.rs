@@ -76,12 +76,16 @@ pub enum Conversion {
     TryBinaryToSketch(SketchDomain),
     SketchToBinary(SketchDomain),
     TrySketchToBinary(SketchDomain),
+    SetDigestToHll,
+    TrySetDigestToHll,
 }
 
 impl Conversion {
     pub(crate) fn canonical(self) -> &'static str {
         use SketchDomain::*;
         match self {
+            Self::SetDigestToHll => "cast(setdigest)->hyperloglog",
+            Self::TrySetDigestToHll => "try_cast(setdigest)->hyperloglog",
             Self::BinaryToSketch(HyperLogLog) => "cast(varbinary)->hyperloglog",
             Self::TryBinaryToSketch(HyperLogLog) => "try_cast(varbinary)->hyperloglog",
             Self::SketchToBinary(HyperLogLog) => "cast(hyperloglog)->varbinary",
@@ -142,6 +146,8 @@ impl Conversion {
                 | Self::TryBinaryToSketch(_)
                 | Self::SketchToBinary(_)
                 | Self::TrySketchToBinary(_)
+                | Self::SetDigestToHll
+                | Self::TrySetDigestToHll
                 | Self::TryTemporal
                 | Self::TryTemporalZone
                 | Self::TryTemporalClock
@@ -161,9 +167,14 @@ impl Conversion {
         target: &FunctionValueType,
         safe: bool,
     ) -> Option<Self> {
-        use novarocks_scalar_types::ValueKind::{Binary, Nominal};
+        use novarocks_scalar_types::{
+            ValueKind::{Binary, Nominal},
+            ValueLogicalType as L,
+        };
         Some(
             match (source.value_type().kind(), target.value_type().kind(), safe) {
+                (Nominal(L::SetDigest), Nominal(L::HyperLogLog), false) => Self::SetDigestToHll,
+                (Nominal(L::SetDigest), Nominal(L::HyperLogLog), true) => Self::TrySetDigestToHll,
                 (Binary, Nominal(t), false) => Self::BinaryToSketch(SketchDomain::for_value(t)?),
                 (Binary, Nominal(t), true) => Self::TryBinaryToSketch(SketchDomain::for_value(t)?),
                 (Nominal(t), Binary, false) => Self::SketchToBinary(SketchDomain::for_value(t)?),
