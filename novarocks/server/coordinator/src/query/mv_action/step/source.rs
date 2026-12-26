@@ -1258,20 +1258,24 @@ impl Body {
             && let Some(controls) = &self.input.services.controls
         {
             let target = self.product_target.as_ref().unwrap();
-            controls
-                .recovery_async(
-                    target.catalog().unwrap(),
-                    target.namespace(),
-                    target.name(),
-                    "data-prepared",
-                )
-                .await
-                .map_err(|error| {
+            let hold = controls.recovery_async(
+                target.catalog().unwrap(),
+                target.namespace(),
+                target.name(),
+                "data-prepared",
+            );
+            // The client's DELETE returns only after this statement settles, so
+            // it cannot release the hold first. A cancelled statement leaves
+            // the hold and meets the ordinary product check below.
+            tokio::select! {
+                held = hold => held.map_err(|error| {
                     domain_error(MvApplicationError::new(
                         MvApplicationErrorKind::Engine,
                         error,
                     ))
-                })?;
+                })?,
+                _ = self.cancellation.cancelled() => {}
+            }
         }
         // Install its original receiver before any dependency recheck can suspend.
         self.precommit = Some(self.turn(&source.io));

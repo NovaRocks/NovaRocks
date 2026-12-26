@@ -518,6 +518,11 @@ fn require_independent_membership_links(
                 && row.verified_process_id().ok() == Some(process)
         })
     })?;
+    // Waiting out the real 30 s registration lifetime stays in the explicit
+    // scenario. The topology tests decide expiry on their own clock.
+    if !iceberg {
+        return query_membership(context, "after Control recovered", iceberg);
+    }
 
     context.handle().block_worker_announcements(true)?;
     let outage = (|| -> Result<()> {
