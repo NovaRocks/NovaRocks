@@ -2040,16 +2040,11 @@ mod branch_delete_tests {
 
     #[test]
     fn delete_enters_the_original_root_before_selecting_compute() {
-        for (sql, window_class) in [
-            ("DELETE FROM lake.db.t", ResultWindowClass::Local),
-            (
-                "DELETE FROM lake.db.t WHERE FALSE",
-                ResultWindowClass::Internal,
-            ),
-            (
-                "DELETE FROM lake.db.t WHERE id = 9",
-                ResultWindowClass::Internal,
-            ),
+        // Even without WHERE a target row filter can require a worker scan.
+        for sql in [
+            "DELETE FROM lake.db.t",
+            "DELETE FROM lake.db.t WHERE FALSE",
+            "DELETE FROM lake.db.t WHERE id = 9",
         ] {
             let statement = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
             let TrinoStatementAction::Prepare(preparation) =
@@ -2059,7 +2054,7 @@ mod branch_delete_tests {
             };
             let plan = preparation_plan(&preparation).unwrap();
             assert_eq!(plan.admission.kind, StatementKind::Delete);
-            assert_eq!(plan.window_class, window_class);
+            assert_eq!(plan.window_class, ResultWindowClass::Internal);
         }
     }
 
