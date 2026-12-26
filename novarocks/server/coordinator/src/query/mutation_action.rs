@@ -737,10 +737,11 @@ impl GovernedStatementResidual for MutationResidual {
         self.busy = true;
         let mut pending = false;
         if let Some(io) = &self.io {
-            if let Err(error) = io.poll_continuing(cx) {
-                self.continuation_error = Some(error);
-                self.busy = false;
-                return Poll::Ready(Err(self.health.clone()));
+            // An ordinary refusal, such as a request stopped by the planning
+            // limit, does not show that the original I/O is still running.
+            // The actual quiescence below decides that.
+            if let Err(error) = io.poll_actual_progress_continuing(cx) {
+                self.continuation_error.get_or_insert(error);
             }
             if let Some(health) = io.health_failure() {
                 self.busy = false;
@@ -766,18 +767,17 @@ impl GovernedStatementResidual for MutationResidual {
             return Poll::Pending;
         }
         if let Some(io) = &self.io {
-            match io.poll_quiescent_continuing(cx) {
+            match io.poll_actual_exit(cx) {
                 Poll::Pending => {
                     self.local_pending = true;
                     self.busy = false;
                     return Poll::Pending;
                 }
-                Poll::Ready(Err(error)) => {
-                    self.continuation_error = Some(error);
+                Poll::Ready(Err(health)) => {
                     self.busy = false;
-                    return Poll::Ready(Err(self.health.clone()));
+                    return Poll::Ready(Err(health));
                 }
-                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Ok(_)) => {}
             }
         }
         if pending {

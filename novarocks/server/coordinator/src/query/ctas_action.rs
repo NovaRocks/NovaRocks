@@ -1277,15 +1277,17 @@ impl CtasSource {
                             return Poll::Pending;
                         }
                         if !self.target_abort.started {
-                            let root_owner = owner.execution_owner_slot().as_ref().unwrap();
-                            match self.io.poll_quiescent(root_owner, cx) {
+                            match self.io.poll_actual_exit(cx) {
                                 Poll::Pending => return Poll::Pending,
-                                Poll::Ready(Err(error)) => {
-                                    self.continuation_error = Some(error);
-                                    self.close_failure = Some(self.health.clone());
+                                Poll::Ready(Err(health)) => {
+                                    self.close_failure = Some(health);
                                     return Poll::Pending;
                                 }
-                                Poll::Ready(Ok(())) => {}
+                                Poll::Ready(Ok(observed)) => {
+                                    if self.continuation_error.is_none() {
+                                        self.continuation_error = observed.into_ordinary_failure();
+                                    }
+                                }
                             }
                             self.target_abort.start(abort_governed_ctas_target(
                                 target.handle.clone(),
@@ -1316,14 +1318,19 @@ impl CtasSource {
                         .original_owner()
                         .is_none()
                     {
-                        let root_owner = owner.execution_owner_slot().as_ref().unwrap();
-                        match self.io.poll_quiescent(root_owner, cx) {
+                        match self.io.poll_actual_exit(cx) {
                             Poll::Pending => return Poll::Pending,
-                            Poll::Ready(Err(error)) => {
-                                self.fail(internal_error(error.to_string()));
+                            Poll::Ready(Err(health)) => {
+                                self.close_failure = Some(health);
                                 return Poll::Pending;
                             }
-                            Poll::Ready(Ok(())) => {}
+                            Poll::Ready(Ok(observed)) => {
+                                // The first selected cause stays. Every request
+                                // has exited, so the statement can settle now.
+                                if let Some(error) = observed.into_ordinary_failure() {
+                                    self.fail(internal_error(error.to_string()));
+                                }
+                            }
                         }
                     }
                     drop(self.ready.take());
@@ -1662,7 +1669,7 @@ impl GovernedStatementResidual for CtasResidual {
         if !physical_pending {
             // Release actual IO slots even while an Unknown/cleanup inventory
             // remains retained by this same Root and exact Connector lease.
-            match source.io.poll_actual_quiescent_continuing(cx) {
+            match source.io.poll_actual_exit(cx) {
                 Poll::Pending => {
                     self.local_pending = true;
                     physical_pending = true;
