@@ -431,6 +431,29 @@ class EnvironmentTests(unittest.TestCase):
         self.assertFalse(self.commands_matching("apt-get"))
         self.assertFalse(self.commands_matching("curl"))
 
+    def test_default_ci_image_and_worker_use_only_rest_inputs_and_pinned_checks(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu26-amd64.json")
+        self.commands.daemon_mirrors = self.profile["docker_registry_mirrors"]
+        image = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account, commands=self.commands,
+                                       system_root=self.system, oss_image_inputs=True, default_ci=True)
+        with patch.object(image, "ensure_executable") as install:
+            image.prepare()
+        self.assertEqual([c.args for c in install.call_args_list], [
+            ("nextest", "cargo-nextest"), ("cargo-deny", "cargo-deny"), ("cargo-machete", "cargo-machete")])
+        worker, _ = self.cloud_installer()
+        worker.default_ci = True
+        with patch.object(worker, "ensure_executable"):
+            worker.prepare()
+        provisions = [args for args, _ in self.commands.calls if args[0].endswith("/provision.sh")]
+        self.assertEqual(2, len(provisions))
+        for args in provisions:
+            self.assertIn("--without-spark", args)
+            self.assertFalse(any(arg.startswith("iceberg-spark-base=") for arg in args))
+        [compose] = [args for args, _ in self.commands.calls if "fixture-compose" in args]
+        self.assertEqual(compose[-2:], ["rest", "rest-mv"])
+        self.commands.shared_services = "rest\nrest-mv\n"
+        self.assertEqual(["rest", "rest-mv"], worker.fixture(prepare=False)["services"])
+
     def test_image_inputs_reject_task_config_and_unrelated_profiles(self):
         for profile, config in ((self.profile, None),
                                 (dict(self.profile, object_store_kind="aliyun-oss"), self.root / "task.json")):
@@ -811,13 +834,13 @@ class EnvironmentTests(unittest.TestCase):
         destination = self.home / ".cargo/bin/cargo-nextest"
         destination.parent.mkdir(parents=True)
         destination.write_bytes(b"wrong-content-with-same-version")
-        self.installer.ensure_nextest()
+        self.installer.ensure_executable("nextest", "cargo-nextest")
         self.assertEqual(destination.read_bytes(), b"nextest-executable")
         download, = self.commands_matching("curl")
         self.assertEqual(download[download.index("--retry") + 1], "2")
         self.assertIn("--retry-all-errors", download)
         self.commands.calls.clear()
-        self.installer.ensure_nextest()
+        self.installer.ensure_executable("nextest", "cargo-nextest")
         self.assertFalse(self.commands_matching("curl"))
 
     def test_archive_executable_hash_mismatch_preserves_existing_binary(self):
@@ -826,7 +849,7 @@ class EnvironmentTests(unittest.TestCase):
         destination.write_bytes(b"previous-executable")
         self.inputs["nextest"]["executable_sha256"] = "f" * 64
         with self.assertRaisesRegex(linux.EnvironmentFailure, "archive executable SHA-256"):
-            self.installer.ensure_nextest()
+            self.installer.ensure_executable("nextest", "cargo-nextest")
         self.assertEqual(destination.read_bytes(), b"previous-executable")
 
     def test_check_detects_missing_login_source_without_repairing_it(self):

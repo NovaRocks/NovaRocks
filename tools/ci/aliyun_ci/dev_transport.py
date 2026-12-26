@@ -149,9 +149,26 @@ printf '%s %s %s\n' "$ID" "$VERSION_ID" "$(uname -m)"
 
 
 @contextmanager
-def guest_connection(factory, *args):
-    guest = factory(*args)
+def guest_connection(factory, config, ecs, opening, instance, directory, timeline, now, sleep, *, oss=None):
+    retained = 'disk_owner' in opening
+    if retained:
+        from . import dev_cloud as cloud, dev_disk
+        disk = dev_disk.original(config, oss, opening)
+        if not disk:
+            raise ValueError('no original work disk receipt')
+        volume_key = dev_disk.root(config, opening) + '/volume.json'
+        volume = cloud.optional(oss, volume_key)
+        opening = dict(opening, original_disk_id=disk['disk_id'], volume=volume)
+    guest = factory(config, ecs, opening, instance, directory, timeline, now, sleep)
     try:
+        if retained:
+            record = guest.storage['layout']
+            identity = {k: record[k] for k in ('disk_id', 'uuid', 'label', 'size_gib', 'user', 'home', 'uid', 'gid', 'root', 'bindings')}
+            if (record['format_state'] != 'formatted' or identity['disk_id'] != disk['disk_id']
+                    or identity['uuid'] != disk['request']['uuid'] or cloud.elect(oss, volume_key, identity) != identity):
+                raise ValueError('mounted filesystem differs from original work disk')
+            observation = cloud.attempt_root(config, opening) + '/storage/' + timeline.observer + '.json'
+            cloud.elect(oss, observation, guest.storage)
         yield guest
     finally:
         close = getattr(guest, 'close', None)
@@ -200,7 +217,7 @@ class SSHGuest:
                           'apt-get update && apt-get install -y --no-install-recommends python3; fi\n' + script)
             return self._cloud(script, name)
 
-        disk = dev_storage.prepare_guest(config, ecs, opening, self.instance_id, prepare_storage)
+        disk = self.storage = dev_storage.prepare_guest(config, ecs, opening, self.instance_id, prepare_storage)
         (directory / 'storage.json').write_text(json.dumps(disk, sort_keys=True) + '\n')
         key = None if self.workbench else opening['ssh'].get('public_key')
         source_account = None if self.workbench else opening['ssh'].get('bootstrap_from')

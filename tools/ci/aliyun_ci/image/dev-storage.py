@@ -41,12 +41,12 @@ def output(*args):
     return subprocess.check_output([str(a) for a in args], text=True).strip()
 
 
-def select_device(disk, *, strict_serial=False):
+def select_device(disk, *, strict_serial=False, require_serial=False):
     devices = json.loads(output('lsblk', '--json', '--tree', '--bytes', '-o',
                                 'NAME,PATH,TYPE,SIZE,SERIAL,MOUNTPOINTS,MAJ:MIN'))['blockdevices']
     serials = {disk['DiskId'], disk['DiskId'].removeprefix('d-')}
     named = [d for d in devices if d['type'] == 'disk' and (d.get('serial') or '').strip() in serials]
-    if not named:
+    if not named and not require_serial:
         cloud = disk.get('Device') or ''
         if not re.fullmatch('/dev/(?:x?v|s)d[b-z]', cloud):
             raise ValueError('cloud disk lacks an exact guest device or serial mapping')
@@ -111,16 +111,52 @@ def check_system_tools(home):
             raise ValueError('worker fstab would relocate preinstalled tools')
 
 
+def retained_identity(args, dev, home, device, probe, metadata, recorded):
+    disk = args['disk']
+    stores = stores_for(home, SYSTEM_TOOLS)
+    identity = dict(disk_id=disk['DiskId'], size_gib=disk['Size'], uuid=str(uuid.UUID(args['initial_uuid'])),
+                    label=LABEL, user=dev.pw_name, uid=dev.pw_uid, gid=dev.pw_gid, home=str(home),
+                    root=str(MOUNT), bindings={k: str(v) for k, v in stores.items()})
+    volume = args['volume']
+    if volume is not None and volume != identity:
+        raise ValueError('original filesystem account, path or disk identity differs')
+    if recorded and any(recorded.get(k) != v for k, v in identity.items()):
+        raise ValueError('local binding conflicts with original work disk')
+    for line in FSTAB.read_text().splitlines():
+        fields = line.split('#', 1)[0].split()
+        if len(fields) >= 2 and (Path(fields[1]) in (MOUNT, *stores.values())
+                                or fields[0] in (device['path'], 'UUID=' + identity['uuid'], 'LABEL=' + LABEL)):
+            raise ValueError('retained work disk cannot be mounted through fstab')
+    for target in (MOUNT, *stores.values()):
+        if target.resolve() != target or (target.exists() and not mountpoint(target) and any(target.iterdir())):
+            raise ValueError(f'retained work disk conflicts with existing path: {target}')
+    if probe.returncode == 0:
+        if (metadata.get('UUID'), metadata.get('TYPE'), metadata.get('LABEL')) != (identity['uuid'], 'ext4', LABEL):
+            raise ValueError('retained filesystem probe does not match original identity')
+        state = 'formatted'
+    elif volume is not None or (recorded and recorded['format_state'] != 'pending'):
+        raise ValueError('previously initialized work disk has no filesystem')
+    else:
+        state = 'pending'
+    record = dict(identity, layout=SYSTEM_TOOLS, format_state=state)
+    if record != recorded:
+        save_record(record)
+    return record
+
+
 def prepare(args):
     layout = args.get('layout')
+    retained = 'initial_uuid' in args
+    if retained and (layout != SYSTEM_TOOLS or 'volume' not in args):
+        raise ValueError('retained disk requires original volume information')
     if layout not in (None, SYSTEM_TOOLS) or args['mode'] not in ('cold', 'prebaked'):
         raise ValueError('unknown development storage layout or startup mode')
     disk = args['disk']
-    if layout == SYSTEM_TOOLS and (disk.get('Type') != 'data' or disk.get('DeleteWithInstance') is not True
+    if layout == SYSTEM_TOOLS and (disk.get('Type') != 'data' or disk.get('DeleteWithInstance') is not (not retained)
             or any(disk.get(k) not in (None, '') for k in ('SnapshotId', 'SourceSnapshotId', 'SourceDiskId', 'ImageId'))
             or not re.fullmatch(r'd-[A-Za-z0-9-]+', str(disk.get('DiskId', '')))
             or type(disk.get('Size')) is not int or disk['Size'] <= 0):
-        raise ValueError('system-tools requires the exact fresh disposable task disk')
+        raise ValueError('system-tools requires the exact fresh disposable task disk or the original retained disk')
     if MOUNT.resolve() != MOUNT or RECORD.resolve() != RECORD:
         raise ValueError('storage control path is a symlink')
     try:
@@ -140,7 +176,7 @@ def prepare(args):
         raise ValueError('development home is a symlink')
     if layout == SYSTEM_TOOLS:
         check_system_tools(home)
-    device = select_device(disk, strict_serial=layout == SYSTEM_TOOLS)
+    device = select_device(disk, strict_serial=layout == SYSTEM_TOOLS, require_serial=retained)
     if layout == SYSTEM_TOOLS:
         allowed = {str(p) for p in (MOUNT, *stores_for(home, layout).values())}
         if any(point and point not in allowed for point in device.get('mountpoints') or []):
@@ -158,7 +194,9 @@ def prepare(args):
         recorded = json.loads(RECORD.read_text())
         if not isinstance(recorded, dict) or not recorded.get('uuid'):
             raise ValueError('invalid saved disk binding')
-    if recorded is None:
+    if retained:
+        recorded = retained_identity(args, dev, home, device, probe, metadata, recorded)
+    elif recorded is None:
         if ((layout is None and args['mode'] != 'cold') or probe.returncode != 2 or metadata
                 or any(device.get('mountpoints') or [])):
             raise ValueError('new filesystem requires an unused blank task data disk')
@@ -217,6 +255,8 @@ def prepare(args):
         if mountpoint(target) != [recorded['uuid'], '/' + name, number]:
             raise ValueError(f'unexpected data binding for {target}')
         entries.append((target, f'{source} {target} none bind,x-systemd.requires-mounts-for={MOUNT} 0 0'))
+    if retained:
+        return {**recorded, 'device': path}
     fstab = FSTAB
     previous = fstab.read_text()
     lines = previous.splitlines()

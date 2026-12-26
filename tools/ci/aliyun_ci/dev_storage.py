@@ -53,7 +53,15 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command):
         raise ValueError('data disk configuration belongs to another launch template')
     expected = (versions[0]['LaunchTemplateData'].get('DataDisks') or {}).get('DataDisk', [])
     bound = opening.get('image_binding')
-    if standard:
+    if 'disk_owner' in opening:
+        from . import dev_disk
+        if expected:
+            raise ValueError('compute-only template cannot supply a work disk')
+        disk = dev_disk.verify_attached(opening, disks, opening['original_disk_id'])
+        observed = dev_disk.inventory(ecs, opening, disk['DiskId'])
+        if not observed or (observed['Status'], observed.get('InstanceId')) != ('In_use', instance_id):
+            raise ValueError('original work disk is not attached to this instance')
+    elif standard:
         expected_disk = binding.work_disk(expected, opening['data_disk_size_gib'])
         if expected_disk != opening['work_disk']:
             raise ValueError('work disk selection differs from the original fixed template')
@@ -68,6 +76,8 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command):
     args = {'disk': disk, 'mode': template['mode'], 'user': opening['ssh']['user'], 'home': opening['ssh']['home']}
     if standard:
         args['layout'] = binding.SYSTEM_TOOLS
+    if 'disk_owner' in opening:
+        args.update(volume=opening['volume'], initial_uuid=opening['work_disk']['uuid'])
     repo = Path(__file__).resolve().parents[3]
     script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
                                       + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()

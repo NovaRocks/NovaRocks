@@ -52,6 +52,18 @@ def read_public_key(path):
 
 def validate_development(data):
     data = dict(data)
+    if 'work_disk' in data:
+        disk = data.pop('work_disk')
+        fields(disk, ('zone_id', 'category', 'performance_level', 'size_gib', 'snapshots'), 'work_disk')
+        positive(disk['size_gib'], 'work_disk.size_gib')
+        if (not isinstance(disk['zone_id'], str) or not isinstance(data.get('region'), str)
+                or not re.fullmatch(re.escape(data['region']) + r'-[a-z0-9]+', disk['zone_id'])
+                or (disk['category'], disk['performance_level']) != ('cloud_essd', 'PL0')):
+            raise ValueError('work_disk requires a zone in the deployment region and ESSD PL0')
+        if disk['snapshots'] is not False:
+            raise ValueError('snapshot selection requires a supported build cache configuration')
+    else:
+        disk = None
     overrides = data.pop('launch_overrides', {})
     if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name'}:
         raise ValueError('unknown development launch override')
@@ -129,4 +141,6 @@ def validate_development(data):
     if sum(duration.values()) < 30:
         raise ValueError('cloud auto release requires at least 30 minutes')
     data['launch_overrides'] = overrides
+    if disk:
+        data['work_disk'] = disk
     return DeploymentConfig(json.loads(json.dumps(data)))

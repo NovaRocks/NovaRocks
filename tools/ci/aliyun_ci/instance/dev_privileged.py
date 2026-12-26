@@ -120,7 +120,8 @@ def execute(verb, directory):
         config.write_text(json.dumps(request['object_store']))
         subprocess.run([prep / 'tools/dev/linux-env.sh', 'prepare', '--user', account.pw_name,
                         '--profile', prep / 'tools/dev/profiles/aliyun-ubuntu24-amd64.json',
-                        '--fixture', 'iceberg-rest', '--object-store-config', config, '--worktree', checkout],
+                        '--fixture', 'iceberg-rest', '--object-store-config', config, '--worktree', checkout,
+                        *(['--default-ci'] if 'checkout_layout' in request else [])],
                        env=clean, check=True)
 
 

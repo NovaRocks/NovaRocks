@@ -413,7 +413,7 @@ def target_version(config, ecs, oss, candidate):
     check_build_profile(candidate)
     selected = {**target, 'image_id': candidate['image_id'], 'mode': 'prebaked'}
     binding.captured_image(ecs, config['region'], candidate)
-    value = binding.make_binding(source, candidate, selected)
+    value = binding.make_binding(source, candidate, selected, independent='work_disk' in config.data)
     oss.put(binding.target_root(config, selected) + '/binding.json', cloud.encode(value), write_once=True)
     return selected, value
 

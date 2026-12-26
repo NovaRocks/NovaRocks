@@ -101,6 +101,40 @@ class WorkerStorageTests(unittest.TestCase):
         return self.storage.prepare({'layout': 'system-tools', 'user': 'dev', 'home': str(self.home),
                                      'disk': self.disk, 'mode': mode, **changes})
 
+    def retained(self, volume=None, **changes):
+        args = dict(initial_uuid='2e759dff-7164-4076-ac2b-b5faaf7bfc06', volume=volume,
+                    disk=dict(self.disk, DeleteWithInstance=False))
+        return self.setup_disk(**{**args, **changes})
+
+    def test_retained_intent_survives_format_interruption_and_system_disk_loss(self):
+        self.interrupt_after_format = True
+        with self.assertRaises(InterruptedError):
+            self.retained()
+        self.assertEqual(self.signature['UUID'], '2e759dff-7164-4076-ac2b-b5faaf7bfc06')
+        self.storage.RECORD.unlink()
+        result = self.retained()
+        self.assertEqual(result['uuid'], self.signature['UUID'])
+        self.assertEqual(self.fstab.read_text(), '# existing system configuration\n')
+        self.assertEqual(len(self.formats), 1)
+        volume = {k: v for k, v in result.items() if k not in ('layout', 'device', 'format_state', 'recovery')}
+        self.storage.RECORD.unlink()
+        self.mounts.clear()
+        self.storage.MOUNT.rename(self.root / 'detached')
+        self.signature.clear()
+        with self.assertRaisesRegex(ValueError, 'no filesystem'):
+            self.retained(volume)
+        self.assertEqual(len(self.formats), 1)
+
+    def test_retained_mount_requires_cloud_serial_and_exact_probe_before_writes(self):
+        self.row['serial'] = ''
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            self.retained()
+        self.row['serial'] = 'volume7'
+        self.signature = dict(UUID='different', TYPE='ext4', LABEL=self.storage.LABEL)
+        with self.assertRaisesRegex(ValueError, 'probe'):
+            self.retained()
+        self.assertFalse(self.mounts or self.formats)
+
     def test_prebaked_worker_reuses_tools_and_initializes_only_its_own_blank_disk(self):
         binary = self.home / '.cargo/bin/rustup'
         binary.parent.mkdir(parents=True)

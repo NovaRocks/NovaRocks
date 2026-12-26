@@ -112,7 +112,7 @@ def restored_data_disks(expected, captured):
     return attached
 
 
-def make_binding(launch, candidate, selected):
+def make_binding(launch, candidate, selected, *, independent=False):
     separate = system_tools(candidate)
     system = next(d for d in candidate['disks'] if d['Type'] == 'system')
     size = launch.get('SystemDisk.Size') or (launch.get('SystemDisk') or {}).get('Size')
@@ -120,7 +120,11 @@ def make_binding(launch, candidate, selected):
     if not launch.get('InstanceType') or not size or int(size) < system['Size'] or not category:
         raise ValueError('target instance type and system disk must accommodate the captured image')
     expected = (launch.get('DataDisks') or {}).get('DataDisk', [])
-    if separate:
+    if independent:
+        if not separate or expected:
+            raise ValueError('independent disks require a system-only image and a compute-only template')
+        attached = []
+    elif separate:
         attached = [work_disk(expected)]
     else:
         attached = restored_data_disks(expected, [disk for disk in candidate['disks'] if disk['Type'] == 'data'])
@@ -142,7 +146,7 @@ def verify_attached(bound, disks, *, selected_work_disk=None):
             or system[0].get('ImageId') not in (None, '', bound['image_id'])
             or system[0].get('SourceSnapshotId') not in (None, '', expected['SnapshotId'])):
         raise ValueError('actual system disk differs from the verified image mapping and target template')
-    if bound.get('storage_layout') == SYSTEM_TOOLS:
+    if bound.get('storage_layout') == SYSTEM_TOOLS and bound['data_disks']:
         return verify_work_disk(selected_work_disk or work_disk(bound['data_disks']), disks)
     data = [d for d in disks if d['Type'] == 'data']
     if len(data) != len(bound['data_disks']):

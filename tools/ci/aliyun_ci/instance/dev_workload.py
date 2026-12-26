@@ -193,7 +193,9 @@ class Workload:
     def prepare_fixture(self):
         cfg = self.directory / 'object-store.json'
         write_json(cfg, self.request['object_store'])
-        install = self.checkout / 'tools/dev/linux-env.sh'
+        managed = 'checkout_layout' in self.request
+        tools = self.preparation if managed else self.checkout
+        install = tools / 'tools/dev/linux-env.sh'
         installed = self.directory.parent.parent / '.installed-fixture.json'
         binding = {k: self.request[k] for k in ('instance_id', 'preparation_sha', 'object_store')}
         if installed.exists() and read_json(installed) != binding:
@@ -202,8 +204,9 @@ class Workload:
         self.event('fixture_start', action='prepare' if cold else 'activate')
         self.cleanup = 'unknown'
         install_args = self.privileged('prepare') if cold else [
-            install, 'activate', '--user', getpass.getuser(), '--profile', self.checkout / PROFILE,
-            '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout]
+            install, 'activate', '--user', getpass.getuser(), '--profile', tools / PROFILE,
+            '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout,
+            *(['--default-ci'] if managed else [])]
         host = json.loads(self.command(install_args, output=True).stdout)['host']
         pub = (self.checkout / 'docker/iceberg-rest/runtime/local').resolve(strict=True)
         # The runner consumes fixture secrets in its environment. Archive only the named public facts.
@@ -230,7 +233,7 @@ class Workload:
             self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host,
             f"{desired['bucket']}.{sdk_host}", f"{desired['bucket']}.{s3_host}"]))
         facts = {'fixture_directory': str(pub), 'compose_project': self.env['NOVA_ENV_COMPOSE_PROJECT'],
-                 'installer_sha': self.request['preparation_sha'] if cold else self.request['sha'],
+                 'installer_sha': self.request['preparation_sha'] if cold or managed else self.request['sha'],
                  'object_store': actual, 'runner_config': str(config), **transport,
                  'preparation_sha': self.request['preparation_sha'], 'candidate_sha': self.request['sha'],
                  'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS'],

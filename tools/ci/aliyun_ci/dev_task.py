@@ -371,7 +371,7 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
                 upload.result()
         request = make_request(opening, action, instance['InstanceId'])
         oss.put(base + '/request.json', cloud.encode(request), write_once=True)
-        with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep) as guest:
+        with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep, oss=oss) as guest:
             for filename in ('host.json', 'storage.json'):
                 path = timeline.directory / filename
                 if path.exists():
@@ -456,7 +456,7 @@ def recover_round(config, ecs, oss, opening, actions, action, instance, timeline
     if request != make_request(opening, action, identifier):
         raise ValueError('saved candidate request differs from its original ownership')
     cloud.check_role(ecs, opening, identifier)
-    with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep) as guest:
+    with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep, oss=oss) as guest:
         status = guest.status(request)
         check_identity(status, request)
         if cancel and status['state'] in ('running', 'unknown', 'not_started'):
@@ -573,7 +573,7 @@ def verify_before_release(config, ecs, oss, opening, actions, action, result, in
         if not original:
             return 'missing'
         cloud.check_role(ecs, opening, instance['InstanceId'])
-        with guest_connection(guest_factory, config, ecs, opening, original, timeline.directory, timeline, now, sleep) as guest:
+        with guest_connection(guest_factory, config, ecs, opening, original, timeline.directory, timeline, now, sleep, oss=oss) as guest:
             archived = guest.collect(request)
         if validate_archive(archived, request, result['end']) != reference['sha256']:
             raise ValueError('guest archive differs from the retained original digest')
