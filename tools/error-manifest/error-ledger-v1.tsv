@@ -90,6 +90,7 @@ sql.analyze.expression_not_aggregate	Analyze	Active
 sql.analyze.expression_not_constant	Analyze	Active
 sql.analyze.expression_not_in_distinct	Analyze	Active
 sql.analyze.expression_not_scalar	Analyze	Active
+sql.analyze.function_implementation_missing	Analyze	Active
 sql.analyze.function_not_aggregate	Analyze	Active
 sql.analyze.internal	Analyze	Active
 sql.analyze.invalid_analyze_property	Analyze	Active

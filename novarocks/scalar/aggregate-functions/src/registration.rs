@@ -196,6 +196,9 @@ impl Aggregate {
             Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog) => {
                 ValueLogicalType::HyperLogLog
             }
+            Some(AggregateSemantics::MakeSetDigest | AggregateSemantics::MergeSetDigest) => {
+                ValueLogicalType::SetDigest
+            }
             Some(AggregateSemantics::TDigestAgg | AggregateSemantics::MergeTDigest) => {
                 ValueLogicalType::TDigest
             }
@@ -842,6 +845,16 @@ impl AggregateResolver {
             .is_none()
         {
             return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        if declaration.semantics == Some(AggregateSemantics::MakeSetDigest) {
+            let input = arguments
+                .value_type(0)
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            if !crate::aggregate_public_setdigest::supports_make_input(input) {
+                return Err(FunctionBindingError::UnavailableImplementation(
+                    declaration.key.clone(),
+                ));
+            }
         }
         // A digest may be selected as a payload, but has no key relation,
         // even when nested inside an otherwise orderable row or array.

@@ -122,6 +122,7 @@ enum Code {
     PermissionDenied,
     NotFound,
     FunctionNotFound,
+    FunctionImplementationMissing,
     OperatorNotFound,
     AmbiguousFunctionCall,
     AmbiguousName,
@@ -325,6 +326,9 @@ impl Code {
             NoNodesAvailable => (65541, "NO_NODES_AVAILABLE", "INTERNAL_ERROR"),
             RemoteTaskError => (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR"),
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
+            FunctionImplementationMissing => {
+                (65546, "FUNCTION_IMPLEMENTATION_MISSING", "INTERNAL_ERROR")
+            }
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
             OptimizerTimeout => (65556, "OPTIMIZER_TIMEOUT", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
@@ -1136,6 +1140,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.unknown_column" => ColumnNotFound,
         "sql.analyze.permission_denied" => PermissionDenied,
         "sql.analyze.unknown_function" => FunctionNotFound,
+        "sql.analyze.function_implementation_missing" => FunctionImplementationMissing,
         "sql.analyze.operator_not_found" => OperatorNotFound,
         "sql.analyze.ambiguous_function_call" => AmbiguousFunctionCall,
         "sql.analyze.ambiguous_name" => AmbiguousName,

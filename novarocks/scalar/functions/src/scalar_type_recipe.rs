@@ -165,6 +165,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                     TypeSpec::QDigestReal => ValueLogicalType::QDigestReal,
                     TypeSpec::QDigestDouble => ValueLogicalType::QDigestDouble,
                     TypeSpec::TDigest => ValueLogicalType::TDigest,
+                    TypeSpec::SetDigest => ValueLogicalType::SetDigest,
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,

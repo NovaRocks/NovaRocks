@@ -126,6 +126,7 @@ impl OutputContract {
                         D::QDigestReal => complete == L::QDigestReal,
                         D::QDigestDouble => complete == L::QDigestDouble,
                         D::TDigest => complete == L::TDigest,
+                        D::SetDigest => complete == L::SetDigest,
                         D::Variant => complete == L::Variant,
                         D::Object => complete == L::Object,
                         D::Percentile => complete == L::Percentile,

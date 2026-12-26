@@ -1079,6 +1079,8 @@ pub enum AggregateSemantics {
     MergeQDigest,
     TDigestAgg,
     MergeTDigest,
+    MakeSetDigest,
+    MergeSetDigest,
 }
 
 // Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)
@@ -1104,6 +1106,8 @@ impl AggregateSemantics {
                 | Self::MergeHyperLogLog
                 | Self::TDigestAgg
                 | Self::MergeTDigest
+                | Self::MakeSetDigest
+                | Self::MergeSetDigest
         )
     }
 }

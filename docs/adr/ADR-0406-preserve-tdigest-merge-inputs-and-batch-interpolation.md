@@ -1,5 +1,5 @@
 ---
-id: ADR-0405
+id: ADR-0406
 title: "Preserve TDigest merge inputs and batch interpolation"
 domain: [sql-compiler, pipeline-execution]
 status: active

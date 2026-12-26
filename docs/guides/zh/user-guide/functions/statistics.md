@@ -281,6 +281,63 @@ SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) FROM daily;
 
 用 `merge(tdigest) → tdigest` 合并分组构建的 TDigest。合并会跳过 NULL，所有输入都为 NULL 时返回 NULL。分组方式和合并顺序可能影响近似值。
 
+### `make_set_digest`
+
+<!-- doc:function -->
+
+`make_set_digest(x) → SetDigest`
+
+把一组值汇总为集合摘要。可用整数、REAL、精度不超过 18 的 DECIMAL、字符串、VARBINARY、UUID 和 DATE 等。DOUBLE、BOOLEAN 和 ARRAY 没有对应实现。NULL 行不参与统计。没有有效输入时返回 NULL。
+
+默认保留按有符号整数升序排列的前 8,192 个不同哈希值，同时维护一份 HyperLogLog。样本未满时，`cardinality(d)` 返回保留的键数。样本达到上限后，即使刚好有 8,192 个键，也会返回估计数。
+
+```sql
+WITH daily(day, id) AS (VALUES (1, 7), (1, 7), (2, 7), (2, 11)),
+     sketches AS (SELECT day, make_set_digest(id) AS d FROM daily GROUP BY day)
+SELECT cardinality(merge_set_digest(d)) AS users FROM sketches;
+```
+
+用户 7 在两天都出现，合并后有 2 位不同用户。要保存摘要，显式转为 VARBINARY，再用 `CAST(raw AS SetDigest)` 恢复。两种转换都保留原字节，使用摘要时才检查内容。需要单独的基数摘要时可以用 `CAST(d AS HyperLogLog)`，这一步只提取内嵌部分。
+
+### `merge_set_digest`
+
+<!-- doc:function -->
+
+`merge_set_digest(SetDigest) → SetDigest`
+
+合并各份摘要，累加相同哈希值的出现次数。首个非空摘要决定样本容量。使用相同容量和相同 HyperLogLog 精度的输入可以避免因容量不同而额外丢弃样本。所有输入均为 NULL 时结果为 NULL。
+
+### `hash_counts`
+
+<!-- doc:function -->
+
+`hash_counts(SetDigest) → map(bigint, smallint)`
+
+查看保留下来的哈希值和出现次数。单个计数最多为 32,767。键是哈希值，无法据此恢复原值。上例中用户 7 对应的键计数为 3，用户 11 对应的键计数为 1。
+
+### `intersection_cardinality`
+
+<!-- doc:function -->
+
+`intersection_cardinality(SetDigest, SetDigest) → bigint`
+
+两个样本都未满时直接统计共有哈希值。否则用相似度和合并后的基数估算，结果最多为较小一方的基数。
+
+### `jaccard_index`
+
+<!-- doc:function -->
+
+`jaccard_index(SetDigest, SetDigest) → double`
+
+估算两个集合的相似度。按有符号键顺序查看样本并集，取键数较少一方的样本长度，计算其中两侧共有的比例。即使小集合也采用这一规则。任一有效样本的键数为零时结果为 NaN。
+
+```sql
+WITH a AS (SELECT make_set_digest(x) AS d FROM (VALUES 1, 2) t(x)),
+     b AS (SELECT make_set_digest(x) AS d FROM (VALUES 2, 3) t(x))
+SELECT intersection_cardinality(a.d, b.d), jaccard_index(a.d, b.d)
+FROM a CROSS JOIN b;
+```
+
 ### `tdigest_agg`
 
 <!-- doc:function -->

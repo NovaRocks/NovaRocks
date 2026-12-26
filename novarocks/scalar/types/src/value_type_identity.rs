@@ -220,6 +220,7 @@ fn node<E>(value: &ValueTypeRef, write: &mut impl FnMut(&[u8]) -> Result<(), E>)
                 ValueLogicalType::QDigestReal => 12,
                 ValueLogicalType::QDigestDouble => 13,
                 ValueLogicalType::TDigest => 14,
+                ValueLogicalType::SetDigest => 15,
                 ValueLogicalType::Physical => unreachable!("checked nominal excludes Physical"),
             },
         ])?,

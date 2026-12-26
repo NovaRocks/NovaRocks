@@ -21,7 +21,7 @@ use super::registration::{self, Aggregate};
 use super::{
     aggregate_basic_owner::{self, BasicOwner},
     aggregate_public_hll as hll, aggregate_public_qdigest as qdigest,
-    aggregate_public_tdigest as tdigest,
+    aggregate_public_setdigest as setdigest, aggregate_public_tdigest as tdigest,
 };
 use arrow_schema::DataType;
 use novarocks_functions::*;
@@ -63,6 +63,8 @@ pub(super) fn register(
         );
     }
     registration::install(builder, entries, hll::definition)?;
+
+    register_setdigest(builder)?;
 
     let mut builds = Vec::new();
     for (signature, input, domain, arity, display, description) in [
@@ -255,4 +257,35 @@ pub(super) fn register(
             .map_err(invalid)
         },
     )
+}
+
+fn register_setdigest(
+    builder: &mut EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    let constructor = Aggregate::exact("make_set_digest", 1, "(T)->setdigest")
+        .meaning(AggregateSemantics::MakeSetDigest)
+        .display(&[("T", "setdigest")])
+        .required_state()
+        .state(setdigest::STATE_FORMAT)
+        .installed(
+            aggregate_basic_owner::effects(),
+            PureKernelAbi::AggregateWindowV1,
+        )?;
+    registration::install(builder, [constructor], |name, declaration, resolver| {
+        aggregate_basic_owner::build(name, declaration, resolver, setdigest::Operation::Build)
+    })?;
+
+    let merge = Aggregate::exact("merge_set_digest", 1, "(setdigest)->setdigest")
+        .meaning(AggregateSemantics::MergeSetDigest)
+        .nominal_input(ValueLogicalType::SetDigest)
+        .display(&[("setdigest", "setdigest")])
+        .required_state()
+        .state(setdigest::STATE_FORMAT)
+        .installed(
+            aggregate_basic_owner::effects(),
+            PureKernelAbi::AggregateWindowV1,
+        )?;
+    registration::install(builder, [merge], |name, declaration, resolver| {
+        aggregate_basic_owner::build(name, declaration, resolver, setdigest::Operation::Merge)
+    })
 }

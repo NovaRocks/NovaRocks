@@ -740,6 +740,26 @@ fn qdigest_decodes_base64_with_exactly_one_supported_type_argument() {
 }
 
 #[test]
+fn setdigest_preserves_the_argumentless_type_and_decodes_public_bytes() {
+    let ty = sig(r#"{"rawType":"SetDigest","arguments":[]}"#);
+    ty.validate().unwrap();
+    assert_ne!(ty, TypeSignature::simple("varbinary"));
+    assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+    // Trino 484 make_set_digest(7).
+    let bytes = r#""AQgAAAACCwEAgSnhMAAgAAABAAAAso9/JZMp4TABAA==""#;
+    let TrinoValue::Binary(payload) = cell(&ty, bytes) else {
+        panic!("expected SetDigest bytes")
+    };
+    assert_eq!(payload.len(), 31);
+    assert_eq!(&payload[21..29], &3522142095546486706_i64.to_le_bytes());
+    let parameterized = TypeSignature {
+        raw_type: "SetDigest".into(),
+        arguments: vec![TypeArgument::Type(TypeSignature::simple("double"))],
+    };
+    assert!(parameterized.validate().is_err());
+}
+
+#[test]
 fn tdigest_preserves_the_argumentless_type_and_decodes_public_bytes() {
     let ty = sig(r#"{"rawType":"tdigest","arguments":[]}"#);
     ty.validate().unwrap();

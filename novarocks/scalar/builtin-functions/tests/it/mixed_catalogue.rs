@@ -233,7 +233,7 @@ fn mixed_reverse_dispatches_all_three_overloads_by_name_and_exact_identity() {
 }
 
 #[test]
-fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
+fn cardinality_dispatches_collections_and_sketches_by_exact_identity() {
     use arrow_array::{
         BinaryArray,
         builder::{Int32Builder, MapBuilder},
@@ -270,12 +270,13 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
         Some(&[2u8, 12, 0, 0][..]),
         None,
     ]));
-    let digest_type = FunctionValueType::try_with_logical_type(
-        DataType::Binary,
-        true,
-        ValueLogicalType::HyperLogLog,
-    )
-    .unwrap();
+    // Trino 484 make_set_digest(7), with one signed hash and one count.
+    let seven: &[u8] = &[
+        0x01, 0x08, 0x00, 0x00, 0x00, 0x02, 0x0b, 0x01, 0x00, 0x81, 0x29, 0xe1, 0x30, 0x00, 0x20,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xb2, 0x8f, 0x7f, 0x25, 0x93, 0x29, 0xe1, 0x30, 0x01,
+        0x00,
+    ];
+    let set: ArrayRef = Arc::new(BinaryArray::from([Some(seven), None].repeat(3)));
     let expected = [
         ExpectedRow::Value,
         ExpectedRow::SqlNull,
@@ -289,16 +290,29 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
         .public_function_overloads()
         .filter(|row| row.name == "cardinality")
         .collect();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     for (signature, input, count) in [
         ("array(T)", list, 2i64),
         ("map(K,V)", map, 3),
         ("HyperLogLog", digest, 0),
+        ("setdigest", set, 1),
     ] {
-        let ty = if signature == "HyperLogLog" {
-            digest_type.clone()
-        } else {
-            FunctionValueType::from_legacy_declared_projection(input.data_type().clone(), true)
+        let ty = match signature {
+            "HyperLogLog" => FunctionValueType::try_with_logical_type(
+                DataType::Binary,
+                true,
+                ValueLogicalType::HyperLogLog,
+            )
+            .unwrap(),
+            "setdigest" => FunctionValueType::try_with_logical_type(
+                DataType::Binary,
+                true,
+                ValueLogicalType::SetDigest,
+            )
+            .unwrap(),
+            _ => {
+                FunctionValueType::from_legacy_declared_projection(input.data_type().clone(), true)
+            }
         };
         let args = [FunctionArgument::Value {
             value_type: ty,
@@ -1602,6 +1616,8 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         ArrayCommon,
         TemporalWriteAssignment,
         OperatorDecimalFloat,
+        SetDigestToHll,
+        TrySetDigestToHll,
     ];
     for domain in [
         SketchDomain::HyperLogLog,
@@ -1609,6 +1625,7 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         SketchDomain::QDigestReal,
         SketchDomain::QDigestDouble,
         SketchDomain::TDigest,
+        SketchDomain::SetDigest,
     ] {
         purposes.extend([
             BinaryToSketch(domain),
