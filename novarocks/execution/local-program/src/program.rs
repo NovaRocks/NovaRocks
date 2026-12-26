@@ -221,6 +221,16 @@ pub enum JoinType {
     LeftMark,
 }
 
+/// Source of one hash join result slot after orienting the inputs.
+/// Ordinals address the original input layouts. Output slots are independent
+/// and multiple occurrences may read the same source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JoinOutputSource {
+    Probe(usize),
+    Build(usize),
+    Mark,
+}
+
 /// One typed key pair. Its equality mode belongs to this pair, so a parallel
 /// NULL-mode or build/probe vector cannot disagree with its arity.
 #[derive(Clone, Debug, PartialEq)]
@@ -728,6 +738,7 @@ pub enum ProgramNodeKind {
         left_layout: StaticLayout,
         right_layout: StaticLayout,
         join_scope_layout: StaticLayout,
+        output_sources: Arc<[JoinOutputSource]>,
         condition: ProgramJoinCondition,
         runtime_filters: Vec<FilterProducerAtExpr>,
         runtime_filter_consumers: Vec<FilterConsumerAtJoinKey>,
@@ -2475,33 +2486,48 @@ fn validate_shape(
         ProgramNodeKind::Join {
             join_type,
             condition,
+            left_layout,
+            output_sources,
             runtime_filters,
             runtime_filter_consumers,
             runtime_filter_build_presence,
             ..
         } => {
+            let fields = node.output_layout.schema().fields();
+            if output_sources.len() != fields.len() {
+                return Err(LocalProgramError::LayoutMismatch.into());
+            }
             if *join_type == JoinType::LeftMark {
-                let ProgramNodeKind::Join { left_layout, .. } = &node.kind else {
-                    unreachable!()
-                };
-                let width = left_layout.slots().len();
-                let fields = node.output_layout.schema().fields();
-                let bad = !matches!(condition, ProgramJoinCondition::NullAwareEqual { value_equal_keys, scope_keys, eligibility } if value_equal_keys.len() == 1 && scope_keys.is_empty() && eligibility.is_none() && !value_equal_keys[0].null_safe)
-                    || width.checked_add(1) != Some(fields.len())
-                    || fields.last().is_none_or(|field| {
-                        field.data_type() != &DataType::Boolean || !field.is_nullable()
-                    });
+                let bad = !matches!(condition, ProgramJoinCondition::NullAwareEqual { value_equal_keys, scope_keys, eligibility } if value_equal_keys.len() == 1 && scope_keys.is_empty() && eligibility.is_none() && !value_equal_keys[0].null_safe);
                 work.step()?;
                 if bad {
                     return Err(LocalProgramError::InvalidNodeShape.into());
                 }
-                for (source, target) in left_layout.schema().fields().iter().zip(fields.iter()) {
+                let mut marked = false;
+                for (source, target) in output_sources.iter().zip(fields.iter()) {
                     work.step()?;
-                    if source.data_type() != target.data_type()
-                        || source.is_nullable() != target.is_nullable()
-                    {
-                        return Err(LocalProgramError::InvalidNodeShape.into());
+                    match *source {
+                        JoinOutputSource::Probe(index)
+                            if left_layout
+                                .schema()
+                                .fields()
+                                .get(index)
+                                .is_some_and(|input| {
+                                    input.data_type() == target.data_type()
+                                        && input.is_nullable() == target.is_nullable()
+                                }) => {}
+                        JoinOutputSource::Mark
+                            if !marked
+                                && target.data_type() == &DataType::Boolean
+                                && target.is_nullable() =>
+                        {
+                            marked = true
+                        }
+                        _ => return Err(LocalProgramError::InvalidNodeShape.into()),
                     }
+                }
+                if !marked || fields.len() <= left_layout.slots().len() {
+                    return Err(LocalProgramError::InvalidNodeShape.into());
                 }
             }
             let keys = condition.keys();

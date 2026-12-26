@@ -19,7 +19,7 @@
 //! separate continuation after the driver's last output transfer.
 
 use super::super::{
-    CanonicalJoinOutput, JoinPairRow, PagedJoinGather, ProjectedJoinGather,
+    JoinPairRow, PagedJoinGather, ProjectedJoinGather,
     build_finalize::{BuildLookup, FinalizedBuild, JoinBuildFrame},
     build_projection::IndexedBuild,
     build_state::{ProjectionDomains, build_contract},
@@ -536,22 +536,9 @@ impl OperatorLifecycle for JoinProbeOperator {
             )?;
             let owner = self.control.construction_owner(&probe)?;
             let definition = ProbeDefinition::new(&self.declaration, owner.as_ref())?;
-            let side = match definition.kind {
-                JoinType::LeftSemi | JoinType::LeftAnti | JoinType::NullAwareLeftAnti => {
-                    CanonicalJoinOutput::Probe
-                }
-                JoinType::RightSemi | JoinType::RightAnti => CanonicalJoinOutput::Build,
-                JoinType::LeftMark => CanonicalJoinOutput::ProbeMark,
-                _ => CanonicalJoinOutput::Pairs,
-            };
-            let output = PagedJoinGather::new_canonical(
-                schemas.output.clone(),
-                &probe,
-                &schemas.build,
-                side,
-                owner.as_ref(),
-            )
-            .map_err(JoinGatherError::into_execution)?;
+            let output = self
+                .declaration
+                .output_gather(&probe, &schemas, owner.as_ref())?;
             let work = BulkWork {
                 owner: owner.as_ref(),
                 allocator: AggregateAllocator(self.control.state_host()),

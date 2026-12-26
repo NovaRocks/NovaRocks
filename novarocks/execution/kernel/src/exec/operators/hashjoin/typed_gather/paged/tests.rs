@@ -510,11 +510,11 @@ fn paged_left_mark_gather_authors_nullable_boolean_and_preserves_duplicate_probe
         owner.as_ref(),
     );
     let rows = pages(&source, &work);
-    let gather = PagedJoinGather::new_canonical(
+    let gather = PagedJoinGather::from_sources(
         output_schema,
         &probe_schema,
         &build_schema,
-        CanonicalJoinOutput::ProbeMark,
+        [Column::Probe(0), Column::Mark],
         owner.as_ref(),
     )
     .unwrap();
@@ -522,6 +522,11 @@ fn paged_left_mark_gather_authors_nullable_boolean_and_preserves_duplicate_probe
         probe: Some(row),
         build: None,
     });
+    let selection = gather
+        .resolve_pairs(Some(&probe), &rows, &pairs, owner.as_ref(), &Control)
+        .unwrap();
+    assert_eq!(selection.addresses.capacity(), 0);
+    assert_eq!(selection.keys.capacity(), 0);
     let marks = [Some(true), None, Some(false), Some(true)];
     let output = gather
         .gather_with_marks(
@@ -646,11 +651,11 @@ fn paged_gather_projects_required_fixed_child_before_null_extension_and_selectio
     let rows = pages(&source, &work);
     let ty = FunctionValueType::new(fixed_struct_type(false, 4), true);
     let output_schema = schema(&[ty.clone(), ty], &[1, 2], owner.as_ref());
-    let gather = PagedJoinGather::new_canonical(
+    let gather = PagedJoinGather::from_sources(
         output_schema.clone(),
         &probe_schema,
         &actual_schema,
-        CanonicalJoinOutput::Pairs,
+        [Column::Probe(0), Column::Build(0)],
         owner.as_ref(),
     )
     .unwrap();
@@ -945,5 +950,157 @@ fn paged_gather_counts_repeated_build_values_before_copying() {
             .prefix_rows(None, &rows, &pairs[2..], policy, &Control)
             .unwrap(),
         2
+    );
+}
+
+#[test]
+fn projected_pairs_resolve_only_selected_build_pages_and_size_each_occurrence() {
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let int = FunctionValueType::new(DataType::Int64, true);
+    let text = FunctionValueType::new(DataType::Utf8, true);
+    let probe_layout = schema(std::slice::from_ref(&int), &[1], owner.as_ref());
+    let build_layout = schema(std::slice::from_ref(&text), &[2], owner.as_ref());
+    let probe = chunk(
+        probe_layout.clone(),
+        Arc::new(Int64Array::from(vec![10, 20, 30])),
+        owner.as_ref(),
+    );
+    let source = chunk(
+        build_layout.clone(),
+        Arc::new(StringArray::from(vec!["a", "b", "abcdefghijkl"])),
+        owner.as_ref(),
+    );
+    let rows = pages(&source, &work);
+    let pairs = pairs(&rows);
+    let resolve = |gather: &PagedJoinGather| {
+        gather
+            .resolve_pairs(Some(&probe), &rows, &pairs, owner.as_ref(), &Control)
+            .unwrap()
+    };
+    let result = |gather: &PagedJoinGather| {
+        gather
+            .gather(
+                Some(&probe),
+                &rows,
+                &pairs,
+                owner.as_ref(),
+                &work.host,
+                &Control,
+            )
+            .unwrap()
+    };
+    let policy = ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::new(3).unwrap(),
+        soft_target_new_column_bytes: 32,
+        ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
+    };
+    let expected_probe = Int64Array::from(vec![Some(10), Some(20), Some(30), None, Some(10)]);
+    let domains = ProjectionDomains::PayloadOnly;
+    let mut writer = InputRunWriter::new(
+        &domains,
+        B3RunId::from_input_slot(0, 1).unwrap(),
+        true,
+        &work,
+    )
+    .unwrap();
+    let (inputs, _lease) = collect(vec![writer.seal(&work).unwrap()], &work);
+    let (empty, _) = BuildRows::from_inputs(inputs, &domains, &work).unwrap();
+
+    // A predicate reading only the hidden string needs both nonempty pages.
+    let predicate = PagedJoinGather::new(
+        build_layout.clone(),
+        &probe_layout,
+        &build_layout,
+        owner.as_ref(),
+    )
+    .unwrap();
+    let selected = resolve(&predicate);
+    assert_eq!(selected.addresses.len(), pairs.len());
+    assert_eq!(selected.keys.len(), 2);
+    assert_eq!(
+        predicate
+            .pair_bytes(Some(&probe), &rows, pairs[0], &Control)
+            .unwrap(),
+        16
+    );
+
+    for width in 0..=2 {
+        let output = schema(&vec![int.clone(); width], &[7, 8][..width], owner.as_ref());
+        let gather = PagedJoinGather::from_sources(
+            output,
+            &probe_layout,
+            &build_layout,
+            vec![Column::Probe(0); width],
+            owner.as_ref(),
+        )
+        .unwrap();
+        let selected = resolve(&gather);
+        assert_eq!(selected.addresses.capacity(), 0);
+        assert_eq!(selected.keys.capacity(), 0);
+        assert_eq!(
+            gather
+                .pair_bytes(Some(&probe), &rows, pairs[0], &Control)
+                .unwrap(),
+            8 * width as u128
+        );
+        assert_eq!(
+            gather
+                .prefix_rows(Some(&probe), &rows, &pairs, policy, &Control)
+                .unwrap(),
+            if width == 2 { 2 } else { 3 }
+        );
+        let output = result(&gather);
+        assert_eq!(output.num_rows(), pairs.len());
+        assert_eq!(output.record_batch().num_columns(), width);
+        for column in output.record_batch().columns() {
+            assert_eq!(column.to_data(), expected_probe.to_data());
+        }
+        assert!(matches!(
+            gather.resolve_pairs(Some(&probe), &empty, &pairs, owner.as_ref(), &Control),
+            Err(JoinGatherError::Source(_))
+        ));
+    }
+    let output = schema(&[text.clone(), int, text], &[9, 10, 11], owner.as_ref());
+    let gather = PagedJoinGather::from_sources(
+        output,
+        &probe_layout,
+        &build_layout,
+        [Column::Build(0), Column::Probe(0), Column::Build(0)],
+        owner.as_ref(),
+    )
+    .unwrap();
+    let selected = resolve(&gather);
+    assert_eq!(selected.keys.len(), 2);
+    assert_eq!(selected.addresses.len(), pairs.len());
+    assert_eq!(
+        gather
+            .pair_bytes(Some(&probe), &rows, pairs[0], &Control)
+            .unwrap(),
+        40
+    );
+    assert_eq!(
+        gather
+            .prefix_rows(Some(&probe), &rows, &pairs, policy, &Control)
+            .unwrap(),
+        1
+    );
+    let output = result(&gather);
+    let expected_build = StringArray::from(vec![
+        Some("abcdefghijkl"),
+        Some("a"),
+        None,
+        Some("b"),
+        Some("a"),
+    ]);
+    for ordinal in [0, 2] {
+        assert_eq!(
+            output.record_batch().column(ordinal).to_data(),
+            expected_build.to_data()
+        );
+    }
+    assert_eq!(
+        output.record_batch().column(1).to_data(),
+        expected_probe.to_data()
     );
 }

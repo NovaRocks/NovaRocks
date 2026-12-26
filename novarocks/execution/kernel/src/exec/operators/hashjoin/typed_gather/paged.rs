@@ -32,6 +32,7 @@ use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::InputColumnProjection;
 use novarocks_functions::{KernelEvaluationControl, selected_copy};
+use novarocks_local_program::JoinOutputSource as Column;
 use novarocks_scalar_types::ValueSchemaCreation;
 
 #[derive(Clone, Copy)]
@@ -39,26 +40,19 @@ pub(crate) struct JoinPairRow {
     pub(crate) probe: Option<usize>,
     pub(crate) build: Option<BuildRowId>,
 }
-#[derive(Clone, Copy)]
-enum Column {
-    Probe(usize),
-    Build(usize),
-    Mark,
+struct PairSelection {
+    addresses: Vec<Option<BuildPageAddress>>,
+    keys: Vec<(usize, usize)>,
+    has_probe: bool,
+    needs_probe_null: bool,
+    needs_build_null: bool,
 }
-/// LocalCompiler's canonical output roles. The compiler assigns fresh output
-/// slots; these explicit roles, rather than matching those names to inputs,
-/// preserve the original positional source contract.
-#[derive(Clone, Copy)]
-pub(crate) enum CanonicalJoinOutput {
-    Pairs,
-    Probe,
-    Build,
-    ProbeMark,
-}
+
 pub(crate) struct PagedJoinGather {
     fixed_bytes: Option<u128>,
     schema: ChunkSchemaRef,
     columns: Vec<Column>,
+    needs_build: bool,
     _storage: ValueTypeStorageLifetime,
 }
 pub(crate) struct ProjectedJoinGather {
@@ -340,71 +334,60 @@ impl PagedJoinGather {
         Ok(extent.rows)
     }
 
-    pub(crate) fn new_canonical(
+    /// Bind fresh output slots by position, independently of key and
+    /// predicate inputs. The probe and the build tail share this mapping.
+    pub(crate) fn from_sources(
         schema: ChunkSchemaRef,
         probe: &ChunkSchema,
         build: &ChunkSchema,
-        output: CanonicalJoinOutput,
+        sources: impl IntoIterator<Item = Column>,
         owner: &dyn InputConstructionOwner,
     ) -> Result<Self, JoinGatherError> {
-        let expected = match output {
-            CanonicalJoinOutput::Pairs => probe
-                .slots()
-                .len()
-                .checked_add(build.slots().len())
-                .ok_or_else(crate::exec::operators::hashjoin::join_completion::arithmetic)?,
-            CanonicalJoinOutput::Probe => probe.slots().len(),
-            CanonicalJoinOutput::ProbeMark => probe
-                .slots()
-                .len()
-                .checked_add(1)
-                .ok_or_else(crate::exec::operators::hashjoin::join_completion::arithmetic)?,
-            CanonicalJoinOutput::Build => build.slots().len(),
-        };
-        if schema.slots().len() != expected {
-            return Err(gather_contract(
-                "canonical join output differs from its frozen side roles",
-            )
-            .into());
-        }
-        let mut columns = funded_vec(owner, expected)?;
-        for (ordinal, target) in schema.slots().iter().enumerate() {
+        let mut sources = sources.into_iter();
+        let mut columns = funded_vec(owner, schema.slots().len())?;
+        let mut needs_build = false;
+        for target in schema.slots() {
             work(owner, 1)?;
-            let column = match output {
-                CanonicalJoinOutput::Probe => Column::Probe(ordinal),
-                CanonicalJoinOutput::ProbeMark if ordinal < probe.slots().len() => {
-                    Column::Probe(ordinal)
-                }
-                CanonicalJoinOutput::ProbeMark => Column::Mark,
-                CanonicalJoinOutput::Build => Column::Build(ordinal),
-                CanonicalJoinOutput::Pairs if ordinal < probe.slots().len() => {
-                    Column::Probe(ordinal)
-                }
-                CanonicalJoinOutput::Pairs => Column::Build(ordinal - probe.slots().len()),
-            };
-            if matches!(column, Column::Mark) {
-                if target.data_type() != &arrow::datatypes::DataType::Boolean || !target.nullable()
-                {
-                    return Err(gather_contract("left mark output must be nullable Boolean").into());
-                }
-                columns.push(column);
-                continue;
-            }
+            let column = sources
+                .next()
+                .ok_or_else(|| gather_contract("missing join output source"))?;
             let source = match column {
-                Column::Probe(column) => &probe.slots()[column],
-                Column::Build(column) => &build.slots()[column],
-                Column::Mark => unreachable!("mark validated separately"),
+                Column::Probe(index) => probe.slots().get(index),
+                Column::Build(index) => {
+                    needs_build = true;
+                    build.slots().get(index)
+                }
+                Column::Mark => {
+                    if target.data_type() != &arrow::datatypes::DataType::Boolean
+                        || !target.nullable()
+                    {
+                        return Err(
+                            gather_contract("left mark output must be nullable Boolean").into()
+                        );
+                    }
+                    columns.push(column);
+                    continue;
+                }
             };
-            binding(source, target, owner)?;
+            binding(
+                source.ok_or_else(|| gather_contract("join output exceeds its input layout"))?,
+                target,
+                owner,
+            )?;
             columns.push(column);
+        }
+        if sources.next().is_some() {
+            return Err(gather_contract("extra join output source").into());
         }
         Ok(Self {
             fixed_bytes: fixed_output_bytes(&schema)?,
             schema,
             columns,
+            needs_build,
             _storage: owner.storage_lifetime(),
         })
     }
+    /// A predicate projection retains the original input slots.
     pub(crate) fn new(
         schema: ChunkSchemaRef,
         probe: &ChunkSchema,
@@ -412,6 +395,7 @@ impl PagedJoinGather {
         owner: &dyn InputConstructionOwner,
     ) -> Result<Self, JoinGatherError> {
         let mut columns = funded_vec(owner, schema.slots().len())?;
+        let mut needs_build = false;
         for target in schema.slots() {
             work(owner, 1)?;
             let column = match (
@@ -424,6 +408,7 @@ impl PagedJoinGather {
                 }
                 (None, Some(column)) => {
                     binding(&build.slots()[column], target, owner)?;
+                    needs_build = true;
                     Column::Build(column)
                 }
                 _ => {
@@ -439,9 +424,67 @@ impl PagedJoinGather {
             fixed_bytes: fixed_output_bytes(&schema)?,
             schema,
             columns,
+            needs_build,
             _storage: owner.storage_lifetime(),
         })
     }
+    // Both sides still participate in matching, even when no output value
+    // needs a build page. Validate row IDs without resolving unused pages.
+    fn resolve_pairs(
+        &self,
+        probe: Option<&Chunk>,
+        build: &BuildRows,
+        pairs: &[JoinPairRow],
+        owner: &dyn InputConstructionOwner,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<PairSelection, JoinGatherError> {
+        let address_count = if self.needs_build { pairs.len() } else { 0 };
+        let mut addresses = funded_vec(owner, address_count)?;
+        let mut keys = funded_vec(owner, address_count)?;
+        let mut has_probe = false;
+        let mut needs_probe_null = false;
+        let mut needs_build_null = false;
+        for pair in pairs {
+            control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
+            if pair.probe.is_none() && pair.build.is_none() {
+                return Err(gather_contract("join pair has no original physical side").into());
+            }
+            if let Some(row) = pair.probe
+                && probe.is_none_or(|probe| row >= probe.len())
+            {
+                return Err(
+                    gather_contract("join probe selection is outside its original batch").into(),
+                );
+            }
+            has_probe |= pair.probe.is_some();
+            needs_probe_null |= pair.probe.is_none();
+            needs_build_null |= pair.build.is_none();
+            if self.needs_build {
+                let address = pair.build.map(|row| build.locate(row)).transpose()?;
+                if let Some(address) = address {
+                    let key = (address.run().index(), address.page());
+                    if keys.last() != Some(&key) {
+                        keys.push(key);
+                    }
+                }
+                addresses.push(address);
+            } else if let Some(row) = pair.build {
+                build.row(row.index())?;
+            }
+        }
+        control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
+        keys.sort_unstable();
+        keys.dedup();
+        control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
+        Ok(PairSelection {
+            addresses,
+            keys,
+            has_probe,
+            needs_probe_null,
+            needs_build_null,
+        })
+    }
+
     /// Pairs are an already evaluated selection. No condition/key work occurs
     /// here. Output extent follows usize page coordinates, without a global
     /// UInt32 take index or a concatenated build batch.
@@ -476,47 +519,17 @@ impl PagedJoinGather {
         {
             return Err(gather_contract("left mark output lacks its complete row states").into());
         }
-        let needs_build = self
-            .columns
-            .iter()
-            .any(|column| matches!(column, Column::Build(_)));
         let needs_probe = self
             .columns
             .iter()
             .any(|column| matches!(column, Column::Probe(_)));
-        let mut addresses = funded_vec(owner, pairs.len())?;
-        let mut keys = funded_vec(owner, if needs_build { pairs.len() } else { 0 })?;
-        let mut has_probe = false;
-        let mut needs_probe_null = false;
-        let mut needs_build_null = false;
-        for pair in pairs {
-            control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
-            if pair.probe.is_none() && pair.build.is_none() {
-                return Err(gather_contract("join pair has no original physical side").into());
-            }
-            if let Some(row) = pair.probe
-                && probe.is_none_or(|probe| row >= probe.len())
-            {
-                return Err(
-                    gather_contract("join probe selection is outside its original batch").into(),
-                );
-            }
-            has_probe |= pair.probe.is_some();
-            needs_probe_null |= pair.probe.is_none();
-            needs_build_null |= pair.build.is_none();
-            let address = pair.build.map(|row| build.locate(row)).transpose()?;
-            if needs_build && let Some(address) = address {
-                let key = (address.run().index(), address.page());
-                if keys.last() != Some(&key) {
-                    keys.push(key);
-                }
-            }
-            addresses.push(address);
-        }
-        control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-        keys.sort_unstable();
-        keys.dedup();
-        control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
+        let PairSelection {
+            addresses,
+            keys,
+            has_probe,
+            needs_probe_null,
+            needs_build_null,
+        } = self.resolve_pairs(probe, build, pairs, owner, control)?;
         let mut pages: Vec<BuildPageProjection> = funded_vec(owner, keys.len())?;
         let mut storage = owner
             .storage_lifetime()
@@ -632,7 +645,7 @@ impl PagedJoinGather {
             if choices.capacity() == 0 {
                 choices = funded_vec(owner, pairs.len())?;
             }
-            for (ordinal, (pair, address)) in pairs.iter().zip(&addresses).enumerate() {
+            for (ordinal, pair) in pairs.iter().enumerate() {
                 control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
                 let choice = match column {
                     Column::Probe(_) => pair.probe.map(|row| (0, row)),
@@ -644,7 +657,7 @@ impl PagedJoinGather {
                             Some(true) => 2,
                         },
                     )),
-                    Column::Build(_) => address.map(|address: BuildPageAddress| {
+                    Column::Build(_) => addresses[ordinal].map(|address| {
                         let source = keys
                             .binary_search(&(address.run().index(), address.page()))
                             .expect("resolved source page");
