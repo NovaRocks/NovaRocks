@@ -35,6 +35,7 @@
 //! accumulation order, which this owner declares unordered: equal inputs in
 //! another order may round differently. DECIMAL256 has no SUM owner here.
 
+use super::aggregate_window_adapter::{FrameChange, FrameState, InlineAggregateWindowKernel};
 use arrow_array::{
     Array, ArrayRef, Decimal128Array, Decimal256Array, FixedSizeBinaryArray, Float64Array,
     Int64Array,
@@ -136,12 +137,94 @@ fn accumulate(
     };
     work.step()?;
     *state = next;
+    #[cfg(test)]
+    tests::record_addition();
     Ok(())
+}
+
+/// Input values have already been widened, including the most negative
+/// BIGINT and LARGEINT. No intermediate result is narrowed during a move.
+fn subtract(state: SumState, contribution: Contribution) -> Result<SumState, KernelFailure> {
+    match (state, contribution) {
+        (SumState::Narrow(sum), Contribution::Narrow(value)) => sum
+            .checked_sub(value)
+            .map(SumState::Narrow)
+            .ok_or_else(|| SumNumericFailure::ExactState.into()),
+        (SumState::Wide(sum), Contribution::Wide(value)) => sum
+            .checked_sub(value)
+            .map(SumState::Wide)
+            .ok_or_else(|| SumNumericFailure::ExactState.into()),
+        _ => Err(internal("SUM retraction requires a matching exact state")),
+    }
 }
 
 impl SumKernel {
     fn final_value(&self) -> &FunctionValueType {
         self.contract.final_type()
+    }
+
+    fn contribution(
+        &self,
+        prepared: &SelectedAggregateUpdateInput<'_, '_>,
+        ordinal: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Option<Contribution>, KernelFailure> {
+        let row = prepared.selection().row(ordinal);
+        work.step()?;
+        let row = row.ok_or_else(|| invalid("SUM selected update ordinal is out of bounds"))?;
+        let argument = prepared.logical_arguments()[0];
+        #[cfg(test)]
+        tests::record_read();
+        read_input(
+            self.domain,
+            argument.array().as_ref(),
+            argument.value_row(ordinal, row),
+            work,
+        )
+    }
+}
+
+impl InlineAggregateWindowKernel for SumKernel {
+    fn copy_state(&self, state: &SumState) -> Result<SumState, KernelFailure> {
+        Ok(*state)
+    }
+
+    fn can_retract(&self) -> bool {
+        self.domain.accumulation() == SumAccumulation::Exact
+    }
+
+    fn change_frame_row(
+        &self,
+        state: &mut FrameState<SumState>,
+        prepared: &Self::PreparedUpdateBatch<'_>,
+        row: usize,
+        change: FrameChange,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        observed(control, |work| {
+            let Some(value) = self.contribution(prepared, row, work)? else {
+                return Ok(());
+            };
+            match change {
+                FrameChange::Add => {
+                    accumulate(&mut state.value, Some(value), work)?;
+                    state.non_null += 1;
+                }
+                FrameChange::Remove => {
+                    let remaining = subtract(state.value, value)?;
+                    work.step()?;
+                    state.non_null -= 1;
+                    state.value = if state.non_null == 0 {
+                        SumState::Empty
+                    } else {
+                        remaining
+                    };
+                    #[cfg(test)]
+                    tests::record_removal();
+                }
+            }
+            Ok(())
+        })
     }
 }
 
@@ -213,16 +296,7 @@ impl PreparedAggregateKernel for SumKernel {
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
         observed(control, |work| {
-            let row = prepared.selection().row(ordinal);
-            work.step()?;
-            let row = row.ok_or_else(|| invalid("SUM selected update ordinal is out of bounds"))?;
-            let argument = prepared.logical_arguments()[0];
-            let value = read_input(
-                self.domain,
-                argument.array().as_ref(),
-                argument.value_row(ordinal, row),
-                work,
-            )?;
+            let value = self.contribution(prepared, ordinal, work)?;
             accumulate(state, value, work)
         })
     }
@@ -416,4 +490,4 @@ fn build_float<'state, I: ExactSizeIterator<Item = &'state SumState>>(
 
 #[cfg(test)]
 #[path = "aggregate_sum_tests.rs"]
-mod tests;
+pub(super) mod tests;
