@@ -9,7 +9,21 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 pub(super) const LAYOUT: Layout = Layout(410, 24, 340);
 pub(super) const SORT_ROWS: u64 = 3_145_728;
 const NORMAL_WIDTH_KIB: u64 = 4096;
-pub(super) const NORMAL_PAYLOAD: i64 = ROWS * NORMAL_WIDTH_KIB as i64 * 1024;
+const NORMAL_PAYLOAD: i64 = ROWS * NORMAL_WIDTH_KIB as i64 * 1024;
+// The sort holds 225 MiB when it enters Arrow and 249 MiB once Arrow has
+// allocated its row indices. A balance between them proves that the original
+// call is running, so a cancelled sort keeps its memory until that call ends.
+const SORT_PAYLOAD: i64 = 240 * MIB as i64;
+
+// The balance of the first query that must precede its competitor's launch.
+// Below the process limit on its own, it leaves the crossing to that launch.
+pub(super) fn first_payload(name: &str) -> i64 {
+    if name == "normal" {
+        NORMAL_PAYLOAD
+    } else {
+        SORT_PAYLOAD
+    }
+}
 
 // Arrow performs the original lexical sort as a single batch operation.
 // Order by several low-cardinality columns and a deterministic final key
@@ -29,6 +43,9 @@ fn sorting(tag: u64) -> Query {
     }
 }
 pub(super) fn loads() -> Vec<Load> {
+    // Grow each payload in chunks once the sort is running. Appending one byte
+    // at a time can outlast the interval between protection rounds.
+    let fill = "x".repeat(64);
     vec![
         Load {
             name: "normal",
@@ -39,16 +56,14 @@ pub(super) fn loads() -> Vec<Load> {
         },
         Load {
             name: "slow",
-            queries: vec![sorting(12289), Query::holder(1536, 14, 1450, "x")],
+            queries: vec![sorting(12289), Query::holder(1536, 14, 0, &fill)],
         },
         Load {
             name: "rising",
             queries: vec![
                 sorting(12293),
-                Query::holder(1536, 14, 1450, "x"),
-                // Grow the same payload in chunks. Appending one byte at a
-                // time can outlast the interval between protection rounds.
-                Query::holder(640, 3, 0, &"x".repeat(64)),
+                Query::holder(1536, 14, 0, &fill),
+                Query::holder(640, 3, 0, &fill),
             ],
         },
     ]
@@ -219,20 +234,20 @@ pub(super) fn verify(h: &History, name: &str) -> Result<()> {
         h.decisions.iter().all(|row| row["requests"] == json!([])),
         "FE intervened"
     );
-    if name == "normal" {
-        let launch = h
-            .timeline
+    let launch = h
+        .timeline
+        .iter()
+        .find(|e| e["event"] == "submit" && e["client"] == 1)
+        .context("missing second holder launch")?;
+    let start = num(launch, "us")?;
+    ensure!(
+        h.samples
             .iter()
-            .find(|e| e["event"] == "submit" && e["client"] == 1)
-            .context("missing second holder launch")?;
-        let start = num(launch, "us")?;
-        ensure!(
-            h.samples
-                .iter()
-                .any(|s| num(s, "end_us").is_ok_and(|t| t <= start)
-                    && h.balance(s, 0, 0).is_ok_and(|q| q >= NORMAL_PAYLOAD)),
-            "missing original holder balance before competing launch"
-        );
+            .any(|s| num(s, "end_us").is_ok_and(|t| t <= start)
+                && h.balance(s, 0, 0).is_ok_and(|q| q >= first_payload(name))),
+        "missing original holder balance before competing launch"
+    );
+    if name == "normal" {
         ensure!(issued.len() == 1, "unexpected extra cancellation");
     } else {
         ensure!(
