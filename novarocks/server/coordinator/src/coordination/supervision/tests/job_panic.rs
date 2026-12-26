@@ -72,13 +72,30 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
+    use crate::fixtures::recipe::split::SplitWake;
+
     let mut rig = Rig::new().await;
     let split = Arc::new(OriginalSplitObservation::default());
+    // Keep fetching until the worker has created the task. A create withdrawn
+    // before dispatch would correctly report Unavailable instead of Lost.
+    split.wake.set(SplitWake::NotReady).unwrap();
     let (mut c, details) = rig.start_observed(Some(split.clone()), false).await;
     let root = c.root();
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
-    assert!(c.outcome(&[Fault::Split]).await.is_err());
+    rig.peer.defer_single_root_first_reply().unwrap();
+    c.launch();
+    rig.drive(async {
+        while !rig.peer.single_root_first_reply_waiting() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let slot = c.slot().slot.clone();
+    slot.probe.arm(&[Fault::Split]);
+    assert!(rig.drive(c.response()).await.is_err());
+    assert_eq!(slot.probe.fired(), [Fault::Split]);
+    drop(slot);
     rig.finish(c, Retired::ByWriter).await;
     assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
     // The panic took the source with it, so nobody could close it.
