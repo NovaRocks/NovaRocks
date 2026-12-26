@@ -54,9 +54,17 @@ fn ordered_by(
     window: bool,
     order: FunctionValueType,
 ) -> PreparedPureKernel {
-    ordered_with_key(name, types, distinct, window, order, AggregateOrderKey {
-        ascending: true, nulls_first: false,
-    })
+    ordered_with_key(
+        name,
+        types,
+        distinct,
+        window,
+        order,
+        AggregateOrderKey {
+            ascending: true,
+            nulls_first: false,
+        },
+    )
 }
 
 fn ordered_with_key(
@@ -76,13 +84,7 @@ fn ordered_with_key(
             constant: None,
         })
         .collect::<Vec<_>>();
-    prepare_ordered(
-        name,
-        &args,
-        distinct,
-        window,
-        Arc::from([key]),
-    )
+    prepare_ordered(name, &args, distinct, window, Arc::from([key]))
 }
 fn grouped(prepared: PreparedPureKernel) -> PreparedAggregateHandle {
     let PreparedPureKernel::Aggregate(kernel) = prepared else {
@@ -439,31 +441,49 @@ fn ordered_window(
     prepared: PreparedPureKernel,
     columns: &[ArrayRef],
 ) -> Result<BinaryArray, String> {
-    let PreparedPureKernel::Window(window) = prepared else { panic!("expected window") };
+    let PreparedPureKernel::Window(window) = prepared else {
+        panic!("expected window")
+    };
     let host = Arc::new(Host::default());
     let control = control(&host, None);
     let result = (|| -> Result<BinaryArray, WindowEvaluationFailure> {
-        let args = columns.iter().map(EvaluatedArgument::Column).collect::<Vec<_>>();
+        let args = columns
+            .iter()
+            .map(EvaluatedArgument::Column)
+            .collect::<Vec<_>>();
         let rows = columns[0].len();
-        let (logical, keys) = args.split_at(args.len()-1);
-        let full = FullPartitionWindowInput::try_new(window.contract(), rows, logical, keys, &control)?;
-        let all = WindowRowRange { start: 0, end: rows };
+        let (logical, keys) = args.split_at(args.len() - 1);
+        let full =
+            FullPartitionWindowInput::try_new(window.contract(), rows, logical, keys, &control)?;
+        let all = WindowRowRange {
+            start: 0,
+            end: rows,
+        };
         let frames = vec![all; rows];
-        let input = WindowPartitionInput::try_new(full, std::slice::from_ref(&all), &frames, &control)?;
+        let input =
+            WindowPartitionInput::try_new(full, std::slice::from_ref(&all), &frames, &control)?;
         let mut partition = window.clone().begin_owned_partition_evaluated(
-            input, WindowInvocationContext::partition(0, 0), host.clone(), &control,
+            input,
+            WindowInvocationContext::partition(0, 0),
+            host.clone(),
+            &control,
         )?;
         let output = partition.evaluate(Selection::all(rows), rows, &control)?;
         partition.finish(&control)?;
         Ok(binary(output.values()).iter().collect())
-    })().map_err(|cause| cause.to_string());
+    })()
+    .map_err(|cause| cause.to_string());
     clean(&host);
     result
 }
 
 #[test]
 fn qdigest_declared_float_order_selects_first_sample_and_first_decoder_error() {
-    let inputs = [numeric(DataType::Int64), numeric(DataType::Int64), numeric(DataType::Float64)];
+    let inputs = [
+        numeric(DataType::Int64),
+        numeric(DataType::Int64),
+        numeric(DataType::Float64),
+    ];
     let digests = [digest(ValueLogicalType::QDigestBigint)];
     let keys: ArrayRef = Arc::new(Float64Array::from(vec![1.0, f64::NAN]));
     let build = vec![
@@ -472,24 +492,40 @@ fn qdigest_declared_float_order_selects_first_sample_and_first_decoder_error() {
         Arc::new(Float64Array::from(vec![0.1, 0.2])),
         keys.clone(),
     ];
-    let parts = [0,1].map(|i| build.iter().map(|a| a.slice(i,1)).collect::<Vec<_>>());
+    let parts = [0, 1].map(|i| build.iter().map(|a| a.slice(i, 1)).collect::<Vec<_>>());
     // Version zero needs a body, version one is rejected before the body.
-    let corrupt = vec![Arc::new(BinaryArray::from(vec![&[0_u8][..], &[1_u8][..]])) as ArrayRef, keys];
+    let corrupt = vec![
+        Arc::new(BinaryArray::from(vec![&[0_u8][..], &[1_u8][..]])) as ArrayRef,
+        keys,
+    ];
     for (ascending, nulls_first, precision, first_error) in [
         (true, true, 0.2, "Invalid format"),
         (true, false, 0.1, "Invalid qdigest binary payload"),
         (false, true, 0.1, "Invalid qdigest binary payload"),
         (false, false, 0.2, "Invalid format"),
     ] {
-        let prepare = |name: &str, types: &[FunctionValueType], window| ordered_with_key(
-            name, types, false, window, numeric(DataType::Float64), AggregateOrderKey {ascending, nulls_first},
-        );
+        let prepare = |name: &str, types: &[FunctionValueType], window| {
+            ordered_with_key(
+                name,
+                types,
+                false,
+                window,
+                numeric(DataType::Float64),
+                AggregateOrderKey {
+                    ascending,
+                    nulls_first,
+                },
+            )
+        };
         let group = grouped(prepare("qdigest_agg", &inputs, false));
         assert!(group.contract().merge_state().is_none());
         let output = run(&group, &parts).unwrap();
         let over = ordered_window(prepare("qdigest_agg", &inputs, true), &build).unwrap();
         for bytes in [binary(&output).value(0), over.value(0), over.value(1)] {
-            assert_eq!(f64::from_le_bytes(bytes[1..9].try_into().unwrap()), precision);
+            assert_eq!(
+                f64::from_le_bytes(bytes[1..9].try_into().unwrap()),
+                precision
+            );
         }
         let merge = grouped(prepare("merge", &digests, false));
         let group_error = inspect_run(&merge, std::slice::from_ref(&corrupt), |result| {
@@ -497,7 +533,10 @@ fn qdigest_declared_float_order_selects_first_sample_and_first_decoder_error() {
         });
         let window_error = ordered_window(prepare("merge", &digests, true), &corrupt).unwrap_err();
         for cause in [group_error, window_error] {
-            assert!(cause.contains(first_error), "expected {first_error}, got {cause}");
+            assert!(
+                cause.contains(first_error),
+                "expected {first_error}, got {cause}"
+            );
         }
     }
 }

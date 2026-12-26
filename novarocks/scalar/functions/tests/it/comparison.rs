@@ -81,6 +81,83 @@ impl KernelEvaluationControl for Control {
 fn ty(data_type: DataType, nullable: bool) -> FunctionValueType {
     FunctionValueType::from_legacy_declared_projection(data_type, nullable)
 }
+
+#[test]
+fn retained_order_matches_borrowed_order_for_nested_null_nan_and_signed_zero() {
+    use novarocks_functions::{
+        aggregate_host_allocator::HostAggregateAllocator,
+        aggregate_scalar::{RetainedOrder, ScalarWork},
+        kernel_input::EvaluationCheckpoints,
+    };
+    use novarocks_value_arrays::{
+        hash_eq::KeyRows,
+        ordered::{Order, PreparedOrder},
+    };
+
+    let values: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([
+        None,
+        Some(vec![None]),
+        Some(vec![Some(f64::NAN)]),
+        Some(vec![Some(-0.0)]),
+        Some(vec![Some(0.0)]),
+    ]));
+    let declaration = ty(values.data_type().clone(), true);
+    let allocator =
+        HostAggregateAllocator::try_new(Arc::new(UnaccountedAggregateStateAllocator)).unwrap();
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let prepared = PreparedOrder::new(&declaration, &mut |n| work.advance(n)).unwrap();
+    let borrowed = prepared
+        .bind(&values, KeyRows::All, &mut |n| work.advance(n))
+        .unwrap();
+    // Top-level NULL placement is independent of direction. A nested NULL
+    // sorts with unordered values and reverses with its containing list.
+    for (ascending, nulls_first, ranks) in [
+        (true, true, [0, 1, 2, 3, 3]),
+        (true, false, [3, 2, 1, 0, 0]),
+        (false, true, [0, 3, 2, 1, 1]),
+        (false, false, [3, 0, 1, 2, 2]),
+    ] {
+        let order = Order {
+            descending: !ascending,
+            nulls_first,
+        };
+        let retained = RetainedOrder::new(&declaration, ascending, nulls_first);
+        let keys = (0..values.len())
+            .map(|row| {
+                retained
+                    .read(
+                        &values,
+                        row,
+                        &allocator,
+                        &mut ScalarWork::new(Some(&mut work)),
+                    )
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for (i, left) in keys.iter().enumerate() {
+            for (j, right) in keys.iter().enumerate() {
+                let expected = ranks[i].cmp(&ranks[j]);
+                assert_eq!(
+                    retained
+                        .compare(left, right, &mut ScalarWork::new(Some(&mut work)))
+                        .unwrap(),
+                    expected,
+                    "{order:?} {i} {j}"
+                );
+                assert_eq!(
+                    borrowed
+                        .compare(i, &borrowed, j, order, &mut |n| work.advance(n))
+                        .unwrap(),
+                    expected,
+                    "{order:?} {i} {j}"
+                );
+            }
+        }
+    }
+    work.finish().unwrap();
+}
+
 fn recipe(left: &ArrayRef, right: &ArrayRef) -> PreparedComparisonRecipe {
     PreparedComparisonRecipe::try_new(
         ComparisonOperator::Eq,

@@ -186,3 +186,153 @@ fn histogram_window_rebuilds_sliding_distinct_and_releases_its_partition() {
         [Some(2), Some(2), Some(3), Some(3), Some(2), Some(2)]
     );
 }
+
+// Collectors receive the same logical rows with the order key on its own
+// channel. Verify the installed grouped and window owners against one oracle.
+fn ordered_collection(
+    name: &str,
+    columns: &[ArrayRef],
+    key: AggregateOrderKey,
+    window: bool,
+    inspect: impl FnOnce(&ArrayRef),
+) {
+    use crate::aggregate_fold_tests::prepare_ordered;
+    use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+    let arguments = columns
+        .iter()
+        .map(|array| FunctionArgument::Value {
+            value_type: FunctionValueType::new(array.data_type().clone(), true),
+            constant: None,
+        })
+        .collect::<Vec<_>>();
+    let prepared = prepare_ordered(name, &arguments, false, window, Arc::from([key]));
+    let host = Arc::new(Host::default());
+    let control = control(&host, None);
+    let rows = columns[0].len();
+    let channels = columns
+        .iter()
+        .map(EvaluatedArgument::Column)
+        .collect::<Vec<_>>();
+    let (logical, order) = channels.split_at(columns.len() - 1);
+    let out = match prepared {
+        PreparedPureKernel::Aggregate(handle) => {
+            assert!(handle.local_stages().is_none());
+            let mut states = AggregateStateColumn::try_new(
+                handle.clone(),
+                host.clone(),
+                std::num::NonZeroUsize::MIN,
+            )
+            .unwrap();
+            states.push(&control).unwrap();
+            let input = SelectedAggregateUpdateInput::try_new(
+                handle.contract(),
+                Selection::all(rows),
+                logical,
+                order,
+                &control,
+            )
+            .unwrap();
+            states
+                .prepare_update_batch_evaluation(&vec![0; rows], input, &control)
+                .unwrap()
+                .run(&control)
+                .unwrap();
+            states.emit_evaluation(&[0], 1, &control).unwrap()
+        }
+        PreparedPureKernel::Window(kernel) => {
+            let full = FullPartitionWindowInput::try_new(
+                kernel.contract(),
+                rows,
+                logical,
+                order,
+                &control,
+            )
+            .unwrap();
+            let all = WindowRowRange {
+                start: 0,
+                end: rows,
+            };
+            let frames = vec![all; rows];
+            let input =
+                WindowPartitionInput::try_new(full, std::slice::from_ref(&all), &frames, &control)
+                    .unwrap();
+            let mut partition = kernel
+                .clone()
+                .begin_owned_partition_evaluated(
+                    input,
+                    WindowInvocationContext::partition(0, 0),
+                    host.clone(),
+                    &control,
+                )
+                .unwrap();
+            let output = partition
+                .evaluate(Selection::try_sparse(rows, &[0]).unwrap(), 1, &control)
+                .unwrap();
+            partition.finish(&control).unwrap();
+            output.into_parts().1
+        }
+        _ => panic!("expected collection aggregate"),
+    };
+    inspect(&out);
+    drop(out);
+    clean(&host);
+}
+
+#[test]
+fn ordered_collections_agree_in_groups_and_windows_on_all_four_float_orders() {
+    use arrow_array::{BooleanArray, Float64Array, StringArray};
+    let order: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(1.0),
+        None,
+        Some(f64::NAN),
+        Some(-1.0),
+    ]));
+    let ids: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3, 4]));
+    let map_key: ArrayRef = Arc::new(Int64Array::from(vec![9; 4]));
+    let text = |values: Vec<&str>| Arc::new(StringArray::from(values)) as ArrayRef;
+    let concat = [
+        text(vec!["p", "n", "a", "m"]),
+        text(vec![""; 4]),
+        Arc::new(BooleanArray::from(vec![true; 4])),
+        text(vec!["..."; 4]),
+        Arc::new(BooleanArray::from(vec![false; 4])),
+        order.clone(),
+    ];
+    for (ascending, nulls_first, expected, labels) in [
+        (true, true, [2, 3, 4, 1], "namp"),
+        (true, false, [4, 1, 3, 2], "mpan"),
+        (false, true, [2, 1, 4, 3], "npma"),
+        (false, false, [3, 1, 4, 2], "apmn"),
+    ] {
+        let key = AggregateOrderKey {
+            ascending,
+            nulls_first,
+        };
+        for window in [false, true] {
+            let check = |lists: &ArrayRef| {
+                let list = lists.as_any().downcast_ref::<ListArray>().unwrap();
+                assert_eq!(ints(&list.value(0)), expected.map(Some));
+            };
+            ordered_collection(
+                "array_agg",
+                &[ids.clone(), order.clone()],
+                key,
+                window,
+                check,
+            );
+            ordered_collection(
+                "multimap_agg",
+                &[map_key.clone(), ids.clone(), order.clone()],
+                key,
+                window,
+                |multi| check(map(multi).values()),
+            );
+            ordered_collection("listagg", &concat, key, window, |out| {
+                assert_eq!(
+                    out.as_any().downcast_ref::<StringArray>().unwrap().value(0),
+                    labels
+                );
+            });
+        }
+    }
+}
