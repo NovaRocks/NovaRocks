@@ -189,6 +189,9 @@ def make_request(opening, action, identifier):
             'deadline': opening['deadline'], 'qualify': opening['qualify']}
     if 'disk_owner' in opening:
         request['checkout_layout'] = 'fixed'
+    if opening.get('record_build') and action['test'] in ('rust', 'oss-smoke'):
+        request['build_owner'] = {k: opening[k] for k in ('account_id', 'region', 'repository')}
+        request['build_owner'].update(deployment=opening['tags']['deployment'], uuid=opening['work_disk']['uuid'])
     request['checkout'] = str(checkout_path(request, Path(request['round_dir'])))
     if action['test'] == 'regression':
         request.update(request_id=action['key'], input_sha256=action['input_sha256'], run_input=action['run_input'])

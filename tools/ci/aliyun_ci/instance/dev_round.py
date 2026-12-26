@@ -45,7 +45,7 @@ from aliyun_ci import dev_regression as regression
 
 FIELDS = ('task', 'attempt', 'round', 'sha')
 ARCHIVE_FILES = ('request.json', 'source-verified.json', 'platform.json', 'fixture.json', 'sdk-probe.json', 'image-reuse.json',
-                 'artifacts.json', 'server-build-info.json', 'runner-build-info.json', 'workload.log',
+                 'artifacts.json', 'build.json', 'server-build-info.json', 'runner-build-info.json', 'workload.log',
                  'events.jsonl', 'verified-steps.jsonl', 'results.jsonl', 'end.json')
 
 

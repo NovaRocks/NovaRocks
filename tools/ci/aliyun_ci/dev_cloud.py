@@ -153,6 +153,7 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
                 raise ValueError('independent disk requires a qualified system-only image binding')
             opening['image_binding'] = bound
         opening['disk_owner'] = number
+        opening['record_build'] = True
         disk = dev_disk.select(opening, settings, data_disk_size_gib)
     elif opening['template']['mode'] == 'cold':
         if ecs is None:

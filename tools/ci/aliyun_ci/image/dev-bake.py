@@ -178,6 +178,8 @@ def prepare(source, sha, user, home):
         'cc': ('cc','-dumpfullversion'), 'cmake': ('cmake','--version'), 'ninja': ('ninja','--version'),
         'docker': ('docker','version','--format','{{.Server.Version}}'), 'sdk_python': (sdk,'--version')}.items()}
     result = {'schema': 1, 'os': 'ubuntu-24.04', 'architecture': 'x86_64', 'preparation_sha': sha,
+              'build_tools': json.loads(as_user('/usr/bin/python3', '-I',
+                  source / 'tools/ci/aliyun_ci/instance/dev_build.py', 'tools')),
               'profile': profile.name, 'storage_layout': SYSTEM_TOOLS, 'user': user, 'home': str(home), 'uid': account.pw_uid,
               'gid': account.pw_gid, 'docker_gid': grp.getgrnam('docker').gr_gid,
               'images': runtime, 'sdk_python': str(sdk), 'pip_check': pip, 'versions': versions, 'mounts': mounts,
