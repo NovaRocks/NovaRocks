@@ -54,6 +54,19 @@ fn ordered_by(
     window: bool,
     order: FunctionValueType,
 ) -> PreparedPureKernel {
+    ordered_with_key(name, types, distinct, window, order, AggregateOrderKey {
+        ascending: true, nulls_first: false,
+    })
+}
+
+fn ordered_with_key(
+    name: &str,
+    types: &[FunctionValueType],
+    distinct: bool,
+    window: bool,
+    order: FunctionValueType,
+    key: AggregateOrderKey,
+) -> PreparedPureKernel {
     let args = types
         .iter()
         .cloned()
@@ -68,10 +81,7 @@ fn ordered_by(
         &args,
         distinct,
         window,
-        Arc::from([AggregateOrderKey {
-            ascending: true,
-            nulls_first: false,
-        }]),
+        Arc::from([key]),
     )
 }
 fn grouped(prepared: PreparedPureKernel) -> PreparedAggregateHandle {
@@ -88,12 +98,22 @@ fn run(
     kernel: &PreparedAggregateHandle,
     batches: &[Vec<ArrayRef>],
 ) -> Result<ArrayRef, EvaluationFailure> {
+    inspect_run(kernel, batches, std::convert::identity)
+}
+
+// Invocation diagnostics may retain a host grant. Read and drop the original
+// cause before asserting that all grants have been returned.
+fn inspect_run<T>(
+    kernel: &PreparedAggregateHandle,
+    batches: &[Vec<ArrayRef>],
+    inspect: impl FnOnce(Result<ArrayRef, EvaluationFailure>) -> T,
+) -> T {
     let host = Arc::new(Host::default());
     let control = control(&host, None);
-    let mut groups =
-        AggregateStateColumn::try_new(kernel.clone(), host.clone(), NonZeroUsize::MIN)?;
-    groups.push(&control)?;
-    let result = (|| {
+    let result = (|| -> Result<ArrayRef, EvaluationFailure> {
+        let mut groups =
+            AggregateStateColumn::try_new(kernel.clone(), host.clone(), NonZeroUsize::MIN)?;
+        groups.push(&control)?;
         for columns in batches {
             let rows = columns[0].len();
             let arguments = columns
@@ -141,13 +161,13 @@ fn run(
         }
         groups.emit_evaluation(&[0], 1, &control)
     })();
-    drop(groups);
     // The emitted buffers retain their allocation grant until their last
     // reader drops them. Keep only a test-owned copy for the next stage.
     let result = result.map(|output| {
         let detached = binary(&output).iter().collect::<BinaryArray>();
         Arc::new(detached) as ArrayRef
     });
+    let result = inspect(result);
     clean(&host);
     result
 }
@@ -412,5 +432,72 @@ fn qdigest_grouped_order_compares_retained_uuid_and_list_keys_in_their_sql_domai
             f64::from_le_bytes(binary(&result).value(0)[1..9].try_into().unwrap()),
             0.2
         );
+    }
+}
+
+fn ordered_window(
+    prepared: PreparedPureKernel,
+    columns: &[ArrayRef],
+) -> Result<BinaryArray, String> {
+    let PreparedPureKernel::Window(window) = prepared else { panic!("expected window") };
+    let host = Arc::new(Host::default());
+    let control = control(&host, None);
+    let result = (|| -> Result<BinaryArray, WindowEvaluationFailure> {
+        let args = columns.iter().map(EvaluatedArgument::Column).collect::<Vec<_>>();
+        let rows = columns[0].len();
+        let (logical, keys) = args.split_at(args.len()-1);
+        let full = FullPartitionWindowInput::try_new(window.contract(), rows, logical, keys, &control)?;
+        let all = WindowRowRange { start: 0, end: rows };
+        let frames = vec![all; rows];
+        let input = WindowPartitionInput::try_new(full, std::slice::from_ref(&all), &frames, &control)?;
+        let mut partition = window.clone().begin_owned_partition_evaluated(
+            input, WindowInvocationContext::partition(0, 0), host.clone(), &control,
+        )?;
+        let output = partition.evaluate(Selection::all(rows), rows, &control)?;
+        partition.finish(&control)?;
+        Ok(binary(output.values()).iter().collect())
+    })().map_err(|cause| cause.to_string());
+    clean(&host);
+    result
+}
+
+#[test]
+fn qdigest_declared_float_order_selects_first_sample_and_first_decoder_error() {
+    let inputs = [numeric(DataType::Int64), numeric(DataType::Int64), numeric(DataType::Float64)];
+    let digests = [digest(ValueLogicalType::QDigestBigint)];
+    let keys: ArrayRef = Arc::new(Float64Array::from(vec![1.0, f64::NAN]));
+    let build = vec![
+        Arc::new(Int64Array::from(vec![2, 9])) as ArrayRef,
+        Arc::new(Int64Array::from(vec![1, 1])),
+        Arc::new(Float64Array::from(vec![0.1, 0.2])),
+        keys.clone(),
+    ];
+    let parts = [0,1].map(|i| build.iter().map(|a| a.slice(i,1)).collect::<Vec<_>>());
+    // Version zero needs a body, version one is rejected before the body.
+    let corrupt = vec![Arc::new(BinaryArray::from(vec![&[0_u8][..], &[1_u8][..]])) as ArrayRef, keys];
+    for (ascending, nulls_first, precision, first_error) in [
+        (true, true, 0.2, "Invalid format"),
+        (true, false, 0.1, "Invalid qdigest binary payload"),
+        (false, true, 0.1, "Invalid qdigest binary payload"),
+        (false, false, 0.2, "Invalid format"),
+    ] {
+        let prepare = |name: &str, types: &[FunctionValueType], window| ordered_with_key(
+            name, types, false, window, numeric(DataType::Float64), AggregateOrderKey {ascending, nulls_first},
+        );
+        let group = grouped(prepare("qdigest_agg", &inputs, false));
+        assert!(group.contract().merge_state().is_none());
+        let output = run(&group, &parts).unwrap();
+        let over = ordered_window(prepare("qdigest_agg", &inputs, true), &build).unwrap();
+        for bytes in [binary(&output).value(0), over.value(0), over.value(1)] {
+            assert_eq!(f64::from_le_bytes(bytes[1..9].try_into().unwrap()), precision);
+        }
+        let merge = grouped(prepare("merge", &digests, false));
+        let group_error = inspect_run(&merge, std::slice::from_ref(&corrupt), |result| {
+            result.unwrap_err().to_string()
+        });
+        let window_error = ordered_window(prepare("merge", &digests, true), &corrupt).unwrap_err();
+        for cause in [group_error, window_error] {
+            assert!(cause.contains(first_error), "expected {first_error}, got {cause}");
+        }
     }
 }

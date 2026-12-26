@@ -40,6 +40,22 @@ enum Kind {
 }
 
 impl ExtremaOrder {
+    /// A retained byte winner uses the original value declaration, even
+    /// when its intermediate Arrow carrier differs from the input.
+    pub(crate) fn compare_bytes(
+        left: &[u8],
+        right: &[u8],
+        declaration: &novarocks_scalar_types::FunctionValueType,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Ordering, KernelFailure> {
+        super::byte_order(
+            left,
+            right,
+            super::char_declaration(declaration).is_some(),
+            work,
+        )
+    }
+
     pub fn prepare<E>(
         declaration: &ValueTypeRef,
         carrier: &DataType,
@@ -113,58 +129,74 @@ impl ExtremaOrder {
 
     /// Compare retained ORDER BY keys directly. The typed recipe distinguishes
     /// CHAR from VARCHAR and UUID from LARGEINT even inside arrays or rows.
-    pub fn compare_retained<A: crate::aggregate_scalar::ScalarStateAllocator>(
-        &self,
+    pub(crate) fn compare_retained<A: crate::aggregate_scalar::ScalarStateAllocator>(
+        declaration: &ValueTypeRef,
         left: Option<&crate::aggregate_scalar::TrackedAggScalarValue<A>>,
         right: Option<&crate::aggregate_scalar::TrackedAggScalarValue<A>>,
         direction: ExtremaDirection,
-        work: &mut EvaluationCheckpoints<'_>,
+        work: &mut crate::aggregate_scalar::ScalarWork<'_, '_>,
     ) -> Result<Ordering, KernelFailure> {
-        use crate::aggregate_scalar::{ScalarWork, TrackedAggScalarValue as V};
+        use crate::aggregate_scalar::TrackedAggScalarValue as V;
         work.step()?;
         let (Some(l), Some(r)) = (left, right) else {
-            if !self.nullable {
+            if !declaration.nullable() {
                 return Err(invalid("NULL in a required retained order key"));
             }
             return Ok(direction.compare_unordered(left.is_none(), right.is_none()));
         };
-        match (&self.kind, l, r) {
-            (Kind::List(item), V::List(a), V::List(b)) => {
+        match (declaration.kind(), l, r) {
+            (ValueKind::List(item), V::List(a), V::List(b)) => {
                 for (x, y) in a.iter().zip(b.iter()) {
-                    let order = item.compare_retained(x.as_ref(), y.as_ref(), direction, work)?;
+                    let order =
+                        Self::compare_retained(item, x.as_ref(), y.as_ref(), direction, work)?;
                     if order != Ordering::Equal {
                         return Ok(order);
                     }
                 }
                 Ok(a.len().cmp(&b.len()))
             }
-            (Kind::Row(fields), V::Struct(a), V::Struct(b))
+            (ValueKind::Struct(fields), V::Struct(a), V::Struct(b))
                 if a.len() == fields.len() && b.len() == fields.len() =>
             {
                 for (i, field) in fields.iter().enumerate() {
-                    let order =
-                        field.compare_retained(a[i].as_ref(), b[i].as_ref(), direction, work)?;
+                    let order = Self::compare_retained(
+                        field.value_type(),
+                        a[i].as_ref(),
+                        b[i].as_ref(),
+                        direction,
+                        work,
+                    )?;
                     if order != Ordering::Equal {
                         return Ok(order);
                     }
                 }
                 Ok(Ordering::Equal)
             }
-            (Kind::Flat(leaf), V::Utf8(a), V::Utf8(b)) => super::byte_order(
+            (kind, V::Utf8(a), V::Utf8(b)) => super::byte_order_with(
                 a,
                 b,
-                matches!(leaf, FlatLeaf::Char | FlatLeaf::CharView),
-                work,
+                matches!(kind, ValueKind::BoundedCharacter(c) if c.kind() == CharacterKind::Char),
+                || work.step(),
             ),
-            (Kind::Flat(_), V::Binary(a), V::Binary(b)) => super::byte_order(a, b, false, work),
+            (ValueKind::Nominal(ValueLogicalType::Number), V::Binary(a), V::Binary(b)) => {
+                let a = novarocks_scalar_types::NumberRef::decode(a)
+                    .map_err(|e| invalid(&e.to_string()))?;
+                let b = novarocks_scalar_types::NumberRef::decode(b)
+                    .map_err(|e| invalid(&e.to_string()))?;
+                Ok(a.compare(b))
+            }
+            (_, V::Binary(a), V::Binary(b)) => super::byte_order_with(a, b, false, || work.step()),
             // Retained fixed-size values use the same big-endian i128 carrier.
-            (Kind::Flat(FlatLeaf::FixedSizeBinary), V::Decimal128(a), V::Decimal128(b)) => {
-                Ok(a.to_be_bytes().cmp(&b.to_be_bytes()))
+            (
+                ValueKind::Nominal(ValueLogicalType::Uuid)
+                | ValueKind::Scalar(DataType::FixedSizeBinary(_)),
+                V::Decimal128(a),
+                V::Decimal128(b),
+            ) => Ok(a.to_be_bytes().cmp(&b.to_be_bytes())),
+            (ValueKind::List(_) | ValueKind::Struct(_) | ValueKind::Map { .. }, _, _) => {
+                Err(invalid("retained order key has a foreign shape"))
             }
-            (Kind::Flat(_), _, _) => {
-                direction.compare_tracked(l, r, &mut ScalarWork::new(Some(work)))
-            }
-            _ => Err(invalid("retained order key has a foreign shape")),
+            _ => direction.compare_tracked(l, r, work),
         }
     }
 

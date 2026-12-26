@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::*;
-use crate::aggregate_window_adapter::tracked::{WindowChannel, compare_order};
+use crate::aggregate_window_adapter::tracked::{WindowChannel, bind_order, compare_order};
 use arrow_array::StructArray;
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use novarocks_functions::aggregate_scalar::{
@@ -71,6 +71,7 @@ impl Kernel {
                     order.push(WindowChannel::column(array));
                 }
             }
+            let ordering = bind_order(&self.plan.ordering, &order, &state.alloc, work)?;
             for entry in &state.entries {
                 work.step()?;
                 keys.push(Some(&entry.key));
@@ -92,7 +93,7 @@ impl Kernel {
                     let mut temp = scratch(indices.len(), &state.alloc)?;
                     temp.resize(indices.len(), 0);
                     stable_positions(&mut indices, &mut temp, work, |l, r, w| {
-                        compare_order(&self.plan.ordering, &order, l, r, w)
+                        compare_order(&ordering, l, r, w)
                     })?;
                     &indices
                 } else {

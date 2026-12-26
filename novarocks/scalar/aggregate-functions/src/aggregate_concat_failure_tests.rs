@@ -99,6 +99,14 @@ fn assert_metadata_only(host: &Host) {
     assert_eq!(ledger.live.as_slice(), &[metadata]);
     assert_eq!(ledger.bytes, metadata.1.size());
 }
+fn integer_order() -> [RetainedOrder; 1] {
+    [RetainedOrder::new(
+        &FunctionValueType::new(DataType::Int64, false),
+        true,
+        false,
+    )]
+}
+
 fn listagg_contributors(
     values: &[Option<&str>],
     separators: &[Option<&str>],
@@ -126,13 +134,14 @@ fn listagg_contributors(
         ];
         for index in 0..values.len() {
             let addresses = columns.each_ref().map(|array| (array, index));
-            state.update_row(&addresses, &mut work).unwrap();
+            state
+                .update_row(&addresses, &integer_order(), &mut work)
+                .unwrap();
         }
         core::build_listagg_array(
             std::iter::once(&state),
             distinct,
-            &[true],
-            &[false],
+            &integer_order(),
             &arrow_schema::DataType::Utf8,
             &mut work,
         )
@@ -268,7 +277,11 @@ fn listagg_releases_emission_scratch_on_allocator_refusal() {
     let mut work = ScalarWork::new(None);
     for row in 0..2 {
         state
-            .update_row(&columns.each_ref().map(|array| (array, row)), &mut work)
+            .update_row(
+                &columns.each_ref().map(|array| (array, row)),
+                &integer_order(),
+                &mut work,
+            )
             .unwrap();
     }
 
@@ -277,8 +290,7 @@ fn listagg_releases_emission_scratch_on_allocator_refusal() {
     let result = core::build_listagg_array(
         std::iter::once(&state),
         true,
-        &[true],
-        &[false],
+        &integer_order(),
         &arrow_schema::DataType::Utf8,
         &mut work,
     );
@@ -305,7 +317,7 @@ fn listagg_wide_value_copy_observes_cancellation_and_releases_scratch() {
     let control = CancelOnFullCheckpoint::default();
     let mut checkpoints = EvaluationCheckpoints::new(&control);
     let mut work = ScalarWork::new(Some(&mut checkpoints));
-    let outcome = state.update_row(&columns.each_ref().map(|array| (array, 0)), &mut work);
+    let outcome = state.update_row(&columns.each_ref().map(|array| (array, 0)), &[], &mut work);
     assert!(matches!(outcome, Err(KernelFailure::Cancelled)));
     assert_eq!(
         control.trace.lock().unwrap().last(),

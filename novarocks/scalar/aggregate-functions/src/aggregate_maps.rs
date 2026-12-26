@@ -32,6 +32,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, KeyRelation, PureCompileControl, ValueTypeRef,
 };
 use novarocks_value_arrays::hash_eq::{KeyPreparationFailure, PreparedKeyOperations};
+use novarocks_value_arrays::ordered::{Order, PreparedOrder};
 use std::sync::Arc;
 
 mod emit;
@@ -96,7 +97,7 @@ struct Plan {
     op: Operation,
     keys: PreparedKeyOperations,
     distinct_value: Option<PreparedKeyOperations>,
-    ordering: Box<[(ExtremaOrder, AggregateOrderKey)]>,
+    ordering: Box<[(PreparedOrder, Order)]>,
 }
 
 fn identity(
@@ -152,17 +153,7 @@ impl Fold for Operation {
         } else {
             None
         };
-        let ordering = contract
-            .order_argument_types()
-            .zip(contract.order_keys())
-            .map(|(arg, key)| {
-                let order = ExtremaOrder::prepare(arg.value_type(), arg.data_type(), || {
-                    work.step().map_err(compile_failure)
-                })?
-                .ok_or_else(|| invalid("unsupported MAP aggregate order key"))?;
-                Ok::<_, KernelFailure>((order, *key))
-            })
-            .collect::<Result<Box<[_]>, _>>()?;
+        let ordering = crate::aggregate_window_adapter::tracked::prepare_order(&contract, work)?;
         // An ordered Single call deliberately carries no merge binding.
         if contract
             .merge_state()

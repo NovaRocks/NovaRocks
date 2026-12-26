@@ -167,6 +167,88 @@ pub enum TrackedAggScalarValue<A: ScalarStateAllocator> {
     List(ScalarSlice<Option<TrackedAggScalarValue<A>>, A>),
 }
 
+/// The order channel keeps its SQL declaration when its source batch is
+/// released. The tracked payload and DISTINCT representation stay separate.
+#[derive(Clone, Debug)]
+pub struct RetainedOrder {
+    declaration: ValueTypeRef,
+    order: novarocks_value_arrays::ordered::Order,
+}
+
+impl RetainedOrder {
+    pub fn new(declaration: &crate::FunctionValueType, ascending: bool, nulls_first: bool) -> Self {
+        Self {
+            declaration: declaration.value_type().clone(),
+            order: novarocks_value_arrays::ordered::Order {
+                descending: !ascending,
+                nulls_first,
+            },
+        }
+    }
+
+    pub fn for_call(
+        contract: &crate::AggregateCallContract,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<Arc<[Self]>, KernelFailure> {
+        contract
+            .order_argument_types()
+            .enumerate()
+            .map(|(index, ty)| {
+                work.step()
+                    .map_err(crate::kernel_control::compile_failure)?;
+                let (ascending, nulls_first) = if let Some(state) = contract.state_interpretation()
+                {
+                    let key = &state.order_keys[index];
+                    (key.ascending, key.nulls_first)
+                } else {
+                    let key = &contract.order_keys()[index];
+                    (key.ascending, key.nulls_first)
+                };
+                Ok(Self::new(ty, ascending, nulls_first))
+            })
+            .collect()
+    }
+
+    pub fn read<A: ScalarStateAllocator>(
+        &self,
+        array: &ArrayRef,
+        row: usize,
+        allocator: &A,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<Option<TrackedAggScalarValue<A>>, KernelFailure> {
+        tracked_scalar_from_typed_array(array, row, Some(&self.declaration), allocator, work)
+    }
+
+    pub fn compare<A: ScalarStateAllocator>(
+        &self,
+        left: &Option<TrackedAggScalarValue<A>>,
+        right: &Option<TrackedAggScalarValue<A>>,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<std::cmp::Ordering, KernelFailure> {
+        // Only a top-level NULL is independent of the direction. The same
+        // unordered mode reaches all nested NULLs and floating-point NaNs.
+        let mode = if self.order.nulls_first {
+            ExtremaDirection::Maximum
+        } else {
+            ExtremaDirection::Minimum
+        };
+        let cmp = crate::ExtremaOrder::compare_retained(
+            &self.declaration,
+            left.as_ref(),
+            right.as_ref(),
+            mode,
+            work,
+        )?;
+        Ok(
+            if self.order.descending && left.is_some() && right.is_some() {
+                cmp.reverse()
+            } else {
+                cmp
+            },
+        )
+    }
+}
+
 pub fn aggregate_vec_with_capacity<T, A: ScalarStateAllocator>(
     allocator: &A,
     capacity: usize,

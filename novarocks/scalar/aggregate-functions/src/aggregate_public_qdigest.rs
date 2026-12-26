@@ -28,6 +28,7 @@ use arrow_array::{Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int6
 use arrow_schema::DataType;
 use modifiers::Modifiers;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator as Allocator;
+use novarocks_functions::aggregate_scalar::RetainedOrder;
 use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::position_order::scratch;
@@ -88,7 +89,7 @@ pub(super) struct Kernel {
     contract: Arc<AggregateCallContract>,
     operation: Operation,
     domain: Domain,
-    ordering: Arc<[(ExtremaOrder, AggregateOrderKey)]>,
+    ordering: Arc<[RetainedOrder]>,
 }
 
 pub(super) struct State {
@@ -177,22 +178,19 @@ impl Fold for Operation {
                 ));
             }
         }
-        let ordering = contract
-            .order_argument_types()
-            .zip(contract.order_keys())
-            .map(|(input, key)| {
-                let order = ExtremaOrder::prepare(input.value_type(), input.data_type(), || {
-                    work.step().map_err(compile_failure)
-                })?
-                .ok_or_else(|| invalid("unsupported QDigest aggregate order key"))?;
-                Ok::<_, KernelFailure>((order, *key))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        for input in contract.order_argument_types() {
+            if !ExtremaOrder::supports(input.value_type(), input.data_type(), || {
+                work.step().map_err(compile_failure)
+            })? {
+                return Err(invalid("unsupported QDigest aggregate order key"));
+            }
+        }
+        let ordering = RetainedOrder::for_call(&contract, work)?;
         Ok(Arc::new(Kernel {
             contract,
             operation: self,
             domain,
-            ordering: ordering.into(),
+            ordering,
         }))
     }
 
@@ -428,11 +426,7 @@ impl PreparedAggregateKernel for Kernel {
                     .order_arguments()
                     .iter()
                     .map(|a| (a.array(), a.value_row(ordinal, row)));
-                modifiers.append(
-                    value,
-                    order.zip(self.contract.order_argument_types()),
-                    &mut work,
-                )?;
+                modifiers.append(value, order.zip(self.ordering.iter()), &mut work)?;
                 return work.finish();
             }
             work.finish()?;

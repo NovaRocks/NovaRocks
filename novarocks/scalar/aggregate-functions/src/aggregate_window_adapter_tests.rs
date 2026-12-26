@@ -202,6 +202,17 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("aggregate OVER prepares: {error}"))
     }
     fn aggregate(&self) -> PreparedAggregateHandle {
+        // The plain oracle binds the same original aggregate state as its
+        // producer, including the absence of DISTINCT and order modifiers.
+        let mut options = Self::aggregate_options(false);
+        options.state_interpretation = self.selected.aggregate.as_ref().map(|_| {
+            Arc::new(novarocks_scalar_types::AggregateStateInterpretation {
+                distinct: false,
+                order_keys: novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
+                    Box::new([]),
+                ),
+            })
+        });
         let prepared = self
             .catalog
             .prepare_fresh_selected(
@@ -209,7 +220,7 @@ impl Fixture {
                 self.selected.clone(),
                 PureCallPreparation::Aggregate {
                     arguments: ScopedRelationalEffects::pure_value(context()),
-                    options: Self::aggregate_options(false),
+                    options,
                 },
                 &CompileControl::default(),
             )
