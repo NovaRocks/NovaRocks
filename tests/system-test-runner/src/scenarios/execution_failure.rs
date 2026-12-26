@@ -96,10 +96,7 @@ impl JoinCase {
         let placement = if self.narrow_keys {
             String::new()
         } else {
-            format!(
-                ", join_distribution_type = 'BROADCAST', capacity.parquet_max_read_block_row_count = {}",
-                join_budget::FILE_ROWS
-            )
+            ", join_distribution_type = 'PARTITIONED', capacity.parquet_max_read_block_row_count = 128".to_owned()
         };
         format!(
             "WITH SESSION novarocks_pipeline_dop = {}, query_max_memory_per_node = '{limit}B'{placement} {}",
@@ -325,7 +322,7 @@ impl Scenario for ResourceRecoveryPolicy {
             .context("missing JOIN cases")?;
         Ok(vec![
             ("Worker JOIN inputs and builds", BACKENDS as u64 * local),
-            ("wide input before replication", 6 * 2048 * 2048),
+            ("wide input before partitioning", 6 * 2048 * 2048),
         ])
     }
     fn features(&self) -> ScenarioFeatures {
@@ -459,7 +456,7 @@ fn run_join_pair(
         lines.iter().any(|line| line.contains(if case.narrow_keys {
             "HASH JOIN ("
         } else {
-            "HASH JOIN (BROADCAST,"
+            "HASH JOIN (PARTITIONED,"
         })),
         "expected a physical hash join: {lines:?}"
     );
@@ -632,6 +629,7 @@ fn prepared_join_tasks(
     use novarocks_observation_markers::{ObservationAction, TASK_PREPARED_DOP};
     let failed = join_budget::failure_task(terminal)?;
     let mut saw_build = false;
+    let mut retained_rows = Vec::new();
     let mut builder_bytes = 0;
     let execution = terminal
         .execution_id
@@ -732,6 +730,7 @@ fn prepared_join_tasks(
             let evidence = original.verify(context, index, &worker.to_string(), &planned)?;
             if evidence.captured {
                 saw_build = true;
+                retained_rows.push(evidence.closed_rows);
                 if is_origin {
                     builder_bytes = evidence.retained_bytes;
                 }
@@ -755,6 +754,9 @@ fn prepared_join_tasks(
         saw_build && (failed.is_none() || builder_bytes > 0),
         "JOIN lacked original build custody before the terminal"
     );
+    if failed.is_none() && !case.narrow_keys {
+        join_budget::check_partitions(&retained_rows)?;
+    }
     Ok((inventory, builder_bytes))
 }
 

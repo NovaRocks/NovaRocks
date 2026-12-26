@@ -103,9 +103,9 @@ fn join_budget_uses_distinct_integral_gaps_before_submission() {
     assert_ne!(wide.budget.limit().unwrap(), keys.budget.limit().unwrap());
     assert!(
         wide.sql(wide.high_limit)
-            .contains("join_distribution_type = 'BROADCAST'")
+            .contains("join_distribution_type = 'PARTITIONED'")
     );
-    assert_eq!(wide.budget.build, 12_288 * 2048);
+    assert_eq!(wide.budget.build, 4096 * 2048);
     assert!(
         Budget {
             prefix: 100,

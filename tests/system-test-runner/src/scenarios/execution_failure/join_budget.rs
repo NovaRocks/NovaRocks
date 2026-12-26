@@ -23,13 +23,14 @@ use std::{
 };
 
 pub(super) const INPUT: &str = file!();
-pub(super) const FILE_ROWS: u64 = 128; // minimum Iceberg Parquet read row limit
+// A file is one split. Choose the largest power-of-two partition of
+// the 2048-row load that leaves a gap even with both Exchange edges.
+// The Parquet read setting has a separate lower bound of 128 rows.
+pub(super) const FILE_ROWS: u64 = 32;
 const WIDTH: u64 = 2048;
 const PAYLOAD: u64 = FILE_ROWS * WIDTH;
 const FOOTER: u64 = 64 * 1024; // fs::SMALL_FILE_PROBE_MAX_BYTES
 const FILE: u64 = PAYLOAD + FOOTER; // checked against each actual file below
-// BIGINT, variable-width view, validity and alignment per row.
-const PAGE: u64 = PAYLOAD + FILE_ROWS * (8 + 16 + 8);
 const DOP: u64 = 4;
 const ENGINE_ROWS: u64 = 8192; // ENGINE_OUTPUT_POLICY
 const ROOT: u64 = ENGINE_ROWS * (8 + 8); // both BIGINT aggregate outputs
@@ -58,15 +59,34 @@ impl Budget {
 // receiver may take one oversize head only when empty (exchange_slots).
 // Account separately for encoding scratch, already admitted publishers
 // beyond the sink watermark and the receiver's dequeued pages.
-const SCANS: u64 = 2 * DOP * (FILE + PAYLOAD + 2 * PAGE);
-const SENDING: u64 = PAYLOAD + DOP * (FILE + FILE);
-const RECEIVING: u64 = FILE + DOP * (FILE + PAGE);
+const fn wide_prefix(rows: u64) -> u64 {
+    let payload = rows * WIDTH;
+    let file = payload + FOOTER;
+    let page = payload + rows * (8 + 16 + 8);
+    let scans = 2 * DOP * (file + payload + 2 * page);
+    // One shared partitioning budget and one sink watermark per edge.
+    let sending = 2 * payload + DOP * (file + file);
+    let receiving = file + DOP * (file + page);
+    scans + 2 * (sending + receiving) + ROOT
+}
+const BUILD_ROWS: u64 = 6 * 2048;
 pub(super) const WIDE: Budget = Budget {
-    prefix: SCANS + SENDING + RECEIVING + ROOT,
-    // A full broadcast replica retains distinct, non-inline strings.
-    // No probe bytes or other replicas enter this lower bound.
-    build: 6 * 2048 * WIDTH,
+    prefix: wide_prefix(FILE_ROWS),
+    // A partitioned join must have at least one Worker with this many
+    // distinct payloads before publishing its table. No per-Worker
+    // even split, particular rejecting Worker or probe memory assumed.
+    build: BUILD_ROWS.div_ceil(BACKENDS as u64) * WIDTH,
 };
+
+pub(super) fn check_partitions(rows: &[u64]) -> Result<()> {
+    ensure!(
+        rows.len() == BACKENDS
+            && rows.iter().all(|&n| (1..=BUILD_ROWS).contains(&n))
+            && rows.iter().sum::<u64>() == BUILD_ROWS,
+        "partitioned JOIN did not retain the complete build: {rows:?}"
+    );
+    Ok(())
+}
 
 // Each singleton source produces up to one 8192-row BIGINT page per turn.
 // Charge both entire input columns, both send and receive windows on each
@@ -94,9 +114,8 @@ pub(super) fn launch(root: &Path) -> Result<ScenarioLaunchConfig> {
     for (key, bytes) in [
         ("exchange.max-buffer-size", PAYLOAD),
         ("sink.max-buffer-size", PAYLOAD),
-        // OutputBatchBuilder also seals when expanded bytes reach
-        // 8x its soft target. One wide row suffices in either carrier.
-        ("driver.max-page-partitioning-buffer-size", WIDTH / 8),
+        // group_output_policy divides this across distinct streams.
+        ("driver.max-page-partitioning-buffer-size", PAYLOAD),
     ] {
         overlay.set(
             RoleTarget::AllBe,
@@ -254,10 +273,15 @@ impl Build {
             );
         }
         if healthy && self.prefix.is_some() {
+            let rows = self.closed.values().sum::<u64>();
+            let complete = if case.narrow_keys {
+                rows == case.expected.0 as u64 && peak >= case.budget.build
+            } else {
+                (1..=BUILD_ROWS).contains(&rows) && peak >= rows * WIDTH
+            };
             ensure!(
-                self.closed.values().sum::<u64>() == case.expected.0 as u64
-                    && peak >= case.budget.build,
-                "successful JOIN did not retain a full local build on {}: {:?}",
+                complete,
+                "successful JOIN did not retain its local build on {}: {:?}",
                 self.task,
                 self.closed
             );
@@ -283,6 +307,7 @@ pub(super) struct Evidence {
     pub(super) role: Value,
     pub(super) captured: bool,
     pub(super) retained_bytes: u64,
+    pub(super) closed_rows: u64,
 }
 
 pub(super) struct Original<'a> {
@@ -388,13 +413,14 @@ impl Original<'_> {
         if !self.case.narrow_keys && build.prefix.is_some() {
             ensure!(
                 largest_unit > 0,
-                "broadcast build lacks original Exchange delivery"
+                "partitioned build lacks original Exchange delivery"
             );
         }
         Ok(Evidence {
             role: json!({"work_release":release,"build_captures":lines,"prefix_peak_bytes":build.prefix.unwrap_or(peak),"largest_build_unit_bytes":largest_unit}),
             captured: build.prefix.is_some(),
             retained_bytes: build.retained_bytes,
+            closed_rows: build.closed.values().sum(),
         })
     }
 }
@@ -481,6 +507,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_build_covers_skew_without_assuming_balanced_partitions() {
+        check_partitions(&[1, 2, BUILD_ROWS - 3]).unwrap();
+        assert!(check_partitions(&[4096, 4096, 4095]).is_err());
+        assert!(check_partitions(&[BUILD_ROWS]).is_err());
+        assert!(check_partitions(&[1, BUILD_ROWS - 1, 0]).is_err());
+        assert!(wide_prefix(2 * FILE_ROWS) >= WIDE.build);
+    }
+
+    #[test]
     fn join_budget_requires_original_custody_and_rejects_an_oversized_prefix() {
         let case = &super::super::JOIN_CASES[0];
         let prepared = BTreeSet::from(["original".to_string(), "peer".to_string()]);
@@ -491,7 +526,7 @@ mod tests {
             case,
         };
         let line = format!(
-            "task=original node=3 slot=0 input_slots=4 query_generation=12 query_memory_limit_per_node={} retained_text=true retained_rows=12288 consumer={JOIN_CONSUMER} peak_bytes=100 builder_bytes=70 closing=true",
+            "task=original node=3 slot=0 input_slots=4 query_generation=12 query_memory_limit_per_node={} retained_text=true retained_rows=4096 consumer={JOIN_CONSUMER} peak_bytes=100 builder_bytes=70 closing=true",
             case.high_limit
         );
         let mut build = Build::default();
