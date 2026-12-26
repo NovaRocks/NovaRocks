@@ -256,6 +256,7 @@ impl AttemptProtocolProvenance {
     }
 }
 
+// Design: ADR-0407 (docs/adr/ADR-0407-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
 /// Private to the attempt writer. Both publication paths use the exact
 /// frozen Task index, without retaining histories or a second identity map.
 struct AttemptUsage {
