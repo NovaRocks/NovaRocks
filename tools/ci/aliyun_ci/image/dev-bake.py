@@ -127,7 +127,8 @@ def prepare(source, sha, user, home):
         raise ValueError('trusted preparation source must reside on non-captured root-owned tmpfs')
     clean_tool_builder(home)
     profile = source / 'tools/dev/profiles/aliyun-ubuntu24-amd64.json'
-    prepared = json.loads(output([source / 'tools/dev/linux-env.sh', 'prepare', '--user', user,
+    # Ubuntu may mount the builder's /run tmpfs with noexec.
+    prepared = json.loads(output(['/bin/sh', source / 'tools/dev/linux-env.sh', 'prepare', '--user', user,
                                   '--profile', profile, '--oss-image-inputs', '--default-ci']))
     channel = tomllib.loads((source / 'rust-toolchain.toml').read_text())['toolchain']['channel']
     def as_user(*args):

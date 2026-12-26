@@ -191,7 +191,7 @@ class FakeCommands:
                 if self.diagnostic_error:
                     raise linux.EnvironmentFailure(self.diagnostic_error)
                 output = self.shared_services
-        elif command.endswith("provision.sh"):
+        elif command.endswith("provision.sh") or (command == "/bin/bash" and args[1].endswith("provision.sh")):
             output = "{}"
         else:
             raise AssertionError(f"unexpected command: {args}")
@@ -413,7 +413,8 @@ class EnvironmentTests(unittest.TestCase):
                                          commands=self.commands, system_root=self.system, oss_image_inputs=True)
         result = builder.prepare()
         self.assertEqual(result["fixture_store"], str(builder.fixture_store))
-        [(build_args, build_env)] = [call for call in self.commands.calls if call[0][0].endswith("/provision.sh")]
+        [(build_args, build_env)] = [call for call in self.commands.calls if call[0][0] == "/bin/bash"
+                                      and call[0][1].endswith("/provision.sh")]
         self.assertEqual(build_args[build_args.index("--consumer") + 1], "iceberg-rest-oss")
         self.assertEqual(build_args[build_args.index("--store") + 1], str(builder.fixture_store))
         self.assertEqual(build_env["HOME"], str(self.home))
@@ -426,7 +427,7 @@ class EnvironmentTests(unittest.TestCase):
         worker, _ = self.cloud_installer()
         worker.prepare()
         [start] = [args for args, _ in self.commands.calls if args[0].endswith("provision.sh")]
-        self.assertEqual(build_args[1:build_args.index("--result")], start[1:start.index("--compose-env")])
+        self.assertEqual(build_args[2:build_args.index("--result")], start[1:start.index("--compose-env")])
         self.assertTrue(worker.object_store_path.is_file())
         self.assertFalse(self.commands_matching("apt-get"))
         self.assertFalse(self.commands_matching("curl"))
@@ -444,7 +445,7 @@ class EnvironmentTests(unittest.TestCase):
         worker.default_ci = True
         with patch.object(worker, "ensure_executable"):
             worker.prepare()
-        provisions = [args for args, _ in self.commands.calls if args[0].endswith("/provision.sh")]
+        provisions = [args for args, _ in self.commands.calls if any(arg.endswith("/provision.sh") for arg in args[:2])]
         self.assertEqual(2, len(provisions))
         for args in provisions:
             self.assertIn("--without-spark", args)

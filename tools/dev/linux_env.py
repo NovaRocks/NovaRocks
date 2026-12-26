@@ -761,7 +761,7 @@ class LinuxEnvironment:
         if self.oss_image_inputs:
             self.owned_directory(self.cache)
             receipt = self.cache / "oss-image-inputs.json"
-            self.run([str(self.repo / "docker/fixture-inputs/provision.sh"), "--consumer", "iceberg-rest-oss",
+            self.run(["/bin/bash", str(self.repo / "docker/fixture-inputs/provision.sh"), "--consumer", "iceberg-rest-oss",
                       *self.fixture_input_arguments(), "--result", str(receipt)], account=True)
             return {"action": "prepare", "host": facts, "consumer": "iceberg-rest-oss",
                     "fixture_store": str(self.fixture_store), "input_receipt": str(receipt)}
