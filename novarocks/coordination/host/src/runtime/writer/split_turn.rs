@@ -23,33 +23,34 @@ use super::super::{
 use super::{
     actions::dispose, cores::attempt_fault, logical::infrastructure, splits::SplitSupply, *,
 };
-use crate::query_execution::split_assignment::source::SplitJobResult;
+use crate::runtime::ports::*;
+use crate::send::FrozenSendRequests;
+use crate::split::supply::SplitJobResult;
+use crate::split::{ScanNodeKey, SplitUpdateSource};
 use novarocks_attempt::{
     Core,
     failure::{AttemptFailure, AttemptFailureSite, HostFailureKind, HostProjectedFailure},
     split_delivery::SplitSubmission,
     start::PayloadRef,
 };
-use novarocks_coordination::send::FrozenSendRequests;
-use novarocks_coordination::split::{ScanNodeKey, SplitUpdateSource};
 use std::num::NonZeroU64;
 
-pub(super) struct SplitTurn<'a> {
-    pub(super) splits: &'a mut SplitSupply,
-    pub(super) now: MonotonicInstant,
-    pub(super) core: &'a mut Core,
+pub struct SplitTurn<'a, A: Bindings> {
+    pub splits: &'a mut SplitSupply<A>,
+    pub now: MonotonicInstant,
+    pub core: &'a mut Core,
     /// Set whenever the core was given a fact.
-    pub(super) core_moved: &'a mut bool,
-    pub(super) requests: &'a mut FrozenSendRequests,
-    pub(super) next_payload: &'a mut NonZeroU64,
-    pub(super) causes: &'a mut BTreeMap<HostFailureRef, ExecutionFailureInput>,
-    pub(super) jobs: &'a mut Jobs,
-    pub(super) output: &'a mut VecDeque<Request>,
-    pub(super) sender: &'a Arc<Sender>,
+    pub core_moved: &'a mut bool,
+    pub requests: &'a mut FrozenSendRequests,
+    pub next_payload: &'a mut NonZeroU64,
+    pub causes: &'a mut BTreeMap<HostFailureRef, ExecutionFailureInput>,
+    pub jobs: &'a mut Jobs,
+    pub output: &'a mut VecDeque<Request<A>>,
+    pub sender: &'a Arc<Sender<A>>,
 }
 
-impl Writer {
-    pub(super) fn split_turn(&mut self) -> Option<SplitTurn<'_>> {
+impl<A: Bindings> Writer<A> {
+    pub fn split_turn(&mut self) -> Option<SplitTurn<'_, A>> {
         let active = self.active.as_deref_mut()?;
         Some(SplitTurn {
             splits: active.split.as_mut()?,
@@ -66,9 +67,9 @@ impl Writer {
     }
 }
 
-impl SplitTurn<'_> {
+impl<A: Bindings> SplitTurn<'_, A> {
     /// One round after the core moved: verdicts, placement, new jobs.
-    pub(super) fn step(&mut self) -> Result {
+    pub fn step(&mut self) -> Result {
         self.splits
             .permit(self.core.split_supply_allowed(), self.now);
         while let Some(outcome) = self.core.next_split_outcome() {
@@ -103,16 +104,16 @@ impl SplitTurn<'_> {
         Ok(())
     }
 
-    pub(super) fn wake(&mut self, scan: ScanNodeKey, job: SplitJobId) {
+    pub fn wake(&mut self, scan: ScanNodeKey, job: SplitJobId) {
         self.splits.wake(scan, job);
     }
 
-    pub(super) fn answer(&mut self, answers: Vec<ScanAnswer>) -> Result {
+    pub fn answer(&mut self, answers: Vec<ScanAnswer>) -> Result {
         let answered = self.splits.answer(answers);
         self.check(answered)
     }
 
-    pub(super) fn finish(&mut self, id: SplitJobId, result: SplitJobResult) -> Result {
+    pub fn finish(&mut self, id: SplitJobId, result: SplitJobResult<A::Sources>) -> Result {
         let job = self.jobs.split.get_mut(&id).expect("a live split job");
         job.reported = true;
         let finished = self.splits.finish(id, job.kind, result);
@@ -120,7 +121,7 @@ impl SplitTurn<'_> {
     }
 
     /// The job ended without a result, so its source is gone.
-    pub(super) fn lost(&mut self, kind: SplitJobKind, original: ExecutionFailureInput) -> Result {
+    pub fn lost(&mut self, kind: SplitJobKind, original: ExecutionFailureInput) -> Result {
         if !self.splits.lost(kind) {
             return Ok(());
         }
@@ -193,12 +194,12 @@ impl SplitTurn<'_> {
 
 /// Jobs still queued at a stop carry sources. They run in the cleanup scope,
 /// where they see the stop and close them.
-pub(in crate::coordination) fn withdraw_queued(output: &mut VecDeque<Request>) {
+pub fn withdraw_queued<A: Bindings>(output: &mut VecDeque<Request<A>>) {
     for job in output {
         job.closing |= matches!(job.key, JobKey::Split(_));
     }
 }
-use novarocks_coordination::split::supply::ScanAnswer;
-use novarocks_coordination::split::supply::SchedulerResult;
+use crate::split::supply::ScanAnswer;
+use crate::split::supply::SchedulerResult;
 
-use novarocks_coordination::error::{TaskExecutionError, project_task_error};
+use crate::error::{TaskExecutionError, project_task_error};

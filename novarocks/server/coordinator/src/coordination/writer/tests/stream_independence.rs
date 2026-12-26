@@ -17,7 +17,7 @@
 
 //! Five idle RPCs share one reception order without consuming the sixth reader's credit.
 
-use super::super::{Inbox, Message};
+use super::{Inbox, Message};
 use crate::{
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,

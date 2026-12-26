@@ -18,14 +18,14 @@
 //! Polling claims the only tail original. Keep it here even before the job is started.
 
 use super::*;
-use novarocks_coordination::delivery::StreamedRowsComputedCut;
-use novarocks_query::coordination::executor::{
+use crate::delivery::StreamedRowsComputedCut;
+use crate::execution::executor::{
     OriginalTailJoinObligation, OriginalTailKind, OriginalTailWorkObligation,
 };
 
 #[derive(Default)]
-pub(in crate::coordination) struct Tails {
-    pub(in crate::coordination) claimed: VecDeque<OriginalTailWorkObligation>,
+pub struct Tails {
+    pub claimed: VecDeque<OriginalTailWorkObligation>,
     joins: BTreeMap<OriginalTailKind, OriginalTailJoinObligation>,
     cut: Option<StreamedRowsComputedCut>,
     retiring: bool,
@@ -37,11 +37,11 @@ pub(in crate::coordination) struct Tails {
 }
 
 impl Tails {
-    pub(in crate::coordination) fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.claimed.is_empty() && self.joins.is_empty() && self.cut.is_none() && !self.retiring
     }
 
-    pub(in crate::coordination) fn launch(&mut self, requests: &mut VecDeque<Request>) {
+    pub fn launch<A: Bindings>(&mut self, requests: &mut VecDeque<Request<A>>) {
         while let Some(original) = self.claimed.pop_front() {
             let kind = original.kind();
             let (future, join) = original.into_future();
@@ -69,12 +69,12 @@ impl Tails {
     }
 }
 
-impl Writer {
-    pub(in crate::coordination) fn relay_joined(&mut self) {
+impl<A: Bindings> Writer<A> {
+    pub fn relay_joined(&mut self) {
         self.tails.cut = self.executors.relay.take_joined_cut(self.activation);
     }
 
-    pub(in crate::coordination) fn tail_exit(&mut self, exit: JobExit<JobKey, ()>) -> Result {
+    pub fn tail_exit(&mut self, exit: JobExit<JobKey, ()>) -> Result {
         let (key, result) = exit;
         match key {
             JobKey::Tail(kind) => {
@@ -85,13 +85,13 @@ impl Writer {
                     .expect("original tail was launched");
                 let outcome = result
                     .map_err(|error| Arc::new(error) as Arc<dyn std::error::Error + Send + Sync>);
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if kind == OriginalTailKind::RootAck {
                     assert!(!self.executors.backend.tails_exited(self.activation));
                     assert!(outcome.is_ok());
                 }
                 self.executors.backend.tail_joined(joined, outcome)?;
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if kind == OriginalTailKind::RootAck {
                     self.slot.probe.ack_joined.set(()).unwrap();
                 }

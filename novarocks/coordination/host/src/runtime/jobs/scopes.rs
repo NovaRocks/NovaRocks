@@ -18,15 +18,16 @@
 //! Both sets of jobs transfer their actual joins to the data reaper on an unexpected drop.
 
 use super::{JobKey, Request, Work};
-use crate::{query_reaper::QueryReaper, rpc::transport::Client};
+use crate::runtime::ports::*;
+
 use novarocks_coordination_runtime::{JobExecutor, JobExit, JobScope, OutstandingJobs};
-use novarocks_query::reclaim::QueryWorkKind;
+
 use std::{collections::VecDeque, sync::Arc};
 
 type Scope = JobScope<JobKey, ()>;
 type Exit = JobExit<JobKey, ()>;
 
-pub(in crate::coordination) struct Scopes {
+pub struct Scopes {
     business: Scope,
     closing: Scope,
     data: JobExecutor,
@@ -34,37 +35,31 @@ pub(in crate::coordination) struct Scopes {
 }
 
 impl Scopes {
-    pub(in crate::coordination) fn new(
-        id: Arc<str>,
-        reaper: Arc<QueryReaper>,
-        control: JobExecutor,
-    ) -> Self {
+    pub fn new<A: Bindings>(id: Arc<str>, reaper: Arc<A::Reaper>, control: JobExecutor) -> Self {
         let make_scope = || {
             let id = id.clone();
             let owner = reaper.clone();
             JobScope::new(move |mut jobs: OutstandingJobs<JobKey, ()>| {
-                owner.monitor(id, QueryWorkKind::LogicalCleanup, async move {
-                    while jobs.next().await.is_some() {}
-                });
+                owner.monitor_cleanup(id, async move { while jobs.next().await.is_some() {} });
             })
         };
         Self {
             business: make_scope(),
             closing: make_scope(),
-            data: reaper.data.clone(),
+            data: reaper.data(),
             control,
         }
     }
 
-    pub(in crate::coordination) fn stop_business(&mut self) {
+    pub fn stop_business(&mut self) {
         self.business.close(tokio::time::Instant::now());
     }
 
-    pub(in crate::coordination) fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.business.is_empty() && self.closing.is_empty()
     }
 
-    pub(in crate::coordination) async fn next(&mut self) -> Exit {
+    pub async fn next(&mut self) -> Exit {
         tokio::select! {
             Some(exit) = self.business.next(), if !self.business.is_empty() => exit,
             Some(exit) = self.closing.next(), if !self.closing.is_empty() => exit,
@@ -72,7 +67,7 @@ impl Scopes {
         }
     }
 
-    pub(in crate::coordination) fn collect(&mut self, exits: &mut VecDeque<Exit>) {
+    pub fn collect(&mut self, exits: &mut VecDeque<Exit>) {
         while let Some(exit) = self.business.try_next() {
             exits.push_back(exit);
         }
@@ -81,7 +76,7 @@ impl Scopes {
         }
     }
 
-    pub(in crate::coordination) fn spawn(&mut self, request: Request, client: Option<Client>) {
+    pub fn spawn<A: Bindings>(&mut self, request: Request<A>, client: Option<&A::Backend>) {
         let set = if request.closing {
             &mut self.closing
         } else {
@@ -101,10 +96,7 @@ impl Scopes {
                 .spawn(
                     executor,
                     key,
-                    novarocks_coordinator_rpc::subscription::reader::run(
-                        reader,
-                        (*client.expect("reader client")).clone(),
-                    ),
+                    A::read(client.expect("reader client"), reader),
                 )
                 .is_ok(),
         };

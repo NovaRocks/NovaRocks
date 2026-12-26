@@ -18,7 +18,7 @@
 //! Real joins, node closure and registry progress are distinct observations.
 
 use super::*;
-use crate::task_execution::activation::release::{ReleaseInputs, ResourceExit};
+use crate::task_execution::activation::release::{Release, ReleaseInputs, ResourceExit};
 use futures::task::AtomicWaker;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
@@ -41,7 +41,7 @@ fn registry_probe_wakes_once_on_each_transition_to_ready() {
     let calls = Arc::new(Count::default());
     for (state, count) in [(false, 0), (true, 1), (true, 1), (false, 1), (true, 2)] {
         progress.register(&Waker::from(calls.clone()));
-        run::notify_ready(&mut ready, state, &progress);
+        notify_ready(&mut ready, state, &progress);
         assert_eq!(calls.0.load(Ordering::SeqCst), count);
     }
 }

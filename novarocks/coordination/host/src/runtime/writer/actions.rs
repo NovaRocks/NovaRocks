@@ -19,17 +19,17 @@
 
 use super::logical::infrastructure;
 use super::*;
+use crate::send::PreparedSendBatch;
+use crate::send::job::SendJob;
 use novarocks_attempt::{
     effect::{DispatchBatch, EffectBody as Effect, OperationIntent, Publication},
     input::WithdrawalOutcome,
 };
-use novarocks_coordination::send::PreparedSendBatch;
-use novarocks_coordination::send::job::SendJob;
 
 /// Runs a slow or foreign destructor away from the coordination thread.
-pub(super) fn dispose(
+pub fn dispose<A: Bindings>(
     jobs: &mut Jobs,
-    output: &mut VecDeque<Request>,
+    output: &mut VecDeque<Request<A>>,
     drop: impl FnOnce() + Send + 'static,
 ) {
     jobs.disposals += 1;
@@ -41,12 +41,12 @@ pub(super) fn dispose(
     });
 }
 
-impl Writer {
+impl<A: Bindings> Writer<A> {
     fn request(
         &mut self,
         id: AttemptActionId,
         kind: AttemptJob,
-        work: Work,
+        work: Work<A>,
         control: bool,
         closing: bool,
     ) {
@@ -59,7 +59,7 @@ impl Writer {
         });
     }
 
-    pub(in crate::coordination) fn dispose(&mut self, drop: impl FnOnce() + Send + 'static) {
+    pub fn dispose(&mut self, drop: impl FnOnce() + Send + 'static) {
         dispose(&mut self.jobs, &mut self.output.jobs, drop);
     }
 
@@ -75,7 +75,7 @@ impl Writer {
             });
         }
         let sender = self.inbox.sender.clone();
-        #[cfg(test)]
+        #[cfg(feature = "test-support")]
         let slot_for_report = self.slot.clone();
         let active = self.active();
         let prepared =
@@ -88,25 +88,22 @@ impl Writer {
             .expect("the frozen member owns the operation")
             .1
             .clone();
-        #[cfg(test)]
+        #[cfg(feature = "test-support")]
         let slot = slot_for_report;
         let (state, job) = SendJob::new(prepared, &mut active.roster, env, move |report| {
-            #[cfg(test)]
-            let submitted = matches!(
-                report.outcome,
-                novarocks_coordination::send::report::SendOutcome::Submitted
-            );
-            #[cfg(test)]
+            #[cfg(feature = "test-support")]
+            let submitted = matches!(report.outcome, crate::send::report::SendOutcome::Submitted);
+            #[cfg(feature = "test-support")]
             if submitted {
                 slot.probe.stop_at(Fault::SendBeforeReport);
             }
             sender.emit(Message::Send(report));
-            #[cfg(test)]
+            #[cfg(feature = "test-support")]
             if submitted {
                 slot.probe.stop_at(Fault::SendAfterReport);
             }
         });
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(all(feature = "test-support", novarocks_dev_controls))]
         let job = job.with_pause(self.slot.header.get());
         self.jobs.sends.insert(id, state);
         self.request(
@@ -116,7 +113,7 @@ impl Writer {
             batch.control_progress,
             closing,
         );
-        #[cfg(test)]
+        #[cfg(feature = "test-support")]
         if closing {
             if matches!(
                 batch.operations.as_ref(),
@@ -134,7 +131,7 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn attempt_action(&mut self, effect: AttemptEffect) -> Result {
+    pub fn attempt_action(&mut self, effect: AttemptEffect) -> Result {
         let id = effect.id;
         let sender = self.inbox.sender.clone();
         match effect.body {
@@ -278,13 +275,13 @@ impl Writer {
                 if let Publication::Counter(fact) = publication
                     && result.cause.is_none()
                 {
-                    #[cfg(test)]
+                    #[cfg(feature = "test-support")]
                     let stopped = matches!(
                         fact,
                         novarocks_coordination_types::CounterObservation::Stopped(_)
                     );
                     self.collect(CollectorInput::Counter(fact));
-                    #[cfg(test)]
+                    #[cfg(feature = "test-support")]
                     if stopped {
                         self.slot.probe.stop_at(Fault::StopCollected);
                     }
@@ -296,7 +293,7 @@ impl Writer {
     }
 
     // The queued body has not reached a runtime. A running job settles itself.
-    pub(super) fn skip_send(&mut self, effect: AttemptActionId) -> Result {
+    pub fn skip_send(&mut self, effect: AttemptActionId) -> Result {
         let Some(position) = self
             .output
             .jobs

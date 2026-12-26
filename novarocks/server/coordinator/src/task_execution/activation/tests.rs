@@ -30,7 +30,7 @@ use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::StatementBackendHealthFailure;
 use release::Release;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
 fn execution() -> QueryExecutionId {

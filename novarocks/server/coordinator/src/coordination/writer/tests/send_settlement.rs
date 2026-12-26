@@ -72,7 +72,7 @@ async fn only_actual_bad_replies_are_protocol_violations() {
                 core.apply(now, AttemptInput::Executor(fact)).unwrap();
             }
         }
-        for fact in state.missing(&mut failures, exits::job_failure(panicked)) {
+        for fact in state.missing(&mut failures, job_failure(panicked)) {
             core.apply(now, AttemptInput::Executor(fact)).unwrap();
         }
         let step = core.drive(now).unwrap();

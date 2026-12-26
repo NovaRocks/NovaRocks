@@ -39,6 +39,7 @@ pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnosti
 pub(crate) mod publish;
 pub(crate) mod send;
 pub(crate) mod sources;
+#[cfg(test)]
 pub(crate) mod statement;
 pub(crate) mod statement_plan;
 #[cfg(test)]

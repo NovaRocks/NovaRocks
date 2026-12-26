@@ -18,15 +18,15 @@
 //! Recover the original query owners without reissuing business work.
 
 use super::*;
+use crate::execution::executor::{
+    GovernanceObligationState, GovernanceOwnerState, LogicalExecutors,
+};
 use novarocks_logical_execution::{
     effect::{BackendEffect, GovernanceEffect},
     input::{BackendFact, GovernanceFact},
 };
-use novarocks_query::coordination::executor::{
-    GovernanceObligationState, GovernanceOwnerState, LogicalExecutors,
-};
 
-pub(super) fn fail(owners: &LogicalExecutors, error: QueryExecutionError) {
+pub fn fail(owners: &LogicalExecutors, error: QueryExecutionError) {
     if let Some(memory) = &owners.memory {
         memory.supervised();
     }
@@ -37,7 +37,7 @@ pub(super) fn fail(owners: &LogicalExecutors, error: QueryExecutionError) {
     drain_requests(owners);
 }
 
-pub(super) fn drain_requests(owners: &LogicalExecutors) {
+pub fn drain_requests(owners: &LogicalExecutors) {
     while owners.consumer.fail_one_supervised_request()
         || owners.relay.fail_one_supervised_request()
     {}
@@ -61,7 +61,7 @@ async fn govern(owners: &LogicalExecutors, effect: GovernanceEffect) -> Result {
 
 /// The control side closes nodes and continues collecting actual joins while
 /// this data job waits for activation or resource release.
-pub(super) async fn recover(
+pub async fn recover(
     owners: LogicalExecutors,
     cut: MonotonicInstant,
     end: MonotonicInstant,
@@ -127,7 +127,7 @@ pub(super) async fn recover(
     Ok(())
 }
 
-pub(super) async fn finish(owners: LogicalExecutors) -> Result {
+pub async fn finish(owners: LogicalExecutors) -> Result {
     applied(
         owners
             .backend

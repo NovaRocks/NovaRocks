@@ -18,15 +18,14 @@
 //! Drain the original queue and join sets without calling a failed core.
 
 use super::*;
-use crate::{
-    coordination::writer::splits::SplitSupply, task_execution::activation::ActivatedMaterial,
-};
-use novarocks_coordination::send::report::SendFailures;
+use crate::runtime::ports::*;
+use crate::send::report::SendFailures;
+use crate::{runtime::activation::ActivatedMaterial, runtime::writer::splits::SplitSupply};
 use novarocks_coordination_runtime::JobExit;
 use tokio::task::JoinError;
 
 #[derive(Default)]
-struct Recovery {
+struct Recovery<A: Bindings> {
     failures: SendFailures,
     closes: BTreeMap<NodeExecutionRef, (CleanupRequest, oneshot::Receiver<NodeResult>)>,
     unconfirmed: BTreeMap<NodeExecutionRef, CleanupRequest>,
@@ -34,21 +33,21 @@ struct Recovery {
     settle: Option<oneshot::Receiver<bool>>,
     application: Option<oneshot::Receiver<Result>>,
     /// Only collects sources from the jobs that still have one, and closes them.
-    splits: Option<SplitSupply>,
+    splits: Option<SplitSupply<A>>,
     started: bool,
     finalizing: bool,
     error: Option<QueryExecutionError>,
 }
 
-pub(super) async fn run(
-    task: &mut Execution,
+pub async fn run<A: Bindings>(
+    task: &mut Execution<A>,
     cut: MonotonicInstant,
     end: MonotonicInstant,
     error: QueryExecutionError,
 ) -> Result {
     let mut state = Recovery::default();
     let writer = &mut task.writer;
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
     writer.slot.probe.stop_at(super::probe::Fault::Supervisor);
     reject_pending(writer);
     writer.counter = None;
@@ -159,7 +158,7 @@ pub(super) async fn run(
     }
 }
 
-pub(super) fn stop(active: &mut ActivatedMaterial) {
+pub fn stop<A: Bindings>(active: &mut ActivatedMaterial<A>) {
     if let Some(splits) = &mut active.split {
         splits.stop();
     }
@@ -168,8 +167,13 @@ pub(super) fn stop(active: &mut ActivatedMaterial) {
     }
 }
 
-impl Recovery {
-    fn start(&mut self, writer: &mut Writer, end: MonotonicInstant, error: &QueryExecutionError) {
+impl<A: Bindings> Recovery<A> {
+    fn start(
+        &mut self,
+        writer: &mut Writer<A>,
+        end: MonotonicInstant,
+        error: &QueryExecutionError,
+    ) {
         self.started = true;
         let _ = writer.slot.take_result();
         let active = writer
@@ -237,9 +241,9 @@ impl Recovery {
         self.settle = Some(rx);
     }
 
-    fn close_splits(&mut self, writer: &mut Writer) {
+    fn close_splits(&mut self, writer: &mut Writer<A>) {
         if let Some(splits) = &mut self.splits {
-            crate::coordination::writer::splits::start_jobs(
+            crate::runtime::writer::splits::start_jobs(
                 splits,
                 writer.now,
                 &mut writer.jobs.split,
@@ -254,7 +258,7 @@ impl Recovery {
 
     fn application_job(
         &mut self,
-        writer: &mut Writer,
+        writer: &mut Writer<A>,
         job: impl Future<Output = Result> + Send + 'static,
     ) {
         let (tx, rx) = oneshot::channel();
@@ -269,7 +273,7 @@ impl Recovery {
         });
     }
 
-    fn message(&mut self, writer: &mut Writer, message: Message) {
+    fn message(&mut self, writer: &mut Writer<A>, message: Message<A>) {
         match message {
             Message::Statement(_, tx) => {
                 let _ = tx.send(Err(LogicalSourceClosed));
@@ -297,7 +301,7 @@ impl Recovery {
         }
     }
 
-    fn exit(&mut self, writer: &mut Writer, (key, result): JobExit<JobKey, ()>) -> Result {
+    fn exit(&mut self, writer: &mut Writer<A>, (key, result): JobExit<JobKey, ()>) -> Result {
         match key {
             JobKey::Attempt(id) => {
                 let job = writer.jobs.attempt.remove(&id).unwrap();

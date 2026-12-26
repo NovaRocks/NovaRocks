@@ -25,16 +25,13 @@ use novarocks_coordination::{
 pub(crate) mod release;
 
 use super::{
-    filters::DynamicFilters,
     manifest_projection::{AttemptManifestProjection, PreparedManifestAttempt},
     profile_diagnostics::ProfileDiagnosticSnapshot,
     publish::Publications,
     send::SendEnv,
 };
 use crate::{
-    coordination::writer::splits::SplitSupply,
     query_execution::{
-        lifecycle_diagnostics::RuntimeFilterTerminalRollupSnapshot,
         logical_binding::OriginalAttemptObservation,
         split_assignment_round::RoundSplitAssignmentPlan,
     },
@@ -44,115 +41,25 @@ use crate::{
     },
     runtime_filter::feedback::RuntimeFilterFeedbackState,
 };
-use novarocks_attempt::{AttemptCore, Core, input::MembershipView, start::PayloadRef};
+use novarocks_attempt::{AttemptCore, Core, start::PayloadRef};
 use novarocks_coordination::WorkerProcessObservationService;
 use novarocks_coordination::closing::ClosingRoster;
-use novarocks_coordination::diagnostics::collector::{Collector, CollectorInput, CollectorParts};
-use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::diagnostics::collector::{Collector, CollectorParts};
+pub(crate) use novarocks_coordination::runtime::activation::Collection;
+
 use novarocks_coordination::send::SendPayloads;
-use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
-use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
-use novarocks_logical_execution::input::BackendFact;
-use novarocks_query::{api::AttemptActivationFailure, query_control::StatementExecutionWriter};
+use novarocks_coordination_types::MonotonicClock;
+
+use novarocks_query::api::AttemptActivationFailure;
+#[cfg(test)]
 use release::{ReleaseInputs, ResourceExit};
-use std::{
-    collections::BTreeMap,
-    num::NonZeroU64,
-    sync::{Arc, Mutex, OnceLock},
-    time::Duration,
-};
-use tokio::sync::{mpsc::UnboundedSender, oneshot, watch};
-
-#[derive(Clone, Copy)]
-pub(crate) struct ActivationRequest {
-    pub(crate) wait_caps: OperationWaitCaps,
-    pub(crate) max_error_duration: Duration,
-    pub(crate) statement_deadline: Option<MonotonicInstant>,
-}
-
-/// The inbox carries a notification only. A failed writer cannot drop the
-/// one copy of a projection that the supervisor needs for release.
-pub(crate) struct ActivationSlot {
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) header: OnceLock<Arc<novarocks_coordination::send::job::HeaderPause>>,
-    #[cfg(test)]
-    pub(crate) probe: crate::coordination::supervision::probe::Probe,
-    pub(crate) request: ActivationRequest,
-    /// Set once the statement registered this attempt. It outlives a failed
-    /// activation and a failed writer, so release can always conclude the rows.
-    pub(crate) details: OnceLock<StatementExecutionWriter>,
-    material: Mutex<Option<ActivatedMaterial>>,
-    result: Mutex<Option<BackendFact>>,
-    pub(crate) release: Arc<tokio::sync::Mutex<ReleaseInputs>>,
-    pub(crate) exit: ResourceExit,
-}
-
-impl ActivationSlot {
-    pub(crate) fn new(request: ActivationRequest) -> Arc<Self> {
-        Arc::new(Self {
-            #[cfg(all(test, novarocks_dev_controls))]
-            header: OnceLock::new(),
-            #[cfg(test)]
-            probe: Default::default(),
-            request,
-            details: OnceLock::new(),
-            material: Mutex::new(None),
-            result: Mutex::new(None),
-            release: Arc::default(),
-            exit: ResourceExit::new(),
-        })
-    }
-
-    pub(crate) fn complete(&self, result: BackendFact) {
-        *self.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-    }
-
-    pub(crate) fn take_result(&self) -> Option<BackendFact> {
-        self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_prepared(&self, change: impl FnOnce(&mut ActivatedMaterial)) {
-        change(
-            self.material
-                .lock()
-                .unwrap()
-                .as_mut()
-                .expect("held activation"),
-        );
-    }
-
-    pub(crate) fn take_material(&self) -> Option<ActivatedMaterial> {
-        self.material
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-    }
-}
-
-pub(crate) struct ActivatedMaterial {
-    pub(crate) core: Core,
-    pub(crate) clients: BTreeMap<NodeExecutionRef, SendEnv>,
-    pub(crate) requests: FrozenSendRequests,
-    pub(crate) payloads: SendPayloads,
-    pub(crate) roster: ClosingRoster,
-    pub(crate) members: Members,
-    pub(crate) initial_membership: MembershipView,
-    pub(crate) split: Option<SplitSupply>,
-    pub(crate) filters: Option<Arc<DynamicFilters>>,
-    /// Present if someone asked for final statistics.
-    pub(crate) collection: Option<Collection>,
-    pub(crate) publications: Publications,
-    pub(crate) statement: Option<StatementExecutionWriter>,
-    pub(crate) next_payload: NonZeroU64,
-}
-
-/// The collector and the writer's ends of it.
-pub(crate) struct Collection {
-    pub(crate) input: UnboundedSender<CollectorInput>,
-    pub(crate) collector: Collector,
-    pub(crate) rollup: Option<oneshot::Receiver<RuntimeFilterTerminalRollupSnapshot>>,
-}
+pub(crate) type ActivationSlot =
+    novarocks_coordination::runtime::activation::ActivationSlot<crate::coordination::Coordinator>;
+pub(crate) type ActivatedMaterial = novarocks_coordination::runtime::activation::ActivatedMaterial<
+    crate::coordination::Coordinator,
+>;
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
+use tokio::sync::{oneshot, watch};
 
 pub(crate) struct Activation<'a> {
     pub(crate) inputs: AttemptActivationInputs,
@@ -339,7 +246,7 @@ impl Activation<'_> {
                 split_profile,
             )
         });
-        *slot.material.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActivatedMaterial {
+        slot.prepare(ActivatedMaterial {
             core,
             clients,
             requests,

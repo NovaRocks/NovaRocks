@@ -19,29 +19,29 @@
 
 use super::super::jobs::scopes::Scopes;
 use super::*;
+use crate::execution::logical_runtime::InstalledLogicalExecution;
+use crate::logical_source::LogicalSourceKind;
 use futures::task::AtomicWaker;
-use novarocks_coordination::logical_source::LogicalSourceKind;
-use novarocks_query::api::logical_runtime::InstalledLogicalExecution;
 use std::future::{pending, poll_fn};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::coordination) struct Registry {
-    pub(in crate::coordination) committed: bool,
-    pub(in crate::coordination) close: Option<RegistryClose>,
+pub struct Registry {
+    pub committed: bool,
+    pub close: Option<RegistryClose>,
 }
 
-pub(in crate::coordination) struct Execution {
-    pub(in crate::coordination) writer: Writer,
-    pub(in crate::coordination) scopes: Scopes,
-    pub(in crate::coordination) commands: watch::Receiver<Registry>,
-    pub(in crate::coordination) progress: Arc<AtomicWaker>,
-    pub(in crate::coordination) installed: Arc<dyn InstalledLogicalExecution>,
-    pub(in crate::coordination) ready: bool,
-    pub(in crate::coordination) close: Option<RegistryClose>,
+pub struct Execution<A: Bindings> {
+    pub writer: Writer<A>,
+    pub scopes: Scopes,
+    pub commands: watch::Receiver<Registry>,
+    pub progress: Arc<AtomicWaker>,
+    pub installed: Arc<dyn InstalledLogicalExecution>,
+    pub ready: bool,
+    pub close: Option<RegistryClose>,
 }
 
-pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
+pub async fn run<A: Bindings>(task: &mut Execution<A>) -> Result {
     let committed = task
         .commands
         .wait_for(|c| c.committed || c.close.is_some())
@@ -87,9 +87,7 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
             while let Some(message) = task.writer.inbox.next_in_batch() {
                 match message {
                     Message::Statement(_, reply) => {
-                        let _ = reply.send(Err(
-                            novarocks_coordination::logical_source::LogicalSourceClosed,
-                        ));
+                        let _ = reply.send(Err(crate::logical_source::LogicalSourceClosed));
                     }
                     Message::Registry(_, reply) => {
                         let _ = reply.send(Ok(LogicalJoinReadiness::Ready));
@@ -130,8 +128,8 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
             }
             original = poll_fn(|cx| owners.backend.poll_tail_work(cx)) => {
                 writer.tails.claimed.push_back(original);
-                #[cfg(test)]
-                if writer.tails.claimed.back().unwrap().kind()==novarocks_query::coordination::executor::OriginalTailKind::RootAck{
+                #[cfg(feature="test-support")]
+                if writer.tails.claimed.back().unwrap().kind()==crate::execution::executor::OriginalTailKind::RootAck{
                     assert!(!owners.backend.tails_exited(writer.activation));
                     writer.slot.probe.stop_at(Fault::RootAckClaimed);
                 }
@@ -142,22 +140,21 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
     }
 }
 
-impl Execution {
-    pub(in crate::coordination) fn launch(&mut self) {
+impl<A: Bindings> Execution<A> {
+    pub fn launch(&mut self) {
         let writer = &mut self.writer;
         writer.tails.launch(&mut writer.output.jobs);
         while let Some(job) = writer.output.jobs.pop_front() {
             let client = match &job.work {
                 Work::Reader(reader) => Some(
-                    writer.active().clients[&reader.key().node_execution]
-                        .client
-                        .clone(),
+                    &writer.active.as_ref().expect("installed reader").clients
+                        [&reader.key().node_execution],
                 ),
                 _ => None,
             };
-            #[cfg(test)]
+            #[cfg(feature = "test-support")]
             let job = super::super::supervision::tests::interrupt_job(writer, job);
-            self.scopes.spawn(job, client);
+            self.scopes.spawn::<A>(job, client);
         }
         if writer.stopped {
             self.scopes.stop_business();
@@ -196,7 +193,7 @@ impl Execution {
     }
 }
 
-pub(super) fn notify_ready(last: &mut bool, ready: bool, progress: &AtomicWaker) {
+pub fn notify_ready(last: &mut bool, ready: bool, progress: &AtomicWaker) {
     if ready && !*last {
         progress.wake();
     }

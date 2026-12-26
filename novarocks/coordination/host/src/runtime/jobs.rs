@@ -17,18 +17,19 @@
 
 //! A result is an input. Only a join retires its original job.
 
-pub(super) mod scopes;
+pub mod scopes;
 
-use novarocks_coordination::send::job::SendJob;
+use crate::runtime::ports::*;
+use crate::send::job::SendJob;
 
-use novarocks_coordination::logical_source::LogicalFuture;
-use novarocks_coordination::{subscription::read_record::StreamKey, subscription::reader::Reader};
+use crate::logical_source::LogicalFuture;
+use crate::{subscription::read_record::StreamKey, subscription::reader::Reader};
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_logical_execution::LogicalActionId;
 
 #[derive(Clone, Copy)]
-pub(super) enum StatementJob {
+pub enum StatementJob {
     Activate,
     Backend,
     StartRelay,
@@ -37,21 +38,21 @@ pub(super) enum StatementJob {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum AttemptJob {
+pub enum AttemptJob {
     Send { closing: bool },
     Reader(StreamKey),
     ReadFilter(AttemptRequestToken, TaskIdentity),
     AdmitFilter(AttemptRequestToken, TaskIdentity),
 }
 
-pub(super) use novarocks_coordination::split::supply::{SplitJob, SplitJobId, SplitJobKind};
+pub use crate::split::supply::{SplitJob, SplitJobId, SplitJobKind};
 #[derive(Clone, Copy)]
-pub(super) enum JobKey {
+pub enum JobKey {
     Statement(LogicalActionId),
     Attempt(AttemptActionId),
     Split(SplitJobId),
     Release,
-    Tail(novarocks_query::coordination::executor::OriginalTailKind),
+    Tail(crate::execution::executor::OriginalTailKind),
     RetireProducer,
     Dispose,
     /// The one job that reads and publishes final statistics.
@@ -60,27 +61,27 @@ pub(super) enum JobKey {
     RecoverApplication,
 }
 
-pub(super) enum Work {
+pub enum Work<A: Bindings> {
     Future(LogicalFuture<'static, ()>),
     Blocking(Box<dyn FnOnce() + Send>),
-    Send(Box<SendJob<crate::task_execution::send::SendEnv>>),
+    Send(Box<SendJob<A::Backend>>),
     Reader(Reader),
 }
 
-pub(super) struct Request {
-    pub(super) key: JobKey,
-    pub(super) control: bool,
-    pub(super) closing: bool,
-    pub(super) work: Work,
+pub struct Request<A: Bindings> {
+    pub key: JobKey,
+    pub control: bool,
+    pub closing: bool,
+    pub work: Work<A>,
 }
 
-pub(super) struct Running<K> {
-    pub(super) kind: K,
-    pub(super) reported: bool,
+pub struct Running<K> {
+    pub kind: K,
+    pub reported: bool,
 }
 
 impl<K> Running<K> {
-    pub(super) fn new(kind: K) -> Self {
+    pub fn new(kind: K) -> Self {
         Self {
             kind,
             reported: false,

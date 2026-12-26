@@ -18,28 +18,27 @@
 //! A batch is a prefix, retained by the execution owner until each input is applied.
 
 use super::jobs::SplitJobId;
-use crate::query_execution::split_assignment::source::SplitJobResult;
-use crate::task_execution::filters::FilterResult;
-use novarocks_coordination::logical_source::LogicalSourceClosed;
-use novarocks_coordination::send::report::SendReport;
-use novarocks_coordination::split::ScanNodeKey;
-use novarocks_coordination::subscription::read_record::{
-    FrameContent, StreamKey, SubscriptionEvent,
-};
+use crate::execution::logical_runtime::LogicalJoinReadiness;
+use crate::filters::FilterResult;
+use crate::logical_source::LogicalSourceClosed;
+use crate::runtime::ports::*;
+use crate::send::report::SendReport;
+use crate::split::ScanNodeKey;
+use crate::split::supply::SplitJobResult;
+use crate::subscription::read_record::{FrameContent, StreamKey, SubscriptionEvent};
 use novarocks_coordination_types::{AttemptActionId, LogicalToAttempt};
 use novarocks_logical_execution::{
     LogicalActionId,
     input::{ActionResult, LogicalInput},
 };
-use novarocks_query::api::logical_runtime::LogicalJoinReadiness;
 use parking_lot::Mutex;
 use std::{collections::VecDeque, sync::Arc};
 use tokio::sync::{Notify, oneshot};
 
-pub(super) type Applied = oneshot::Sender<Result<(), LogicalSourceClosed>>;
-pub(super) type Readiness = oneshot::Sender<Result<LogicalJoinReadiness, LogicalSourceClosed>>;
+pub type Applied = oneshot::Sender<Result<(), LogicalSourceClosed>>;
+pub type Readiness = oneshot::Sender<Result<LogicalJoinReadiness, LogicalSourceClosed>>;
 
-pub(super) enum Message {
+pub enum Message<A: Bindings> {
     Membership(novarocks_attempt::input::MembershipView),
     CounterClosed,
     Statement(LogicalInput, Applied),
@@ -49,27 +48,30 @@ pub(super) enum Message {
     Send(SendReport),
     Subscription(SubscriptionEvent),
     /// May carry an open source, which its receiver has to close.
-    Split(SplitJobId, Box<SplitJobResult>),
+    Split(SplitJobId, Box<SplitJobResult<A::Sources>>),
     SplitWake(ScanNodeKey, SplitJobId),
-    Released(Box<crate::task_execution::activation::release::ReleaseReport>),
-    Filter(AttemptActionId, Box<FilterResult>),
+    Released(Box<crate::runtime::release::ReleaseReport>),
+    Filter(
+        AttemptActionId,
+        Box<FilterResult<crate::error::TaskExecutionError>>,
+    ),
 }
 
 #[derive(Default)]
-struct Queue {
+struct Queue<A: Bindings> {
     closed: bool,
     sources_closed: bool,
-    items: VecDeque<Message>,
+    items: VecDeque<Message<A>>,
 }
 
 #[derive(Default)]
-pub(super) struct Sender {
-    queue: Mutex<Queue>,
+pub struct Sender<A: Bindings> {
+    queue: Mutex<Queue<A>>,
     ready: Notify,
 }
 
-impl Sender {
-    pub(super) fn enqueue(&self, message: Message) -> Result<(), LogicalSourceClosed> {
+impl<A: Bindings> Sender<A> {
+    pub fn enqueue(&self, message: Message<A>) -> Result<(), LogicalSourceClosed> {
         let mut queue = self.queue.lock();
         if queue.closed
             || (queue.sources_closed
@@ -83,27 +85,27 @@ impl Sender {
         Ok(())
     }
 
-    pub(super) fn emit(&self, message: Message) {
+    pub fn emit(&self, message: Message<A>) {
         // An owner falling out of supervision can close ingress with jobs outstanding.
         let _ = self.enqueue(message);
     }
 
-    pub(super) fn stop_sources(&self) {
+    pub fn stop_sources(&self) {
         self.queue.lock().sources_closed = true;
     }
-    pub(super) fn accepting_sources(&self) -> bool {
+    pub fn accepting_sources(&self) -> bool {
         let queue = self.queue.lock();
         !queue.sources_closed && !queue.closed
     }
 
-    pub(super) fn close(&self) {
+    pub fn close(&self) {
         self.queue.lock().closed = true;
     }
 }
 
 #[derive(Default)]
-pub(super) struct Inbox {
-    pub(super) sender: Arc<Sender>,
+pub struct Inbox<A: Bindings> {
+    pub sender: Arc<Sender<A>>,
     remaining: usize,
     ordered: VecDeque<Position>,
 }
@@ -114,32 +116,32 @@ enum Position {
     Control(Box<LogicalToAttempt>),
 }
 
-pub(super) enum Received {
+pub enum Received {
     Frame(Box<FrameContent>),
     Control(Box<LogicalToAttempt>),
 }
 
-impl Inbox {
-    pub(super) async fn ready(&self) {
+impl<A: Bindings> Inbox<A> {
+    pub async fn ready(&self) {
         while self.sender.queue.lock().items.is_empty() {
             self.sender.ready.notified().await;
         }
     }
 
-    pub(super) fn mark_batch(&mut self) {
+    pub fn mark_batch(&mut self) {
         self.remaining = self.sender.queue.lock().items.len();
     }
 
-    pub(super) fn next_in_batch(&mut self) -> Option<Message> {
+    pub fn next_in_batch(&mut self) -> Option<Message<A>> {
         self.remaining = self.remaining.checked_sub(1)?;
         self.sender.queue.lock().items.pop_front()
     }
 
-    pub(super) fn position(&mut self, key: StreamKey) {
+    pub fn position(&mut self, key: StreamKey) {
         self.ordered.push_back(Position::Waiting(key));
     }
 
-    pub(super) fn fill(&mut self, frame: Box<FrameContent>) {
+    pub fn fill(&mut self, frame: Box<FrameContent>) {
         let key = frame.key();
         // The reader cannot receive its next frame until the writer returns this permit.
         let slot = self
@@ -150,11 +152,11 @@ impl Inbox {
         *slot = Position::Filled(frame);
     }
 
-    pub(super) fn control(&mut self, request: LogicalToAttempt) {
+    pub fn control(&mut self, request: LogicalToAttempt) {
         self.ordered.push_back(Position::Control(Box::new(request)));
     }
 
-    pub(super) fn contains(&self, key: StreamKey) -> bool {
+    pub fn contains(&self, key: StreamKey) -> bool {
         self.ordered.iter().any(|p| match p {
             Position::Waiting(k) => *k == key,
             Position::Filled(frame) => frame.key() == key,
@@ -162,7 +164,7 @@ impl Inbox {
         })
     }
 
-    pub(super) fn next_received(&mut self) -> Option<Received> {
+    pub fn next_received(&mut self) -> Option<Received> {
         if matches!(self.ordered.front(), Some(Position::Waiting(_))) {
             return None;
         }
@@ -174,8 +176,8 @@ impl Inbox {
     }
 }
 
-impl Inbox {
-    pub(super) fn discard_positions(&mut self) {
+impl<A: Bindings> Inbox<A> {
+    pub fn discard_positions(&mut self) {
         for position in self.ordered.drain(..) {
             if let Position::Filled(frame) = position {
                 release_frame(*frame);
@@ -184,7 +186,7 @@ impl Inbox {
     }
 }
 
-pub(super) fn release_frame(frame: FrameContent) {
+pub fn release_frame(frame: FrameContent) {
     if let FrameContent::Observation {
         permit: Some(permit),
         ..

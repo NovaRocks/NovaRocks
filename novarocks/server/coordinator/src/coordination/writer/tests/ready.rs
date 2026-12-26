@@ -246,6 +246,7 @@ async fn run(domain_error: bool, streamed: bool) {
     let (description, plan) = count_description();
     let process = bootstrap.process.clone();
     let (logical, ()) = install_writer_recipe(
+        None,
         OriginalRecipeContext {
             fixture: &mut bootstrap.fixture,
             process: &bootstrap.process,

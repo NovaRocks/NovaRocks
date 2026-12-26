@@ -18,6 +18,7 @@
 //! Acceptance registers the execution's own task. Installation builds the writer
 //! which that task runs. The registry authorizes startup.
 
+use super::activation::{ActivationRequest, ActivationSlot};
 use super::{
     handle::Handle,
     jobs::scopes::Scopes,
@@ -25,49 +26,44 @@ use super::{
     supervision,
     writer::{Execution, Writer},
 };
-use crate::{
-    query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
-    query_reaper::QueryReaper,
-    task_execution::activation::{ActivationRequest, ActivationSlot},
+use crate::execution::{
+    executor::LogicalExecutors,
+    logical_runtime::{
+        AcceptedExecution, InstalledRun, LogicalInstallRefusal, LogicalRuntimeInstall,
+    },
 };
+use crate::runtime::ports::*;
 use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicClock};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::start::LogicalStart;
-use novarocks_query::{
-    api::logical_runtime::{
-        AcceptedExecution, InstalledRun, LogicalInstallRefusal, LogicalRuntimeInstall,
-    },
-    coordination::executor::LogicalExecutors,
-};
 use std::sync::{Arc, OnceLock, Weak};
 
-pub(crate) struct Process {
-    pub(crate) running: Running,
-    pub(crate) coordination: CoordinationExecutor,
-    pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) reaper: Arc<QueryReaper>,
+pub struct Process<A: Bindings> {
+    pub running: Running<A>,
+    pub coordination: CoordinationExecutor,
+    pub clock: Arc<dyn MonotonicClock>,
+    pub reaper: Arc<A::Reaper>,
 }
 
-pub(crate) struct Binding {
-    pub(crate) activation: AttemptActivationIdentity,
-    pub(crate) slot: Arc<ActivationSlot>,
-    #[cfg(test)]
-    pub(crate) consumer: Weak<novarocks_coordination::delivery::ConsumerExecutor>,
+pub struct Binding<A: Bindings> {
+    pub activation: AttemptActivationIdentity,
+    pub slot: Arc<ActivationSlot<A>>,
+    #[cfg(feature = "test-support")]
+    pub consumer: Weak<crate::delivery::ConsumerExecutor>,
 }
 
-pub(crate) struct Installer {
-    pub(crate) process: Weak<Process>,
-    pub(crate) binding: Arc<OnceLock<Binding>>,
-    pub(crate) lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
+pub struct Installer<A: Bindings> {
+    pub process: Weak<Process<A>>,
+    pub binding: Arc<OnceLock<Binding<A>>>,
+    pub lifecycle: Arc<A::Lifecycle>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) memory_observer:
-        Option<Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
+    pub memory_observer: Option<Weak<A::Memory>>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) control: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
+    pub control: Option<Arc<A::Control>>,
 }
 
-impl LogicalRuntimeInstall for Installer {
+impl<A: Bindings> LogicalRuntimeInstall for Installer<A> {
     fn accept(
         &self,
         execution: QueryExecutionId,
@@ -105,11 +101,11 @@ impl LogicalRuntimeInstall for Installer {
             .set(Binding {
                 activation,
                 slot: slot.clone(),
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 consumer: Arc::downgrade(&executors.consumer),
             })
             .map_err(|_| LogicalInstallRefusal::DuplicateExecution)?;
-        let scopes = Scopes::new(
+        let scopes = Scopes::new::<A>(
             Arc::from(start.identity.to_string()),
             process.reaper.clone(),
             process.coordination.jobs().clone(),
@@ -147,6 +143,3 @@ impl LogicalRuntimeInstall for Installer {
         Ok(InstalledRun { handle, run })
     }
 }
-
-#[cfg(test)]
-mod tests;

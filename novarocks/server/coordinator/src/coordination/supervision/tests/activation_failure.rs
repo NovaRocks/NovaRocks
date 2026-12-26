@@ -128,3 +128,237 @@ async fn an_observed_refusal_publishes_one_lifecycle_without_a_rollup() {
         );
     }
 }
+
+/// A returned activation may still carry sources and credentials. Admission
+/// must already know the execution when the writer starts this job.
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn committed_identity_survives_blocked_activation_and_late_completion() {
+    use crate::query_execution::logical_execution::OriginalComputationStart;
+    use novarocks_query::{
+        cancellation::{QueryCancellationReason, StatementFailure},
+        identity::StatementIdentity,
+        session_control::{GovernedStatementFinishOutcome, QueryCancelOutcome, SessionIdentity},
+    };
+    use novarocks_workload_control::CancellationReason;
+    for refuse in [false, true] {
+        let mut rig = Rig::new().await;
+        let lease = rig
+            .control
+            .register_session(SessionIdentity::client_statement(
+                rig.control.mint_client_query_id(),
+                StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let b = rig.bootstrap.as_mut().unwrap();
+        let mut statement = rig
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                lease.token(),
+                &b.workload.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Internal,
+            )
+            .await
+            .unwrap();
+        let scope = statement.scope().clone();
+        let window = statement.result_window_alias().unwrap();
+        let decision = statement.decision().clone();
+        assert!(decision.associated_executions().is_empty());
+        let mut start = OriginalComputationStart::default();
+        start.bind_statement_execution(&statement.action_context(Some(&window)));
+        let registry = b.supervisor.memory_registry();
+        let context = OriginalRecipeContext {
+            fixture: &mut b.fixture,
+            process: &b.process,
+            data: &rig.data,
+            clock: &b.clock,
+            descriptor: b.descriptor.clone(),
+            client: b.client.clone(),
+        };
+        let split = Arc::new(OriginalSplitObservation::default());
+        let (description, plan) = count_description();
+        let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
+        let (mut logical, output) = install_writer_recipe(
+            Some(start),
+            context,
+            OriginalRecipeOperands {
+                owner: statement.take_execution_owner().unwrap(),
+                binding: QueryResultCapacityBinding::try_new(&scope, window).unwrap(),
+                description,
+                plan,
+                root: RecipeRoot::EmptyCountOnly,
+                consumer,
+                offers,
+                output,
+            },
+            Some(split.clone()),
+            false,
+        );
+        tokio::time::timeout(WAIT, logical.probe.wait_activated())
+            .await
+            .unwrap();
+        let binding = logical.binding.writer_binding().unwrap();
+        let id = binding.activation.execution();
+        assert!(registry.contains_execution(id));
+        assert_eq!(decision.associated_executions(), [id.query_id()].into());
+        if refuse {
+            binding.slot.probe.arm(&[Fault::RefuseActivation]);
+        }
+        assert_eq!(
+            rig.control.cancel_session_statement(
+                lease.token(),
+                QueryCancellationReason::ClientCancelRequested
+            ),
+            QueryCancelOutcome::Requested
+        );
+        let response = tokio::time::timeout(WAIT, logical.ready.take().unwrap())
+            .await
+            .expect("cancel before releasing activation");
+        let error = response
+            .err()
+            .expect("cancelled attempt cannot become ready");
+        assert_eq!(error.kind(), QueryExecutionErrorKind::Cancelled);
+        assert!(registry.contains_execution(id));
+        assert!(binding.slot.probe.fired().is_empty());
+        assert_eq!(split.closes.load(Ordering::Acquire), 0);
+        logical.probe.release_activation();
+        let mut exit = logical.exit.take().unwrap();
+        let receipt = rig.drive(poll_fn(|cx| exit.poll_exit(cx))).await.unwrap();
+        assert_eq!(
+            receipt.view().runtime_actor_result(),
+            Some(&LogicalExit::Completed)
+        );
+        assert_eq!(
+            binding
+                .slot
+                .probe
+                .fired()
+                .contains(&Fault::RefuseActivation),
+            refuse
+        );
+        assert!(matches!(
+            decision.first().unwrap().cause,
+            StatementFailure::Cancellation(CancellationReason::ClientCancelRequested)
+        ));
+        assert_eq!(decision.associated_executions(), [id.query_id()].into());
+        drop((exit, receipt, logical, output));
+        assert_eq!(
+            statement.finish(),
+            GovernedStatementFinishOutcome::Cancelled(CancellationReason::ClientCancelRequested)
+        );
+        assert!(decision.associated_executions().is_empty());
+        drop((decision, lease));
+        rig.drive(scope.wait_released()).await;
+        assert_eq!(split.closes.load(Ordering::Acquire), 1);
+        assert_eq!(split.drops.load(Ordering::Acquire), 1);
+        assert!(rig.peer.applied_requests().is_empty());
+        assert_eq!(rig.peer.control_requests(), 0);
+        rig.drain(false).await;
+    }
+}
+
+/// Consume the unique registry source after the real installation. The
+/// registration must then be refused without opening the activation gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn refused_commit_closes_the_installed_writer_without_activation() {
+    use novarocks_coordination::{
+        execution::{
+            executor::LogicalExecutors,
+            logical_runtime::{
+                AcceptedExecution, InstalledRun, LogicalInstallRefusal, LogicalRuntimeInstall,
+            },
+        },
+        logical_source::LogicalSourceKind,
+    };
+    use novarocks_execution_types::{OperationWaitCaps, QueryExecutionId};
+    use novarocks_logical_execution::start::LogicalStart;
+    struct RegistryTaken(crate::coordination::install::Installer);
+    impl LogicalRuntimeInstall for RegistryTaken {
+        fn accept(
+            &self,
+            id: QueryExecutionId,
+            accepted: AcceptedExecution,
+        ) -> Result<(), LogicalInstallRefusal> {
+            self.0.accept(id, accepted)
+        }
+        fn install(
+            &self,
+            start: LogicalStart,
+            caps: OperationWaitCaps,
+            executors: LogicalExecutors,
+        ) -> Result<InstalledRun, LogicalInstallRefusal> {
+            let run = self.0.install(start, caps, executors)?;
+            drop(run.handle.source(LogicalSourceKind::Registry).unwrap());
+            Ok(run)
+        }
+    }
+
+    let mut rig = Rig::new().await;
+    let b = rig.bootstrap.as_mut().unwrap();
+    let root = b
+        .workload
+        .try_begin_root(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let scope = root.owner.scope();
+    let window = b
+        .capacity
+        .try_acquire(&scope, ResultWindowClass::Client)
+        .unwrap();
+    let mut case = crate::fixtures::recipe::install_client_with(
+        None,
+        OriginalRecipeContext {
+            fixture: &mut b.fixture,
+            process: &b.process,
+            data: &rig.data,
+            clock: &b.clock,
+            descriptor: b.descriptor.clone(),
+            client: b.client.clone(),
+        },
+        root.owner,
+        QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap(),
+        |installer| Arc::new(RegistryTaken(installer)),
+    );
+    let error = rig
+        .drive(case.ready.take().unwrap())
+        .await
+        .err()
+        .expect("registration refused");
+    assert_eq!(
+        error.execution_failure().unwrap().detail().as_str(),
+        "original logical runtime Registry source closed"
+    );
+    let binding = case.binding.writer_binding().expect("writer installed");
+    #[cfg(novarocks_dev_controls)]
+    assert!(
+        !rig.bootstrap
+            .as_ref()
+            .unwrap()
+            .supervisor
+            .memory_registry()
+            .contains_execution(binding.activation.execution())
+    );
+    let mut exit = case.exit.take().unwrap();
+    let receipt = rig.drive(poll_fn(|cx| exit.poll_exit(cx))).await.unwrap();
+    assert!(receipt.view().runtime_actor_result().is_none());
+    rig.drive(async {
+        while rig
+            .process
+            .running
+            .remaining()
+            .contains(&binding.activation.execution())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(case.probe.activation.lock().unwrap().is_none());
+    assert!(rig.peer.applied_requests().is_empty());
+    assert_eq!(rig.peer.control_requests(), 0);
+    drop((window, receipt, case));
+    root.business.release();
+    rig.drive(scope.wait_released()).await;
+    rig.drain(false).await;
+}

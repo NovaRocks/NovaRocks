@@ -22,12 +22,12 @@ use super::{
     logical::{infrastructure, missing},
     splits::SplitSupply,
 };
-use crate::task_execution::activation::release::ReleaseInputs;
+use crate::runtime::release::ReleaseInputs;
+use crate::subscription::read_record::ReaderExit;
 use novarocks_attempt::{
     failure::{AttemptFailure, AttemptFailureSite, HostFailureKind, HostProjectedFailure},
     input::DynamicFilterRead,
 };
-use novarocks_coordination::subscription::read_record::ReaderExit;
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use std::num::NonZeroU64;
@@ -35,8 +35,8 @@ use tokio::task::JoinError;
 
 type Exit = std::result::Result<(), JoinError>;
 
-impl Writer {
-    pub(super) fn settle_exits(&mut self) -> Result {
+impl<A: Bindings> Writer<A> {
+    pub fn settle_exits(&mut self) -> Result {
         while let Some((key, exit)) = self.jobs.exits.pop_front() {
             match key {
                 JobKey::Statement(action) => {
@@ -125,7 +125,7 @@ impl Writer {
 
     /// Losing the collector costs observation only. Release concludes the
     /// details that it leaves behind.
-    pub(in crate::coordination) fn collector_exit(&mut self, exit: Exit) {
+    pub fn collector_exit(&mut self, exit: Exit) {
         self.jobs.collecting = false;
         if let Err(error) = exit {
             tracing::error!(
@@ -165,7 +165,7 @@ impl Writer {
         self.fact(fact)
     }
 
-    pub(super) fn release_if_ready(&mut self) -> Result {
+    pub fn release_if_ready(&mut self) -> Result {
         if self.local_requested
             && self.observations_closed
             && self.jobs.attempt_exited()
@@ -173,7 +173,7 @@ impl Writer {
             && !self.awaiting_release
         {
             self.awaiting_release = true;
-            #[cfg(test)]
+            #[cfg(feature = "test-support")]
             self.slot.probe.stop_at(Fault::BeforeRelease);
             self.schedule_release(None)?;
         }
@@ -181,10 +181,7 @@ impl Writer {
     }
 
     /// An execution that never started brings its split assignment along.
-    pub(in crate::coordination) fn schedule_release(
-        &mut self,
-        unstarted: Option<SplitSupply>,
-    ) -> Result {
+    pub fn schedule_release(&mut self, unstarted: Option<SplitSupply<A>>) -> Result {
         if !self.release.begin() {
             return Ok(());
         }
@@ -200,14 +197,14 @@ impl Writer {
             control: false,
             closing: true,
             work: Work::Future(Box::pin(async move {
-                let report = ReleaseInputs::run(slot, unstarted).await;
+                let report = ReleaseInputs::<A>::run(slot, unstarted).await;
                 sender.emit(Message::Released(Box::new(report)));
             })),
         });
         Ok(())
     }
 
-    pub(in crate::coordination) fn release_exit(&mut self, exit: Exit) -> Result {
+    pub fn release_exit(&mut self, exit: Exit) -> Result {
         let health = match (exit, self.jobs.release.take()) {
             (Ok(()), Some(report)) => report.health,
             (Err(error), _) => Err(StatementBackendHealthFailure::actual_exit_unproven(
@@ -232,7 +229,7 @@ fn after_result(exit: Exit) -> Result {
     exit.map_err(|error| infrastructure(format!("job failed after delivering its result: {error}")))
 }
 
-pub(in crate::coordination) fn job_failure(panicked: bool) -> ExecutionFailureInput {
+pub fn job_failure(panicked: bool) -> ExecutionFailureInput {
     let (reason, detail) = if panicked {
         (
             QueryFailureReason::ExecutorWorkerPanicked,
@@ -252,7 +249,7 @@ pub(in crate::coordination) fn job_failure(panicked: bool) -> ExecutionFailureIn
 }
 
 impl Jobs {
-    pub(in crate::coordination) fn attempt_exited(&self) -> bool {
+    pub fn attempt_exited(&self) -> bool {
         self.attempt.is_empty() && self.split.is_empty() && self.disposals == 0 && !self.collecting
     }
 }

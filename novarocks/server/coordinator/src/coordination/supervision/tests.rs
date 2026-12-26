@@ -245,6 +245,7 @@ impl Rig {
             let (consumer, offers, output) =
                 profile_computation_consumer(&description, plan).unwrap();
             install_writer_recipe(
+                None,
                 context,
                 OriginalRecipeOperands {
                     owner: original.owner,
@@ -503,36 +504,4 @@ impl Case {
         assert_eq!(slot.probe.fired(), faults);
         result
     }
-}
-
-pub(in crate::coordination) fn interrupt_job(
-    writer: &super::Writer,
-    mut job: super::Request,
-) -> super::Request {
-    use super::{AttemptJob, JobKey, Work};
-    let fault = match job.key {
-        JobKey::Diagnostics => Fault::Diagnostic,
-        JobKey::Split(_) => Fault::Split,
-        JobKey::Attempt(id) => match writer.jobs.attempt[&id].kind {
-            AttemptJob::Reader(_) => Fault::Reader,
-            _ => return job,
-        },
-        _ => return job,
-    };
-    if writer.slot.probe.take(fault) {
-        let work = job.work;
-        let wait = if fault == Fault::Split {
-            writer.slot.probe.before_split_panic.lock().take()
-        } else {
-            None
-        };
-        job.work = Work::Future(Box::pin(async move {
-            if let Some(wait) = wait {
-                wait.await.expect("test released the Split job");
-            }
-            drop(work);
-            panic!("attempt job failed at {fault:?}")
-        }));
-    }
-    job
 }

@@ -18,7 +18,7 @@
 //! Cross-core messages are consumed before starting any of the resulting work.
 
 use super::*;
-use crate::task_execution::statement::{self, ConvergenceObservation};
+use crate::runtime::statement::{self, ConvergenceObservation};
 use novarocks_attempt::{
     effect::EffectBody,
     failure::AttemptFailure,
@@ -39,8 +39,8 @@ impl EffectSink for Effects {
     }
 }
 
-impl Writer {
-    pub(in crate::coordination) fn logical_input(&mut self, input: LogicalInput) -> Result {
+impl<A: Bindings> Writer<A> {
+    pub fn logical_input(&mut self, input: LogicalInput) -> Result {
         let mut out = Effects::default();
         self.logical
             .as_mut()
@@ -91,13 +91,13 @@ impl Writer {
         }
     }
 
-    pub(super) fn fact(&mut self, input: ExecutorFact) -> Result {
+    pub fn fact(&mut self, input: ExecutorFact) -> Result {
         self.attempt_input(AttemptInput::Executor(input))
     }
 
-    pub(in crate::coordination) fn attempt_input(&mut self, input: AttemptInput) -> Result {
+    pub fn attempt_input(&mut self, input: AttemptInput) -> Result {
         self.in_attempt = true;
-        #[cfg(test)]
+        #[cfg(feature = "test-support")]
         if matches!(input, AttemptInput::Bootstrap) {
             self.slot.probe.stop_at(Fault::Bootstrap);
         }
@@ -117,7 +117,7 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn drive(&mut self) -> Result {
+    pub fn drive(&mut self) -> Result {
         if self
             .logical
             .as_ref()
@@ -196,7 +196,7 @@ impl Writer {
     }
 }
 
-pub(super) fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
+pub fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
     tracing::error!(?original, "Attempt core rejected input");
     QueryExecutionError::from_execution(port_projection::owner_failure())
 }

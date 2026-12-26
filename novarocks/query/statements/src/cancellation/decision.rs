@@ -170,6 +170,13 @@ impl StatementDecision {
         self.rules.snapshot()
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn associated_executions(
+        &self,
+    ) -> std::collections::BTreeSet<novarocks_execution_types::QueryId> {
+        self.place.executions()
+    }
+
     pub fn query_id(&self) -> &Arc<str> {
         &self.query_id
     }

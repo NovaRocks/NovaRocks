@@ -18,8 +18,8 @@
 //! The four statement executors retain their owners and decide whether work waits.
 
 use super::*;
-use novarocks_coordination::delivery::ComputationReadyToken;
-use novarocks_coordination::logical_source::ExecutorStep;
+use crate::delivery::ComputationReadyToken;
+use crate::logical_source::ExecutorStep;
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_execution_types::{
     SafeDetail,
@@ -33,7 +33,7 @@ use novarocks_logical_execution::{
 };
 use std::num::NonZeroU16;
 
-pub(in crate::coordination) fn infrastructure(detail: impl AsRef<str>) -> QueryExecutionError {
+pub fn infrastructure(detail: impl AsRef<str>) -> QueryExecutionError {
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         FailureFact::new(
             FailureClass::Invariant,
@@ -44,7 +44,7 @@ pub(in crate::coordination) fn infrastructure(detail: impl AsRef<str>) -> QueryE
     ))
 }
 
-pub(super) fn missing(kind: StatementJob, activation: AttemptActivationIdentity) -> ActionResult {
+pub fn missing(kind: StatementJob, activation: AttemptActivationIdentity) -> ActionResult {
     let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
         QueryFailureReason::BackendFuturePanicked.failure_fact(),
         SafeDetail::truncating("Action panicked"),
@@ -72,9 +72,9 @@ pub(super) fn missing(kind: StatementJob, activation: AttemptActivationIdentity)
     }
 }
 
-impl Writer {
-    #[cfg(test)]
-    pub(super) fn follow(&mut self, step: Step) -> Result {
+impl<A: Bindings> Writer<A> {
+    #[cfg(feature = "test-support")]
+    pub fn follow(&mut self, step: Step) -> Result {
         for input in self.slot.probe.followers(step) {
             self.logical_input(input)?;
         }
@@ -102,7 +102,7 @@ impl Writer {
         });
     }
 
-    pub(super) fn statement_action(&mut self, effect: LogicalEffect) -> Result {
+    pub fn statement_action(&mut self, effect: LogicalEffect) -> Result {
         let closing = self.stopped || !matches!(effect.work_kind(), LogicalWorkKind::Business);
         let action = effect.action;
         let sender = self.inbox.sender.clone();
@@ -127,11 +127,10 @@ impl Writer {
                                 match self.active().publications.register_computation_cut(ready) {
                                     Ok(()) => {
                                         self.collect(CollectorInput::Ready(ready));
-                                        #[cfg(test)]
+                                        #[cfg(feature = "test-support")]
                                         self.slot.probe.stop_at(Fault::ReadyCollected);
                                     }
-                                    Err(error) => {
-                                        let input = error.preparation_input();
+                                    Err(input) => {
                                         fact = BackendFact::Failed {
                                             execution: cut.activation.execution(),
                                             failure: FailureReport {
@@ -182,7 +181,7 @@ impl Writer {
                     ConsumerEffect::EnqueueEnd { activation } => Some(activation),
                     _ => None,
                 };
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if end.is_some() {
                     self.slot.probe.stop_at(Fault::BeforeEnd);
                 }
@@ -196,7 +195,7 @@ impl Writer {
                     return self
                         .completed(action, ActionResult::Consumer(ConsumerFact::EndWithheld));
                 }
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if end.is_some() && self.slot.probe.take(Fault::EndRefused) {
                     // Refuse this handoff through the ordinary client failure
                     // path. A supervised consumer would also reject the writer's
@@ -209,7 +208,7 @@ impl Writer {
                         ExecutorStep::Done(ConsumerFact::Applied)
                     ));
                 }
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if end.is_some() && self.slot.probe.take(Fault::ConsumerFailedBeforeEnd) {
                     self.executors
                         .consumer
@@ -220,10 +219,10 @@ impl Writer {
                         self.completed(action, ActionResult::Consumer(fact))?
                     }
                     ExecutorStep::Wait(future) => {
-                        #[cfg(test)]
+                        #[cfg(feature = "test-support")]
                         let slot = self.slot.clone();
                         self.waiting(action, StatementJob::Consumer, closing, async move {
-                            #[cfg(test)]
+                            #[cfg(feature = "test-support")]
                             if end.is_some() {
                                 slot.probe.stop_at(Fault::EndJob);
                             }
@@ -232,7 +231,7 @@ impl Writer {
                                 ActionResult::Consumer(future.await),
                             ));
                         });
-                        #[cfg(test)]
+                        #[cfg(feature = "test-support")]
                         if end.is_some() {
                             self.slot.probe.stop_at(Fault::AfterEnd);
                         }
@@ -240,7 +239,7 @@ impl Writer {
                         // step separates that from the recorded success.
                         if end.is_some() {
                             self.logical_input(LogicalInput::EndHandedOff { action })?;
-                            #[cfg(test)]
+                            #[cfg(feature = "test-support")]
                             self.follow(Step::EndHandedOff)?;
                         }
                     }

@@ -1085,7 +1085,8 @@ impl DormantAttemptOwner for RecipeDormant {
                 .stop_at(crate::coordination::supervision::probe::Fault::ActivateJob);
             let held = self.observation.disposal_gate.lock().unwrap().clone();
             if let Some(gate) = held {
-                binding.slot.release.lock().await.disposal_gate = Some(Arc::downgrade(&gate));
+                binding.slot.release.lock().await.originals.disposal_gate =
+                    Some(Arc::downgrade(&gate));
             }
             Ok(ActivatedAttempt::relayed_rows(
                 activation,
@@ -1477,6 +1478,7 @@ pub(crate) fn install_original_recipe_with_diagnostics<O>(
 }
 
 pub(crate) fn install_writer_recipe<O>(
+    statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
     context: OriginalRecipeContext<'_>,
     originals: OriginalRecipeOperands<O>,
     split: Option<Arc<split::OriginalSplitObservation>>,
@@ -1492,7 +1494,9 @@ pub(crate) fn install_writer_recipe<O>(
             .unwrap(),
         ),
     });
-    install_original_recipe_parts(context, originals, diagnostics, None, None, split)
+    let mut inputs = RecipeInput::from(originals);
+    inputs.statement = statement;
+    install_original_recipe_parts(context, inputs, diagnostics, None, None, split)
 }
 
 /// SAME actual assembly, using the domain's original issued reservation and
@@ -1523,7 +1527,11 @@ pub(crate) fn install_original_recipe_with_initial<O>(
     )
 }
 
+use novarocks_coordination::execution::logical_runtime::LogicalRuntimeInstall;
+type InstallHook = fn(crate::coordination::install::Installer) -> Arc<dyn LogicalRuntimeInstall>;
+
 struct RecipeInput<O> {
+    install: InstallHook,
     statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
     owner: novarocks_workload_control::WorkOwner,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -1549,6 +1557,7 @@ impl<O> From<OriginalRecipeOperands<O>> for RecipeInput<O> {
             output,
         } = input;
         Self {
+            install: |installer| Arc::new(installer),
             statement: None,
             owner,
             binding,
@@ -1567,10 +1576,23 @@ pub(crate) fn install_client_recipe(
     owner: novarocks_workload_control::WorkOwner,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> ActualLogicalCase {
+    install_client_with(statement, context, owner, binding, |installer| {
+        Arc::new(installer)
+    })
+}
+
+pub(crate) fn install_client_with(
+    statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
+    context: OriginalRecipeContext<'_>,
+    owner: novarocks_workload_control::WorkOwner,
+    binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    install: InstallHook,
+) -> ActualLogicalCase {
     let (description, plan) = empty_description(true);
     install_original_recipe_parts(
         context,
         RecipeInput {
+            install,
             statement,
             owner,
             binding,
@@ -1608,6 +1630,7 @@ fn install_original_recipe_parts<O>(
         client,
     } = context;
     let RecipeInput {
+        install,
         statement,
         owner,
         binding: result_binding,
@@ -1674,7 +1697,7 @@ fn install_original_recipe_parts<O>(
     };
     let request =
         request.with_logical_runtime(novarocks_query::api::LogicalRuntimeComposition::new(
-            Arc::new(cell.writer_installer(process)),
+            install(cell.writer_installer(process)),
             cell.clone(),
             Some(cell.clone()),
         ));

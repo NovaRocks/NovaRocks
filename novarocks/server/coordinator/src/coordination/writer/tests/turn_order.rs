@@ -35,7 +35,7 @@ fn output_precedes_consumer_failure_and_the_terminal_cut_precedes_cleanup() {
         }),
     });
     script.apply(LogicalInput::ActionExited { action: register });
-    script.result(logical::missing(StatementJob::Activate, script.activation));
+    script.result(missing(StatementJob::Activate, script.activation));
     script.apply(LogicalInput::ActionExited {
         action: script.action,
     });

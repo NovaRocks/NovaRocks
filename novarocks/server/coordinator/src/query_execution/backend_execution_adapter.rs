@@ -875,7 +875,7 @@ impl ProjectedManifestAttempt {
         .prepare(slot);
         if let Err(error) = result {
             if observed && let Some(observation) = &host.statement {
-                crate::task_execution::statement::close_unstarted(
+                novarocks_coordination::runtime::statement::close_unstarted(
                     activation.execution(),
                     &observation.writer,
                 );
@@ -887,6 +887,8 @@ impl ProjectedManifestAttempt {
             .try_lock()
             .expect("activation retains exclusive release inputs");
         release.originals = BackendOriginals {
+            #[cfg(test)]
+            disposal_gate: None,
             inputs: Some(inputs.take_for_source()),
             prepared: self._prepared.take(),
             credentials: self._credential_storage.take(),
@@ -900,7 +902,7 @@ impl ProjectedManifestAttempt {
             if let Some(header) = row.original_establish_handoff() {
                 assert!(slot.header.set(header).is_ok());
             }
-            release.disposal_gate = row.original_disposal_gate();
+            release.originals.disposal_gate = row.original_disposal_gate();
         }
         Ok(())
     }

@@ -19,11 +19,45 @@
 //! No recovery path consults either failed core.
 
 mod application;
-#[cfg(test)]
-pub(crate) mod probe;
+#[cfg(feature = "test-support")]
+pub mod probe;
 mod takeover;
-#[cfg(test)]
-pub(crate) mod tests;
+#[cfg(feature = "test-support")]
+pub(super) mod tests {
+    use super::probe::Fault;
+    use crate::runtime::ports::Bindings;
+    pub fn interrupt_job<A: Bindings>(
+        writer: &super::Writer<A>,
+        mut job: super::Request<A>,
+    ) -> super::Request<A> {
+        use super::{AttemptJob, JobKey, Work};
+        let fault = match job.key {
+            JobKey::Diagnostics => Fault::Diagnostic,
+            JobKey::Split(_) => Fault::Split,
+            JobKey::Attempt(id) => match writer.jobs.attempt[&id].kind {
+                AttemptJob::Reader(_) => Fault::Reader,
+                _ => return job,
+            },
+            _ => return job,
+        };
+        if writer.slot.probe.take(fault) {
+            let work = job.work;
+            let wait = if fault == Fault::Split {
+                writer.slot.probe.before_split_panic.lock().take()
+            } else {
+                None
+            };
+            job.work = Work::Future(Box::pin(async move {
+                if let Some(wait) = wait {
+                    wait.await.expect("test released the Split job");
+                }
+                drop(work);
+                panic!("attempt job failed at {fault:?}")
+            }));
+        }
+        job
+    }
+}
 
 use super::{
     handle::Handle,
@@ -31,16 +65,17 @@ use super::{
     message::{Message, release_frame},
     writer::{self, Execution, Result, Writer, infrastructure},
 };
+use crate::closing::CleanupRequest;
+use crate::closing::resend;
+use crate::closing::resend::NodeResult;
+use crate::logical_source::LogicalSourceClosed;
+use crate::runtime::ports::*;
+use crate::subscription::read_record::SubscriptionEvent;
+use crate::{delivery::StatementBackendHealthFailure, execution::logical_runtime::LogicalExit};
 use futures::FutureExt;
 use novarocks_attempt::port_projection;
-use novarocks_coordination::closing::CleanupRequest;
-use novarocks_coordination::closing::resend;
-use novarocks_coordination::closing::resend::NodeResult;
-use novarocks_coordination::logical_source::LogicalSourceClosed;
-use novarocks_coordination::subscription::read_record::SubscriptionEvent;
 use novarocks_coordination_types::{MonotonicInstant, QueryExecutionError};
 use novarocks_execution_types::{NodeExecutionRef, failure::FailureClass};
-use novarocks_query::api::{StatementBackendHealthFailure, logical_runtime::LogicalExit};
 use std::{collections::BTreeMap, future::poll_fn, panic::AssertUnwindSafe, sync::Arc};
 use tokio::sync::oneshot;
 
@@ -57,13 +92,9 @@ fn unproven(detail: &'static str) -> StatementBackendHealthFailure {
 
 // The guard also covers cancellation of the outer future. The two scopes
 // independently hand their remaining joins to the reaper.
-struct Guard(
-    Option<Box<Execution>>,
-    Arc<Handle>,
-    Arc<crate::query_reaper::QueryReaper>,
-);
+struct Guard<A: Bindings>(Option<Box<Execution<A>>>, Arc<Handle<A>>, Arc<A::Reaper>);
 
-impl Drop for Guard {
+impl<A: Bindings> Drop for Guard<A> {
     fn drop(&mut self) {
         let Some(task) = self.0.take() else {
             return;
@@ -102,9 +133,8 @@ impl Drop for Guard {
         // Removal of an unproven registration also removes its join
         // waiter. Keep polling the same physical join outside the registry.
         let joined = self.1.join();
-        self.2.monitor(
+        self.2.monitor_cleanup(
             Arc::from(format!("{:?}", writer.activation.execution().query_id())),
-            novarocks_query::reclaim::QueryWorkKind::LogicalCleanup,
             async move {
                 let _ = joined.await;
             },
@@ -113,7 +143,7 @@ impl Drop for Guard {
     }
 }
 
-fn reject_pending(writer: &mut Writer) {
+fn reject_pending<A: Bindings>(writer: &mut Writer<A>) {
     for reply in writer.output.applied.drain(..) {
         let _ = reply.send(Err(LogicalSourceClosed));
     }
@@ -126,10 +156,10 @@ fn reject_pending(writer: &mut Writer) {
     writer.inbox.discard_positions();
 }
 
-pub(super) async fn run(
-    task: Box<Execution>,
-    handle: Arc<Handle>,
-    reaper: Arc<crate::query_reaper::QueryReaper>,
+pub async fn run<A: Bindings>(
+    task: Box<Execution<A>>,
+    handle: Arc<Handle<A>>,
+    reaper: Arc<A::Reaper>,
 ) -> LogicalExit {
     let mut guard = Guard(Some(task), handle.clone(), reaper);
     let task = guard.0.as_deref_mut().unwrap();
@@ -163,7 +193,7 @@ pub(super) async fn run(
     };
     // End woke the reader on this runtime. Let it run while the original
     // supervisor still owns the failed writer and has not reported its failure.
-    #[cfg(all(test, novarocks_dev_controls))]
+    #[cfg(all(feature = "test-support", novarocks_dev_controls))]
     {
         let release = task.writer.slot.probe.after_end.lock().take();
         if let Some(release) = release {
@@ -175,13 +205,19 @@ pub(super) async fn run(
         .await;
     match recovery {
         Ok(Ok(())) => drop(guard.0.take()),
-        Ok(Err(cause)) => tracing::error!(%cause,"Execution cleanup could not prove physical exit"),
+        Ok(Err(cause)) => {
+            tracing::error!(%cause,"Execution cleanup could not prove physical exit")
+        }
         Err(_) => tracing::error!("Execution supervisor panicked"),
     }
     LogicalExit::OwnerFailed(error)
 }
 
-async fn recover(task: &mut Execution, handle: Arc<Handle>, error: QueryExecutionError) -> Result {
+async fn recover<A: Bindings>(
+    task: &mut Execution<A>,
+    handle: Arc<Handle<A>>,
+    error: QueryExecutionError,
+) -> Result {
     let writer = &mut task.writer;
     let cut = writer.clock.now();
     let mut end = cut.saturating_add(writer.slot.request.max_error_duration);
@@ -199,9 +235,9 @@ async fn recover(task: &mut Execution, handle: Arc<Handle>, error: QueryExecutio
     application::fail(&writer.executors, error.clone());
     let observer = writer.executors.backend.owner_failure_observer();
     let (_, until) = observer.cleanup_deadline(end);
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
     let probe = writer.slot.clone();
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
     let until = probe
         .probe
         .statement_until
@@ -220,7 +256,7 @@ async fn recover(task: &mut Execution, handle: Arc<Handle>, error: QueryExecutio
                 join.await;
                 signalled
             });
-            #[cfg(test)]
+            #[cfg(feature="test-support")]
             probe.probe.detached.notify_one();
             let result=cleanup.await;
             if result.is_ok(){let _=send.send(());}

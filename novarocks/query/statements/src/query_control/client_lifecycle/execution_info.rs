@@ -249,6 +249,32 @@ fn detail_reason(missing: ProfileDiagnosticMissing) -> StatementDetailMissingRea
     }
 }
 
+impl novarocks_coordination::runtime::ports::StatementObservation for StatementExecutionWriter {
+    fn close_operator_details(&self, id: QueryExecutionId) {
+        self.close_operator_details(id)
+    }
+    type Error = StatementExecutionError;
+    async fn counter_observation_closed(&self, id: QueryExecutionId) {
+        self.counter_observation_closed(id).await
+    }
+    fn close_unstarted_attempt(&self, id: QueryExecutionId) -> Result<(), Self::Error> {
+        self.close_unstarted_attempt(id)
+    }
+    fn reject_create(&self, task: TaskIdentity) -> Result<(), Self::Error> {
+        self.reject_create(task)
+    }
+    fn close_local_observation(&self, id: QueryExecutionId) -> Result<(), Self::Error> {
+        self.close_local_observation(id)
+    }
+    fn close_attempt(
+        &self,
+        id: QueryExecutionId,
+        closure: Arc<AttemptConvergenceClosure>,
+    ) -> Result<(), Self::Error> {
+        self.close_attempt(id, closure)
+    }
+}
+
 impl StatementExecutionWriter {
     pub(super) fn new(info: Arc<StatementExecutionInfo>) -> Self {
         Self(info)

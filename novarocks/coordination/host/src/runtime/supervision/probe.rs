@@ -22,7 +22,7 @@ use parking_lot::Mutex;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Fault {
+pub enum Fault {
     Activated,
     Bootstrap,
     FirstDispatch,
@@ -56,37 +56,37 @@ pub(crate) enum Fault {
 
 /// A writer step that a test input can directly follow.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Step {
+pub enum Step {
     EndSlotReady,
     EndHandedOff,
 }
 
 #[derive(Default)]
-pub(crate) struct Probe {
+pub struct Probe {
     /// Applied right behind the named step, as later messages of its batch.
-    pub(crate) behind: Mutex<Vec<(Step, LogicalInput)>>,
-    pub(crate) scans: std::sync::OnceLock<Box<[novarocks_execution_types::PlanNodeId]>>,
-    pub(crate) applied: std::sync::OnceLock<
+    pub behind: Mutex<Vec<(Step, LogicalInput)>>,
+    pub scans: std::sync::OnceLock<Box<[novarocks_execution_types::PlanNodeId]>>,
+    pub applied: std::sync::OnceLock<
         tokio::sync::mpsc::UnboundedSender<novarocks_attempt::input::ObservationEvent>,
     >,
-    pub(crate) statement_until: std::sync::OnceLock<std::time::Instant>,
-    pub(crate) detached: tokio::sync::Notify,
+    pub statement_until: std::sync::OnceLock<std::time::Instant>,
+    pub detached: tokio::sync::Notify,
     /// The writer applied the reader's report that it consumed End.
-    pub(crate) end_consumed: tokio::sync::Notify,
-    pub(crate) ack_joined: std::sync::OnceLock<()>,
+    pub end_consumed: tokio::sync::Notify,
+    pub ack_joined: std::sync::OnceLock<()>,
     #[cfg(novarocks_dev_controls)]
     /// Hold the supervisor's report after an interruption at the End handoff.
-    pub(crate) after_end: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    pub after_end: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// Hold the injected Split failure until the original Task has been observed.
-    pub(crate) before_split_panic: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    pub before_split_panic: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,
 }
 impl Probe {
-    pub(crate) fn arm(&self, faults: &[Fault]) {
+    pub fn arm(&self, faults: &[Fault]) {
         self.pending.lock().extend(faults);
     }
-    pub(crate) fn take(&self, fault: Fault) -> bool {
+    pub fn take(&self, fault: Fault) -> bool {
         let mut pending = self.pending.lock();
         if pending.front() != Some(&fault) {
             return false;
@@ -95,19 +95,19 @@ impl Probe {
         self.fired.lock().push(fault);
         true
     }
-    pub(crate) fn followers(&self, step: Step) -> Vec<LogicalInput> {
+    pub fn followers(&self, step: Step) -> Vec<LogicalInput> {
         self.behind
             .lock()
             .extract_if(.., |(at, _)| *at == step)
             .map(|(_, input)| input)
             .collect()
     }
-    pub(crate) fn stop_at(&self, fault: Fault) {
+    pub fn stop_at(&self, fault: Fault) {
         if self.take(fault) {
             panic!("interrupted at {fault:?}");
         }
     }
-    pub(crate) fn fired(&self) -> Vec<Fault> {
+    pub fn fired(&self) -> Vec<Fault> {
         self.fired.lock().clone()
     }
 }

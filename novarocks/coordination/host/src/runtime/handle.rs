@@ -22,16 +22,17 @@ use super::{
     message::{Message, Sender},
     writer::Registry,
 };
-use futures::{FutureExt, task::AtomicWaker};
-use novarocks_coordination::logical_source::{
+use crate::execution::logical_runtime::{
+    InstalledLogicalExecution, LogicalExit, LogicalJoinReadiness, LogicalRegistryCommit,
+};
+use crate::logical_source::{
     LogicalFactSource, LogicalFuture, LogicalHostFact, LogicalSourceClosed, LogicalSourceKind,
     LogicalSourceRefusal,
 };
+use crate::runtime::ports::*;
+use futures::{FutureExt, task::AtomicWaker};
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_logical_execution::{LogicalRequestToken, LogicalSourceId, input::RegistryClose};
-use novarocks_query::api::logical_runtime::{
-    InstalledLogicalExecution, LogicalExit, LogicalJoinReadiness, LogicalRegistryCommit,
-};
 use parking_lot::Mutex;
 use std::{
     num::NonZeroU64,
@@ -40,13 +41,13 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 
-struct Source {
+struct Source<A: Bindings> {
     id: LogicalSourceId,
     kind: LogicalSourceKind,
-    ingress: Weak<Sender>,
+    ingress: Weak<Sender<A>>,
 }
 
-impl LogicalFactSource for Source {
+impl<A: Bindings> LogicalFactSource for Source<A> {
     fn id(&self) -> LogicalSourceId {
         self.id
     }
@@ -75,21 +76,21 @@ struct Probe {
     pending: Option<oneshot::Receiver<Readiness>>,
 }
 
-pub(super) struct Handle {
+pub struct Handle<A: Bindings> {
     activation: AttemptActivationIdentity,
-    sender: Weak<Sender>,
+    sender: Weak<Sender<A>>,
     taken: Mutex<Vec<LogicalSourceKind>>,
     commands: watch::Sender<Registry>,
     probe: tokio::sync::Mutex<Probe>,
-    pub(super) progress: Arc<AtomicWaker>,
+    pub progress: Arc<AtomicWaker>,
     exit: Mutex<Option<Join>>,
     result: Mutex<Option<LogicalExit>>,
 }
 
-impl Handle {
-    pub(super) fn new(
+impl<A: Bindings> Handle<A> {
+    pub fn new(
         activation: AttemptActivationIdentity,
-        sender: &Arc<Sender>,
+        sender: &Arc<Sender<A>>,
     ) -> (Arc<Self>, watch::Receiver<Registry>) {
         let (commands, rx) = watch::channel(Registry::default());
         (
@@ -110,11 +111,11 @@ impl Handle {
         )
     }
 
-    pub(super) fn bind(&self, join: Join) {
+    pub fn bind(&self, join: Join) {
         *self.exit.lock() = Some(join);
     }
 
-    pub(super) fn join(&self) -> Join {
+    pub fn join(&self) -> Join {
         self.exit
             .lock()
             .as_ref()
@@ -135,7 +136,7 @@ impl Handle {
     }
 }
 
-impl InstalledLogicalExecution for Handle {
+impl<A: Bindings> InstalledLogicalExecution for Handle<A> {
     fn registry_committed(&self, original: LogicalRegistryCommit) {
         assert!(
             original.matches(self),

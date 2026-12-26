@@ -15,15 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bind access to the original connector sources and dispatch their jobs.
-use super::super::{
-    jobs::{JobKey, Request, Running, SplitJob, SplitJobId, SplitJobKind, Work},
-    message::{Message, Sender},
-};
 use crate::{
-    query_execution::{
-        split_assignment::source::SplitJobResult, split_assignment_round::RoundSplitAssignmentPlan,
-    },
+    query_execution::split_assignment_round::RoundSplitAssignmentPlan,
     rpc::data_runtime::CoordinatorDataRuntime,
     task_execution::{
         blocking_io::ConnectorBlockingIoSupervisor,
@@ -32,16 +25,11 @@ use crate::{
 };
 use novarocks_cluster_types::UniqueId;
 use novarocks_coordination::split::{
-    ScanNodeKey, SplitAssignmentScheduler,
-    supply::{self, BoundSource, InitialScan, ProfileCallback, SourceLaunch},
+    SplitAssignmentScheduler,
+    supply::{self, BoundSource, InitialScan, ProfileCallback},
 };
-use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{QueryExecutionId, TaskIdentity};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    task::Wake,
-};
+use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 pub(crate) type SplitSupply = supply::SplitSupply<ConnectorBlockingIoSupervisor>;
 pub(crate) fn prepare(
@@ -136,66 +124,6 @@ pub(crate) fn prepare(
         published,
     )
 }
-pub(in crate::coordination) fn start_jobs(
-    supply: &mut SplitSupply,
-    now: MonotonicInstant,
-    jobs: &mut BTreeMap<SplitJobId, Running<SplitJobKind>>,
-    output: &mut VecDeque<Request>,
-    sender: &Arc<Sender>,
-) {
-    supply.start_jobs(
-        now,
-        &mut Launch {
-            jobs,
-            output,
-            sender,
-        },
-    );
-}
-struct Launch<'a> {
-    jobs: &'a mut BTreeMap<SplitJobId, Running<SplitJobKind>>,
-    output: &'a mut VecDeque<Request>,
-    sender: &'a Arc<Sender>,
-}
-impl SourceLaunch<ConnectorBlockingIoSupervisor> for Launch<'_> {
-    fn waker(&self, scan: ScanNodeKey, id: SplitJobId) -> std::task::Waker {
-        Arc::new(SourceReady {
-            sender: self.sender.clone(),
-            scan,
-            job: id,
-        })
-        .into()
-    }
-    fn launch(
-        &mut self,
-        id: SplitJobId,
-        scan: ScanNodeKey,
-        job: SplitJob,
-        work: impl Future<Output = SplitJobResult> + Send + 'static,
-    ) {
-        self.jobs
-            .insert(id, Running::new(SplitJobKind { scan, job }));
-        let sender = self.sender.clone();
-        self.output.push_back(Request {
-            key: JobKey::Split(id),
-            control: false,
-            closing: matches!(job, SplitJob::Close(_)),
-            work: Work::Future(Box::pin(async move {
-                let result = work.await;
-                sender.emit(Message::Split(id, Box::new(result)));
-            })),
-        });
-    }
-}
-/// A connector may wake more than once and long after the source moved on.
-struct SourceReady {
-    sender: Arc<Sender>,
-    scan: ScanNodeKey,
-    job: SplitJobId,
-}
 
-impl Wake for SourceReady {
-    fn wake(self: Arc<Self>) {
-        self.sender.emit(Message::SplitWake(self.scan, self.job));
-    }
-}
+#[cfg(test)]
+pub(crate) use novarocks_coordination::runtime::testing::start_jobs;

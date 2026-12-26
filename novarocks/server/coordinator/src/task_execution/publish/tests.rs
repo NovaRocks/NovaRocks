@@ -268,7 +268,10 @@ fn stopped_counters_reach_the_statement_and_only_the_original_cut_registers() {
 fn unobserved_attempt_is_recorded_only_when_started() {
     let (mut record, _, root, _) = fixture();
     let snapshot = with_statement(root, |writer| {
-        super::super::statement::close_unstarted(root.query_execution_id(), writer);
+        novarocks_coordination::runtime::statement::close_unstarted(
+            root.query_execution_id(),
+            writer,
+        );
         record.unobserved = Some((writer.clone(), true));
         record.note_unobserved_attempt();
         record.note_unobserved_attempt();

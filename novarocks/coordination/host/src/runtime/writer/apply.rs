@@ -19,17 +19,20 @@
 
 use super::super::message::Received;
 use super::*;
-use crate::task_execution::{filters::FilterResult, publish::PublicationResult, statement};
+use crate::subscription::failure::OriginalSubscriptionFailure;
+use crate::subscription::read_record::{FrameContent, SubscriptionEvent};
+use crate::{
+    filters::FilterResult,
+    runtime::{ports::PublicationResult, statement},
+};
 use novarocks_attempt::{input::ObservationBatch, start::PayloadRef};
-use novarocks_coordination::subscription::failure::OriginalSubscriptionFailure;
-use novarocks_coordination::subscription::read_record::{FrameContent, SubscriptionEvent};
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_logical_execution::input::{ActionResult, BackendFact};
 
 impl Failures {
     // The controller decides whether the frame changed the unresolved cause.
     // Each node holds at most one such original, regardless of reconnect count.
-    pub(super) fn subscription_change(
+    pub fn subscription_change(
         &mut self,
         before: Option<HostFailureRef>,
         after: Option<HostFailureRef>,
@@ -50,7 +53,7 @@ impl Failures {
     }
 }
 
-impl Writer {
+impl<A: Bindings> Writer<A> {
     fn subscription_fact(
         &mut self,
         node: NodeExecutionRef,
@@ -64,15 +67,15 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn apply(&mut self, message: Message) -> Result {
+    pub fn apply(&mut self, message: Message<A>) -> Result {
         match message {
             Message::Membership(view) => self.attempt_input(AttemptInput::Membership(view)),
             Message::CounterClosed => self.fact(ExecutorFact::CounterObservationClosed),
             Message::Statement(input, reply) => {
                 self.output.applied.push(reply);
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 self.slot.probe.stop_at(Fault::BeforeStatement);
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 let end_consumed = matches!(
                     input,
                     LogicalInput::Relay {
@@ -81,7 +84,7 @@ impl Writer {
                     }
                 );
                 self.logical_input(input)?;
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if end_consumed {
                     self.slot.probe.end_consumed.notify_one();
                 }
@@ -92,7 +95,7 @@ impl Writer {
                 self.logical_input(input)
             }
             Message::Activated(action) => {
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 self.slot.probe.stop_at(Fault::Activated);
                 let fact = self
                     .slot
@@ -102,7 +105,7 @@ impl Writer {
             }
             Message::Result(action, result) => {
                 self.jobs.statement.get_mut(&action).unwrap().reported = true;
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 let end_slot = matches!(
                     result,
                     ActionResult::Consumer(
@@ -110,7 +113,7 @@ impl Writer {
                     )
                 );
                 self.logical_input(LogicalInput::ActionResult { action, result })?;
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if end_slot {
                     self.follow(Step::EndSlotReady)?;
                 }
@@ -135,7 +138,7 @@ impl Writer {
                 .expect("split jobs require assignment")
                 .finish(id, *result),
             Message::SplitWake(scan, job) => {
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 self.slot.probe.stop_at(Fault::SplitWoken);
                 if let Some(mut splits) = self.split_turn() {
                     splits.wake(scan, job);
@@ -167,7 +170,7 @@ impl Writer {
         }
     }
 
-    pub(super) fn release_unactivated(&mut self) -> Result {
+    pub fn release_unactivated(&mut self) -> Result {
         // Preparation can fail after handing off the open sources but
         // before the query accepts activation. No protocol work started.
         self.release.nodes_settled(&self.slot.exit);
@@ -220,16 +223,14 @@ impl Writer {
         })
     }
 
-    pub(super) fn published(&mut self, result: PublicationResult) -> Result {
+    pub fn published(&mut self, result: PublicationResult) -> Result {
         if let Some((id, error)) = result.cause {
-            self.failures
-                .originals
-                .insert(id, error.preparation_input());
+            self.failures.originals.insert(id, error);
         }
         self.fact(result.fact)
     }
 
-    pub(super) fn payload(&mut self) -> PayloadRef {
+    pub fn payload(&mut self) -> PayloadRef {
         let next = &mut self.active().next_payload;
         let id = PayloadRef(*next);
         *next = next.checked_add(1).expect("payload identity exhausted");
@@ -278,7 +279,7 @@ impl Writer {
                     self.output.permits.push(permit);
                 }
                 self.now = self.now.max(observation.received_at);
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 let applied = self
                     .slot
                     .probe
@@ -292,7 +293,7 @@ impl Writer {
                     ExecutorFact::Observations(batch),
                     original.as_deref(),
                 )?;
-                #[cfg(test)]
+                #[cfg(feature = "test-support")]
                 if let Some((tx, event)) = applied {
                     let _ = tx.send(event);
                 }
@@ -310,7 +311,7 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn finish_reads(&mut self) -> Result {
+    pub fn finish_reads(&mut self) -> Result {
         for key in std::mem::take(&mut self.streams.exiting) {
             if self.inbox.contains(key) || self.streams.failed.contains(&key) {
                 self.streams.exiting.insert(key);
