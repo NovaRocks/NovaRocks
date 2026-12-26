@@ -20,6 +20,7 @@
 use super::node_execution::{field, marked, wait};
 use super::*;
 use crate::scenarios::paimon::scan_statement_actor::combine;
+use crate::scenarios::statement_usage::{self, Check};
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
@@ -73,7 +74,7 @@ impl Scenario for SuccessBeforeReleaseAck {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
-            .with_observation(ScenarioObservation::Prelaunch("Authorize exact counter and release reply barriers and a replacement for the lost process"))
+            .with_observation(ScenarioObservation::Prelaunch("Authorize versioned Task usage, exact counter and release reply barriers and a replacement for the lost process"))
             .with_observation(ScenarioObservation::DuringExecution("Observe the released permit, typed successor, statistics cutoff, stable replay and retired cleanup attempts"));
         for path in [
             "src/scenarios/query_concurrency.rs",
@@ -303,6 +304,15 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 "unexpected queue: {}",
                 state.diagnostic()
             );
+            statement_usage::verify(
+                context,
+                &selected.token,
+                Check::Held {
+                    execution: &stream.execution,
+                    backend: &stream.backend,
+                    delivered: &withheld,
+                },
+            )?;
             let detail = query.details.read(None)?.assert_success()?;
             ensure!(
                 detail["nova"]["releasedAt"].is_string(),
@@ -377,6 +387,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 "success changed during settlement: {body}"
             );
             if case == Case::Complete {
+                statement_usage::verify(context, &selected.token, Check::Complete)?;
                 ensure!(
                     stats["physicalWrittenBytes"] == 0
                         && stats["completedSplits"].is_u64()

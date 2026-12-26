@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::catalog_manifest_pages::read_single_static_catalog;
-use super::connector::connector_control_plan::{self, Owner, READER, Spec};
+use super::connector::connector_control_plan::{self, GRPC, Owner, READER, Spec};
 use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
 use super::mv_uea7::{
     mv_public_error, mv_text_lines, require_preconfigured_catalog, require_three_backends,
@@ -28,6 +28,7 @@ const CATALOG: &str = "role_rest_mv";
 const NAMESPACE: &str = "role_mv";
 const SOURCE: &str = "orders";
 const VIEW: &str = "order_totals";
+const REFRESH: &str = "REFRESH MATERIALIZED VIEW order_totals";
 const DIRECT_READ: &str = "SELECT region, entries, total FROM order_totals ORDER BY region";
 const ACCESS_KEY_ENV: &str = "NOVA_TEST_ROLE_LOCAL_MV_ACCESS_KEY";
 const SECRET_KEY_ENV: &str = "NOVA_TEST_ROLE_LOCAL_MV_SECRET_KEY";
@@ -61,7 +62,7 @@ impl Scenario for RoleLocalRestMv {
                 detail: "requires private rest-mv, MinIO, and 1FE+3BE",
             })
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize reader observation for the direct role-local materialized view query",
+                "Authorize REFRESH Task usage separately from the direct materialized view reader",
             ))
     }
 
@@ -133,7 +134,10 @@ impl Scenario for RoleLocalRestMv {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         self.controls
             .freeze(
-                vec![Spec::observed(DIRECT_READ.into(), &[READER])],
+                vec![
+                    Spec::observed(DIRECT_READ.into(), &[READER]),
+                    Spec::observed(REFRESH.into(), &[GRPC]),
+                ],
                 false,
                 &[],
                 cluster_size,
@@ -209,7 +213,13 @@ impl Scenario for RoleLocalRestMv {
         let storage_uuid = empty["table-uuid"]
             .as_str()
             .context("REST S has no table UUID")?;
-        let refreshed = session.execute(format!("REFRESH MATERIALIZED VIEW {VIEW}"))?;
+        let refresh = self.controls.take(1)?;
+        let refreshed = connector_control_plan::query(context, &refresh, &mut session, REFRESH)?;
+        super::statement_usage::verify(
+            context,
+            &refresh.statement.token,
+            super::statement_usage::Check::Refresh,
+        )?;
         let published = load_metadata(context, &rest, NAMESPACE, &storage)?;
         let snapshot = published["current-snapshot-id"]
             .as_i64()

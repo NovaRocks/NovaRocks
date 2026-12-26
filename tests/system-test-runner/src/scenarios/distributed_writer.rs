@@ -2773,7 +2773,7 @@ impl Scenario for DistributedWriterRowLevel {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "row-level writer statements and small-slot phases when selected",
+                "row-level writers and separate Task usage for the small-slot INSERT and UPDATE",
             ))
     }
 
@@ -2805,6 +2805,7 @@ impl Scenario for DistributedWriterRowLevel {
             small_slots::add_append_holds(&mut specs, cluster_size)?;
             specs.push(small_slots::partition_observation(cluster_size));
             specs.push(small_slots::selected_update_observation(cluster_size));
+            specs.push(small_slots::insert_observation(cluster_size));
         }
         Ok(Some(self.observations.freeze(
             specs,
@@ -3115,10 +3116,12 @@ impl Scenario for DistributedWriterRowLevel {
         }
 
         let partition_diagnostic = if self.small_slots {
-            Some(
+            Some((
+                self.observations
+                    .take(small_slots::INSERT_OBSERVATION_INDEX)?,
                 self.observations
                     .take(small_slots::PARTITION_OBSERVATION_INDEX)?,
-            )
+            ))
         } else {
             None
         };

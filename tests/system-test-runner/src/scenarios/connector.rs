@@ -5,6 +5,7 @@ mod storage_control_plan;
 pub(super) mod connector_control_plan;
 
 use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT, PRIVATE_REST};
+use super::statement_usage::{self, Check};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 pub(super) use connector_control_plan::with_cleanup;
 use connector_control_plan::{
@@ -193,7 +194,7 @@ impl Scenario for MultiSplitDop {
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PRIVATE_REST)
             .with_observation(ScenarioObservation::Prelaunch(
-                "reader and Task protocol for each DOP statement",
+                "reader and versioned Task usage for each DOP statement",
             ))
     }
 
@@ -301,6 +302,7 @@ impl Scenario for MultiSplitDop {
                     "DOP {dop} read produced no split-owning prepared task with {actual_dop_marker}"
                 );
                 super::iceberg_large_read::verify_dop(context, &selected.statement, &added, dop)?;
+                statement_usage::verify(context, &selected.statement.token, Check::Scan)?;
                 observations.push(Uea5dDopObservation {
                     requested_dop: dop,
                     rows: rows[0],
@@ -804,7 +806,7 @@ impl Scenario for DistributedReaderCancel {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "reader and Task protocol for the canceled read",
+                "reader and versioned Task usage before and after cancellation",
             ))
     }
 
@@ -871,6 +873,12 @@ impl Scenario for DistributedReaderCancel {
                     &baseline_logs,
                     AwaitedRead::new(target, "the connector read"),
                 )?;
+                while !statement_usage::running(context, &selected.statement.token)? {
+                    AwaitedRead::new(target, "the connector read").still_running()?;
+                    let remaining =
+                        context.remaining("observe running Task CPU and physical input")?;
+                    thread::sleep(remaining.min(Duration::from_millis(50)));
+                }
                 // Kept alongside the barrier's own liveness check rather than folded
                 // into it: the barrier covers the wait, this covers the instant
                 // between its last poll and the cancellation below.
@@ -905,6 +913,7 @@ impl Scenario for DistributedReaderCancel {
             )?;
             assert_no_reader_open_after_abort(&reader_logs)?;
             await_resource_convergence(context, &baseline, "cancelled connector read")?;
+            statement_usage::verify(context, &selected.statement.token, Check::Canceled)?;
 
             context
                 .action("verify a subsequent distributed query succeeds after connector cleanup");
