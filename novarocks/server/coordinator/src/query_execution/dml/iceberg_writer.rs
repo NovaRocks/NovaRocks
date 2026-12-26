@@ -64,7 +64,7 @@ pub(crate) fn insert_policy(
             &target.table,
         );
         let control =
-            crate::query_execution::planning::sql_compile_control_from_execution(&execution);
+            crate::query_execution::planning::sql_compile_control_from_execution(execution);
         let candidates = policies.catalog_candidates(&relation, &control)?;
         if !candidates.is_empty() {
             policies.qualifications = table_bindings.observe_catalog_qualifications(
