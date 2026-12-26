@@ -188,6 +188,7 @@ fn emit(
     let (execution, process) = match &event {
         TaskProtocolEvent::TaskCreateApplied { identity }
         | TaskProtocolEvent::TaskCreateIdempotent { identity }
+        | TaskProtocolEvent::TaskUsage { identity, .. }
         | TaskProtocolEvent::TaskTerminalRetained { identity, .. } => {
             (identity.query_execution_id(), identity.worker_process_id())
         }
@@ -270,6 +271,21 @@ fn emit(
                 node_execution,
                 &format!("runtime_filter={runtime_filter}"),
             );
+        }
+        TaskProtocolEvent::TaskUsage {
+            identity,
+            source,
+            version,
+            counters,
+        } => {
+            use novarocks_execution::runtime::exchange::TestEventObserver;
+            observer.observe(&format!(
+                "{} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?}",
+                novarocks_observation_markers::TASK_USAGE_SAMPLED,
+                execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+                identity.stage_id().get(), identity.task_id().get(), identity.worker_process_id(),
+                counters.cpu_time_nanos, counters.physical_input_bytes, counters.physical_written_bytes,
+            ));
         }
         TaskProtocolEvent::TaskTerminalRetained { identity, state } => {
             let execution = identity.query_execution_id();

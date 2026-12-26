@@ -489,7 +489,8 @@ impl StatementDecision {
         &self,
         observer: impl Fn(crate::statement_usage::StatementUsage) + Send + Sync + 'static,
     ) {
-        assert!(self.on_return.set(Box::new(observer)).is_ok());
+        // Auxiliary work may select the same original statement again.
+        self.on_return.get_or_init(|| Box::new(observer));
     }
 
     pub(crate) fn settle_admission(&self) -> bool {

@@ -242,7 +242,6 @@ impl StatementObservers {
         })
     }
 
-    #[cfg(test)]
     fn bound_statement(&self, statement: StatementToken) -> Option<StatementObservationHandle> {
         self.runs
             .iter()
@@ -699,7 +698,6 @@ impl StatementObservationOwner {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn bound_statement(
         self: &Arc<Self>,
         statement: StatementToken,
@@ -779,6 +777,9 @@ impl StatementObservationOwner {
         }
     }
 }
+mod usage;
+pub(crate) use usage::UsageObservation;
+
 impl StatementObservationHandle {
     pub(crate) fn selected_work_hold(
         &self,

@@ -213,6 +213,14 @@ impl PreparedManifestAttempt {
         &self.inputs.graph
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn bind_usage_observation(
+        &mut self,
+        observer: Option<crate::preparation_diagnostics::UsageObservation>,
+    ) {
+        self.publications.protocol.usage_observation = observer;
+    }
+
     /// The attempt owns the per-Task baselines. They leave with its publisher
     /// and do not consume result-window retention for optional details.
     pub(crate) fn bind_statement_usage(

@@ -318,6 +318,8 @@ pub(super) struct AttemptProtocolFactsPublisher {
     revisions: watch::Sender<u64>,
     statement_execution: Option<StatementExecutionWriter>,
     usage: Option<AttemptUsage>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
 }
 /// Move-only: exactly one consumer drains the bounded coalesced dirty set.
 /// It retains its real current facts/tracker outside the transfer lock.
@@ -429,6 +431,8 @@ impl AttemptProtocolFactsPublisher {
                 revisions,
                 statement_execution: None,
                 usage: None,
+                #[cfg(novarocks_dev_controls)]
+                usage_observation: None,
             },
             AttemptProtocolFactsReceiver {
                 shared,

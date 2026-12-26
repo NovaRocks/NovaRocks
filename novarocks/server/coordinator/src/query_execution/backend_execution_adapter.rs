@@ -256,7 +256,28 @@ pub(crate) struct CoordinatorBackendLogicalExecutionLauncher {
     runtime: CoordinatorBackendLogicalExecutionRuntime,
 }
 
+#[cfg(novarocks_dev_controls)]
+use crate::preparation_diagnostics::UsageObservation;
+
 impl CoordinatorBackendLogicalExecutionLauncher {
+    #[cfg(novarocks_dev_controls)]
+    fn observe_usage(
+        &self,
+        original: &super::logical_execution::OriginalComputationStart,
+    ) -> Option<UsageObservation> {
+        let decision = original.decision.as_ref()?;
+        let handle = self
+            .runtime
+            .statement_observation
+            .as_ref()?
+            .upgrade()?
+            .bound_statement(decision.token())?;
+        let bindings = self.runtime.observations.as_ref()?;
+        bindings
+            .observes_task_usage(&handle.nomination()?)
+            .then(|| UsageObservation::new(handle, decision))
+    }
+
     pub(crate) const fn new(
         client: QueryExecutionClient,
         runtime: CoordinatorBackendLogicalExecutionRuntime,
@@ -331,6 +352,8 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 logical_binding,
                 statement: original.statement_execution(),
                 usage: original.statement_usage(),
+                #[cfg(novarocks_dev_controls)]
+                usage_observation: self.observe_usage(original),
                 metadata_io: OriginalAttemptMetadataSource::Read(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -480,6 +503,8 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 logical_binding,
                 statement: original.statement_execution(),
                 usage: original.statement_usage(),
+                #[cfg(novarocks_dev_controls)]
+                usage_observation: self.observe_usage(original),
                 metadata_io: OriginalAttemptMetadataSource::Computation(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -560,6 +585,8 @@ struct ProductionManifestAttemptProjection {
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<super::logical_execution::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
+    #[cfg(novarocks_dev_controls)]
+    usage_observation: Option<UsageObservation>,
     statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
@@ -928,6 +955,8 @@ struct ProductionDormantAttemptFactory {
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<super::logical_execution::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
+    #[cfg(novarocks_dev_controls)]
+    usage_observation: Option<UsageObservation>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
@@ -978,6 +1007,8 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
             identity: self.identity.clone(),
             statement: self.statement.clone(),
             usage: self.usage.clone(),
+            #[cfg(novarocks_dev_controls)]
+            usage_observation: self.usage_observation.clone(),
             statement_deadline: request
                 .cancellation()
                 .deadline()
@@ -1475,6 +1506,8 @@ impl ProductionManifestAttemptProjection {
             .map_err(|error| projection_message(error.to_string()))?;
         if let Some(usage) = self.usage.take() {
             prepared.bind_statement_usage(usage);
+            #[cfg(novarocks_dev_controls)]
+            prepared.bind_usage_observation(self.usage_observation.take());
         }
         self.pending_projected = Some(ProjectedManifestAttempt {
             #[cfg(all(test, novarocks_dev_controls))]
