@@ -60,6 +60,10 @@ struct ObservationFamilies {
     intent: SqlIntentOwner,
 }
 impl Scenario for ObservationFamilies {
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        // Count all materialized strings in the original search batch.
+        Ok(vec![("regexp input", 128 * 262144)])
+    }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("query.memory")
     }
@@ -132,7 +136,12 @@ impl Scenario for ObservationFamilies {
             "backend observation must come from three independent processes"
         );
         let baseline = query_lifecycle::resource_snapshot(context)?;
-        crate::scenarios::warm_memory(context, "TABLE(sequence(1, 1000))", 1000)?;
+        crate::scenarios::warm_memory(
+            context,
+            "TABLE(sequence(1, 1000))",
+            "sequential_number",
+            1000,
+        )?;
         let pool_baseline = memory_pools(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;

@@ -46,7 +46,6 @@ impl MemoryOptions {
                 | "execution-failure/pool-drain"
                 | "execution-failure/cluster-memory-pressure"
                 | "execution-failure/cluster-memory-limits"
-                | "task-execution/cte-retained-query-limit"
                 | "execution-failure/resource-recovery-policy"
                 | "execution-failure/heterogeneous-query-memory-limits-per-node"
                 | "memory-attribution/observation-families"

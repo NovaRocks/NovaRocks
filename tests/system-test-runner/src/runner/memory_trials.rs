@@ -2,6 +2,7 @@
 //! Each ready event has its own one-shot reply. A dropped reply wakes
 //! the child, including when the other invocation has already exited.
 use super::*;
+pub(crate) mod resources;
 use anyhow::ensure;
 use serde_json::{Value, json};
 use std::sync::{

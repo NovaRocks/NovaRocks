@@ -88,6 +88,22 @@ fn waiting(h: &History, winner: usize, controlled: bool) -> Result<(u64, u64)> {
             "wrong original growth disposition"
         );
         if allowed {
+            let withdrawal = h
+                .events
+                .iter()
+                .find(|row| {
+                    row["process"] == process
+                        && row["phase"] == "withdrawing"
+                        && row["token"] == release["token"]
+                        && !row["token"].is_null()
+                })
+                .context("missing original survivor withdrawal")?;
+            ensure!(
+                num(withdrawal, "at_ns")? >= finish
+                    && num(withdrawal, "query_growth")? >= num(withdrawal, "bytes")?
+                    && num(withdrawal, "bytes")? > 0,
+                "surviving Task released its real reservation before growth resumed"
+            );
             ensure!(
                 before_release
                     .iter()
@@ -184,7 +200,7 @@ mod tests {
                 "event": name, "process":"original", "attempt":"1", "stage":"1", "task":"4",
                 "operator":"7","query_high":"3", "query_low":format!("{query}"),
                 "growth_id":format!("{query}"),"parks":"1","at_ns":format!("{time}"),
-                "remaining_bytes":"512","registration_q":"120","registration_e":"120"
+                "step_growth":"512","task_restricted":"true","remaining_bytes":"512","registration_q":"120","registration_e":"120"
             })
         };
         History {
@@ -201,10 +217,11 @@ mod tests {
                 event(2, "growth_park", 2),
                 event(1, "growth_abandoned", 5),
                 event(2, "growth_allowed", 6),
+                json!({"process":"original","token":"second","phase":"withdrawing","at_ns":"7","bytes":5,"query_growth":5}),
             ],
             timeline: vec![
                 json!({"event":"trigger","observed":2}),
-                json!({"event":"release","index":1,"observed":4}),
+                json!({"event":"release","index":1,"observed":4,"token":"second"}),
             ],
         }
     }
@@ -219,6 +236,16 @@ mod tests {
         }
         h.timeline[0]["observed"] = json!(2);
         h.timeline[1]["observed"] = json!(3);
+        assert!(waiting(&h, 0, true).is_err());
+    }
+
+    #[test]
+    fn late_observation_cannot_hide_an_early_withdrawal() {
+        let mut h = history();
+        h.events[4]["at_ns"] = json!(5);
+        assert!(waiting(&h, 0, true).is_err());
+        h.events[4]["at_ns"] = json!(7);
+        h.events[4]["query_growth"] = json!(0);
         assert!(waiting(&h, 0, true).is_err());
     }
 

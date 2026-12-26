@@ -75,6 +75,13 @@ fn observe_sql(sql: String, backends: &[usize]) -> StatementSpec {
 }
 
 impl Scenario for QueryMemoryLimitsPerNode {
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        // One full-width request may overlap a successful narrow read.
+        Ok(vec![
+            ("wide input", REQUEST_BYTES),
+            ("concurrent read", REQUEST_BYTES / SESSION_PROBE_DIVISOR),
+        ])
+    }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "query.memory",
@@ -206,6 +213,7 @@ impl Scenario for QueryMemoryLimitsPerNode {
         crate::scenarios::warm_memory(
             context,
             &format!("{}.ns.input", CATALOGS[0]),
+            "row_no",
             INPUT_ROWS as i64,
         )?;
         let baseline = resource_snapshot(context)?;

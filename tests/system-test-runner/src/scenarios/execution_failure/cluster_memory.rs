@@ -46,7 +46,7 @@ const ROWS: i64 = 48;
 const DEFAULT_USER: u64 = 20 << 30;
 const DEFAULT_TOTAL: u64 = 40 << 30;
 
-pub(super) mod budget;
+mod budget;
 mod control;
 #[path = "pool_arbitration.rs"]
 mod pool_arbitration;
@@ -139,6 +139,50 @@ impl Scenario for ClusterMemory {
                 "Bind the original statements to Task admission and cluster memory observations",
             ))
     }
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        let Some(probe) = self.probe else {
+            return Ok(vec![
+                ("Worker working sets", 3 * UNIT_BYTES),
+                ("coordinator and client", UNIT_BYTES),
+            ]);
+        };
+        let schedule = control::probe_plan(&probe.loads())?;
+        // Page actions are serialized. Keep the maximum footprint, including
+        // the private descriptors and the original work still owned on exit.
+        let pages = schedule
+            .pages
+            .iter()
+            .map(|(p, _)| p.budget_bytes)
+            .max()
+            .unwrap_or(0);
+        let (worker, protocol, client, creates) = match probe {
+            Probe::Drain => {
+                // Key, escaped wire and materialized rows can coexist.
+                let rows = 3 * budget::KEYS;
+                (
+                    UNIT_BYTES,
+                    rows * (64 * 6 + 24),
+                    rows * (64 + 2 * std::mem::size_of::<TrinoValue>() as u64),
+                    budget::CREATES_MB * MIB,
+                )
+            }
+            Probe::Process { .. } => {
+                let payload = (3 * ROWS as u64 + 1) * MIB;
+                (payload, payload + 5 * MIB, payload, 0)
+            }
+            Probe::Arbitration { .. } => (UNIT_BYTES, 0, 0, 0),
+        };
+        Ok(vec![
+            ("physical pages and descriptors", pages),
+            ("Worker A", worker),
+            ("Worker B", UNIT_BYTES),
+            ("Worker C", UNIT_BYTES),
+            ("request copies and concurrent creates", creates),
+            ("coordinator and response", UNIT_BYTES + protocol),
+            ("materialized client rows", client),
+        ])
+    }
+
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let catalogs = CATALOGS
             .iter()
@@ -310,7 +354,7 @@ impl Scenario for ClusterMemory {
                 ROWS as u64,
             )?;
         }
-        crate::scenarios::warm_memory(context, "memory_a.ns.input", ROWS)?;
+        crate::scenarios::warm_memory(context, "memory_a.ns.input", "row_no", ROWS)?;
         let baseline = resource_snapshot(context)?;
 
         let result = (|| {

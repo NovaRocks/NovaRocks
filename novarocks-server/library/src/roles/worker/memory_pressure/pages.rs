@@ -376,6 +376,18 @@ impl Monitor {
         claim.record_hit()?;
         details["ready_ns"] = json!(self.time(ready));
         if window.plan == PagePlan::Overlap {
+            // The independent FE may observe a full pool immediately. Never
+            // fill it while we are still faulting in the physical pages.
+            for signal in &participants.actions {
+                signal.publish(Signal::Reserve)?;
+            }
+            for signal in &participants.actions {
+                while !signal.received(Signal::Reserved)? {
+                    preparing()?;
+                    std::thread::yield_now();
+                }
+            }
+            details["reserved"] = participants.initial(&self.memory)?;
             for signal in &participants.actions {
                 signal.publish(Signal::Advance)?;
             }

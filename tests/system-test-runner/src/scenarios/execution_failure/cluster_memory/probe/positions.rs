@@ -188,37 +188,47 @@ fn arbitration(
         ensure!(!(a && b), "both reservations lost after arbitration");
         Ok((a || b).then_some(usize::from(b)))
     })?;
+    // Natural completion can beat this reader. Use the Worker clock to
+    // verify custody through the original growth disposition in either case.
     let events = await_fact(context, "await original survivor growth", |context| {
         let events = control::fresh_events(context, initial)?;
-        ensure!(
-            !held[1 - victim].signals.received(Signal::Released)?,
-            "survivor reservation withdrawn early"
-        );
         Ok((events.iter().any(|e| e["event"] == "growth_allowed")
             && events.iter().any(|e| e["event"] == "growth_abandoned"))
         .then_some(events))
     })?;
     h.timeline
-        .push(json!({"event":"release","index":1-victim,"observed":events.len()}));
+        .push(json!({"event":"release","index":1-victim,"observed":events.len(),"token":held[1-victim].token}));
     held[1 - victim].release(context)
+}
+
+pub(super) struct Round<'a> {
+    pub check: &'a Check,
+    pub intent: &'a SqlIntentOwner,
+    pub trial: usize,
+    pub load: &'a Load,
+    pub initial: &'a str,
+    pub origin: Instant,
 }
 
 impl Probe {
     pub(super) fn run_positions(
         self,
-        check: &Check,
+        round: Round<'_>,
         context: &mut ScenarioContext,
-        intent: &SqlIntentOwner,
-        trial: usize,
-        load: &Load,
         select: &mut impl FnMut(usize) -> Result<SelectedStatement>,
         drain_streams: &mut Option<crate::scenarios::rpc_ingress::receive::DrainStreams<'_>>,
         h: &mut History,
-        initial: &str,
         clients: &mut Vec<Client>,
         held: &mut Vec<Participant>,
-        origin: Instant,
     ) -> Result<()> {
+        let Round {
+            check,
+            intent,
+            trial,
+            load,
+            initial,
+            origin,
+        } = round;
         let overlap = load.name.starts_with("overlap");
         let natural = overlap || load.name == "competition";
         let window = (!natural).then(|| intent.probe_window(trial)).transpose()?;
@@ -280,8 +290,10 @@ impl Probe {
                 num(&h.samples.last().unwrap()["nodes"][0], "capacity")? > 6 * UNIT_BYTES,
                 "insufficient recovery margin before reservation"
             );
-            for p in held.iter() {
-                p.reserve(context, &clients[p.index])?;
+            if !overlap {
+                for p in held.iter() {
+                    p.reserve(context, &clients[p.index])?;
+                }
             }
             if matches!(self, Self::Arbitration { .. }) && !overlap {
                 for p in held.iter() {

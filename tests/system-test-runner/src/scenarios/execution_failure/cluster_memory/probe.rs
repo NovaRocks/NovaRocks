@@ -179,7 +179,7 @@ impl Probe {
                     .position(|id| *id == check.workers[index])
                     .context("Worker missing")
             };
-            crate::scenarios::warm_memory(context, "memory_a.ns.input", rows)?;
+            crate::scenarios::warm_memory(context, "memory_a.ns.input", "row_no", rows)?;
             let mut sequence = 4 + usize::from(context.memory_warm);
             let mut offset = 0;
             let mut all = Ok(());
@@ -365,18 +365,20 @@ impl Probe {
         let mut participants = Vec::new();
         let origin = Instant::now();
         let mut result = self.run_positions(
-            check,
+            positions::Round {
+                check,
+                intent,
+                trial,
+                load,
+                initial: &initial,
+                origin,
+            },
             context,
-            intent,
-            trial,
-            load,
             &mut select,
             &mut drain_streams,
             &mut h,
-            &initial,
             &mut clients,
             &mut participants,
-            origin,
         );
         result = combine(result, control::finish(context, &mut participants));
         if matches!(load.name, "drain" | "drain-with-creates")
@@ -616,31 +618,11 @@ impl History {
             .and_then(|v| v[2].as_i64())
             .unwrap_or(0))
     }
-    pub fn windows(&self, index: usize) -> Result<Vec<(u64, u64, bool)>> {
-        let id = self.id(index);
-        let high = id[0]
-            .as_i64()
-            .context("missing query namespace")?
-            .to_string();
-        let low = id[1]
-            .as_u64()
-            .context("missing query sequence")?
-            .to_string();
-        let mut windows = Vec::new();
-        for park in self.events.iter().filter(|row| {
-            row["event"] == "growth_park"
-                && row["query_high"] == high
-                && row["query_low"] == low
-                && row["parks"] == "1"
-        }) {
-            windows.push(self.window(park)?);
-        }
-        Ok(windows)
-    }
-
     pub fn window(&self, park: &Value) -> Result<(u64, u64, bool)> {
         ensure!(
-            num(park, "remaining_bytes")? > 0
+            num(park, "step_growth")? > 0
+                && park["task_restricted"] == "true"
+                && num(park, "remaining_bytes")? > 0
                 && num(park, "registration_q")? >= num(park, "registration_e")?
                 && num(park, "attempt")? == 1
                 && park["process"] == self.cycles[0]["process"],

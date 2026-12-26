@@ -20,11 +20,10 @@ const UNIT_MB: u64 = UNIT_BYTES / MIB;
 const POOL_MB: u64 = 12 * UNIT_MB;
 // Nine independent creates, each with wire, request and decoded ownership.
 // Charge the full simultaneous payload to the outside budget, not to a Task.
-const CREATES_MB: u64 = 9 * 9 * 3;
+pub(super) const CREATES_MB: u64 = 9 * 9 * 3;
 const HEADROOM_MB: u64 = CREATES_MB + UNIT_MB;
 const SCALE: u64 = (POOL_MB + HEADROOM_MB).div_ceil(9);
-pub(in crate::scenarios::execution_failure) const LAYOUT: Layout =
-    Layout(10 * SCALE, 9 * SCALE - POOL_MB, 10 * UNIT_MB);
+pub(super) const LAYOUT: Layout = Layout(10 * SCALE, 9 * SCALE - POOL_MB, 10 * UNIT_MB);
 
 #[cfg(test)]
 mod tests {
@@ -49,10 +48,18 @@ mod tests {
 }
 
 pub(super) const fn overlap_layout() -> Layout {
-    // Y occupies nine tenths of P. Allow one page per binary extent
-    // plus the descriptor page, using the maximum number of u64 bits.
-    let need = POOL_MB * MIB + 65 * 4096;
-    let scale = (10 * need).div_ceil(9 * MIB);
+    // Smallest whole layout fitting all binary extents and the descriptor page.
+    let mut scale = (10 * POOL_MB).div_ceil(9);
+    loop {
+        let process = 9 * scale * MIB;
+        let resident = 9 * process / 10 / 4096 * 4096;
+        if resident <= process - POOL_MB * MIB
+            && resident + (1 + resident.count_ones() as u64) * 4096 + UNIT_BYTES < process
+        {
+            break;
+        }
+        scale += 1;
+    }
     Layout(10 * scale, 9 * scale - POOL_MB, 10 * UNIT_MB)
 }
 

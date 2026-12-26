@@ -600,7 +600,9 @@ impl<'a> DriverStep<'a> {
             .execution_runtime()?
             .node_memory()
             .observation_origin();
-        Some(move |input| control.accepted_root(input, operator, memory, origin))
+        Some(move |input: &crate::exec::chunk::Chunk| {
+            control.accepted_root(input, operator, memory, origin)
+        })
     }
 
     // Design: ADR-0345 (docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)

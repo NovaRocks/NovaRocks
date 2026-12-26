@@ -91,6 +91,7 @@ mod writer_statement_actor;
 pub(super) fn warm_memory(
     context: &mut crate::scenario::ScenarioContext,
     source: &str,
+    key: &str,
     rows: i64,
 ) -> anyhow::Result<()> {
     if !context.memory_warm {
@@ -102,7 +103,7 @@ pub(super) fn warm_memory(
         context.trino_port(),
         context.deadline(),
     )?;
-    let sql = format!("SELECT count(*) FROM {source}");
+    let sql = format!("SELECT sum(CASE WHEN {key} > 0 THEN 1 ELSE 0 END) FROM {source}");
     let result = session.execute(&sql)?;
     anyhow::ensure!(
         rows > 0 && crate::actors::sql::integer_column(&result)? == [rows],

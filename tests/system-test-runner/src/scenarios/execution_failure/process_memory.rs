@@ -519,20 +519,22 @@ pub(super) fn rise(h: &History) -> Result<bool> {
                 && (phase == "advanced" || e["backing"] == "segment")
         })
     };
-    let Some(advance) = event("advanced") else {
-        ensure!(
-            event("retained").is_none(),
-            "segment retained without advance"
-        );
-        return Ok(false);
-    };
+    let advance = event("advanced").context("missing third Root advance evidence")?;
     let started = num(advance, "at_ns")?;
     ensure!(
-        started >= first.at,
-        "third Root advanced before first protection"
+        started
+            >= action["advance_bounds_ns"][0]
+                .as_u64()
+                .context("missing third Root permit")?
+            && started >= first.at,
+        "third Root advanced before permission"
     );
     let Some(held) = event("retained") else {
         ensure!(event("relinquished").is_none(), "unmatched segment release");
+        ensure!(
+            started >= sample,
+            "missing segment evidence for an early Root advance"
+        );
         return Ok(false);
     };
     let release = event("relinquished").context("missing segment release")?;
@@ -558,5 +560,39 @@ pub(super) fn rise(h: &History) -> Result<bool> {
         .context("negative retained materialization")?;
     let j1 = num(&first_cycle["after"], "j")?;
     let j2 = num(&second_cycle["after"], "j")?;
-    Ok(actual > initial && first.at < started && finish < sample && sample < second.at && j2 > j1)
+    ensure!(
+        actual > initial,
+        "retained segment did not increase real query usage"
+    );
+    rise_window(first.at, started, finish, sample, second.at, j1, j2)
+}
+
+fn rise_window(
+    first: u64,
+    start: u64,
+    retained: u64,
+    sample: u64,
+    second: u64,
+    j1: u64,
+    j2: u64,
+) -> Result<bool> {
+    ensure!(
+        first <= start && start <= retained && first <= sample && sample <= second,
+        "inconsistent protection and allocation observations"
+    );
+    Ok(first < start && retained < sample && sample < second && j2 > j1)
+}
+
+#[cfg(test)]
+mod rise_tests {
+    use super::*;
+    #[test]
+    fn second_selection_cannot_backdate_allocation_to_its_sample() {
+        assert!(rise_window(1, 2, 3, 4, 5, 100, 101).unwrap());
+        assert!(!rise_window(1, 2, 4, 4, 5, 100, 101).unwrap());
+        assert!(!rise_window(1, 2, 5, 4, 6, 100, 101).unwrap());
+        assert!(!rise_window(1, 2, 3, 4, 5, 100, 100).unwrap());
+        assert!(rise_window(1, 0, 3, 4, 5, 100, 101).is_err());
+        assert!(rise_window(1, 2, 3, 6, 5, 100, 101).is_err());
+    }
 }

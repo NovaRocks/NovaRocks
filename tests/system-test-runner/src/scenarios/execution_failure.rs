@@ -315,6 +315,19 @@ struct ResourceRecoveryPolicy {
     intent: SqlIntentOwner,
 }
 impl Scenario for ResourceRecoveryPolicy {
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        // The high and low executions are sequential. Account for all
+        // three local builds at the larger per-node admission limit.
+        let local = JOIN_CASES
+            .iter()
+            .map(|case| case.high_limit)
+            .max()
+            .context("missing JOIN cases")?;
+        Ok(vec![
+            ("Worker JOIN inputs and builds", BACKENDS as u64 * local),
+            ("wide input before replication", 6 * 2048 * 2048),
+        ])
+    }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("query.recovery")
     }
@@ -405,7 +418,7 @@ fn run_join_with_recovery(context: &mut ScenarioContext, intent: &SqlIntentOwner
     }
 
     join_budget::check_files(context, &mut session)?;
-    crate::scenarios::warm_memory(context, "capacity.geometry.samples", 6 * 2048)?;
+    crate::scenarios::warm_memory(context, "capacity.geometry.samples", "k", 6 * 2048)?;
     for (i, case) in JOIN_CASES.iter().enumerate() {
         run_join_pair(context, intent, &mut session, case, 3 + 2 * i)?;
     }

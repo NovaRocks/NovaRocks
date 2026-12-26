@@ -19,6 +19,12 @@ pub trait Scenario: Send + Sync {
 
     fn features(&self) -> ScenarioFeatures;
 
+    /// Concurrent fixture bytes outside the already running host workload.
+    /// Logical reservations are not allocations and must not be counted.
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        Ok(Vec::new())
+    }
+
     /// Native input and execution declarations published by the scenario owner.
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::default()

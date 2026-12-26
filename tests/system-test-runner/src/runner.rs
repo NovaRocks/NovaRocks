@@ -211,6 +211,20 @@ fn run_registry(
         return Ok(());
     }
 
+    let mut memory_inputs = Vec::new();
+    for scenario in batches.iter().flat_map(|b| &b.scenarios) {
+        let roles = scenario.memory_trial_inputs()?;
+        if roles.is_empty() {
+            continue;
+        }
+        let copies = if cli.memory.trial == Some(crate::cli::Trial::Pair) {
+            2
+        } else {
+            1
+        };
+        let host = memory_trials::resources::check(&roles, copies)?;
+        memory_inputs.push(serde_json::json!({"member":scenario.name(),"host":host}));
+    }
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut checks = inputs::Checks::default();
     checks.select(batches[0].scenarios[0], "runner configuration");
@@ -220,10 +234,13 @@ fn run_registry(
             validate_run_inputs(&batches, &config, &repository, &mut checks)?;
             checks.preflight(&repository, &batches)
         })();
-        let document = match &result {
+        let mut document = match &result {
             Ok(bindings) => serde_json::json!({"selection":selection, "bindings":bindings}),
             Err(error) => serde_json::json!({"selection":selection, "issue":checks.issue(error)}),
         };
+        if !memory_inputs.is_empty() {
+            document["memory_inputs"] = serde_json::json!(memory_inputs);
+        }
         println!("{document}");
         return result.map(drop);
     }
@@ -236,6 +253,13 @@ fn run_registry(
         .then(|| validate_run_inputs(&batches, &config, &repository, &mut checks))
         .transpose()?;
     let artifact_root = config.artifact_root.clone();
+    if !memory_inputs.is_empty() {
+        fs::create_dir_all(&artifact_root)?;
+        fs::write(
+            artifact_root.join("memory-inputs.json"),
+            serde_json::to_vec_pretty(&memory_inputs)?,
+        )?;
+    }
     let mut invocation = SystemInvocation::begin(
         &artifact_root,
         batches

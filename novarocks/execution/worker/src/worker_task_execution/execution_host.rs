@@ -1096,6 +1096,7 @@ impl WorkerTaskExecutionHost {
                         Arc::clone(controls),
                         task_stop.view(),
                         self.scan_stream_host.runtime_for_test().clone(),
+                        self.execution_runtime.node_memory().observation_origin(),
                     ),
                 ));
             }

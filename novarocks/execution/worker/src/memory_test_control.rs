@@ -46,6 +46,7 @@ pub(crate) struct MemoryHold {
     controls: Arc<RpcTestControls>,
     stop: StopToken,
     runtime: tokio::runtime::Handle,
+    origin: Instant,
     active: Mutex<Option<Active>>,
 }
 
@@ -104,12 +105,14 @@ impl MemoryHold {
         controls: Arc<RpcTestControls>,
         stop: StopToken,
         runtime: tokio::runtime::Handle,
+        origin: Instant,
     ) -> Self {
         Self {
             task,
             controls,
             stop,
             runtime,
+            origin,
             active: Mutex::new(None),
         }
     }
@@ -124,7 +127,7 @@ struct Location {
     operator: usize,
     bytes: u64,
     memory: MemoryTrackingContext,
-    origin: Option<Instant>,
+    origin: Instant,
 }
 
 impl Location {
@@ -159,7 +162,7 @@ impl Location {
         let pending = self.memory.pending_task_bytes();
         let query_bytes = query.accounted_bytes();
         let query_growth = query.outstanding_growth_bytes();
-        let at = self.origin.map(|origin| origin.elapsed().as_nanos());
+        let at = self.origin.elapsed().as_nanos();
         format!(
             "{} token={} process={} execution_id={}:{}:{} stage={} task={} operator={} phase={} point={:?} bytes={} q={q} f={f} e={e} query_bytes={query_bytes} query_growth={query_growth} task_bytes={task_bytes} pending={pending} restricted={restricted} backing={backing} backing_bytes={backing_bytes} sequence={sequence} extended={extended} at_ns={}",
             novarocks_observation_markers::TASK_MEMORY_HOLD,
@@ -174,8 +177,7 @@ impl Location {
             phase,
             self.position,
             self.bytes,
-            at.map(|v| v.to_string())
-                .unwrap_or_else(|| "unknown".into())
+            at
         )
     }
 }
@@ -247,8 +249,7 @@ impl RootInputObservation for RootObservation {
             location.task.task_id().get(),
             location.operator,
             location.position,
-            at.saturating_duration_since(location.origin.expect("Root time origin"))
-                .as_nanos(),
+            at.saturating_duration_since(location.origin).as_nanos(),
         );
     }
 }
@@ -274,6 +275,17 @@ impl Action {
 
     async fn run(&self) -> ExecutionResult<()> {
         let mut balance = self.location.memory.growth();
+        // Drop before the original balance even on abort. A late observer
+        // must distinguish natural Task retirement from premature withdrawal.
+        struct Withdrawal<'a>(&'a Action);
+        impl Drop for Withdrawal<'_> {
+            fn drop(&mut self) {
+                if self.0.location.bytes != 0 {
+                    self.0.observe("withdrawing");
+                }
+            }
+        }
+        let _withdrawal = Withdrawal(self);
         let cancellation = self.claim.cancellation();
         self.claim.record_hit().map_err(invalid)?;
         self.observe("arrived");
@@ -447,7 +459,7 @@ impl MemoryHold {
             operator,
             bytes,
             memory: memory.clone(),
-            origin: root.map(|(_, origin)| origin),
+            origin: root.map_or(self.origin, |(_, origin)| origin),
         });
         let mut backing_bytes = 0;
         let slot = root.and_then(|_| self.controls.root_backings.get()?.selected(&claim));

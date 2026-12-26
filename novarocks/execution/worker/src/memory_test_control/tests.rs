@@ -60,6 +60,7 @@ fn reservation_survives_advance_and_returns_once_on_end_or_stop() {
             fixture.controls.clone(),
             stop.view(),
             rt.handle().clone(),
+            std::time::Instant::now(),
         );
         let position = Position::BeforeBlock(16);
         let signals = TaskSignals::new(fixture.directory.path(), &fixture.token, 0).unwrap();
@@ -154,6 +155,7 @@ async fn retained_root_is_independent_of_task_exit_and_cannot_reopen_after_relea
             fixture.controls.clone(),
             stop.view(),
             tokio::runtime::Handle::current(),
+            std::time::Instant::now(),
         );
         let signals = TaskSignals::new(fixture.directory.path(), &fixture.token, 0).unwrap();
         // An existing arrival makes the actual publication fail.
