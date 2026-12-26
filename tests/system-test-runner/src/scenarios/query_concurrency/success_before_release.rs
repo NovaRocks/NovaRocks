@@ -35,14 +35,14 @@ const SQL: &str = "SELECT sleep(1) FROM TABLE(sequence(1, 1))";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
-    RootOnly,
+    AfterGather,
     Complete,
     Cutoff,
     Deadline,
     Lost,
 }
 const CASES: [Case; 5] = [
-    Case::RootOnly,
+    Case::AfterGather,
     Case::Complete,
     Case::Cutoff,
     Case::Deadline,
@@ -53,10 +53,11 @@ impl Case {
     fn statement(self) -> StatementSpec {
         // The ordered stream holds the last stop. For a distributed
         // sequence that can be an upstream Task whose terminal need not
-        // reach the FE before success. Isolate the Root to force the
-        // required terminal and the withheld stop to name the same Task.
-        let mut query = spec(if self == Self::RootOnly {
-            "SELECT sleep(1)"
+        // reach the FE before success. Depend on the final count to
+        // place the sleep after the gather, then check the actual
+        // withheld identity against the terminals accepted before return.
+        let mut query = spec(if self == Self::AfterGather {
+            "SELECT sleep(count(*)) FROM TABLE(sequence(1, 1))"
         } else {
             SQL
         });
@@ -326,7 +327,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                     execution: &stream.execution,
                     backend: &stream.backend,
                     delivered: &withheld,
-                    root_only: case == Case::RootOnly,
+                    after_gather: case == Case::AfterGather,
                 },
             )?;
             let detail = query.details.read(None)?.assert_success()?;
@@ -339,7 +340,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 state.diagnostic()
             ));
             match case {
-                Case::RootOnly | Case::Complete => {
+                Case::AfterGather | Case::Complete => {
                     execute_follow_up_query(context)?;
                     let current = coordinator_state(context)?.workload.governance;
                     ensure!(
@@ -402,7 +403,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 stats["state"] == "FINISHED",
                 "success changed during settlement: {body}"
             );
-            if matches!(case, Case::RootOnly | Case::Complete) {
+            if matches!(case, Case::AfterGather | Case::Complete) {
                 statement_usage::verify(context, &selected.token, Check::Complete)?;
                 ensure!(
                     stats["physicalWrittenBytes"] == 0

@@ -181,7 +181,7 @@ pub(super) enum Check<'a> {
         execution: &'a str,
         backend: &'a str,
         delivered: &'a BTreeSet<(u32, u32)>,
-        root_only: bool,
+        after_gather: bool,
     },
     Complete,
 }
@@ -369,7 +369,7 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
             execution,
             backend,
             delivered,
-            root_only,
+            after_gather,
         } => {
             let missing: Vec<_> = tasks
                 .iter()
@@ -390,10 +390,10 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
                 }),
                 "held Task has no BE terminal CPU: {held:?}"
             );
-            if root_only {
+            if after_gather {
                 ensure!(
-                    tasks.len() == 1 && terminal_at_return.contains(held) && released == expected,
-                    "Root terminal or permit disagrees behind the stop barrier: {released:?} vs {expected:?}, {tasks:?}"
+                    terminal_at_return.contains(held) && released == expected,
+                    "Held terminal or permit disagrees behind the stop barrier: {released:?} vs {expected:?}, {tasks:?}"
                 );
             }
         }
