@@ -106,6 +106,8 @@ the catalog's CatalogControl or DataCredentialVending credential binding";
 pub const MAX_PARTITIONS_PER_WRITER: &str = "iceberg.max-partitions-per-writer";
 pub const MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY: &str = "max_partitions_per_writer";
 const TARGET_MAX_FILE_SIZE: &str = "iceberg.target-max-file-size";
+pub const PLANNING_THREADS: &str = "iceberg.planning-threads";
+pub const SPLIT_MANAGER_THREADS: &str = "iceberg.split-manager-threads";
 const ADD_FILES_ENABLED: &str = "iceberg.add-files-procedure.enabled";
 pub(crate) const DEFAULT_MAX_PARTITIONS_PER_WRITER: u32 = 100;
 pub(crate) const DEFAULT_TARGET_FILE_SIZE_BYTES: u64 = 1 << 30;
@@ -254,6 +256,74 @@ fn parse_max_partitions_per_writer(value: Option<&str>) -> Result<i32, String> {
         })
 }
 
+/// How many manifests one catalog generation reads at a time. Statistics read
+/// during planning and files observed when a scan opens are counted apart.
+/// Zero reads the manifests of a statement one after another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IcebergCatalogManifestReadConfig {
+    pub planning: u32,
+    pub split_manager: u32,
+}
+
+impl Default for IcebergCatalogManifestReadConfig {
+    /// The defaults of Trino 484, from the cores of this coordinator.
+    fn default() -> Self {
+        let twice = available_cores().saturating_mul(2);
+        Self {
+            planning: twice,
+            split_manager: twice.min(MAX_DEFAULT_SPLIT_MANAGER_THREADS),
+        }
+    }
+}
+
+/// Trino's default stops growing here. A configured value may exceed it.
+const MAX_DEFAULT_SPLIT_MANAGER_THREADS: u32 = 32;
+
+impl IcebergCatalogManifestReadConfig {
+    fn parse(properties: &HashMap<String, String>) -> Result<Self, String> {
+        let default = Self::default();
+        let threads = |property, default| {
+            match properties.get(property) {
+            Some(value) => parse_thread_count(value).ok_or_else(|| {
+                format!(
+                    "Iceberg catalog property {property} requires a non-negative integer or a multiple of the cores such as 2C"
+                )
+            }),
+            None => Ok(default),
+        }
+        };
+        Ok(Self {
+            planning: threads(PLANNING_THREADS, default.planning)?,
+            split_manager: threads(SPLIT_MANAGER_THREADS, default.split_manager)?,
+        })
+    }
+}
+
+fn available_cores() -> u32 {
+    std::thread::available_parallelism()
+        .map_or(1, |cores| u32::try_from(cores.get()).unwrap_or(u32::MAX))
+}
+
+fn parse_thread_count(value: &str) -> Option<u32> {
+    parse_thread_count_for(value, available_cores())
+}
+
+/// Trino's `ThreadCount` text: an integer, or a positive multiple of the cores.
+fn parse_thread_count_for(value: &str, cores: u32) -> Option<u32> {
+    let threads = match value.strip_suffix('C') {
+        Some(multiplier) => multiplier
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|multiplier| *multiplier > 0)?
+            .checked_mul(i64::from(cores))?,
+        None => value.parse::<i64>().ok()?,
+    };
+    i32::try_from(threads)
+        .ok()
+        .and_then(|threads| u32::try_from(threads).ok())
+}
+
 fn parse_file_size(value: &str) -> Option<u64> {
     let value = value.trim();
     let unit_start = value
@@ -360,6 +430,7 @@ pub struct IcebergCatalogConfiguration {
     pub object_store_config: Option<ObjectStoreConfig>,
     pub write: IcebergCatalogWriteConfig,
     pub read: IcebergCatalogReadConfig,
+    pub manifest_reads: IcebergCatalogManifestReadConfig,
     pub add_files_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
     pub session: IcebergCatalogSessionConfig,
@@ -820,6 +891,7 @@ impl Debug for IcebergCatalogConfiguration {
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
             .field("write", &self.write)
+            .field("manifest_reads", &self.manifest_reads)
             .field("add_files_enabled", &self.add_files_enabled)
             .finish()
     }
@@ -927,6 +999,7 @@ fn normalize_rest_configuration(
     rest_view_boolean(&properties, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, false)?;
     let write = IcebergCatalogWriteConfig::parse(&properties)?;
     let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
+    let manifest_reads = IcebergCatalogManifestReadConfig::parse(&properties)?;
     let add_files_enabled = parse_add_files_enabled(&properties)?;
     let maintenance = IcebergCatalogMaintenanceConfig::parse(&properties)?;
     // Every REST configuration passes here, so a definition that would let a
@@ -974,6 +1047,7 @@ fn normalize_rest_configuration(
     Ok(IcebergCatalogConfiguration {
         read,
         write,
+        manifest_reads,
         add_files_enabled,
         maintenance,
         session: IcebergCatalogSessionConfig::parse(&properties)?,
@@ -994,6 +1068,7 @@ fn parse_hive_configuration(
 ) -> Result<IcebergCatalogConfiguration, String> {
     let write = IcebergCatalogWriteConfig::parse(&properties)?;
     let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
+    let manifest_reads = IcebergCatalogManifestReadConfig::parse(&properties)?;
     let add_files_enabled = parse_add_files_enabled(&properties)?;
     let maintenance = IcebergCatalogMaintenanceConfig::parse(&properties)?;
     for key in properties.keys() {
@@ -1049,6 +1124,7 @@ fn parse_hive_configuration(
     Ok(IcebergCatalogConfiguration {
         read,
         write,
+        manifest_reads,
         add_files_enabled,
         maintenance,
         session: IcebergCatalogSessionConfig::parse(&properties)?,
