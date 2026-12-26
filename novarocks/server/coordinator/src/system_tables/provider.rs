@@ -24,7 +24,6 @@ use super::source::{StatementSystemTableSource, SystemValueRef};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::ConnectorErrorKind;
-use novarocks_mv::freshness::mv_publication_freshness;
 use novarocks_query::system_tables::{
     SystemTableError, SystemTableProvider, SystemTableRegistry, SystemTableRequest,
     SystemTableSnapshot,
@@ -206,24 +205,14 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         continue;
                     }
                     let freshness = if request.requires(6) {
-                        if let Some(freshness) = facts.qualified_freshness {
-                            Some(freshness)
-                        } else if facts.unavailable {
+                        if facts.unavailable {
                             Some("UNKNOWN")
                         } else {
-                            let observed = self
-                                .source
-                                .current_sources(&facts.occurrences, request.context)
-                                .await?;
-                            Some(
-                                mv_publication_freshness(
-                                    facts.publication.as_deref(),
-                                    &facts.occurrences,
-                                    &observed,
+                            Some(facts.qualified_freshness.ok_or_else(|| {
+                                SystemTableError::Internal(
+                                    "MV inventory omitted requested freshness".into(),
                                 )
-                                .map_err(|error| SystemTableError::Internal(error.to_string()))?
-                                .as_str(),
-                            )
+                            })?)
                         }
                     } else {
                         None

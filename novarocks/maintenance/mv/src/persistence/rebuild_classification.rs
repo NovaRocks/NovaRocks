@@ -8,10 +8,12 @@
 use super::codec::BindingDigests;
 use super::identity::DocumentRevision;
 use super::keyed_documents::MvKeyedVersions;
+use crate::freshness::{MvIneligibleReason, MvSourceMappings};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RebuildEvidence {
     pub binding: BindingDigests,
+    pub source_mappings: MvSourceMappings,
     pub interpretation: DocumentRevision,
     pub mapping: DocumentRevision,
 }
@@ -20,6 +22,7 @@ impl From<&MvKeyedVersions> for RebuildEvidence {
     fn from(versions: &MvKeyedVersions) -> Self {
         Self {
             binding: versions.binding_document.digests(),
+            source_mappings: MvSourceMappings::from_binding(&versions.binding_document),
             interpretation: versions.interpretation_revision(),
             mapping: DocumentRevision::try_from_bytes(&versions.mapping.identity().to_bytes())
                 .expect("connector document identities have 32 bytes"),
@@ -75,13 +78,18 @@ pub fn classify_current_binding<E>(
         }
         Ok(ReplacementEvidence::Complete(replacement)) => replacement,
     };
-    if replacement.binding.outputs != observed.binding.outputs {
-        return Err(BindingRefusal::ChangedOutput);
-    }
-    if replacement == observed {
-        Ok(CurrentBinding::Unchanged)
-    } else {
-        Ok(CurrentBinding::FullRefresh)
+    match observed.source_mappings.difference(
+        observed.binding,
+        &replacement.source_mappings,
+        replacement.binding,
+    ) {
+        Some(MvIneligibleReason::OutputChanged) => Err(BindingRefusal::ChangedOutput),
+        None if observed.interpretation == replacement.interpretation
+            && observed.mapping == replacement.mapping =>
+        {
+            Ok(CurrentBinding::Unchanged)
+        }
+        _ => Ok(CurrentBinding::FullRefresh),
     }
 }
 

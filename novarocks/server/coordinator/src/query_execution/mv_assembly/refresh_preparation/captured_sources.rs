@@ -91,6 +91,9 @@ impl CapturedRefreshSource {
             .validate_owner(&self.binding())?;
         if &value.binding().catalog_binding() != self.planning_pin.binding().descriptor()
             || value.binding().catalog_handle() != self.planning_pin.binding().catalog_handle()?
+            || !request.uses_current_schema()
+            || request.exact_partition_slice().is_some()
+            || Some(request.selection().to_snapshot_id()) != self.snapshot
             || request.object_id() != &self.object
             || request.to_revision() != &self.revision
             || request.observed_table() != &self.observed.table
@@ -112,7 +115,7 @@ impl CapturedRefreshSource {
         let first = receipts
             .first()
             .ok_or("MV source has no completed preparation")?;
-        // Every request shares this exact To and observation. Prefer the actual
+        // Installation admits only unsliced Current requests under this pin. Prefer the actual
         // window result; first/full preparation has only a snapshot receipt.
         Ok(receipts
             .iter()

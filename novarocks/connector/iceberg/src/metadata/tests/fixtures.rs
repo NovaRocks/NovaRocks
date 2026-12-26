@@ -169,7 +169,7 @@ pub(in crate::metadata) struct Fixture {
     pub(in crate::metadata) prepared: ConnectorPreparedSourceRead,
     pub(in crate::metadata) session: ConnectorSession,
     pub(in crate::metadata) physical: IcebergPhysicalTable,
-    setup_io: crate::iceberg::io::FileIO,
+    pub(in crate::metadata) setup_io: crate::iceberg::io::FileIO,
     pub(in crate::metadata) from: i64,
     pub(in crate::metadata) to: i64,
 }

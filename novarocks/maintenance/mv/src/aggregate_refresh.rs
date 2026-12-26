@@ -123,6 +123,7 @@ impl AggregateRefreshBaseline {
         first_publication: bool,
         current_view_version_id: i32,
         published_view_version_id: Option<i32>,
+        published_binding_matches: bool,
     ) -> Result<(), MvDocumentError> {
         let generation = AggregateStateGeneration::from_binding(binding)?;
         let Some(latest) = self
@@ -136,8 +137,9 @@ impl AggregateRefreshBaseline {
         };
         let publication_matches = published_view_version_id == Some(current_view_version_id);
         let aligned = matches!(self.published, PublishedState::Unchanged);
-        if aligned && publication_matches {
-            // A successful COMMENT carry changes only the published V version.
+        if aligned && publication_matches && published_binding_matches {
+            // P can carry a COMMENT version or a mapping for a newly added
+            // field without rewriting T. Only a compatible P owns that progress.
             return Ok(());
         }
 
@@ -153,11 +155,8 @@ impl AggregateRefreshBaseline {
             self.from = None;
         } else {
             latest.validate_against_binding(binding_revision, binding)?;
-            if aligned {
-                // The publication lost eligibility. Its progress may be
-                // ahead of the independently proved state record.
-                self.from = Some(latest.to.clone());
-            }
+            // Even an aligned P may have advanced past the state record.
+            self.from = Some(latest.to.clone());
         }
         Ok(())
     }

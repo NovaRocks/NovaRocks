@@ -20,7 +20,7 @@
 // Design: ADR-0207 (docs/adr/ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md)
 use super::*;
 use crate::catalog::SnapshotLoading;
-use crate::change_planning::ChangeWindowPlan;
+use crate::change_planning::{ChangeWindowPlan, SourceSchema};
 use crate::iceberg::spec::SchemaRef;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
@@ -163,7 +163,7 @@ pub(crate) struct Work {
     access: Option<Arc<IcebergAttemptTableAccess>>,
     physical: Option<IcebergPhysicalTable>,
     schema: Option<SchemaRef>,
-    pin_schema_id: Option<i32>,
+    projection: Option<SourceSchema>,
     complete_window_history: bool,
     loader: Option<AccessLoader>,
     loaded: Option<Result<ReacquiredSource, ConnectorError>>,
@@ -187,18 +187,32 @@ impl Work {
             Phase::Finish if self.request.exact_partition_slice().is_some() => self.finish(None),
             Phase::Finish => {
                 let physical = self.physical.as_ref().expect("frozen source physical view");
+                let from = self.endpoints[0]
+                    .as_ref()
+                    .expect("original From observation");
                 let window_facts = crate::change_planning::finish_change_window(
                     physical.table.metadata(),
-                    &self.endpoints[0]
-                        .as_ref()
-                        .expect("original From observation")
-                        .files,
+                    &from.files,
                     &self.endpoints[1]
                         .as_ref()
                         .expect("original To observation")
                         .files,
                     &self.context,
                 )?;
+                // Both complete observations and the immutable-file checks
+                // must succeed before a From-only limitation can select To.
+                if from.historical_equality_key.is_some() {
+                    let ConnectorReadSourceSelection::ChangeWindow(window) =
+                        self.request.selection()
+                    else {
+                        return Err(invalid("historical equality key outside a change window"));
+                    };
+                    return self.finish(Some(ConnectorChangeWindowFacts::NotIncremental(
+                        novarocks_connector_api::connector::ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+                            from_snapshot_id: window.from_snapshot_id(),
+                        },
+                    )));
+                }
                 self.finish(Some(window_facts))
             }
         }
@@ -275,7 +289,20 @@ impl Work {
                 "source observation schema fallback differs from its frozen metadata",
             ));
         }
-        self.pin_schema_id = Some(info.schema_id);
+        let projection = if self.request.uses_current_schema() {
+            if !matches!(
+                observed.projection,
+                crate::metadata::TableMetadataProjection::Current
+            ) {
+                return Err(invalid(
+                    "Current source preparation requires an original Current observation",
+                ));
+            }
+            SourceSchema::Current
+        } else {
+            SourceSchema::Snapshot(info.schema_id)
+        };
+        self.projection = Some(projection);
         let selection = self.request.selection();
         match selection {
             ConnectorReadSourceSelection::Snapshot(_)
@@ -309,31 +336,15 @@ impl Work {
                     if window.from_snapshot_id() != to || metadata.snapshot_by_id(to).is_none()
             );
         if self.complete_window_history {
-            // Keep the original request and any To schema already available.
+            // An implicit window always retains the original Current schema.
             // Missing Refs entries say nothing about the historical window.
-            if metadata.snapshot_by_id(to).is_some() {
-                self.schema = Some(frozen_snapshot_schema(&metadata, to, info.schema_id)?);
+            if self.request.uses_current_schema() || metadata.snapshot_by_id(to).is_some() {
+                self.schema = Some(projection.resolve(&metadata, to)?);
             }
             self.access = Some(access);
             return Ok(());
         }
-        let schema = if matches!(
-            selection,
-            ConnectorReadSourceSelection::CurrentAtSnapshot(_)
-        ) {
-            if !matches!(
-                observed.projection,
-                crate::metadata::TableMetadataProjection::Current
-            ) {
-                return Err(invalid(
-                    "Current source preparation requires an original Current observation",
-                ));
-            }
-            frozen_current_source_schema(&metadata, to)?
-        } else {
-            // Historical snapshots may fall back only to the original observation's schema ID.
-            frozen_snapshot_schema(&metadata, to, info.schema_id)?
-        };
+        let schema = projection.resolve(&metadata, to)?;
         let physical = access.reacquired_request_scoped(
             self.runtime
                 .resources()
@@ -368,6 +379,23 @@ impl Work {
             .expect("original access result")
             .as_ref()
             .map_err(Clone::clone)?;
+        if self.complete_window_history && self.request.uses_current_schema() {
+            let original = self
+                .access
+                .as_ref()
+                .expect("original source pin")
+                .metadata();
+            for key in [
+                "schema.name-mapping.default",
+                crate::schema_mapping::nominal_declaration::PROPERTY,
+            ] {
+                if original.properties().get(key) != access.metadata().properties().get(key) {
+                    return Err(corrupt(
+                        "completed change-window read declarations differ from the original pin",
+                    ));
+                }
+            }
+        }
         self.access = Some(Arc::clone(access));
         self.physical = Some(physical.clone());
         if !self.complete_window_history {
@@ -377,11 +405,10 @@ impl Work {
         let ConnectorReadSourceSelection::ChangeWindow(window) = self.request.selection() else {
             return Err(invalid("non-window source completed snapshot history"));
         };
-        let schema = frozen_snapshot_schema(
-            physical.table.metadata(),
-            window.to_snapshot_id(),
-            self.pin_schema_id.expect("original schema fallback"),
-        )?;
+        let schema = self
+            .projection
+            .expect("original schema choice")
+            .resolve(physical.table.metadata(), window.to_snapshot_id())?;
         if self
             .schema
             .as_ref()
@@ -396,10 +423,11 @@ impl Work {
     }
     fn prepare_window(&mut self, window: ConnectorReadChangeWindow) -> Result<(), ConnectorError> {
         let physical = self.physical.as_ref().expect("frozen source physical view");
-        match crate::change_planning::prepare_change_window(
+        match crate::change_planning::prepare_change_window_for_schema(
             physical.table.metadata(),
             window.from_snapshot_id(),
             window.to_snapshot_id(),
+            self.projection.expect("original schema choice"),
             &self.context,
         )? {
             ChangeWindowPlan::Resolved(window_facts) => self.finish(Some(window_facts)),
@@ -420,11 +448,12 @@ impl Work {
         let physical = self.physical.as_ref().expect("same frozen source view");
         let selection = self.request.selection();
         let to = selection.to_snapshot_id();
-        let projection = match selection {
-            ConnectorReadSourceSelection::CurrentAtSnapshot(_) => {
+        let source_schema = self.projection.expect("original schema choice");
+        let projection = match source_schema {
+            SourceSchema::Current => {
                 crate::metadata::TableMetadataProjection::CurrentSnapshotTo(to)
             }
-            _ => crate::metadata::TableMetadataProjection::SnapshotTo(to),
+            SourceSchema::Snapshot(_) => crate::metadata::TableMetadataProjection::SnapshotTo(to),
         };
         let request = novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {
@@ -467,7 +496,7 @@ impl Work {
             physical.table.metadata(),
             self.request.selection(),
             self.schema.as_ref().expect("frozen To schema").clone(),
-            self.pin_schema_id.expect("original schema fallback"),
+            source_schema,
             window_facts.as_ref(),
             &domains,
         )?;
@@ -499,6 +528,19 @@ impl Work {
             to_metadata: Arc::new(to_metadata),
         })));
         Ok(())
+    }
+}
+
+impl SourceSchema {
+    pub(crate) fn resolve(
+        self,
+        metadata: &crate::iceberg::spec::TableMetadata,
+        to: i64,
+    ) -> Result<SchemaRef, ConnectorError> {
+        match self {
+            Self::Current => frozen_current_source_schema(metadata, to),
+            Self::Snapshot(fallback) => frozen_snapshot_schema(metadata, to, fallback),
+        }
     }
 }
 
@@ -568,7 +610,7 @@ impl IcebergMetadataCpuOriginal {
                 access: None,
                 physical: None,
                 schema: None,
-                pin_schema_id: None,
+                projection: None,
                 complete_window_history: false,
                 loader: None,
                 loaded: None,
@@ -731,6 +773,7 @@ impl IcebergMetadataCpuOriginal {
                         [window.from_snapshot_id(), window.to_snapshot_id()][index],
                         super::scoped_snapshot::SnapshotReadKind::ChangeWindow {
                             schema: schema.clone(),
+                            current_from: index == 0 && body.request.uses_current_schema(),
                         },
                     )
                 };

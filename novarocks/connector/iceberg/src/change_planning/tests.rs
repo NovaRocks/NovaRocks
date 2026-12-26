@@ -197,7 +197,7 @@ fn missing_upper_snapshot_remains_a_hard_corrupt_data_error() {
 }
 
 #[test]
-fn field_id_preserving_rename_is_the_only_incremental_schema_change() {
+fn exact_window_keeps_the_field_id_preserving_rename_rule() {
     let previous = Schema::builder()
         .with_fields(vec![Arc::new(NestedField::optional(
             7,
@@ -508,6 +508,118 @@ fn lineage_fixture(rows: &[HistorySnapshot<'_>]) -> TableMetadata {
             .unwrap();
     }
     builder.build().unwrap().metadata
+}
+
+#[test]
+fn current_change_window_uses_field_ids_across_add_drop_and_reorder() {
+    for (from, to) in [(0, 2), (2, 0)] {
+        let metadata = lineage_fixture(&[
+            (1, None, Operation::Append, from, &[]),
+            (2, Some(1), Operation::Append, to, &[]),
+        ]);
+        let current = Schema::builder()
+            .with_schema_id(4)
+            .with_fields(vec![
+                Arc::new(NestedField::optional(
+                    3,
+                    "extra",
+                    Type::Primitive(PrimitiveType::Long),
+                )),
+                Arc::new(NestedField::required(
+                    1,
+                    "id",
+                    Type::Primitive(PrimitiveType::Long),
+                )),
+            ])
+            .build()
+            .unwrap();
+        let metadata = metadata
+            .into_builder(None)
+            .add_current_schema(current)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        assert!(matches!(
+            prepare_change_window(&metadata, 1, 2, &request_context()).unwrap(),
+            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
+                ConnectorChangeWindowNotIncrementalReason::SchemaChanged { snapshot_id: 2 },
+            )),
+        ));
+        let ChangeWindowPlan::Endpoints { schema } = prepare_change_window_for_schema(
+            &metadata,
+            1,
+            2,
+            SourceSchema::Current,
+            &request_context(),
+        )
+        .unwrap() else {
+            panic!("current fields are projectable")
+        };
+        assert_eq!(
+            schema
+                .as_struct()
+                .fields()
+                .iter()
+                .map(|field| field.id)
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
+        assert!(matches!(
+            prepare_change_window_for_schema(
+                &metadata,
+                999,
+                2,
+                SourceSchema::Current,
+                &request_context()
+            )
+            .unwrap(),
+            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
+                ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken {
+                    from_snapshot_id: 999
+                },
+            )),
+        ));
+    }
+}
+
+#[test]
+fn current_projection_requires_the_original_parent_and_a_readable_field_type() {
+    use crate::iceberg::spec::StructType;
+    let field = |id, name: &str, ty| Arc::new(NestedField::optional(id, name, ty));
+    let group = |fields| field(1, "group", Type::Struct(StructType::new(fields)));
+    let int = field(2, "key", Type::Primitive(PrimitiveType::Int));
+    let promoted = field(2, "new_key", Type::Primitive(PrimitiveType::Long));
+    let other = field(3, "other", Type::Primitive(PrimitiveType::String));
+    let schema = Schema::builder()
+        .with_fields(vec![group(vec![int, other.clone()])])
+        .build()
+        .unwrap();
+    let admits = |fields| {
+        projects_struct(
+            FormatVersion::V3,
+            &schema,
+            schema.as_struct(),
+            &StructType::new(fields),
+        )
+    };
+    assert!(admits(vec![group(vec![other.clone(), promoted.clone()])]));
+    assert!(!admits(vec![field(
+        4,
+        "added",
+        Type::Struct(StructType::new(vec![promoted.clone()]))
+    )]));
+    assert!(!admits(vec![group(vec![other]), promoted]));
+    assert!(!admits(vec![group(vec![field(
+        2,
+        "key",
+        Type::Primitive(PrimitiveType::String)
+    )])]));
+    let required = NestedField::required(4, "added", Type::Primitive(PrimitiveType::Long));
+    assert!(!admits(vec![Arc::new(required.clone())]));
+    assert!(admits(vec![Arc::new(
+        required.with_initial_default(crate::iceberg::spec::Literal::long(9))
+    )]));
 }
 
 #[test]

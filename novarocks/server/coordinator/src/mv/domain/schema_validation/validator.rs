@@ -27,18 +27,19 @@ use crate::mv::domain::refresh::schema_contract::{
 use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
-use novarocks_mv::persistence::codec::BindingOccurrence;
+use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence};
 use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_sql::compiler::SqlCompileError;
 
 /// Validate one D source occurrence and the exact target generation.
 pub(crate) fn validate_schema_contract(
     projection: &MvKeyedDocumentProjection,
+    current_binding: &BindingDocument,
     occurrence: &BindingOccurrence,
     current_base: &MvSourceSchemaObservation,
     current_target: &MvSchemaValidationObservation,
 ) -> Result<Vec<MvOccurrenceFieldRebind>, SqlCompileError> {
-    require_projection_occurrence(projection, occurrence)?;
+    require_current_occurrence(current_binding, occurrence)?;
     require_source_contract(projection, current_base)?;
     require_target_v3(current_target)?;
     validate_projection_target(projection, current_target)?;
@@ -49,10 +50,11 @@ pub(crate) fn validate_schema_contract(
 /// Repeated physical objects remain separate occurrences.
 pub(crate) fn validate_join_schema_contract(
     projection: &MvKeyedDocumentProjection,
+    current_binding: &BindingDocument,
     bases: &[(&BindingOccurrence, &MvSourceSchemaObservation)],
     current_target: &MvSchemaValidationObservation,
 ) -> Result<Vec<MvOccurrenceFieldRebind>, SqlCompileError> {
-    let occurrences = &projection.binding().occurrences;
+    let occurrences = &current_binding.occurrences;
     if occurrences.len() != bases.len() {
         return Err(format!(
             "MV source observation count {} does not match D occurrence count {}",
@@ -101,12 +103,11 @@ pub(crate) fn validate_branch_id_field(
     Ok(())
 }
 
-fn require_projection_occurrence(
-    projection: &MvKeyedDocumentProjection,
+fn require_current_occurrence(
+    current_binding: &BindingDocument,
     occurrence: &BindingOccurrence,
 ) -> Result<(), String> {
-    if projection
-        .binding()
+    if current_binding
         .occurrences
         .iter()
         .any(|stored| stored == occurrence)
@@ -299,6 +300,7 @@ mod tests {
         let occurrence = &projection.binding().occurrences[0];
         let renames = validate_schema_contract(
             &projection,
+            projection.binding(),
             occurrence,
             &source_observation(occurrence, true),
             &target_observation(&projection),
@@ -307,6 +309,49 @@ mod tests {
         assert_eq!(renames.len(), 1);
         assert_eq!(renames[0].field_id.as_bytes(), &[2]);
         assert_eq!(renames[0].current_name, "amount_now");
+    }
+
+    #[test]
+    fn positional_alias_append_validates_the_new_physical_name() {
+        let projection = projection();
+        let mut current = projection.binding().clone();
+        let amount = current.occurrences[0]
+            .paths
+            .iter_mut()
+            .find(|path| path.nodes[0].name_at_binding == "amount")
+            .unwrap();
+        amount.nodes[0].name_at_binding = "amount_now".into();
+        let occurrence = &current.occurrences[0];
+        let observed = source_observation(occurrence, false);
+        let target = target_observation(&projection);
+        let renames =
+            validate_schema_contract(&projection, &current, occurrence, &observed, &target)
+                .unwrap();
+        assert!(renames.is_empty());
+        assert_eq!(current.digests(), projection.binding().digests());
+        assert_ne!(current, *projection.binding());
+    }
+
+    #[test]
+    fn repartition_after_same_name_replacement_uses_current_field_identity() {
+        use novarocks_mv::persistence::identity::FieldIdentity;
+
+        let projection = projection();
+        let mut current = projection.binding().clone();
+        current.occurrences[0].paths[0].nodes[0].field_id =
+            FieldIdentity::try_new(vec![99]).unwrap();
+        let occurrence = &current.occurrences[0];
+        let observed = source_observation(occurrence, false);
+        assert!(
+            validate_relation_occurrence_schema(&projection.binding().occurrences[0], &observed)
+                .is_err()
+        );
+        assert!(
+            validate_relation_occurrence_schema(occurrence, &observed)
+                .unwrap()
+                .is_empty()
+        );
+        validate_projection_target(&projection, &target_observation(&projection)).unwrap();
     }
 
     #[test]
@@ -320,6 +365,7 @@ mod tests {
         );
         let error = validate_schema_contract(
             &projection,
+            projection.binding(),
             occurrence,
             &source_observation(occurrence, false),
             &target,
@@ -340,12 +386,25 @@ mod tests {
         let target = target_observation(&projection);
         for version in [MvSourceFormatVersion::V2, MvSourceFormatVersion::V3] {
             let source = source_observation_with_lineage(occurrence, false, version, false);
-            validate_schema_contract(&projection, occurrence, &source, &target).unwrap();
+            validate_schema_contract(
+                &projection,
+                projection.binding(),
+                occurrence,
+                &source,
+                &target,
+            )
+            .unwrap();
         }
         let source =
             source_observation_with_lineage(occurrence, false, MvSourceFormatVersion::V1, false);
-        let error =
-            validate_schema_contract(&projection, occurrence, &source, &target).unwrap_err();
+        let error = validate_schema_contract(
+            &projection,
+            projection.binding(),
+            occurrence,
+            &source,
+            &target,
+        )
+        .unwrap_err();
         assert!(
             error.to_string().contains("Iceberg format-version=2 or 3"),
             "{error}"

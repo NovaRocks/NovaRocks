@@ -23,6 +23,7 @@ use super::io_gate::MvRefreshPreparationIo;
 use super::*;
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::mv::domain::application::{MvApplicationError, MvRepartitionFields};
+use crate::mv::domain::iceberg_refresh::async_preparation::PlannedNonaggregateCandidate;
 use crate::mv::domain::refresh::planning::RefreshBaseRelationOccurrence;
 use crate::mv::domain::refresh::strategy::{
     RefreshStrategy, RefreshStrategyDecision, RefreshStrategyFacts,
@@ -118,31 +119,31 @@ async fn prepare_refresh_inner(
     let repartition_transition = match repartition_fields {
         Some(fields) => {
             plan.contract.decision = ExecutableRefreshDecision::FirstRefresh;
-            let projection = refresh
-                .aggregate_state
-                .as_ref()
-                .map(|private| &private.result)
-                .or(refresh.nonaggregate_definition.as_ref())
-                .ok_or_else(|| {
-                    super::io_gate::contract_error("MV repartition lost its installed definition")
-                })?;
-            Some(
-                prepare_managed_repartition_transition(
-                    io,
-                    source,
-                    current_catalog,
-                    current_database,
-                    fields,
-                    &plan.contract,
-                    projection,
-                    request.attempt.write_operation_id(),
-                    retained_repartition_target.as_ref().ok_or_else(|| {
-                        "MV repartition preparation lost its retained target binding".to_string()
-                    })?,
-                    connector_context,
-                )
-                .await?,
-            )
+            let (projection, current) = if let Some(private) = &refresh.aggregate_state {
+                (&private.result, &private.candidate.observed.document)
+            } else {
+                let (installed, candidate) = refresh
+                    .nonaggregate_definition
+                    .as_ref()
+                    .zip(refresh.nonaggregate_candidate.as_ref())
+                    .ok_or_else(|| {
+                        super::io_gate::contract_error("MV repartition lost its refresh binding")
+                    })?;
+                (installed, &candidate.current.observed.document)
+            };
+            Some(prepare_managed_repartition_transition(
+                io,
+                source,
+                fields,
+                &plan.contract,
+                projection,
+                current,
+                request.attempt.write_operation_id(),
+                retained_repartition_target.as_ref().ok_or_else(|| {
+                    "MV repartition preparation lost its retained target binding".to_string()
+                })?,
+                connector_context,
+            )?)
         }
         None => None,
     };
@@ -260,6 +261,11 @@ async fn prepare_refresh_inner(
         let projection = refresh.nonaggregate_definition.as_ref().ok_or_else(|| {
             super::io_gate::contract_error("MV refresh lost its installed definition")
         })?;
+        let candidate = || {
+            refresh.nonaggregate_candidate.as_ref().ok_or_else(|| {
+                super::io_gate::contract_error("MV refresh lost its current binding")
+            })
+        };
         match plan.contract.decision {
             ExecutableRefreshDecision::SkipEmpty => PreparedMvRefreshWork::NoOp,
             ExecutableRefreshDecision::NoChange => PreparedMvRefreshWork::NoChange,
@@ -270,6 +276,7 @@ async fn prepare_refresh_inner(
                     source,
                     &plan.contract,
                     projection,
+                    candidate()?,
                     &request.attempt,
                     &observed_binding,
                     connector_context,
@@ -292,7 +299,7 @@ async fn prepare_refresh_inner(
                         base_table_object_ids: &base_table_object_ids,
                         repartition_transition: repartition_transition.as_ref(),
                         retained_repartition_target: retained_repartition_target.as_ref(),
-                        rebuild: refresh.rebuild.as_ref(),
+                        candidate: candidate()?,
                     },
                     &request.attempt,
                     observed_binding.clone(),
@@ -317,6 +324,7 @@ async fn prepare_refresh_inner(
                 input,
                 &plan.contract,
                 projection,
+                candidate()?,
                 &refresh.canonical_query,
                 &request.attempt,
                 refresh.can_incrementally_refresh,
@@ -358,6 +366,7 @@ async fn prepare_refresh_inner(
                         source,
                         &plan.contract,
                         projection,
+                        candidate()?,
                         &request.attempt,
                         &observed_binding,
                         connector_context,
@@ -581,14 +590,29 @@ fn is_top_level_union_all(body: &novarocks_sql_parser::ast::SetExpr) -> bool {
     }
 }
 
-async fn prepare_managed_repartition_transition(
+/// Reuse the authorized definition analysis; repartition must not resolve a
+/// second set of source tables, identities or groups for the same statement.
+pub(crate) fn validate_repartition_analysis(
+    analysis: &crate::mv::domain::analysis::MvAnalysis,
+    context: &ConnectorRequestContext,
+) -> Result<(), PreparationError> {
+    let control =
+        crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+    if derive_fragment_property(analysis, &control)?
+        .is_composed_aggregate_schema_contract_fallback()
+    {
+        return Err("partitioned composed aggregate Iceberg MV is not supported".into());
+    }
+    Ok(())
+}
+
+fn prepare_managed_repartition_transition(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    current_catalog: Option<&str>,
-    current_database: &str,
     fields: &MvRepartitionFields,
     contract: &RefreshPlanContract,
     projection: &MvKeyedDocumentProjection,
+    current_binding: &novarocks_mv::persistence::codec::BindingDocument,
     operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     retained_target: &RetainedRepartitionTarget,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -614,8 +638,8 @@ async fn prepare_managed_repartition_transition(
     let query = canonical_mv_select_query(projection)?;
     let legacy_branch_aggregate =
         !interpretation.branches.is_empty() && !interpretation.aggregates.is_empty();
-    let private_branch_aggregate = projection.binding().aggregate_state.is_some()
-        && is_top_level_union_all(query.body.as_ref());
+    let private_branch_aggregate =
+        current_binding.aggregate_state.is_some() && is_top_level_union_all(query.body.as_ref());
     if legacy_branch_aggregate || private_branch_aggregate {
         return Err(
             "UnsupportedRepartitionShape: ALTER MATERIALIZED VIEW ... REPARTITION does not support branch UNION ALL aggregates"
@@ -626,53 +650,15 @@ async fn prepare_managed_repartition_transition(
     select_repartition_shape(&RefreshCapabilities::from_canonical_facts(
         interpretation,
         &bindings,
-        projection.binding().occurrences.len(),
+        current_binding.occurrences.len(),
         definition_has_join(&query),
     )?)?;
-    validate_projection_target(projection, &retained_target.schema_validation)?;
-    let base_tables = contract_base_tables(contract);
-    let occurrences = &projection.binding().occurrences;
-    if occurrences.len() != base_tables.len() {
-        return Err(PreparationError::user(
-            "MV repartition source references do not retain every D occurrence",
-        ));
-    }
-    for (occurrence, table) in occurrences.iter().zip(&base_tables) {
-        crate::mv::domain::refresh::observation::validate_occurrence_locator(occurrence, table)?;
-        let observed = io.schema(source, table, connector_context).await?;
-        let renames =
-            crate::mv::domain::refresh::schema_contract::validate_relation_occurrence_schema(
-                occurrence, &observed,
-            )?;
-        if !renames.is_empty() {
-            return Err(PreparationError::user(
-                "MV repartition requires occurrence-aware SQL field rebinding",
-            ));
-        }
-    }
-
-    let (analysis, _) = capture_visible_refresh_analysis(
-        io,
+    io.validate_definition_occurrences(
         source,
-        current_catalog,
-        current_database,
-        &query,
-        None,
-        Some(retained_target.binding.require_public_view()?),
+        current_binding,
+        &contract_base_tables(contract),
         connector_context,
-    )
-    .await?;
-    let completion_control =
-        crate::query_execution::planning::sql_compile_control_from_connector_request(
-            connector_context,
-        );
-    if derive_fragment_property(&analysis, &completion_control)?
-        .is_composed_aggregate_schema_contract_fallback()
-    {
-        return Err("partitioned composed aggregate Iceberg MV is not supported"
-            .to_string()
-            .into());
-    }
+    )?;
 
     // Both the prior specification and the physical field IDs come from the
     // one retained target observation. Canonical L keeps connector-opaque
@@ -717,7 +703,7 @@ async fn prepare_managed_repartition_transition(
         ));
     };
     let mut visible_sources = std::collections::HashSet::new();
-    for column in &analysis.output_columns {
+    for column in &current_binding.outputs {
         novarocks_connector_api::connector::ConnectorOperationControl::check_active(
             connector_context,
         )?;
@@ -845,16 +831,43 @@ fn bind_property_repartition_fields(
     Ok(result)
 }
 
-struct FirstRefreshTargetFacts<'contract, 'objects, 'transition, 'retained, 'rebuild> {
+/// The original target is still the conditional publication base. Install the
+/// actual (unnormalized) binding before any partition specification changes.
+async fn admit_nonaggregate_publication(
+    io: &MvRefreshPreparationIo,
+    target: &MvTargetBinding,
+    projection: &MvKeyedDocumentProjection,
+    candidate: &PlannedNonaggregateCandidate,
+    attempt: &MvRefreshAttemptIdentity,
+    context: &ConnectorRequestContext,
+) -> Result<crate::mv::domain::staged_create::AdmittedMvPublication, PreparationError> {
+    let mut admission = io
+        .admit(
+            target.planning_pin(),
+            projection,
+            attempt.publication_id,
+            context,
+        )
+        .await?;
+    let current = &candidate.current;
+    if current.observed.document != *projection.binding() {
+        admission.replace_refresh_layout(
+            &current.public_view,
+            current.versions.clone(),
+            current.interpretation.clone(),
+        )?;
+    }
+    Ok(admission)
+}
+
+struct FirstRefreshTargetFacts<'contract, 'objects, 'transition, 'retained> {
     contract: &'contract RefreshPlanContract,
     projection: &'contract MvKeyedDocumentProjection,
     canonical_query: &'contract novarocks_sql_parser::ast::Query,
     base_table_object_ids: &'objects BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     repartition_transition: Option<&'transition PreparedManagedRepartitionTransition>,
     retained_repartition_target: Option<&'retained RetainedRepartitionTarget>,
-    rebuild: Option<
-        &'rebuild crate::mv::domain::iceberg_refresh::async_preparation::RefreshRebuildBinding,
-    >,
+    candidate: &'contract PlannedNonaggregateCandidate,
 }
 
 async fn prepare_coordinator_first_refresh_write(
@@ -863,7 +876,7 @@ async fn prepare_coordinator_first_refresh_write(
     source: &IcebergMvCorePorts,
     current_catalog: Option<&str>,
     current_database: &str,
-    target_facts: FirstRefreshTargetFacts<'_, '_, '_, '_, '_>,
+    target_facts: FirstRefreshTargetFacts<'_, '_, '_, '_>,
     attempt: &MvRefreshAttemptIdentity,
     observed_binding: LocalConnectorBindingKey,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
@@ -875,7 +888,7 @@ async fn prepare_coordinator_first_refresh_write(
         base_table_object_ids,
         repartition_transition,
         retained_repartition_target,
-        rebuild,
+        candidate,
     } = target_facts;
     captured.rewrite = None;
     let target = IcebergMvTarget {
@@ -905,28 +918,17 @@ async fn prepare_coordinator_first_refresh_write(
         );
     }
     let refresh_query_source = projection.definition().query.effective_sql.clone();
-    let (effective_binding, effective_interpretation) = match rebuild {
-        Some(rebuild) => (
-            &rebuild.candidate.observed.document,
-            &rebuild.candidate.interpretation,
-        ),
-        None => (projection.binding(), projection.interpretation()),
-    };
-    let mut admitted_publication = io
-        .admit(
-            &planning_pin,
-            projection,
-            attempt.publication_id,
-            &connector_context,
-        )
-        .await?;
-    if let Some(rebuild) = rebuild {
-        admitted_publication.replace_refresh_layout(
-            &rebuild.candidate.public_view,
-            rebuild.candidate.versions.clone(),
-            rebuild.candidate.interpretation.clone(),
-        )?;
-    }
+    let effective_binding = &candidate.current.observed.document;
+    let effective_interpretation = &candidate.current.interpretation;
+    let mut admitted_publication = admit_nonaggregate_publication(
+        io,
+        &target_binding,
+        projection,
+        candidate,
+        attempt,
+        &connector_context,
+    )
+    .await?;
     if let Some(transition) = repartition_transition {
         admitted_publication.set_repartition_partitioning(&transition.preview)?;
     }
@@ -975,18 +977,17 @@ async fn prepare_coordinator_first_refresh_write(
         }
     };
     captured.target = Some(target_binding.clone());
-    let runtime_bindings = match rebuild {
-        Some(_) => {
-            let exact = target_schema_validation.exact_schema();
-            novarocks_mv::persistence::runtime_bindings::reconstruct_runtime_bindings(
-                effective_binding,
-                effective_interpretation,
-                &projection.source_revision().target_object_id,
-                &exact.metadata_version,
-                exact,
-            )?
-        }
-        None => validate_projection_target(projection, target_schema_validation)?,
+    let runtime_bindings = if candidate.rebuild {
+        let exact = target_schema_validation.exact_schema();
+        novarocks_mv::persistence::runtime_bindings::reconstruct_runtime_bindings(
+            effective_binding,
+            effective_interpretation,
+            &projection.source_revision().target_object_id,
+            &exact.metadata_version,
+            exact,
+        )?
+    } else {
+        validate_projection_target(projection, target_schema_validation)?
     };
     let capabilities = RefreshCapabilities::from_canonical_facts(
         effective_interpretation,
@@ -1047,11 +1048,12 @@ async fn prepare_coordinator_first_refresh_write(
                     storage_observation: source.storage_observation(),
                     connector_context: &connector_context,
                     projection: Arc::new(projection.clone()),
-                    rebuild_layout: rebuild.map(|rebuild| {
+                    current_binding: effective_binding,
+                    rebuild_layout: candidate.rebuild.then(|| {
                         Arc::new(
                             crate::mv::domain::rewrite::context::MvRewriteRebuildLayout {
-                                binding: rebuild.candidate.observed.document.clone(),
-                                interpretation: rebuild.candidate.interpretation.clone(),
+                                binding: effective_binding.clone(),
+                                interpretation: effective_interpretation.clone(),
                             },
                         )
                     }),
@@ -1560,6 +1562,7 @@ async fn prepare_metadata_only_publication(
     source: &IcebergMvCorePorts,
     contract: &RefreshPlanContract,
     projection: &MvKeyedDocumentProjection,
+    candidate: &PlannedNonaggregateCandidate,
     attempt: &MvRefreshAttemptIdentity,
     observed_binding: &novarocks_connector_types::LocalConnectorBindingKey,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -1585,14 +1588,15 @@ async fn prepare_metadata_only_publication(
     })?;
     validate_retained_target_identity(&target, &target_binding)?;
     let storage = target_binding.identity();
-    let admitted = io
-        .admit(
-            target_binding.planning_pin(),
-            projection,
-            attempt.publication_id,
-            connector_context,
-        )
-        .await?;
+    let admitted = admit_nonaggregate_publication(
+        io,
+        &target_binding,
+        projection,
+        candidate,
+        attempt,
+        connector_context,
+    )
+    .await?;
     let intent = mv_refresh_publication_intent(
         io,
         source.connector_control(),
@@ -1615,7 +1619,7 @@ async fn prepare_metadata_only_publication(
         io,
         source,
         contract,
-        projection.binding(),
+        &candidate.current.observed.document,
         base_table_object_ids,
         connector_context,
         "MV metadata-only refresh",
@@ -2097,6 +2101,7 @@ async fn prepare_coordinator_incremental_write(
     input: &MvRefreshPreparationInput,
     contract: &RefreshPlanContract,
     installed: &MvKeyedDocumentProjection,
+    candidate: &PlannedNonaggregateCandidate,
     canonical_query: &novarocks_sql_parser::ast::Query,
     attempt: &MvRefreshAttemptIdentity,
     can_incrementally_refresh: bool,
@@ -2136,7 +2141,7 @@ async fn prepare_coordinator_incremental_write(
         definition_fingerprint,
         ..
     } = &contract.state_baseline;
-    let definition_occurrences = &projection.binding().occurrences;
+    let definition_occurrences = &candidate.current.observed.document.occurrences;
     if definition_occurrences.len() != contract.base_refs.len() {
         return Err(
             "MV incremental refresh base facts do not retain every D occurrence"
@@ -2190,7 +2195,7 @@ async fn prepare_coordinator_incremental_write(
     let pin = RefreshSnapshotPin::try_from_occurrences(pin_occurrences)?;
     io.validate_definition_occurrences(
         source,
-        &projection,
+        &candidate.current.observed.document,
         &contract_base_tables(contract),
         &connector_context,
     )?;
@@ -2236,6 +2241,7 @@ async fn prepare_coordinator_incremental_write(
             io,
             RefreshRewriteInputs {
                 functions: source.function_catalog(),
+                current_binding: &candidate.current.observed.document,
                 rebuild_layout: None,
                 connector_control: source.connector_control(),
                 storage_observation: source.storage_observation(),
@@ -2326,7 +2332,7 @@ async fn prepare_coordinator_incremental_write(
                     base_table_object_ids: &rewrite.pinned_objects_by_occurrence()?,
                     repartition_transition: None,
                     retained_repartition_target: None,
-                    rebuild: None,
+                    candidate,
                 },
                 attempt,
                 observed_binding,
@@ -2358,6 +2364,7 @@ async fn prepare_coordinator_incremental_write(
             io,
             source,
             &rewrite,
+            candidate,
             &target_binding,
             target,
             contract,
@@ -2430,7 +2437,7 @@ async fn prepare_coordinator_incremental_write(
                     base_table_object_ids: &rewrite.pinned_objects_by_occurrence()?,
                     repartition_transition: None,
                     retained_repartition_target: None,
-                    rebuild: None,
+                    candidate,
                 },
                 attempt,
                 observed_binding,
@@ -2478,14 +2485,15 @@ async fn prepare_coordinator_incremental_write(
             observed_binding,
             target_binding.handle().clone(),
         )?;
-        let admitted_publication = io
-            .admit(
-                target_binding.planning_pin(),
-                rewrite.mv_definition.as_ref(),
-                attempt.publication_id,
-                &connector_context,
-            )
-            .await?;
+        let admitted_publication = admit_nonaggregate_publication(
+            io,
+            &target_binding,
+            rewrite.mv_definition.as_ref(),
+            candidate,
+            attempt,
+            &connector_context,
+        )
+        .await?;
         let publication_intent = mv_refresh_publication_intent(
             io,
             source.connector_control(),
@@ -2621,7 +2629,7 @@ async fn prepare_coordinator_incremental_write(
                     base_table_object_ids: &rewrite.pinned_objects_by_occurrence()?,
                     repartition_transition: None,
                     retained_repartition_target: None,
-                    rebuild: None,
+                    candidate,
                 },
                 attempt,
                 observed_binding,
@@ -2656,6 +2664,7 @@ async fn prepare_coordinator_incremental_write(
         io,
         source,
         &rewrite,
+        candidate,
         &target_binding,
         target,
         contract,
@@ -2678,6 +2687,7 @@ async fn prepare_canonical_incremental_write(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
     rewrite: &IcebergMvRewriteContext,
+    candidate: &PlannedNonaggregateCandidate,
     target_binding: &MvTargetBinding,
     target: IcebergMvTarget,
     contract: &RefreshPlanContract,
@@ -2702,14 +2712,15 @@ async fn prepare_canonical_incremental_write(
         observed_binding,
         target_binding.handle().clone(),
     )?;
-    let admitted_publication = io
-        .admit(
-            target_binding.planning_pin(),
-            rewrite.mv_definition.as_ref(),
-            attempt.publication_id,
-            &connector_context,
-        )
-        .await?;
+    let admitted_publication = admit_nonaggregate_publication(
+        io,
+        target_binding,
+        rewrite.mv_definition.as_ref(),
+        candidate,
+        attempt,
+        &connector_context,
+    )
+    .await?;
     let publication_intent = mv_refresh_publication_intent(
         io,
         source.connector_control(),

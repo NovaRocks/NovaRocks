@@ -132,3 +132,37 @@ fn source_less_internal_error_has_no_location() {
     assert_eq!(error.span(), None);
     assert!(error.to_user_error(Some("SELECT 1")).location().is_none());
 }
+
+#[test]
+fn refresh_exposes_the_direct_analysis_code_and_keeps_the_saved_source() {
+    use novarocks_sql::analyze_error::StoredDefinition;
+    let sql = "SELECT lost FROM t";
+    let cause = AnalyzeError::unknown_column("missing lost", Span::new(7, 11));
+    let error = AnalyzeError::stored_definition_analysis_failure(
+        StoredDefinition::materialized_view("ice.db.mv".to_string()),
+        sql.into(),
+        cause.clone(),
+    )
+    .into_definition_cause();
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn);
+    assert_eq!(error.stored_view_definition_source(), Some(sql));
+    assert_eq!(error.stored_definition().unwrap().name(), "ice.db.mv");
+    assert!(error.message().contains("1:8"));
+    assert_eq!(
+        std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<AnalyzeError>(),
+        Some(&cause)
+    );
+
+    let invalid = "SELECT (";
+    let parse = AnalyzeError::stored_definition_parse_failure(
+        StoredDefinition::materialized_view("ice.db.mv".to_string()),
+        invalid.into(),
+        novarocks_sql_parser::parser::parse_query(invalid).unwrap_err(),
+        None,
+    )
+    .into_definition_cause();
+    assert_eq!(parse.kind(), AnalyzeErrorKind::InvalidView);
+    assert_eq!(parse.stored_view_definition_source(), Some(invalid));
+}
