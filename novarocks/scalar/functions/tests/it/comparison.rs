@@ -109,6 +109,63 @@ fn retained_order_requires_an_orderable_declaration_and_a_plain_aggregate_input(
 
 #[test]
 fn retained_order_matches_borrowed_order_for_nested_null_nan_and_signed_zero() {
+    let values: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([
+        None,
+        Some(vec![None]),
+        Some(vec![Some(f64::NAN)]),
+        Some(vec![Some(-0.0)]),
+        Some(vec![Some(0.0)]),
+    ]));
+    // Top-level NULL placement is independent of direction. A nested NULL
+    // sorts with unordered values and reverses with its containing list.
+    check_retained_order(
+        ty(values.data_type().clone(), true),
+        &values,
+        [
+            (true, true, [0, 1, 2, 3, 3]),
+            (true, false, [3, 2, 1, 0, 0]),
+            (false, true, [0, 3, 2, 1, 1]),
+            (false, false, [3, 0, 1, 2, 2]),
+        ],
+    );
+}
+
+#[test]
+fn retained_order_uses_the_declared_signedness_of_fixed_bytes() {
+    // The first and last bytes select different orders if reversed.
+    let values: ArrayRef = Arc::new(
+        FixedSizeBinaryArray::try_from_iter(
+            [i128::MIN, -1, 0, 1 << 100]
+                .into_iter()
+                .map(i128::to_be_bytes),
+        )
+        .unwrap(),
+    );
+    for (domain, ranks) in [
+        (ValueLogicalType::LargeInt, [0, 1, 2, 3]),
+        (ValueLogicalType::Uuid, [2, 3, 0, 1]),
+        (ValueLogicalType::Physical, [2, 3, 0, 1]),
+    ] {
+        let declaration =
+            FunctionValueType::try_with_logical_type(values.data_type().clone(), true, domain)
+                .unwrap();
+        check_retained_order(declaration, &values, [(true, true, ranks)]);
+    }
+    let short: ArrayRef = Arc::new(
+        FixedSizeBinaryArray::try_from_iter([[0xff, 0], [0, 1], [0, 0]].into_iter()).unwrap(),
+    );
+    check_retained_order(
+        ty(short.data_type().clone(), true),
+        &short,
+        [(true, false, [2, 1, 0])],
+    );
+}
+
+fn check_retained_order<const N: usize>(
+    declaration: FunctionValueType,
+    values: &ArrayRef,
+    cases: impl IntoIterator<Item = (bool, bool, [u8; N])>,
+) {
     use novarocks_functions::{
         aggregate_host_allocator::HostAggregateAllocator,
         aggregate_scalar::{RetainedOrder, ScalarWork},
@@ -119,30 +176,16 @@ fn retained_order_matches_borrowed_order_for_nested_null_nan_and_signed_zero() {
         ordered::{Order, PreparedOrder},
     };
 
-    let values: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([
-        None,
-        Some(vec![None]),
-        Some(vec![Some(f64::NAN)]),
-        Some(vec![Some(-0.0)]),
-        Some(vec![Some(0.0)]),
-    ]));
-    let declaration = ty(values.data_type().clone(), true);
+    assert_eq!(values.len(), N);
     let allocator =
         HostAggregateAllocator::try_new(Arc::new(UnaccountedAggregateStateAllocator)).unwrap();
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
     let prepared = PreparedOrder::new(&declaration, &mut |n| work.advance(n)).unwrap();
     let borrowed = prepared
-        .bind(&values, KeyRows::All, &mut |n| work.advance(n))
+        .bind(values, KeyRows::All, &mut |n| work.advance(n))
         .unwrap();
-    // Top-level NULL placement is independent of direction. A nested NULL
-    // sorts with unordered values and reverses with its containing list.
-    for (ascending, nulls_first, ranks) in [
-        (true, true, [0, 1, 2, 3, 3]),
-        (true, false, [3, 2, 1, 0, 0]),
-        (false, true, [0, 3, 2, 1, 1]),
-        (false, false, [3, 0, 1, 2, 2]),
-    ] {
+    for (ascending, nulls_first, ranks) in cases {
         let order = Order {
             descending: !ascending,
             nulls_first,
@@ -152,7 +195,7 @@ fn retained_order_matches_borrowed_order_for_nested_null_nan_and_signed_zero() {
             .map(|row| {
                 retained
                     .read(
-                        &values,
+                        values,
                         row,
                         &allocator,
                         &mut ScalarWork::new(Some(&mut work)),
