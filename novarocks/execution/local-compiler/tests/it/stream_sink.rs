@@ -222,8 +222,15 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         payload: ExchangePayloadContract::Relational,
         delivery: DeliveryRequirement::DemandDriven,
     };
+    let received = finish(consumer, receiver, FragmentSink::Result);
+    assert!(
+        received.nodes()[&receiver]
+            .output_properties
+            .ordering
+            .is_empty()
+    );
     let consumer = package(
-        finish(consumer, receiver, FragmentSink::Result),
+        received,
         FragmentCuts {
             inbound: Box::from([inbound(&cut, PhysicalOrder::Unordered)]),
             ..FragmentCuts::default()

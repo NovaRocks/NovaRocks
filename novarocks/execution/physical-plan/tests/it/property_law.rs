@@ -56,6 +56,51 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
     work.finish().unwrap();
 }
 
+#[test]
+fn sort_requires_an_input_value_even_on_a_single_stream_or_partial_topn() {
+    let mut builder = FragmentBuilder::new(FragmentId::new(1));
+    let rows = builder.reserve_node_id().unwrap();
+    let key = value(&mut builder, rows, 0);
+    builder
+        .add_values(rows, Box::default(), Box::new([key]))
+        .unwrap();
+    let sort = builder.reserve_node_id().unwrap();
+    let unit = builder.unit(sort).unwrap();
+    let read = unit
+        .add(
+            None,
+            ValueType::new(DataType::Int64, false),
+            ExprKind::input(key),
+        )
+        .unwrap();
+    let computed = unit
+        .add(
+            None,
+            ValueType::new(DataType::Boolean, false),
+            ExprKind::IsNull {
+                negated: false,
+                expr: read,
+            },
+        )
+        .unwrap();
+    let root = unit
+        .root(computed, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let ordering = Box::new([SortExpr {
+        expr: root,
+        direction: SortDirection::Ascending,
+        null_ordering: NullOrdering::Last,
+    }]);
+    assert!(matches!(
+        builder.add_top_n(sort, rows, ordering.clone(), 1, 0, TopNPhase::Partial),
+        Err(BuildError::OrderingRequiresInput(id, r)) if id == sort && r == root
+    ));
+    let result = builder.add_sort(sort, rows, ordering, SortMode::Global);
+    assert!(
+        matches!(result, Err(BuildError::OrderingRequiresInput(id, r)) if id == sort && r == root)
+    );
+}
+
 fn ordered_input() -> (FragmentBuilder, NodeId, ValueId, ValueId) {
     let mut builder = FragmentBuilder::new(FragmentId::new(1));
     let rows = builder.reserve_node_id().unwrap();

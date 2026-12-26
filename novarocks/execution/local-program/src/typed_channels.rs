@@ -534,7 +534,7 @@ impl ChannelValidation<'_> {
                                 return Err(ProgramChannelTypeError::WrongShape);
                             }
                             let ty = self.definition(id)?;
-                            if !comparator.supports_value_type(ty)
+                            if !comparator.supports_grouped_state_key(ty)
                                 || !novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
                                     .supports_partition_value_type(ty)
                             {

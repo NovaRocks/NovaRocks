@@ -879,6 +879,91 @@ fn zero_partition_and_retained_representation_bound_keep_typed_nonnull_empty_out
 }
 
 #[test]
+fn moving_count_uses_one_prefix_read_per_input_position_and_none_for_star() {
+    for rows in [32_usize, 256] {
+        let values: ArrayRef = Arc::new(Int64Array::from(
+            (0..rows)
+                .map(|row| row.is_multiple_of(2).then_some(1_i64))
+                .collect::<Vec<_>>(),
+        ));
+        let peers = [WindowRowRange {
+            start: 0,
+            end: rows,
+        }];
+        let suffix: Vec<_> = (0..rows)
+            .map(|start| WindowRowRange { start, end: rows })
+            .collect();
+        let sliding: Vec<_> = (0..rows)
+            .map(|row| WindowRowRange {
+                start: row.saturating_sub(7),
+                end: row + 1,
+            })
+            .collect();
+        let empty = vec![
+            WindowRowRange {
+                start: rows,
+                end: rows
+            };
+            rows
+        ];
+        for star in [true, false] {
+            let fixture = Fixture::new(
+                (!star).then(|| ty(&values, true)),
+                DecimalOverflowPolicy::ReportError,
+            );
+            let kernel = fixture.prepare(false, &CompileControl::default()).unwrap();
+            let args: Vec<_> = (!star)
+                .then_some(EvaluatedArgument::Column(&values))
+                .into_iter()
+                .collect();
+            for frames in [&suffix, &sliding, &empty] {
+                let input = geometry(&kernel, &args, &peers, frames);
+                let control = Control::default();
+                let mut part =
+                    WindowEvaluationPartition::begin(kernel.clone(), input, &control).unwrap();
+                let counts = ints(&part.evaluate(Selection::all(rows), rows, &control).unwrap());
+                part.finish(&control).unwrap();
+                for (frame, actual) in frames.iter().zip(&counts) {
+                    let expected = (frame.start..frame.end)
+                        .filter(|row| star || row.is_multiple_of(2))
+                        .count();
+                    assert_eq!(*actual, expected as i64);
+                }
+
+                // Observe the same core at its value-source boundary. The
+                // installed path above includes the complete input contract.
+                let reads = std::cell::Cell::new(0);
+                let source = |row| {
+                    assert_eq!(row, reads.get());
+                    reads.set(row + 1);
+                    CountValue {
+                        array: values.as_ref(),
+                        row,
+                    }
+                };
+                let mut emitted = Vec::new();
+                super::core::window_partition_observed(
+                    if star { None } else { Some(&source) },
+                    0,
+                    rows,
+                    input
+                        .retained_frames()
+                        .map(|f| f.segments().map(|s| (s.start, s.end))),
+                    &mut |value| {
+                        emitted.push(value);
+                        Ok::<_, KernelFailure>(())
+                    },
+                    &mut |_| Ok(()),
+                )
+                .unwrap();
+                assert_eq!(reads.get(), if star { 0 } else { rows });
+                assert_eq!(emitted, counts);
+            }
+        }
+    }
+}
+
+#[test]
 fn count_over_sums_only_retained_segments_with_and_without_nulls() {
     let values: ArrayRef = Arc::new(Int32Array::from(vec![None, Some(5), Some(8), None]));
     let peers = [(0, 2), (2, 4)].map(|(start, end)| WindowRowRange { start, end });

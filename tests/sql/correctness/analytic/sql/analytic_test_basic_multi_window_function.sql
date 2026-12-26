@@ -1667,3 +1667,97 @@ FROM (
         SUM(v4) OVER(PARTITION BY v1 ORDER BY v5 ROWS BETWEEN UNBOUNDED PRECEDING AND 3 PRECEDING) AS wv2
     FROM ${case_db}.t1
 ) a;
+
+-- query 134
+SELECT x, dense_rank() OVER (ORDER BY x + 1) AS forward_rank,
+       dense_rank() OVER (ORDER BY 0 - x) AS reverse_rank
+FROM (VALUES 1, 2) t(x) ORDER BY x;
+
+-- query 135
+WITH w AS (
+    SELECT id, row_number() OVER (ORDER BY id) AS a,
+           row_number() OVER (ORDER BY k) AS r,
+           row_number() OVER (ORDER BY id DESC) AS b,
+           lag(id) OVER (ORDER BY k) AS prev
+    FROM (VALUES (1,0),(2,0),(3,1)) AS t(id,k)
+)
+SELECT r, a = id AND b = 4 - id AS id_order_ok,
+       CASE WHEN r = 1 THEN id IN (1,2) AND prev IS NULL
+            WHEN r = 2 THEN id IN (1,2) AND prev = 3 - id
+            ELSE id = 3 AND prev = max(CASE WHEN r = 2 THEN id END) OVER ()
+       END AS predecessor_ok
+FROM w ORDER BY r;
+
+-- query 136
+SELECT r, (r = 1) = (prev IS NULL) AS same_first
+FROM (
+    SELECT row_number() OVER w AS r, lag(id) OVER w2 AS prev
+    FROM (VALUES 1, 2, 3) t(id)
+    WINDOW w AS (ORDER BY random()), w2 AS (w)
+) s ORDER BY r;
+
+-- query 137
+SELECT r, (r = 1) = (prev IS NULL) AS same_first
+FROM (
+    SELECT row_number() OVER w AS r, lag(id) OVER w AS prev
+    FROM (VALUES 1, 2, 3) t(id)
+    WINDOW w AS (ORDER BY random())
+) s ORDER BY r;
+
+-- query 138
+SELECT t, count(*) OVER (PARTITION BY NULL) AS n
+FROM (VALUES (1,1),(2,2),(3,1)) s(t,k) ORDER BY t;
+
+-- query 139
+SELECT t, count(*) OVER (PARTITION BY NULL, k) AS n
+FROM (VALUES (1,1),(2,2),(3,1)) s(t,k) ORDER BY t;
+
+-- query 140
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.w_left (id INTEGER, k INTEGER);
+CREATE TABLE ${case_db}.w_right (id INTEGER, k INTEGER);
+INSERT INTO ${case_db}.w_left VALUES (1,1),(2,1),(3,2);
+INSERT INTO ${case_db}.w_right VALUES (4,1),(5,2),(6,2);
+
+-- query 141
+-- @explain_contains=WINDOW
+-- @explain_contains=HASH JOIN (PARTITIONED
+-- @explain_contains=PLAN FRAGMENT 3
+-- @explain_not_contains=PLAN FRAGMENT 4
+WITH SESSION join_distribution_type = 'PARTITIONED'
+SELECT w.id AS left_id, d.id AS right_id, w.n
+FROM (SELECT id, key_col, count(*) OVER (PARTITION BY key_col) AS n
+      FROM (SELECT id, CAST(CAST(k AS VARCHAR) AS CHAR(3)) AS key_col FROM ${case_db}.w_left) s) w
+JOIN (SELECT id, CAST(CAST(k AS VARCHAR) AS CHAR(3)) AS key_col FROM ${case_db}.w_right) d
+ON w.key_col = d.key_col
+ORDER BY w.id, d.id;
+
+-- query 142
+-- @skip_result_check=true
+DROP TABLE ${case_db}.w_left;
+DROP TABLE ${case_db}.w_right;
+
+-- query 143
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.w_left (id INTEGER, k INTEGER);
+CREATE TABLE ${case_db}.w_right (id INTEGER, k INTEGER);
+INSERT INTO ${case_db}.w_left VALUES (1,1),(2,1),(3,2);
+INSERT INTO ${case_db}.w_right VALUES (4,1),(5,2),(6,2);
+
+-- query 144
+-- @explain_contains=WINDOW
+-- @explain_contains=HASH JOIN (PARTITIONED
+-- @explain_contains=PLAN FRAGMENT 3
+-- @explain_not_contains=PLAN FRAGMENT 4
+WITH SESSION join_distribution_type = 'PARTITIONED'
+SELECT w.id AS left_id, d.id AS right_id, w.n
+FROM (SELECT id, key_col, count(*) OVER (PARTITION BY key_col) AS n
+      FROM (SELECT id, CAST(k AS BIGINT) AS key_col FROM ${case_db}.w_left) s) w
+JOIN (SELECT id, CAST(k AS BIGINT) AS key_col FROM ${case_db}.w_right) d
+ON w.key_col = d.key_col
+ORDER BY w.id, d.id;
+
+-- query 145
+-- @skip_result_check=true
+DROP TABLE ${case_db}.w_left;
+DROP TABLE ${case_db}.w_right;

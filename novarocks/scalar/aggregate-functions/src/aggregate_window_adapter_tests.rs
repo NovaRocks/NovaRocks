@@ -22,6 +22,7 @@
 //! finalize-time overflow.
 
 use super::*;
+use crate::aggregate_sum::tests::{REMOVALS, take_work};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray,
     Float64Array, Int32Array, Int64Array, StringArray,
@@ -201,6 +202,17 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("aggregate OVER prepares: {error}"))
     }
     fn aggregate(&self) -> PreparedAggregateHandle {
+        // The plain oracle binds the same original aggregate state as its
+        // producer, including the absence of DISTINCT and order modifiers.
+        let mut options = Self::aggregate_options(false);
+        options.state_interpretation = self.selected.aggregate.as_ref().map(|_| {
+            Arc::new(novarocks_scalar_types::AggregateStateInterpretation {
+                distinct: false,
+                order_keys: novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
+                    Box::new([]),
+                ),
+            })
+        });
         let prepared = self
             .catalog
             .prepare_fresh_selected(
@@ -208,7 +220,7 @@ impl Fixture {
                 self.selected.clone(),
                 PureCallPreparation::Aggregate {
                     arguments: ScopedRelationalEffects::pure_value(context()),
-                    options: Self::aggregate_options(false),
+                    options,
                 },
                 &CompileControl::default(),
             )
@@ -335,11 +347,18 @@ fn check(
             let actual = actual.as_ref().unwrap();
             assert_eq!(actual.len(), frames.len());
             for (row, expected) in expected.iter().enumerate() {
+                let expected = expected.as_ref().unwrap();
                 assert_eq!(
                     actual.slice(row, 1).as_ref(),
-                    expected.as_ref().unwrap().as_ref(),
+                    expected.as_ref(),
                     "row {row} of {frames:?}"
                 );
+                if let Some(floats) = actual.as_any().downcast_ref::<Float64Array>()
+                    && !floats.is_null(row)
+                {
+                    let expected = expected.as_any().downcast_ref::<Float64Array>().unwrap();
+                    assert_eq!(floats.value(row).to_bits(), expected.value(0).to_bits());
+                }
             }
         }
     }
@@ -379,6 +398,17 @@ fn random_frames(rows: usize, seed: u64) -> Vec<WindowRowRange> {
             WindowRowRange { start, end }
         })
         .collect()
+}
+
+fn monotone_frames(rows: usize, seed: u64) -> Vec<WindowRowRange> {
+    let mut frames = random_frames(rows, seed);
+    let mut ends: Vec<_> = frames.iter().map(|f| f.end).collect();
+    frames.sort_unstable_by_key(|f| f.start);
+    ends.sort_unstable();
+    for (frame, end) in frames.iter_mut().zip(ends) {
+        frame.end = end;
+    }
+    frames
 }
 
 /// The frame tables the SQL frame clauses produce, stated independently.
@@ -565,6 +595,7 @@ fn sum_min_max_over_any_frame_equal_the_plain_aggregate_of_that_frame() {
                     let fixture = Fixture::new(name, source.value_type.clone(), policy);
                     let window = fixture.window();
                     let mut tables = shaped_frames(ROWS);
+                    tables.push(monotone_frames(ROWS, seed));
                     tables.extend((0..8).map(|offset| random_frames(ROWS, seed * 100 + offset)));
                     for frames in tables {
                         let result = check(&fixture, &window, &source.values, &frames);
@@ -586,6 +617,147 @@ fn sum_min_max_over_any_frame_equal_the_plain_aggregate_of_that_frame() {
         assert!(outcomes.contains_key(&("sum", label, false)), "{label}");
     }
     assert!(!outcomes.contains_key(&("min", "largeint", false)));
+}
+
+#[test]
+fn exact_sum_visits_at_most_twice_the_partition_size_for_monotone_frames() {
+    for rows in [32, 256] {
+        let values = int64s(&vec![Some(1); rows]);
+        let decimal = decimals(&vec![Some(100); rows], 38, 2);
+        let suffix: Vec<_> = (0..rows)
+            .map(|start| WindowRowRange { start, end: rows })
+            .collect();
+        let sliding: Vec<_> = (0..rows)
+            .map(|row| WindowRowRange {
+                start: row.saturating_sub(7),
+                end: row + 1,
+            })
+            .collect();
+        for (ty, source) in [
+            (nullable(&values), values),
+            (nullable(&decimal), decimal),
+            (largeint_type(), largeints(&vec![Some(1); rows])),
+        ] {
+            let fixture = Fixture::new("sum", ty, DecimalOverflowPolicy::ReportError);
+            let kernel = fixture.window();
+            let random = monotone_frames(rows, 57);
+            for (frames, expected) in [
+                // The last suffix rebuilds because one row stays and one leaves.
+                (&suffix, Some((rows + 1, rows - 2))),
+                (&sliding, Some((rows, rows - 8))),
+                (&random, None),
+            ] {
+                take_work();
+                run_window(&kernel, &source, frames).unwrap();
+                let (reads, additions, removals) = take_work();
+                assert_eq!(reads, additions + removals);
+                assert!(reads <= 2 * rows, "{reads} reads for {rows} rows");
+                if let Some(expected) = expected {
+                    assert_eq!((additions, removals), expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_sum_keeps_contiguous_state_across_empty_frames_and_moves_both_edges() {
+    let values = int64s(&[
+        Some(1),
+        Some(2),
+        Some(4),
+        Some(8),
+        Some(16),
+        Some(32),
+        Some(64),
+        Some(128),
+    ]);
+    let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
+    let kernel = fixture.window();
+    let frames = ranges(&[
+        (1, 7),
+        (0, 0),
+        (1, 7),
+        (2, 6),
+        (0, 8),
+        (4, 8),
+        (0, 4),
+        (0, 4),
+    ]);
+    take_work();
+    let output = run_window(&kernel, &values, &frames).unwrap();
+    // Six initial adds, two removals, four additions. The tie and disjoint
+    // frame each rebuild four rows. Empty and repeated frames do no work.
+    assert_eq!(take_work(), (20, 18, 2));
+    assert_eq!(
+        output.as_ref(),
+        int64s(&[
+            Some(126),
+            None,
+            Some(126),
+            Some(60),
+            Some(255),
+            Some(240),
+            Some(15),
+            Some(15),
+        ])
+        .as_ref()
+    );
+}
+
+#[test]
+fn removing_the_only_non_null_resets_sum_before_the_next_append() {
+    let values = int64s(&[Some(i64::MIN), None, None, Some(7)]);
+    let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
+    let frames = ranges(&[(0, 3), (1, 3), (1, 4), (0, 4)]);
+    take_work();
+    let output = run_window(&fixture.window(), &values, &frames).unwrap();
+    assert_eq!(take_work(), (6, 3, 1));
+    assert_eq!(
+        output.as_ref(),
+        int64s(&[Some(i64::MIN), None, Some(7), Some(i64::MIN + 7)]).as_ref()
+    );
+}
+
+#[test]
+fn floating_sum_rebuilds_an_overlapping_suffix_without_subtracting_rounded_values() {
+    let values: ArrayRef = Arc::new(Float64Array::from(vec![1e30, 1.0, 0.0]));
+    let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
+    let suffix = ranges(&[(0, 3), (1, 3), (2, 3)]);
+    take_work();
+    check(&fixture, &fixture.window(), &values, &suffix).unwrap();
+    assert_eq!(REMOVALS.get(), 0);
+}
+
+#[test]
+fn cancelling_sum_during_retraction_stops_before_the_next_contribution() {
+    struct Cancel;
+    impl KernelEvaluationControl for Cancel {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            if REMOVALS.get() > 0 {
+                Err(KernelFailure::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            panic!("SUM never waits")
+        }
+    }
+    let values = int64s(&[Some(1); 6]);
+    let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
+    let frames = ranges(&[(0, 6), (2, 6), (2, 6), (2, 6), (2, 6), (2, 6)]);
+    take_work();
+    let result = begin(
+        &fixture.window(),
+        &[EvaluatedArgument::Column(&values)],
+        &whole(6),
+        &frames,
+        &Cancel,
+    )
+    .map(|_| ());
+    assert_eq!(result.unwrap_err(), KernelFailure::Cancelled);
+    assert_eq!(take_work(), (7, 6, 1));
 }
 
 fn assert_same_numeric_failure(actual: KernelFailure, expected: &KernelFailure) {
@@ -633,6 +805,17 @@ fn sum_overflow_fails_only_a_frame_whose_own_result_overflows() {
     );
     let current = ranges(&[(0, 1), (1, 2), (2, 3)]);
     check(&fixture, &window, &values, &current).unwrap();
+    let suffix = ranges(&[(0, 3), (1, 3), (2, 3)]);
+    let output = check(&fixture, &window, &values, &suffix).unwrap();
+    assert_eq!(
+        output.as_ref(),
+        int64s(&[Some(i64::MAX), Some(0), Some(-1)]).as_ref()
+    );
+    let second_overflows = int64s(&[Some(-1), Some(i64::MAX), Some(1)]);
+    assert_same_numeric_failure(
+        check(&fixture, &window, &second_overflows, &suffix).unwrap_err(),
+        &overflow,
+    );
     // The overflow is required partition work, not an output-demand effect.
     let arguments = [EvaluatedArgument::Column(&values)];
     let peers = whole(3);
@@ -1363,6 +1546,40 @@ fn max_by_excludes_ties_in_whole_invocation_coordinates() {
     invocation.finish(&control).unwrap();
     drop(invocation);
     drop(carrier);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn array_agg_retains_frame_encounter_order_when_bounds_change() {
+    let values = int64s(
+        &(0..ROWS)
+            .map(|row| (!row.is_multiple_of(4)).then_some(row as i64))
+            .collect::<Vec<_>>(),
+    );
+    let fixture = Fixture::new(
+        "array_agg",
+        nullable(&values),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let aggregate = fixture.aggregate();
+    let logical = [EvaluatedArgument::Column(&values)];
+    let kernel = tracked_window("array_agg", &logical, &[], false);
+    let host = Arc::new(TrackedHost::default());
+    let control = Control::default();
+    for frames in [monotone_frames(ROWS, 11), random_frames(ROWS, 12)] {
+        let mut partition =
+            begin_tracked(kernel.clone(), &logical, &[], &frames, host.clone()).unwrap();
+        let output = partition
+            .evaluate(Selection::all(ROWS), ROWS, &control)
+            .unwrap();
+        for (row, frame) in frames.into_iter().enumerate() {
+            assert_eq!(
+                output.values().slice(row, 1).as_ref(),
+                oracle(&aggregate, &values, frame).unwrap().as_ref()
+            );
+        }
+        partition.finish(&control).unwrap();
+    }
     assert_eq!(host.live(), 0);
 }
 

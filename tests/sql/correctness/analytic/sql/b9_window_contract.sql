@@ -505,6 +505,43 @@ SELECT count(*) AS num_rows, bool_and(retained = IF(seq = 1,1,7) AND prior_rows 
 FROM observed;
 
 -- query 83
+SELECT i, sum(i) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                       EXCLUDE CURRENT ROW) AS others_sum
+FROM (VALUES 1,2,4,8,16,32) t(i) ORDER BY i;
+
+-- query 84
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT i FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m) ORDER BY m;
+
+-- query 85
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT rank() OVER (ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 86
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT count(*) OVER (PARTITION BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 87
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT i FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m) ORDER BY ARRAY[m];
+
+-- query 88
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT array_agg(i ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 89
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT array_agg(i ORDER BY m) OVER () FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 90
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT listagg('a', ',') WITHIN GROUP (ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 91
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT listagg('a', ',') WITHIN GROUP (ORDER BY m) OVER () FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 92
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

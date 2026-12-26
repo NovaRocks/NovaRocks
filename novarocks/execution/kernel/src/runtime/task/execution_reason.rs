@@ -257,15 +257,7 @@ pub(crate) enum ExecutionReason {
     RepeatSchemaMissingBinding = 269,
     #[cfg(test)]
     RepeatSchemaNullDeclaration = 270,
-    SortKeyMissingDeclaration = 271,
-    SortKeyMissingChild = 272,
-    SortKeyMapChild = 273,
-    SortKeyMapDeclaration = 274,
-    SortKeyMapWrapper = 275,
-    SortKeyPhysicalWrapper = 276,
-    SortKeyLargeIntWidth = 277,
-    SortKeyArrow = 278,
-    SortKeyArrowMemory = 279,
+    // 271..=279 retired with per-sort key encoding.
     FinishRelation = 280,
     FinishCoverage = 281,
     FinishFinalGroups = 282,
@@ -545,10 +537,13 @@ pub(crate) enum ExecutionReason {
     WindowKernelOutputContract = 499,
     WindowArrowAllocation = 500,
     // 502-504 are reserved for the retired Variant getter kernel.
+    #[cfg(test)]
     AnalyticContract = 505,
+    #[cfg(test)]
     AnalyticKeyExtent = 507,
     AnalyticArrowContract = 508,
     AnalyticArrowAllocation = 509,
+    #[cfg(test)]
     AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
     // 537 retired with the statistics result credit.
@@ -604,7 +599,7 @@ pub(crate) enum ExecutionReason {
     SetOperationStageContract = 671,
     #[cfg(test)]
     MvAggregateStateInconsistent = 672,
-    SortKeyNumberValue = 673,
+    // 673 retired with per-sort key encoding.
     DriverNoProgressObligation = 674,
     DriverControlPageWithoutProgress = 675,
 }

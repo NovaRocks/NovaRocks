@@ -1090,3 +1090,96 @@ fn utf8_extrema_wide_copy_quantum_natural_bound_and_no_one_mib_cap() {
             .is_err()
     );
 }
+
+#[test]
+fn byte_extrema_keep_the_declared_char_order_across_partial_states_and_window_candidates() {
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+
+    let storage = ValueTypeStorageLifetime::pure();
+    let character = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 2).unwrap()),
+            true,
+            storage.clone(),
+        )
+        .unwrap(),
+        ValueLayout::try_new(&DataType::Utf8View, storage).unwrap(),
+    )
+    .unwrap();
+    let control = RuntimeControl::default();
+    // The second byte compares against a virtual space only for CHAR.
+    for (declaration, source, min) in [
+        (
+            character.clone(),
+            Arc::new(StringViewArray::from(vec!["a", "a\t"])) as ArrayRef,
+            1,
+        ),
+        (
+            character,
+            Arc::new(StringViewArray::from(vec!["a ", "a\t"])),
+            1,
+        ),
+        (
+            FunctionValueType::new(DataType::Utf8View, true),
+            Arc::new(StringViewArray::from(vec!["a", "a\t"])),
+            0,
+        ),
+        (
+            FunctionValueType::new(DataType::BinaryView, true),
+            Arc::new(BinaryViewArray::from(vec![&b"a"[..], &b"a\t"[..]])),
+            0,
+        ),
+    ] {
+        for (name, winner) in [("min", min), ("max", 1 - min)] {
+            let fixture = Fixture::new(
+                name,
+                declaration.clone(),
+                DecimalOverflowPolicy::ReportError,
+            );
+            let single = fixture.kernel(AggregateKernelPhase::Single);
+            let args = [EvaluatedArgument::Column(&source)];
+            let state = apply(&single, &args, Selection::all(2));
+            let expected = source.slice(winner, 1);
+            let actual = single.build_final([&state].into_iter(), &control).unwrap();
+            assert_eq!(actual.as_ref(), expected.as_ref());
+            let partial = fixture.kernel(AggregateKernelPhase::Partial);
+            let states =
+                [0, 1].map(|row| apply(&partial, &args, Selection::try_sparse(2, &[row]).unwrap()));
+            let final_kernel = fixture.kernel(AggregateKernelPhase::Final);
+            for indices in [[0, 1], [1, 0]] {
+                let partial_values = partial
+                    .build_intermediate(indices.iter().map(|&row| &states[row]), &control)
+                    .unwrap();
+                let input = SelectedAggregateMergeInput::try_new(
+                    &final_kernel.contract,
+                    Selection::all(2),
+                    EvaluatedArgument::Column(&partial_values),
+                    &control,
+                )
+                .unwrap();
+                let mut merged = final_kernel.create_state(&control).unwrap();
+                let mut call =
+                    AggregateMergeInvocation::try_new(&final_kernel, input, &control).unwrap();
+                while call.next_selected_ordinal().is_some() {
+                    call.merge_next(&mut merged, &control).unwrap();
+                }
+                let actual = final_kernel
+                    .build_final([&merged].into_iter(), &control)
+                    .unwrap();
+                assert_eq!(actual.as_ref(), expected.as_ref());
+                let mut work = EvaluationCheckpoints::new(&control);
+                let mut current = None;
+                for row in indices {
+                    current = single
+                        .window_candidate(&source, row, current, &mut work)
+                        .unwrap();
+                }
+                work.finish().unwrap();
+                assert_eq!(current, Some(winner));
+            }
+        }
+    }
+}

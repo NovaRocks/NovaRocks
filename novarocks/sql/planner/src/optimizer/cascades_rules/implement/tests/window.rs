@@ -16,7 +16,7 @@
 // under the License.
 
 use super::super::*;
-use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
+use crate::analysis::{OutputColumn, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::planner::optimizer_bridge::scalar::intern_window_exprs;
 use crate::planner::payload::WindowExpr;
@@ -61,94 +61,6 @@ fn window_output_column(name: &str) -> OutputColumn {
     }
 }
 
-fn col(name: &str) -> TypedExpr {
-    TypedExpr {
-        kind: ExprKind::ColumnRef {
-            column_id: ColumnId::UNSET,
-            qualifier: None,
-            column: name.into(),
-        },
-        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-    }
-}
-
-#[test]
-fn split_groups_same_signature_together() {
-    let exprs = vec![
-        mk_window_expr("w1", vec![col("a")]),
-        mk_window_expr("w2", vec![col("a")]),
-    ];
-    let groups = split_window_exprs_by_signature(&exprs);
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].len(), 2);
-}
-
-#[test]
-fn split_separates_different_signatures() {
-    let a1 = mk_window_expr("w1", vec![col("a")]);
-    let b = mk_window_expr("w2", vec![col("b")]);
-    let a2 = mk_window_expr("w3", vec![col("a")]);
-    let groups = split_window_exprs_by_signature(&[a1, b, a2]);
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].len(), 2);
-    assert_eq!(groups[0][0].name, "w1");
-    assert_eq!(groups[0][1].name, "w3");
-    assert_eq!(groups[1].len(), 1);
-    assert_eq!(groups[1][0].name, "w2");
-}
-
-#[test]
-fn sort_items_for_window_combines_partition_and_order() {
-    use crate::analysis::SortItem;
-    let win = WindowExpr {
-        name: "w".into(),
-        args: vec![],
-        distinct: false,
-        binding: crate::analysis::test_window_binding("w", &[], DataType::Int64, true),
-        function_order_by: vec![],
-        aggregate_binding: None,
-        partition_by: vec![col("a"), col("b")],
-        order_by: vec![SortItem {
-            expr: col("c"),
-            asc: false,
-            nulls_first: false,
-        }],
-        window_frame: None,
-        result_type: DataType::Int64,
-        output_name: "w".into(),
-        output_column_id: window_output_id("w"),
-        ignore_nulls: false,
-    };
-    let items = sort_items_for_window(&win);
-    assert_eq!(items.len(), 3);
-    // partition_by items are ASC NULLS FIRST
-    assert!(items[0].asc);
-    assert!(items[0].nulls_first);
-    assert!(items[1].asc);
-    assert!(items[1].nulls_first);
-    // order_by item preserves its own direction
-    assert!(!items[2].asc);
-    assert!(!items[2].nulls_first);
-}
-
-// -----------------------------------------------------------------------
-// Integration tests: WindowToPhysical.apply
-// -----------------------------------------------------------------------
-//
-// Note: a previous revision of this module decomposed multi-signature
-// LogicalWindow operators into a chain of single-signature PhysicalWindow
-// nodes separated by PhysicalSort. That feature was reverted in the Phase
-// 2 hardening commit because the chain triggered cascades search
-// recursion into newly-allocated groups whose physical_exprs were not yet
-// implemented. The deleted test
-// `window_to_physical_builds_chain_for_multi_group` asserted chain shape
-// and is therefore obsolete. Multi-group decomposition still happens in
-// `build_distributed_plan` window lowering
-// (planner/distributed/build/lowering.rs), rather than at the cascades rule level.
-
-/// Single window expression with empty partition_by and empty order_by.
-/// The signature is empty → single group → no PhysicalSort inserted.
-/// The rule should return a single NewExpr whose child is the original child_group.
 #[test]
 fn window_to_physical_skips_sort_when_empty_signature() {
     let mut memo = Memo::new();

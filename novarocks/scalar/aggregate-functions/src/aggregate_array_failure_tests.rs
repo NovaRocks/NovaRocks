@@ -230,8 +230,7 @@ fn kernel_source_with_distinct(
             "array_agg_distinct" => Operation::Distinct,
             _ => unreachable!(),
         },
-        ascending: Box::new([]),
-        nulls_first: Box::new([]),
+        ordering: Arc::from([]),
     })
 }
 fn nested() -> ArrayRef {
@@ -827,8 +826,11 @@ fn ordered_kernel_source(
             "array_agg_distinct" => Operation::Distinct,
             _ => unreachable!(),
         },
-        ascending: Box::new([true]),
-        nulls_first: Box::new([false]),
+        ordering: Arc::from([RetainedOrder::new(
+            &FunctionValueType::new(DataType::Int64, false),
+            true,
+            false,
+        )]),
     })
 }
 #[test]
