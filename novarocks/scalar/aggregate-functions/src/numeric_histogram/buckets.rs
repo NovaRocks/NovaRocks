@@ -170,7 +170,7 @@ impl Histogram {
                 None => scratch(count, allocator)?,
                 Some(previous) => previous.copy_entries(count, work)?,
             };
-            for pair in body.chunks_exact(16) {
+            for pair in body.as_chunks::<16>().0 {
                 work.step()?;
                 entries.push((
                     f64::from_le_bytes(pair[..8].try_into().unwrap()),

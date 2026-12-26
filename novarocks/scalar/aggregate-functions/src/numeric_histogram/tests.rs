@@ -45,8 +45,24 @@ fn group(types: &[FunctionValueType], distinct: bool) -> PreparedAggregateHandle
     else {
         panic!("group")
     };
+    let DataType::Map(entry, false) = kernel.contract().final_type().data_type() else {
+        panic!("map")
+    };
+    let DataType::Struct(fields) = entry.data_type() else {
+        panic!("entries")
+    };
+    assert_eq!(fields.len(), 2);
+    for field in fields {
+        assert_eq!(field.data_type(), types[1].data_type());
+    }
     kernel
 }
+fn assert_width(out: &ArrayRef, expected: &DataType) {
+    let maps = read::<MapArray>(out).unwrap();
+    assert_eq!(maps.keys().data_type(), expected);
+    assert_eq!(maps.values().data_type(), expected);
+}
+
 fn entries(out: &ArrayRef, i: usize) -> Vec<(f64, f64)> {
     let maps = read::<MapArray>(out).unwrap();
     assert!(!maps.is_null(i));
@@ -186,6 +202,7 @@ fn window(
                 .evaluate(Selection::try_sparse(rows, &[i]).unwrap(), 1, &control)
                 .unwrap()
                 .into_parts();
+            assert_width(&out, types[1].data_type());
             results.push(entries(&out, 0));
         }
         results.reverse();
@@ -194,6 +211,7 @@ fn window(
             .evaluate(Selection::all(rows), rows, &control)
             .unwrap()
             .into_parts();
+        assert_width(&out, types[1].data_type());
         results.extend((0..rows).map(|i| entries(&out, i)));
     }
     partition.finish(&control).unwrap();
@@ -322,4 +340,27 @@ fn distinct_keeps_bucket_count_and_weight_and_normalizes_signed_zero() {
         run(&kernel, &[columns]).unwrap(),
         ResultValue::Map(Some(out[2].clone()))
     );
+}
+
+#[test]
+fn real_partials_preserve_double_weights_until_the_final_map() {
+    let kernel = group(&types(true, true), false);
+    let stages = kernel.local_stages().unwrap();
+    let partial = |weight: f64| {
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![2])),
+            Arc::new(Float32Array::from(vec![7.])),
+            Arc::new(Float64Array::from(vec![weight])),
+        ];
+        let ResultValue::Bytes(bytes) = run(stages.partial(), &[columns]).unwrap() else {
+            panic!()
+        };
+        vec![binary(&bytes)]
+    };
+    let result = run(
+        stages.final_stage(),
+        &[partial(16_777_217.), partial(-16_777_216.)],
+    )
+    .unwrap();
+    assert_eq!(result, ResultValue::Map(Some(vec![(7., 1.)])));
 }
