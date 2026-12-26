@@ -30,7 +30,7 @@ PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([3,4])
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
-  PARTITION: HASH_PARTITIONED (b.k)
+  PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: HASH_PARTITIONED (k)
@@ -52,7 +52,8 @@ PLAN FRAGMENT 3
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.g3_ro_left
      connector-filter scan=cr0 disposition=not-offered
-     columns: k, v, _file, _pos, _spec_id, _partition
+     columns: k, v
+     min-max stats
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -65,4 +66,5 @@ PLAN FRAGMENT 4
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.date_dim
      connector-filter scan=cr1 disposition=not-offered
-     columns: k, w, _file, _pos, _spec_id, _partition
+     columns: k, w
+     min-max stats
