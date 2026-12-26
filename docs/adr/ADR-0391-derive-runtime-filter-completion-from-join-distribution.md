@@ -19,9 +19,9 @@ partially-supersedes:
     scope: "Coverage and progress as planned facts. SQL-owned placement, activation and wait proofs remain active."
     link: "ADR-0027-sql-runtime-filter-planning-ownership.md"
 partially-superseded-by:
-  - id: ADR-0413
+  - id: ADR-0414
     scope: "Rule 3 only for broadcast membership feedback to the coordinator. Backend artifact routing, coverage and wait eligibility remain active."
-    link: "ADR-0413-deliver-runtime-filter-feedback-by-original-task.md"
+    link: "ADR-0414-deliver-runtime-filter-feedback-by-original-task.md"
 date: 2026-12-24
 provenance:
   - "discussion: 2026-12-18 至 2026-12-24 运行时过滤器完成条件与重复声明"
