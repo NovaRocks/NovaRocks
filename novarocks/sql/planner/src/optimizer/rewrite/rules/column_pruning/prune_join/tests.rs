@@ -111,7 +111,7 @@ fn join_pruning_keeps_legal_occurrences_in_order() {
 fn filter_only_columns_stop_above_the_predicate() {
     use crate::column_id::ColumnId;
     use crate::optimizer::operator::FilterOp;
-    let mut ctx = ctx();
+    let ctx = ctx();
     let key = ColumnId::new_for_test(1);
     let filter_column = ColumnId::new_for_test(2);
     let predicate = ctx
@@ -137,8 +137,8 @@ fn filter_only_columns_stop_above_the_predicate() {
         vec![values],
     );
     filter.required_output_columns = Some([key].into());
-    narrow_filtered_input(&mut filter, &mut ctx).unwrap();
-    narrow_filtered_input(&mut filter, &mut ctx).unwrap();
+    narrow_filtered_input(&mut filter, &ctx).unwrap();
+    narrow_filtered_input(&mut filter, &ctx).unwrap();
     let Operator::LogicalProject(project) = &filter.op else {
         panic!("missing projection")
     };
