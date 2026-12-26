@@ -211,7 +211,7 @@ fn lifecycle_audits_get_fresh_roles_alongside_writes_and_clean_datasets() {
         &marker,
     )
     .unwrap();
-    assert_eq!(selected.files["query-lifecycle"].len(), 3);
+    assert_eq!(selected.files["query-lifecycle"].len(), 2);
     assert_eq!(
         selected.files["tpc-h"],
         [configs["tpc-h"].sql_dir.join("q2.sql")]
@@ -227,7 +227,7 @@ fn lifecycle_audits_get_fresh_roles_alongside_writes_and_clean_datasets() {
     assert_eq!(batches[0].variant, batches[1].variant);
     assert_eq!(batches[0].cases["iceberg-dml"].len(), 1);
     assert_eq!(batches[1].cases.len(), 1);
-    assert_eq!(batches[1].cases["query-lifecycle"].len(), 3);
+    assert_eq!(batches[1].cases["query-lifecycle"].len(), 2);
     assert!(batches[2].cases.contains_key("tpc-h"));
     assert_eq!(batches[2].variant.profile, Performance);
     let plan = batches[2].record(2);

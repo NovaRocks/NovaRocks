@@ -1189,6 +1189,18 @@ impl Scenario for NoEffectReadAfterBackendExit {
         "query-recovery/no-effect-read-after-worker-exit"
     }
 
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        // The failed read and the lost node's closure each wait out this window.
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "query.remote-task.max-error-duration",
+            "10s",
+        );
+        Ok(launch)
+    }
+
     fn test_session_plan(
         &self,
         _launch: &ScenarioLaunchConfig,

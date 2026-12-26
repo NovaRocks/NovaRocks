@@ -29,7 +29,7 @@ CREATE TABLE ${case_db}.subscription_recovery (
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ${case_db}.subscription_recovery VALUES ROW(1, 15);
+INSERT INTO ${case_db}.subscription_recovery VALUES ROW(1, 5);
 
 -- query 3
 -- @query_lifecycle_fault=task-status-subscription-drop,0
