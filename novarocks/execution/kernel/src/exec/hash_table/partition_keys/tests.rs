@@ -282,8 +282,10 @@ fn equal_keys_share_the_complete_v1_hash_at_both_partition_levels() {
             assert!(algorithm.supports_partition_value_type(&ty), "{ty:?}");
         }
         let actual = hashes(array, ty.clone(), &[0, 1, 2, 3]);
-        for pair in actual.chunks_exact(2) {
-            let (a, b) = (pair[0].unwrap(), pair[1].unwrap());
+        let (pairs, remainder) = actual.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        for [left, right] in pairs {
+            let (a, b) = (left.unwrap(), right.unwrap());
             assert_eq!(a, b, "{ty:?}");
             for domain in [
                 PartitionHashDomain::InstanceV1,
