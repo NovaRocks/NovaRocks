@@ -20,8 +20,8 @@ mod clock;
 mod execution_task;
 mod original_exit;
 mod placement;
-mod root_relay;
 mod runtime_registry;
+mod streamed_cut;
 mod supervisor;
 
 pub(crate) use backend_active_custody::*;
@@ -31,8 +31,8 @@ pub use original_exit::{
     LogicalExecutionExitReceipt, LogicalExecutionExitView, LogicalOwnerFailureObservation,
     RemoteExecutionDisposition,
 };
-pub use root_relay::*;
 pub use runtime_registry::*;
+pub(crate) use streamed_cut::StatementProducerCut;
 pub use supervisor::*;
 
 /// Enforces a process owner's explicit-shutdown invariant from its `Drop`.
@@ -54,4 +54,6 @@ pub(crate) fn assert_shutdown_complete(shutdown_complete: bool, owner: &str) {
     );
 }
 
+#[cfg(test)]
+mod client_failure_tests;
 pub mod executor;

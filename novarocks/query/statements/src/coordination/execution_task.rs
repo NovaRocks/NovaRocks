@@ -41,11 +41,12 @@ use super::{LogicalExecutionRuntimeRegistryError, LogicalExecutionRuntimeRegistr
 use crate::api::logical_runtime::{InstalledRun, LogicalExit};
 use crate::api::{
     AttemptPreparationError, ExecutionOutputObligation, LogicalBackendOpenError,
-    LogicalBackendOpenRequest, QueryExecutionError, QueryExecutionErrorKind, ResultSchema,
+    LogicalBackendOpenRequest, QueryExecutionError, QueryExecutionErrorKind,
 };
 use crate::cpu::{DispatchExecutor, ExecutorRunError};
 use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
 use crate::preparation::OutputContract;
+use novarocks_coordination::delivery::ResultSchema;
 
 /// What an accepted execution needs before its writer exists.
 pub(super) struct ExecutionStart {
@@ -304,10 +305,8 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     } else {
         None
     };
-    use super::executor::{
-        BackendExecutor, CancelObserver, ConsumerExecutor, GovernanceExecutor, LogicalExecutors,
-        RelayExecutor,
-    };
+    use super::executor::{BackendExecutor, CancelObserver, GovernanceExecutor, LogicalExecutors};
+    use novarocks_coordination::delivery::{ConsumerExecutor, RelayExecutor};
     use novarocks_coordination_types::AttemptActivationIdentity;
     use novarocks_logical_execution::start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode,
@@ -324,9 +323,8 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     let actor = reservation.actor_instance();
     let activation = AttemptActivationIdentity::from_parts(actor.get(), initial_execution, 1);
     let carrier = row_carrier.map(
-        |crate::api::ResultRowCarrier::Relayed { kind, client_rows }| RootCarrier {
-            kind,
-            client_rows,
+        |novarocks_coordination::delivery::ResultRowCarrier::Relayed { kind, client_rows }| {
+            RootCarrier { kind, client_rows }
         },
     );
     let novarocks_coordination::PlanSeal::Version(version) = description.plan_identity();
@@ -401,7 +399,13 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             config.rows.delivery_capacity,
             observations,
         )
-        .map(|consumer| Some(consumer.with_client_statement(source.decision.clone())))
+        .map(|consumer| {
+            Some(
+                consumer.with_client_statement(source.decision.clone().map(|decision| {
+                    decision as Arc<dyn novarocks_coordination::delivery::ClientFailure>
+                })),
+            )
+        })
     } else {
         Ok(None)
     };
@@ -423,6 +427,9 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             );
         }
     };
+    let reply = novarocks_coordination::delivery::StartSink::new(move |started| {
+        let _ = reply.send(started.map(crate::api::ExecutionOutputObligation::from_start));
+    });
     let consumer = Arc::new(match consumer {
         Some(original) => original.with_start_reply(requester, reply),
         None => ConsumerExecutor::new_completion(activation, requester, reply),

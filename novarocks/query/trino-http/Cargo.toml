@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-coordination.workspace = true
 novarocks-access-control.workspace = true
 async-trait.workspace = true
 novarocks-connector-types.workspace = true

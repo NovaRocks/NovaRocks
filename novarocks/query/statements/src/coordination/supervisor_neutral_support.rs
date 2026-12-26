@@ -86,7 +86,10 @@ fn completion_request_in(
 struct UnreachablePreparationPort;
 
 impl AttemptPreparationPort for UnreachablePreparationPort {
-    fn prepare_in(&mut self, _request: &mut crate::api::AttemptPreparationWork) -> Result<(), crate::api::AttemptPreparationError> {
+    fn prepare_in(
+        &mut self,
+        _request: &mut crate::api::AttemptPreparationWork,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
         panic!("unreachable Attempt preparation")
     }
 }
@@ -103,7 +106,10 @@ impl Drop for DropTrackedPreparationPort {
 }
 
 impl AttemptPreparationPort for DropTrackedPreparationPort {
-    fn prepare_in(&mut self, _request: &mut crate::api::AttemptPreparationWork) -> Result<(), crate::api::AttemptPreparationError> {
+    fn prepare_in(
+        &mut self,
+        _request: &mut crate::api::AttemptPreparationWork,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
         panic!("the holding port never delegates")
     }
 }
@@ -210,7 +216,10 @@ impl crate::api::BackendInstalledAttemptPort for TestExecutions {
     fn resources_exited(
         &self,
         _: novarocks_coordination_types::AttemptActivationIdentity,
-    ) -> crate::api::LogicalFuture<'_, Result<(), StatementBackendHealthFailure>> {
+    ) -> novarocks_coordination::logical_source::LogicalFuture<
+        '_,
+        Result<(), StatementBackendHealthFailure>,
+    > {
         unreachable!("these executions end before installation")
     }
 }
@@ -223,7 +232,11 @@ struct StartSlots {
     exit: Option<crate::coordination::LogicalExecutionExitObserver>,
 }
 impl StartSlots {
-    fn new(client: &QueryExecutionClient, request: QueryExecutionRequest, owner: WorkOwner) -> Self {
+    fn new(
+        client: &QueryExecutionClient,
+        request: QueryExecutionRequest,
+        owner: WorkOwner,
+    ) -> Self {
         Self {
             input: Some(
                 client

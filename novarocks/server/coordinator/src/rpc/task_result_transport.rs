@@ -33,6 +33,7 @@ use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 
 use super::data_runtime::CoordinatorDataRuntime;
 use super::transport::Client;
+use novarocks_coordination::delivery::RootResultFetchFailure;
 pub use novarocks_coordinator_rpc::reads::{
     DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalReadError,
     FinalTaskInfoRead,
@@ -42,9 +43,8 @@ use novarocks_execution_types::{
     DomainVersion, FinalTaskInfoKey, NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::{SafeDetail, WorkerProcessDescriptor, failure::FailureProjection};
-use novarocks_query::{
-    coordination::RootResultFetchFailure,
-    execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
+use novarocks_query::execution_error::{
+    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 
 /// The longest one dynamic filter read may hold the coordinator's turn.
@@ -324,7 +324,7 @@ impl RpcBoundedRootReadPort {
     }
 }
 
-impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
+impl novarocks_coordination::delivery::BoundedRootReadPort for RpcBoundedRootReadPort {
     #[cfg(novarocks_dev_controls)]
     fn observe_delivery_receipt(
         &self,
@@ -344,7 +344,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
         Box<
             dyn Future<
                     Output = Result<
-                        novarocks_query::api::RetainedRootReply,
+                        novarocks_coordination::delivery::RetainedRootReply,
                         RootResultFetchFailure,
                     >,
                 > + Send
@@ -398,7 +398,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                 }
                 _ => 0,
             } + novarocks_result_types::RootProfileV1::ENVELOPE_BYTES as u64;
-            novarocks_query::api::RetainedRootReply::try_new(response, physical_guard, visible)
+            novarocks_coordination::delivery::RetainedRootReply::try_new(response, physical_guard, visible)
                 .map_err(|error| {
                     tracing::warn!(task = %root, error = %error, "Root response conflicts with its retained window");
                     RootResultFetchFailure::fatal(root_failure_input(

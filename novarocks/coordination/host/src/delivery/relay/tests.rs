@@ -19,7 +19,7 @@ mod carrier_kind;
 mod read_retry;
 
 use super::*;
-use novarocks_coordination::PlanSeal;
+use crate::PlanSeal;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{future::Future, pin::Pin, task::Poll};
 
@@ -368,7 +368,7 @@ fn state_and_source() -> (Arc<Mutex<State>>, Source) {
 fn binding(window: &OriginalWindow, port: Arc<Port>, kind: RootOutputKind) -> RootRelayBinding {
     RootRelayBinding {
         port,
-        frontier: crate::coordination::RootRelayFrontier::new(
+        frontier: crate::delivery::RootRelayFrontier::new(
             original_root(),
             RootProfileId::V1,
             kind,

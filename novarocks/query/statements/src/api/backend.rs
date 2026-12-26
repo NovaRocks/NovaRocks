@@ -337,7 +337,7 @@ impl ActivatedAttempt {
     /// Return the same root binding without granting a new read or Work owner.
     pub fn relayed_rows(
         activation: novarocks_coordination_types::AttemptActivationIdentity,
-        binding: crate::coordination::RootRelayBinding,
+        binding: novarocks_coordination::delivery::RootRelayBinding,
     ) -> Self {
         Self {
             activation,
@@ -367,7 +367,7 @@ impl ActivatedAttempt {
 
 /// The original move-only row binding, with status facts supplied by AP ports.
 pub(crate) struct BackendRowsAttemptRuntime {
-    pub(crate) binding: crate::coordination::RootRelayBinding,
+    pub(crate) binding: novarocks_coordination::delivery::RootRelayBinding,
 }
 
 /// Activation may return a domain refusal or report that its original local

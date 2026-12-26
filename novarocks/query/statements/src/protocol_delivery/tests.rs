@@ -172,7 +172,9 @@ async fn real_output_handoff_guards_preserve_cancel_and_original_work_exit() {
 
 #[tokio::test]
 async fn only_unfinished_stream_settlement_interrupts_the_original_execution() {
-    use crate::api::{ResultDeliveryDisposition, ResultField, ResultRowCarrier, ResultSchema};
+    use novarocks_coordination::delivery::{
+        ResultDeliveryDisposition, ResultField, ResultRowCarrier, ResultSchema,
+    };
     for mode in ["before split", "after split", "cancel", "success"] {
         let control = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
         let lease = control
@@ -198,14 +200,15 @@ async fn only_unfinished_stream_settlement_interrupts_the_original_execution() {
         let owner = statement.take_execution_owner().unwrap();
         let scope = owner.scope();
         let cancellation = scope.cancellation().unwrap();
-        let (_transport, schema, _sender, stream) = QueryResultStream::try_channel(
-            novarocks_execution_types::QueryId::new(17, 23),
-            ResultSchema::new(Vec::<ResultField>::new()),
-            ResultRowCarrier::relayed(novarocks_result_types::RootOutputKind::CountOnly, None)
-                .unwrap(),
-            1,
-        )
-        .unwrap();
+        let (_transport, schema, _sender, stream) =
+            novarocks_coordination::delivery::testing::channel(
+                novarocks_execution_types::QueryId::new(17, 23),
+                ResultSchema::new(Vec::<ResultField>::new()),
+                ResultRowCarrier::relayed(novarocks_result_types::RootOutputKind::CountOnly, None)
+                    .unwrap(),
+                1,
+            )
+            .unwrap();
         let output = ExecutionOutputObligation::new(
             owner.cancellation_requester(),
             ExecutionOutput::Rows(stream),

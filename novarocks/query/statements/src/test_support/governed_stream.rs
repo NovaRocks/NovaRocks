@@ -17,15 +17,15 @@
 
 //! Controlled inputs to the original consumer, including its real receipts.
 use crate::{
-    api::{
-        ExecutionOutput, ExecutionOutputObligation, QueryExecutionError, ResultField, ResultSchema,
-        RetainedRootReply, RootSegmentDelivery,
-    },
-    coordination::executor::{ConsumerExecutor, ExecutorStep},
+    api::{ExecutionOutputObligation, QueryExecutionError},
     protocol_delivery::StreamingStatementResult,
     session_control::GovernedQueryStatementOwner,
 };
 use novarocks_coordination::PlanSeal;
+use novarocks_coordination::delivery::{
+    ConsumerExecutor, ExecutionOutput, ResultField, ResultSchema, RetainedRootReply,
+};
+use novarocks_coordination::logical_source::ExecutorStep;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{
     QueryExecutionId, ResultPacketSequence, StageId, TaskId, TaskIdentity,
@@ -191,16 +191,15 @@ impl GovernedStreamProducer {
             backing,
         )
         .unwrap();
-        let (delivery, receipt) = RootSegmentDelivery::try_new(
+        let (delivery, receipt) = novarocks_coordination::delivery::testing::segment(
             activation.execution(),
             ResultPacketSequence::new(self.sequence),
             retained,
             Some((self.profile, self.cursor)),
             after.completed_rows() - self.cursor.completed_rows(),
         )?;
-        let slot = self.consumer.reserve_segment(activation).await?;
         self.consumer
-            .deliver_segment(activation, slot, delivery, receipt)
+            .segment_for_test(activation, delivery, receipt)
             .await?;
         self.sequence += 1;
         self.cursor = after;
@@ -212,7 +211,7 @@ impl GovernedStreamProducer {
     pub async fn enqueue_end(&self) -> impl Future<Output = bool> + Send + use<> {
         let activation = self.activation;
         self.consumer
-            .record_end(
+            .end_for_test(
                 activation,
                 RootResultEnd {
                     sequence: NonZeroU64::new(self.sequence + 1).unwrap(),

@@ -27,8 +27,9 @@ use arrow::{
 use novarocks_connector_types::{
     StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
 };
+use novarocks_coordination::delivery::ResultField;
 use novarocks_query::{
-    api::{LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, ResultField},
+    api::{LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult},
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use std::{alloc::Layout, fmt::Write, sync::Arc};

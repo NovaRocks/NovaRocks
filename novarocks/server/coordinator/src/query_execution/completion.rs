@@ -221,7 +221,9 @@ impl PreparedLogicalRead {
         }
         Ok(())
     }
-    pub(crate) fn row_carrier(&self) -> Result<novarocks_query::api::ResultRowCarrier, String> {
+    pub(crate) fn row_carrier(
+        &self,
+    ) -> Result<novarocks_coordination::delivery::ResultRowCarrier, String> {
         self.description.row_carrier()
     }
 

@@ -17,84 +17,12 @@
 
 //! Check private publication cursors and original ownership at the statement boundary.
 
+use super::testing::*;
 use super::*;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
-    AbortCause, TaskOutputFacts, TaskState, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
+    AbortCause, TaskState, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
 };
-use novarocks_execution_types::{AttemptId, QueryId, StageId};
 use novarocks_physical_plan::PlanVersionId;
-fn identity(task: u32) -> TaskIdentity {
-    TaskIdentity::new(
-        QueryExecutionId::new(QueryId::new(91, 7), AttemptId::new(1).unwrap()).unwrap(),
-        StageId::new(1).unwrap(),
-        TaskId::new(task).unwrap(),
-        WorkerProcessId::try_from_bytes([1, 1, 1, 1, 1, 1, 0x71, 1, 0x81, 1, 1, 1, 1, 1, 1, 1])
-            .unwrap(),
-    )
-}
-fn plan() -> PlanSeal {
-    PlanSeal::Version(PlanVersionId::try_new([2; 16]).unwrap())
-}
-fn activation(generation: u64) -> AttemptActivationIdentity {
-    AttemptActivationIdentity::from_parts(71, identity(1).query_execution_id(), generation)
-}
-fn status(task: u32, version: u64) -> TaskStatus {
-    TaskStatus::try_new(
-        identity(task),
-        TaskStatusVersion::new(version).unwrap(),
-        TaskState::Finished,
-        None,
-        TaskOutputFacts::new(true),
-    )
-    .unwrap()
-}
-fn running(task: u32, version: u64) -> TaskStatus {
-    TaskStatus::try_new(
-        identity(task),
-        TaskStatusVersion::new(version).unwrap(),
-        TaskState::Running,
-        None,
-        TaskOutputFacts::default(),
-    )
-    .unwrap()
-}
-fn pair(writers: &[u32]) -> (AttemptProtocolFactsPublisher, AttemptProtocolFactsReceiver) {
-    pair_with_summary_sources(writers, &[])
-}
-fn pair_with_summary_sources(
-    writers: &[u32],
-    summary_sources: &[u32],
-) -> (AttemptProtocolFactsPublisher, AttemptProtocolFactsReceiver) {
-    AttemptProtocolFactsPublisher::pair(
-        FrozenAttemptProtocol::from_tasks(
-            plan(),
-            identity(1),
-            [identity(1), identity(2), identity(3)].into(),
-            writers.iter().map(|task| identity(*task)).collect(),
-            PerKind {
-                write_counts: (!summary_sources.is_empty())
-                    .then(|| summary_sources.iter().map(|task| identity(*task)).collect()),
-                delete_verification: None,
-            },
-        )
-        .unwrap(),
-    )
-}
-fn update(task: u32, status: TaskStatus) -> Update {
-    let status = Arc::new(status);
-    Update {
-        index: task as usize - 1,
-        writer_witness: status.writer().map(|_| Arc::clone(&status)),
-        status: Some(status),
-    }
-}
-fn take(receiver: &mut AttemptProtocolFactsReceiver) -> AcceptedAttemptProtocolChanges {
-    receiver
-        .take_changes(activation(1), identity(1), plan())
-        .unwrap()
-        .unwrap()
-}
 #[test]
 fn summary_sources_are_an_independent_frozen_task_obligation() {
     let (mut publisher, mut receiver) = pair_with_summary_sources(&[2], &[3]);
@@ -332,141 +260,6 @@ fn idle_has_no_slot_copy_and_many_changes_coalesce_to_one_latest_slot() {
     assert!(publisher.shared.store.lock().unwrap().dirty.is_empty());
 }
 #[test]
-fn statistics_observer_keeps_complete_frontier_and_original_success_rules() {
-    use crate::query_execution::statistics::completion::StatisticsProtocolTracker;
-    use novarocks_execution_types::CancelReason;
-    let (mut publisher, mut receiver) = pair(&[]);
-    publisher.bind_identity(activation(1)).unwrap();
-    publisher
-        .publish_updates(1, vec![update(1, status(1, 2))], None, false)
-        .unwrap();
-    let initial = take(&mut receiver);
-    let mut tracker = StatisticsProtocolTracker::from_initial(&initial).unwrap();
-    assert!(!tracker.all_terminal());
-    assert!(!tracker.all_success_compatible());
-    let canceling = TaskStatus::try_new(
-        identity(2),
-        TaskStatusVersion::new(2).unwrap(),
-        TaskState::Canceling,
-        Some(TerminationDetail::Canceled(
-            CancelReason::UpstreamNoLongerNeeded,
-        )),
-        TaskOutputFacts::default(),
-    )
-    .unwrap();
-    publisher
-        .publish_updates(
-            2,
-            vec![update(2, canceling), update(3, status(3, 2))],
-            None,
-            false,
-        )
-        .unwrap();
-    tracker.observe(&take(&mut receiver)).unwrap();
-    assert!(!tracker.all_terminal());
-    let cancelled = TaskStatus::try_new(
-        identity(2),
-        TaskStatusVersion::new(3).unwrap(),
-        TaskState::Canceled,
-        Some(TerminationDetail::Canceled(
-            CancelReason::UpstreamNoLongerNeeded,
-        )),
-        TaskOutputFacts::default(),
-    )
-    .unwrap();
-    publisher
-        .publish_updates(3, vec![update(2, cancelled)], None, false)
-        .unwrap();
-    let compatible = take(&mut receiver);
-    tracker.observe(&compatible).unwrap();
-    tracker.observe(&compatible).unwrap();
-    assert!(tracker.all_terminal());
-    assert!(tracker.all_success_compatible());
-    assert!(tracker.observe(&initial).is_err());
-    let failure = SelectedTaskTermination::new(
-        identity(3),
-        TerminationDetail::Aborted(AbortCause::QueryFailed),
-    );
-    publisher
-        .publish_updates(4, vec![], Some(&failure), false)
-        .unwrap();
-    tracker.observe(&take(&mut receiver)).unwrap();
-    assert!(tracker.all_terminal());
-    assert!(!tracker.all_success_compatible());
-    assert_eq!(tracker.selected_failure(), Some(&failure));
-    let (mut foreign, mut foreign_receiver) = pair(&[]);
-    foreign.bind_identity(activation(1)).unwrap();
-    foreign.publish_updates(0, vec![], None, false).unwrap();
-    assert!(tracker.observe(&take(&mut foreign_receiver)).is_err());
-}
-
-#[test]
-fn statistics_incompatible_terminal_tasks_refuse_without_a_selected_failure() {
-    use crate::query_execution::statistics::completion::StatisticsProtocolTracker;
-    use novarocks_execution_types::{SafeDetail, TaskFailure};
-
-    for termination in [
-        TerminationDetail::Aborted(AbortCause::QueryFailed),
-        TerminationDetail::Failed(TaskFailure::new(
-            novarocks_execution_types::failure::FailureFact::new(
-                novarocks_execution_types::failure::FailureClass::Resource,
-                novarocks_execution_types::failure::FailureReason::new(
-                    std::num::NonZeroU16::new(u16::MAX).unwrap(),
-                    std::num::NonZeroU16::new(5).unwrap(),
-                ),
-            ),
-            SafeDetail::new("memory pool exhausted").unwrap(),
-        )),
-    ] {
-        let (mut publisher, mut receiver) = pair(&[]);
-        publisher.bind_identity(activation(1)).unwrap();
-        publisher
-            .publish_updates(
-                1,
-                vec![
-                    update(1, status(1, 2)),
-                    update(2, running(2, 2)),
-                    update(3, status(3, 2)),
-                ],
-                None,
-                false,
-            )
-            .unwrap();
-        let mut tracker = StatisticsProtocolTracker::from_initial(&take(&mut receiver)).unwrap();
-        assert!(!tracker.all_terminal());
-        assert!(!tracker.all_success_compatible());
-
-        let state = match &termination {
-            TerminationDetail::Aborted(_) => TaskState::Aborted,
-            TerminationDetail::Failed(_) => TaskState::Failed,
-            _ => unreachable!("only incompatible terminal cases"),
-        };
-        let terminal = TaskStatus::try_new(
-            identity(2),
-            TaskStatusVersion::new(3).unwrap(),
-            state,
-            Some(termination.clone()),
-            TaskOutputFacts::default(),
-        )
-        .unwrap();
-        publisher
-            .publish_updates(2, vec![update(2, terminal)], None, false)
-            .unwrap();
-        let terminal = take(&mut receiver);
-        assert_eq!(terminal.tasks().len(), 1);
-        assert_eq!(terminal.tasks()[0].identity(), identity(2));
-        assert_eq!(
-            terminal.tasks()[0].status().unwrap().termination(),
-            Some(&termination),
-        );
-        tracker.observe(&terminal).unwrap();
-        assert!(tracker.all_terminal());
-        assert_eq!(tracker.selected_failure(), None);
-        assert!(!tracker.all_success_compatible());
-    }
-}
-
-#[test]
 fn replacement_pair_cannot_update_an_original_consumer_tracker() {
     let (mut first, mut original) = pair(&[2]);
     first.bind_identity(activation(1)).unwrap();
@@ -487,7 +280,7 @@ fn frozen_protocol_keeps_kind_specific_sources_through_delta_coalescing() {
         write_counts: Some([identity(2)].into()),
         delete_verification: Some([identity(3)].into()),
     };
-    let (mut publisher, mut receiver) = AttemptProtocolFactsPublisher::pair(
+    let (mut publisher, mut receiver) = AttemptProtocolFactsPublisher::<Unbound>::pair(
         FrozenAttemptProtocol::from_tasks(
             plan(),
             identity(1),
@@ -521,11 +314,10 @@ fn frozen_protocol_keeps_kind_specific_sources_through_delta_coalescing() {
         write_counts: sources.delete_verification.clone(),
         delete_verification: sources.write_counts.clone(),
     };
-    assert!(
-        publisher
-            .publish_core_batch(activation(1), &batch(swapped))
-            .is_err()
-    );
+    assert!(matches!(
+        publisher.publish_core_batch(activation(1),&batch(swapped)),
+        Err(TaskExecutionError::Schedule(detail)) if detail=="core publication differs from the frozen writer or summary membership"
+    ));
     assert!(
         receiver
             .take_changes(activation(1), identity(1), plan())
@@ -548,7 +340,21 @@ fn frozen_protocol_keeps_kind_specific_sources_through_delta_coalescing() {
         .publish_updates(2, vec![update(3, running(3, 2))], None, false)
         .unwrap();
     publisher
-        .publish_updates(3, vec![update(3, status(3, 3))], None, false)
+        .publish_updates(3, vec![update(3, running(3, 3))], None, false)
+        .unwrap();
+    let delta = take(&mut receiver);
+    assert_eq!(delta.tasks().len(), 1);
+    tracker.observe(&delta).unwrap();
+    assert_eq!(
+        tracker.execution_verdict(),
+        WriteVerdict::TaskNotFinished {
+            task: identity(3),
+            state: TaskState::Running,
+            summary_kind: Some(SummaryKind::DeleteVerification),
+        }
+    );
+    publisher
+        .publish_updates(4, vec![update(3, status(3, 4))], None, false)
         .unwrap();
     tracker.observe(&take(&mut receiver)).unwrap();
     assert_eq!(tracker.execution_verdict(), WriteVerdict::Complete);

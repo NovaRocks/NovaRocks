@@ -44,9 +44,8 @@ pub trait BoundedRootReadPort: Send + Sync + 'static {
         physical_guard: ResultWindowAlias,
     ) -> Pin<
         Box<
-            dyn Future<
-                    Output = Result<RetainedRootReply, crate::coordination::RootResultFetchFailure>,
-                > + Send
+            dyn Future<Output = Result<RetainedRootReply, super::RootResultFetchFailure>>
+                + Send
                 + 'static,
         >,
     >;

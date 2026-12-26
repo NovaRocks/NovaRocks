@@ -50,6 +50,7 @@ use crate::task_execution::{
 };
 use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::delivery::{RootRelayBinding, RootRelayFrontier};
 use novarocks_coordination::{
     AttemptSchedule, ExecutionSchedulingFacts, FragmentSchedulingFacts, PlanSeal,
 };
@@ -61,13 +62,9 @@ use novarocks_proto::{
     catalog::CatalogSet,
     novarocks::{QueryOptions, RuntimeFilterContribution},
 };
-use novarocks_query::{
-    api::{
-        ActivatedAttempt, AttemptActivationFuture, AttemptConvergenceFuture,
-        AttemptPreparationError, AttemptPreparationPort, AttemptPreparationWork,
-        DormantAttemptOwner,
-    },
-    coordination::{RootRelayBinding, RootRelayFrontier},
+use novarocks_query::api::{
+    ActivatedAttempt, AttemptActivationFuture, AttemptConvergenceFuture, AttemptPreparationError,
+    AttemptPreparationPort, AttemptPreparationWork, DormantAttemptOwner,
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
@@ -107,7 +104,7 @@ pub(crate) struct RecipeObservation {
     pub(crate) handoff_binding_gate: Mutex<Option<Arc<OriginalHandoffBindingGate>>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) protocol:
-        Mutex<Option<crate::task_execution::protocol_facts::AttemptProtocolObservation>>,
+        Mutex<Option<novarocks_coordination::protocol_facts::AttemptProtocolObservation>>,
     /// Passive same-watch alias only; it never keeps an AP/LP Source alive.
     pub(crate) profile_observer:
         Mutex<Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>>,
@@ -279,6 +276,7 @@ pub(crate) struct ProtocolChainRecipe {
 pub(crate) enum RecipeWriteProtocolRoles {
     UpstreamWriters,
     IndependentSummarySource,
+    WriterCountsAndSeparateVerification,
 }
 impl RecipeRoot {
     /// Seal the complete original no-expression component program through the
@@ -572,6 +570,16 @@ impl RecipeRoot {
         match roles {
             RecipeWriteProtocolRoles::UpstreamWriters => {
                 inputs.writers = [leaf, middle].into();
+            }
+            RecipeWriteProtocolRoles::WriterCountsAndSeparateVerification => {
+                use novarocks_result_types::SummaryKind;
+                inputs.writers = [middle].into();
+                inputs
+                    .summary_sources
+                    .insert(SummaryKind::WriteCounts, [middle].into());
+                inputs
+                    .summary_sources
+                    .insert(SummaryKind::DeleteVerification, [leaf].into());
             }
             RecipeWriteProtocolRoles::IndependentSummarySource => {
                 inputs.writers = [middle].into();

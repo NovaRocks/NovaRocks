@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [features]
+test-support = []
 
 [dependencies]
 novarocks-access-control.workspace = true
@@ -66,6 +67,7 @@ tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 runtime-inputs = []
 env-inputs = []
 ignored = [
+    { filter = "test(=attempt_handoff::tests::loom_claim_and_retirement_move_the_original_payload_exactly_once)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
     { filter = "test(=query_control::tests::command_progress::loom_command_cut_and_return_share_the_original_decision)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
     { filter = "test(=query_control::tests::command_progress::loom_expiry_rechecks_phase_and_takeover_waits_for_turn_return)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
     { filter = "test(=query_control::tests::command_progress::loom_last_removal_after_subscription_wakes_drain)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },

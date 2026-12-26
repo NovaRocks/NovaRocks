@@ -316,7 +316,7 @@ impl StreamedComputationCutHandle {
     /// private token identifies the original producer.
     pub(crate) async fn retire_after_pump_exit(
         &self,
-        cut: super::coordination::StreamedRowsComputedCut,
+        cut: super::coordination::StatementProducerCut,
     ) -> Result<(), WorkError> {
         if !cut.is_for(self) {
             return Err(WorkError::Conflict);

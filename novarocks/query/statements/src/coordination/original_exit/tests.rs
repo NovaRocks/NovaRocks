@@ -251,7 +251,7 @@ fn install_only_role_completion_keeps_nonempty_backend_body_until_actual_runtime
         }
         fn consume(
             &self,
-            _: crate::api::InternalConsumerActivation,
+            _: novarocks_coordination::delivery::InternalConsumerActivation,
         ) -> crate::api::InternalConsumerFuture {
             panic!("no consumer computation is issued by this body-lifetime fixture");
         }
@@ -320,7 +320,7 @@ impl crate::api::InternalComputationConsumer for BodyConsumerProbe {
     }
     fn consume(
         &self,
-        _: crate::api::InternalConsumerActivation,
+        _: novarocks_coordination::delivery::InternalConsumerActivation,
     ) -> crate::api::InternalConsumerFuture {
         panic!("body-close unit fixture must not issue a consumer future");
     }

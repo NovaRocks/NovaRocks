@@ -604,3 +604,11 @@ impl PublicationOperation {
         }
     }
 }
+
+impl novarocks_coordination::delivery::ClientFailure for StatementDecision {
+    fn fail(&self, error: novarocks_coordination_types::QueryExecutionError) {
+        self.fail(crate::session_outcome::governed_query_execution_error(
+            error,
+        ));
+    }
+}

@@ -23,8 +23,8 @@ use crate::query_execution::{
     statistics::{StatisticsArtifactList, StatisticsRootResultDecoder},
     write_result::RootWriteResultDecoder,
 };
+use novarocks_coordination::delivery::{RetainedRootReply, RootReplyView};
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_query::api::{RetainedRootReply, RootReplyView};
 
 /// The actual Internal domain retains typed sources through its CPU result.
 /// Legacy diagnostic-only domains keep their original projection separately.

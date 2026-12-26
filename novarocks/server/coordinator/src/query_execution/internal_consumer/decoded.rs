@@ -19,15 +19,15 @@
 
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
 use novarocks_coordination::PlanSeal;
+use novarocks_coordination::delivery::{
+    ComputationReadySource, ComputationReadyToken, InternalConsumerActivation,
+    InternalResultDelivery, InternalResultStream, ResultRowCarrier,
+};
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    api::{
-        ComputationReadySource, ComputationReadyToken, InternalComputationConsumer,
-        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
-        InternalResultStream, QueryExecutionError, ResultRowCarrier,
-    },
+    api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
     cancellation::{QueryCancellationReason, QueryCancellationView},
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
@@ -49,7 +49,6 @@ use crate::{
         },
     },
     rpc::data_runtime::CoordinatorDataRuntime,
-    task_execution::protocol_facts::AttemptProtocolFactsReceiver,
 };
 
 /// The stable statement owner retains this exact CPU custody alongside the
@@ -404,7 +403,7 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                 // Only the actual claimed source can reserve this receiving slot.
                 holder.reserve(binding)?;
                 owns_activation = true;
-                let (mut protocol, credentials, _profile) = handoff.into_parts();
+                let (mut protocol, credentials, _profile) = handoff.into_resources().into_parts();
                 let initial = protocol
                     .changed(binding.activation, binding.root, binding.plan)
                     .await
@@ -623,3 +622,5 @@ fn cluster_memory_failure_survives_decoded_consumer_cancellation() {
         );
     }
 }
+
+use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;

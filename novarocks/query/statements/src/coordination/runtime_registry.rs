@@ -23,12 +23,13 @@
 
 mod memory;
 mod runtime_installed;
-use crate::api::logical_runtime::{
-    InstalledLogicalExecution as InstalledRuntime, LogicalExit, LogicalSourceKind,
-};
 #[cfg(test)]
-use crate::api::logical_runtime::{LogicalHostFact, LogicalJoinReadiness};
+use crate::api::logical_runtime::LogicalJoinReadiness;
+use crate::api::logical_runtime::{InstalledLogicalExecution as InstalledRuntime, LogicalExit};
 pub use memory::*;
+#[cfg(test)]
+use novarocks_coordination::logical_source::LogicalHostFact;
+use novarocks_coordination::logical_source::LogicalSourceKind;
 use runtime_installed::{RuntimeCarrier, RuntimeInstalledEntry};
 
 use std::collections::{BTreeMap, BTreeSet};

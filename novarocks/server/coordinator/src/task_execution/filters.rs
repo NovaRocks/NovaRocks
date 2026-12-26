@@ -25,7 +25,6 @@ use crate::{
         feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
         scan_inquiry::ScanInquiry,
     },
-    task_execution::error::{TaskExecutionError, project_task_error},
 };
 
 use novarocks_attempt::{
@@ -127,3 +126,5 @@ impl FilterOwner for Feedback {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_coordination::error::{TaskExecutionError, project_task_error};

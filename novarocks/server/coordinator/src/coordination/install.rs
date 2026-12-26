@@ -53,7 +53,7 @@ pub(crate) struct Binding {
     pub(crate) activation: AttemptActivationIdentity,
     pub(crate) slot: Arc<ActivationSlot>,
     #[cfg(test)]
-    pub(crate) consumer: Weak<novarocks_query::coordination::executor::ConsumerExecutor>,
+    pub(crate) consumer: Weak<novarocks_coordination::delivery::ConsumerExecutor>,
 }
 
 pub(crate) struct Installer {

@@ -26,13 +26,10 @@ use novarocks_workload_control::{
 };
 use tokio::sync::watch;
 
-use crate::api::result::{
-    EndDelivery, QueryResultTransport, ResultDelivery, ResultDeliveryDisposition,
-    ResultDeliveryReceipt,
-};
-use crate::api::{
-    ExecutionOutput, ExecutionOutputObligation, QueryExecutionError, QueryResultStream,
-    ResultField, ResultSchema,
+use crate::api::{ExecutionOutputObligation, QueryExecutionError};
+use novarocks_coordination::delivery::{ExecutionOutput, ResultField, ResultSchema};
+use novarocks_coordination::delivery::{
+    QueryResultTransport, ResultDelivery, ResultDeliveryDisposition, ResultDeliveryReceipt,
 };
 
 /// Test-only observation of one move-only protocol delivery.
@@ -62,7 +59,7 @@ impl TestResultDeliveryReceipt {
     }
 }
 
-/// Feature-gated producer for exercising a real [`QueryResultStream`] from a
+/// Feature-gated producer for exercising a real [`novarocks_coordination::delivery::QueryResultStream`] from a
 /// role adapter without exposing production construction authority.
 pub struct ResultStreamTestProducer {
     execution_id: QueryExecutionId,
@@ -94,7 +91,7 @@ impl ResultStreamTestProducer {
             fields,
             delivery_capacity,
             resource_config,
-            crate::api::ResultRowCarrier::relayed(
+            novarocks_coordination::delivery::ResultRowCarrier::relayed(
                 novarocks_result_types::RootOutputKind::ClientRows,
                 Some(
                     novarocks_result_types::ClientRowProfile::try_new(
@@ -112,7 +109,7 @@ impl ResultStreamTestProducer {
         fields: Vec<ResultField>,
         delivery_capacity: usize,
         resource_config: ResourceConfig,
-        carrier: crate::api::ResultRowCarrier,
+        carrier: novarocks_coordination::delivery::ResultRowCarrier,
     ) -> Result<
         (
             Self,
@@ -133,7 +130,7 @@ impl ResultStreamTestProducer {
             .expect("test result root work is admitted");
         let window = capacity.as_ref().map(|capacity| {
             let class = match carrier {
-                crate::api::ResultRowCarrier::Relayed {
+                novarocks_coordination::delivery::ResultRowCarrier::Relayed {
                     kind: novarocks_result_types::RootOutputKind::ClientRows,
                     ..
                 } => novarocks_workload_control::ResultWindowClass::Client,
@@ -144,12 +141,13 @@ impl ResultStreamTestProducer {
                 .expect("test root window")
         });
         let schema = ResultSchema::new(fields);
-        let (transport, schema_receipt, failure, stream) = QueryResultStream::try_channel(
-            execution_id.query_id(),
-            schema,
-            carrier,
-            delivery_capacity,
-        )?;
+        let (transport, schema_receipt, failure, stream) =
+            novarocks_coordination::delivery::testing::channel(
+                execution_id.query_id(),
+                schema,
+                carrier,
+                delivery_capacity,
+            )?;
         let obligation = ExecutionOutputObligation::new(
             root.owner.cancellation_requester(),
             ExecutionOutput::Rows(stream),
@@ -259,7 +257,7 @@ impl ResultStreamTestProducer {
             }
             _ => 4096,
         };
-        let retained = crate::api::RetainedRootReply::try_new(
+        let retained = novarocks_coordination::delivery::RetainedRootReply::try_new(
             novarocks_execution_types::root_result::RootReadResponse::Reply(reply),
             window.retain_alias(),
             backing,
@@ -270,7 +268,7 @@ impl ResultStreamTestProducer {
                 error.to_string(),
             )
         })?;
-        let (delivery, receipt) = crate::api::RootSegmentDelivery::try_new(
+        let (delivery, receipt) = novarocks_coordination::delivery::testing::segment(
             self.execution_id,
             ResultPacketSequence::new(sequence),
             retained,
@@ -290,8 +288,8 @@ impl ResultStreamTestProducer {
         &self,
         replies: [novarocks_execution_types::root_result::RootResultReply; 2],
     ) -> Result<TestResultDeliveryReceipt, QueryExecutionError> {
-        use crate::api::{
-            ResidentRootSegment, RetainedRootReply, RootRelayResidentWindow, RootReplyView,
+        use novarocks_coordination::delivery::{
+            RetainedRootReply, RootRelayResidentWindow, RootReplyView,
         };
         use novarocks_result_types::{
             ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
@@ -351,17 +349,18 @@ impl ResultStreamTestProducer {
                 .map_err(|_| invalid())?
                 .after();
             let rows = after.completed_rows() - cursor.completed_rows();
-            if !resident.publish(ResidentRootSegment {
+            if !novarocks_coordination::delivery::testing::publish(
+                &resident,
                 sequence,
-                reply: retained.clone(),
-                client_rows: Some((profile, cursor)),
+                retained.clone(),
+                (profile, cursor),
                 rows,
-            }) {
+                index == 0,
+            ) {
                 return Err(invalid());
             }
             if index == 0 {
-                let _original_delivering = resident.take().ok_or_else(invalid)?;
-                delivery = Some(crate::api::RootSegmentDelivery::try_new(
+                delivery = Some(novarocks_coordination::delivery::testing::segment(
                     self.execution_id,
                     ResultPacketSequence::new(0),
                     retained,
@@ -376,14 +375,18 @@ impl ResultStreamTestProducer {
         let permit = self.transport.reserve_owned().await?;
         self.transport.enqueue(
             permit,
-            ResultDelivery::Segment(delivery.with_resident_window(resident)),
+            ResultDelivery::Segment(novarocks_coordination::delivery::testing::with_window(
+                delivery, resident,
+            )),
         );
         Ok(TestResultDeliveryReceipt(receipt))
     }
 
     pub async fn enqueue_end(&self, sequence: u64) -> TestResultDeliveryReceipt {
-        let (delivery, receipt) =
-            EndDelivery::success_eof(self.execution_id, ResultPacketSequence::new(sequence));
+        let (delivery, receipt) = novarocks_coordination::delivery::testing::end(
+            self.execution_id,
+            ResultPacketSequence::new(sequence),
+        );
         let permit = self
             .transport
             .reserve_owned()

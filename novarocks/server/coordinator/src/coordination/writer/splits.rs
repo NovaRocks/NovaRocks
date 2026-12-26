@@ -136,7 +136,7 @@ pub(crate) fn prepare(
         published,
     )
 }
-pub(crate) fn start_jobs(
+pub(in crate::coordination) fn start_jobs(
     supply: &mut SplitSupply,
     now: MonotonicInstant,
     jobs: &mut BTreeMap<SplitJobId, Running<SplitJobKind>>,

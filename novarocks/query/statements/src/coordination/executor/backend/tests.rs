@@ -204,8 +204,8 @@ fn already_expired_work_receives_no_fresh_window() {
     );
     assert!(absolute <= Instant::now());
 }
-fn ack_failure() -> crate::coordination::RootResultFetchFailure {
-    crate::coordination::RootResultFetchFailure::fatal(ExecutionFailureInput::new(
+fn ack_failure() -> novarocks_coordination::delivery::RootResultFetchFailure {
+    novarocks_coordination::delivery::RootResultFetchFailure::fatal(ExecutionFailureInput::new(
         QueryFailureReason::ResultProtocol.failure_fact(),
         SafeDetail::truncating("original final ACK refusal"),
         ExecutionFailureSite::Coordinator,
@@ -1022,7 +1022,7 @@ impl fmt::Debug for ScriptedOriginalConsumer {
     }
 }
 struct ScriptedConsumerFuture {
-    activation: Option<crate::api::InternalConsumerActivation>,
+    activation: Option<novarocks_coordination::delivery::InternalConsumerActivation>,
     mode: ConsumerScript,
     window: Option<novarocks_workload_control::ResultWindowAlias>,
     drops: Arc<AtomicUsize>,
@@ -1034,9 +1034,8 @@ impl Future for ScriptedConsumerFuture {
     type Output = Result<(), QueryExecutionError>;
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
         let original = self.activation.as_ref().unwrap();
-        assert_eq!(original.stream.activation(), activation());
-        assert_eq!(original.source.activation(), activation());
-        assert_eq!(original.source.root(), root());
+        assert!(original.matches(activation()));
+        assert_eq!(original.root(), root());
         if self.mode.poll_panics() {
             let payload = ConsumerOriginalCause {
                 label: "original consumer poll cause",
@@ -1072,7 +1071,7 @@ impl crate::api::InternalComputationConsumer for ScriptedOriginalConsumer {
     }
     fn consume(
         &self,
-        activation: crate::api::InternalConsumerActivation,
+        activation: novarocks_coordination::delivery::InternalConsumerActivation,
     ) -> crate::api::InternalConsumerFuture {
         self.factory_calls.fetch_add(1, Ordering::SeqCst);
         if self.mode.factory_panics() {
@@ -1094,18 +1093,19 @@ impl crate::api::InternalComputationConsumer for ScriptedOriginalConsumer {
     }
 }
 
-struct ConsumerFacts(tokio::sync::mpsc::UnboundedSender<crate::api::LogicalHostFact>);
+struct ConsumerFacts(
+    tokio::sync::mpsc::UnboundedSender<novarocks_coordination::logical_source::LogicalHostFact>,
+);
 
 async fn original_consumer_tail_for_join_fixture(
-    owner: &Arc<super::super::consumer::ConsumerExecutor>,
+    owner: &Arc<novarocks_coordination::delivery::ConsumerExecutor>,
     source: &Arc<OriginalLogicalExit>,
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
     activity: crate::admitted_query_context::ResultCapacityActivityLease,
     consumer: Arc<dyn crate::api::InternalComputationConsumer>,
 ) -> Arc<OriginalTailSlot> {
-    let input = owner.bind_internal(activation, root).unwrap();
-    let exit = input.supervise_exit().await.unwrap();
+    let (input, exit) = owner.bind_for_test(activation, root).await.unwrap();
     Arc::new(OriginalTailSlot {
         activation,
         root,
@@ -1131,9 +1131,9 @@ async fn original_consumer_tail_for_join_fixture(
         original_exit: Arc::downgrade(source),
     })
 }
-fn consumer_owner_for_join_fixture() -> Arc<super::super::consumer::ConsumerExecutor> {
+fn consumer_owner_for_join_fixture() -> Arc<novarocks_coordination::delivery::ConsumerExecutor> {
     Arc::new(
-        super::super::consumer::ConsumerExecutor::new_internal(
+        novarocks_coordination::delivery::ConsumerExecutor::new_internal(
             activation(),
             novarocks_logical_execution::start::RootCarrier {
                 kind: novarocks_result_types::RootOutputKind::CountOnly,
@@ -1175,7 +1175,7 @@ impl crate::api::InternalComputationConsumer for HeldAttemptConsumerForJoin {
     }
     fn consume(
         &self,
-        original: crate::api::InternalConsumerActivation,
+        original: novarocks_coordination::delivery::InternalConsumerActivation,
     ) -> crate::api::InternalConsumerFuture {
         let entered = self.entered.lock().unwrap().take().unwrap();
         let gate = self.gate.lock().unwrap().take().unwrap();
@@ -1282,7 +1282,7 @@ impl crate::api::InternalComputationConsumer for OpaqueConsumerReceiptForJoin {
     }
     fn consume(
         &self,
-        original: crate::api::InternalConsumerActivation,
+        original: novarocks_coordination::delivery::InternalConsumerActivation,
     ) -> crate::api::InternalConsumerFuture {
         Box::pin(async move {
             drop(original);
@@ -1370,18 +1370,19 @@ async fn opaque_consumer_receipt_join_cause_survives_actual_p1_release_until_ori
     assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
 }
 
-impl crate::api::LogicalFactSource for ConsumerFacts {
+impl novarocks_coordination::logical_source::LogicalFactSource for ConsumerFacts {
     fn id(&self) -> novarocks_logical_execution::LogicalSourceId {
         novarocks_logical_execution::LogicalSourceId::new(std::num::NonZeroU64::MIN)
     }
     fn send(
         &mut self,
-        fact: crate::api::LogicalHostFact,
-    ) -> LogicalFuture<'_, Result<(), crate::api::LogicalSourceClosed>> {
+        fact: novarocks_coordination::logical_source::LogicalHostFact,
+    ) -> LogicalFuture<'_, Result<(), novarocks_coordination::logical_source::LogicalSourceClosed>>
+    {
         Box::pin(async move {
             self.0
                 .send(fact)
-                .map_err(|_| crate::api::LogicalSourceClosed)
+                .map_err(|_| novarocks_coordination::logical_source::LogicalSourceClosed)
         })
     }
 }
@@ -1389,8 +1390,8 @@ async fn poll_consumer_script_once<F: Future + ?Sized>(mut future: Pin<&mut F>) 
     std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
 }
 async fn assert_original_consumer_script(mode: ConsumerScript) {
-    use super::super::consumer::ConsumerExecutor;
-    use crate::api::LogicalHostFact;
+    use novarocks_coordination::delivery::ConsumerExecutor;
+    use novarocks_coordination::logical_source::LogicalHostFact;
     use novarocks_logical_execution::{
         LogicalSourceId,
         effect::{ConsumerEffect, InternalResponse},
@@ -1421,8 +1422,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
         .attach_source(Box::new(ConsumerFacts(facts)))
         .await
         .unwrap();
-    let input = owner.bind_internal(activation(), root()).unwrap();
-    let exit = input.supervise_exit().await.unwrap();
+    let (input, exit) = owner.bind_for_test(activation(), root()).await.unwrap();
     let primary_drops = Arc::new(AtomicUsize::new(0));
     let cleanup_drops = Arc::new(AtomicUsize::new(0));
     let future_drops = Arc::new(AtomicUsize::new(0));
@@ -1474,7 +1474,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     }
     .into_future();
     assert!(Arc::ptr_eq(&joined.slot, &slot));
-    let mut observer = Box::pin(owner.observe_internal_source_exit(activation()));
+    let mut observer = Box::pin(owner.observe_exit_for_test(activation()));
     assert!(
         poll_consumer_script_once(observer.as_mut())
             .await
@@ -1765,7 +1765,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         Some(QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap());
     session.set_result_capacity_in(&mut binding);
     assert!(binding.is_none());
-    let reply = crate::api::RetainedRootReply::try_new(
+    let reply = novarocks_coordination::delivery::RetainedRootReply::try_new(
         RootReadResponse::Reply(RootResultReply {
             root_task: root(),
             profile: RootProfileId::V1,
@@ -2131,14 +2131,17 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         drops: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
     }
-    impl crate::api::BoundedRootReadPort for OriginalReadPort {
+    impl novarocks_coordination::delivery::BoundedRootReadPort for OriginalReadPort {
         fn read(
             &self,
             _: novarocks_execution_types::root_result::RootResultRead,
             _: novarocks_workload_control::ResultWindowAlias,
         ) -> LogicalFuture<
             'static,
-            Result<crate::api::RetainedRootReply, crate::coordination::RootResultFetchFailure>,
+            Result<
+                novarocks_coordination::delivery::RetainedRootReply,
+                novarocks_coordination::delivery::RootResultFetchFailure,
+            >,
         > {
             self.reads.fetch_add(1, Ordering::SeqCst);
             panic!("return-custody test must not issue Root IO");
@@ -2159,7 +2162,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         }
     }
     struct OriginalRowsDormant {
-        binding: Option<crate::coordination::RootRelayBinding>,
+        binding: Option<novarocks_coordination::delivery::RootRelayBinding>,
         calls: Arc<AtomicUsize>,
         owner_drops: Arc<AtomicUsize>,
         raw_drops: Arc<AtomicUsize>,
@@ -2316,9 +2319,9 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
     });
     let exact_port = Arc::downgrade(&port);
     let address = Arc::as_ptr(&port) as usize;
-    let binding = crate::coordination::RootRelayBinding {
+    let binding = novarocks_coordination::delivery::RootRelayBinding {
         port,
-        frontier: crate::coordination::RootRelayFrontier::new(
+        frontier: novarocks_coordination::delivery::RootRelayFrontier::new(
             exact_schedule.root(),
             novarocks_result_types::RootProfileId::V1,
             novarocks_result_types::RootOutputKind::ClientRows,

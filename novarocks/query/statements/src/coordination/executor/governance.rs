@@ -18,11 +18,12 @@
 //! Executes decisions on the original workload objects. The FE carrier owns
 //! execution and reports result and actual capture exit separately.
 
-use super::ExecutorStep;
 use crate::{
-    api::{QueryExecutionError, logical_runtime::LogicalFuture},
+    api::QueryExecutionError,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite},
 };
+use novarocks_coordination::logical_source::ExecutorStep;
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{
     SafeDetail,

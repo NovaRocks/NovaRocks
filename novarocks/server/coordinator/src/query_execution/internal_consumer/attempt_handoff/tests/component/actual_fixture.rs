@@ -18,6 +18,8 @@
 //! Actual original handoff through the existing QA/LP/AP recipe and consumer.
 //! The owner-only Pending/duplicate/stale checks supply no Ready capability.
 use super::super::super::*;
+use novarocks_query::attempt_handoff::testing::Offer;
+type Cell = Offer<AttemptHandoffResources>;
 use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalHandoffBindingGate, OriginalHandoffStage, OriginalRecipeContext,
     OriginalRecipeDiagnostics, OriginalRecipeOperands, PreparedOriginalRecipeProcess, RecipeRoot,
@@ -30,9 +32,9 @@ use crate::query_execution::internal_consumer::profile::{
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
+use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_query::{
-    admitted_query_context::QueryResultCapacityBinding,
-    api::{ComputationReadyToken, ExecutionOutputObligation},
+    admitted_query_context::QueryResultCapacityBinding, api::ExecutionOutputObligation,
     coordination::LogicalExecutionSupervisor,
 };
 use novarocks_workload_control::{
@@ -40,7 +42,7 @@ use novarocks_workload_control::{
     WorkRequest, WorkScope, WorkloadControl,
 };
 use std::{
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, OnceLock},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -78,14 +80,14 @@ struct HandoffCase {
     data: CoordinatorDataRuntime,
     peer: Option<Loopback>,
     gate: Arc<OriginalHandoffBindingGate>,
-    mailbox: Weak<Mailbox>,
+    mailbox: AttemptHandoffReserveView,
     source_exited: bool,
 }
 impl HandoffCase {
     async fn install_retained(
         pair: (AttemptHandoffOfferPort, AttemptHandoffClaimPort),
     ) -> RetainedHandoffCase {
-        let mailbox = Arc::downgrade(&pair.1.mailbox);
+        let mailbox = pair.1.view_for_test();
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
@@ -174,7 +176,7 @@ impl HandoffCase {
             source_exited: false,
         })))
     }
-    async fn staged_then_original_bind(&mut self) -> (OriginalHandoffStage, Arc<Cell>) {
+    async fn staged_then_original_bind(&mut self) -> (OriginalHandoffStage, Cell) {
         let gate = self.gate.clone();
         let weak = self.mailbox.clone();
         let probe = self.logical.as_ref().unwrap().probe.clone();
@@ -200,32 +202,21 @@ impl HandoffCase {
             tokio::task::yield_now().await;
         };
         let mailbox = weak
-            .upgrade()
+            .inspect()
             .expect("the fixed consumer still owns the original directory");
-        let cell = mailbox.offer.get().unwrap().clone();
-        {
-            let state = cell.state.lock().unwrap();
-            let State::Staged(frozen) = &*state else {
-                panic!("same resources must be staged, not bound");
-            };
-            assert_eq!(frozen.root, stage.root);
-            assert_eq!(frozen.plan, stage.plan);
+        let cell = mailbox.offer();
+        cell.staged(|root, plan, resources| {
+            assert_eq!(root, stage.root);
+            assert_eq!(plan, stage.plan);
             let expected = probe.credentials.lock().unwrap().clone().unwrap();
             assert!(std::ptr::eq(
-                Arc::as_ptr(frozen.resources.credentials.as_ref().unwrap()),
+                Arc::as_ptr(resources.credentials.as_ref().unwrap()),
                 expected.as_ptr()
             ));
-            assert!(frozen.resources.profile.is_some());
-        }
+            assert!(resources.profile.is_some());
+        });
         {
-            let pending = claim_exact(
-                mailbox.clone(),
-                ClaimKey {
-                    activation: stage.activation,
-                    root: stage.root,
-                    plan: stage.plan,
-                },
-            );
+            let pending = mailbox.claim(stage.activation, stage.root, stage.plan);
             tokio::pin!(pending);
             assert!(
                 futures::poll!(pending.as_mut()).is_pending(),
@@ -284,7 +275,7 @@ impl HandoffCase {
     async fn wait_claimed_and_actual_read(&mut self, cell: &Cell) {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
-            let claimed = matches!(*cell.state.lock().unwrap(), State::Claimed(_));
+            let claimed = cell.claimed();
             if claimed
                 && self
                     .peer
@@ -490,11 +481,11 @@ pub(super) async fn staged_original_bundle() {
     let view = offers.reserve_view();
     // The original owner-level Claim endpoint keeps this same reference
     // directory for the duplicate check, as in the original component test.
-    let directory = claims.mailbox.clone();
+    let directory = claims.directory_for_test();
     let mut case = HandoffCase::install_retained((offers, claims)).await;
     let original = case.0.as_mut().unwrap();
     assert!(
-        view.mailbox.upgrade().is_some(),
+        view.inspect().is_some(),
         "same reference directory remains after original offers moves"
     );
     let (stage, cell) = original.staged_then_original_bind().await;
@@ -502,22 +493,16 @@ pub(super) async fn staged_original_bundle() {
     let ready = original.wait_ready().await;
     assert_eq!(ready.activation(), stage.activation);
     assert_eq!(ready.root(), stage.root);
-    assert!(matches!(*cell.state.lock().unwrap(), State::Claimed(_)));
+    assert!(cell.claimed());
     assert!(
-        claim_exact(
-            directory.clone(),
-            ClaimKey {
-                activation: stage.activation,
-                root: stage.root,
-                plan: stage.plan
-            }
-        )
-        .await
-        .is_err(),
+        directory
+            .claim(stage.activation, stage.root, stage.plan)
+            .await
+            .is_err(),
         "same actual handoff is consumed once"
     );
     original.finish_source_keep_ready().await;
-    assert!(matches!(*cell.state.lock().unwrap(), State::Claimed(_)));
+    assert!(cell.claimed());
     let expected = original
         .logical
         .as_ref()
@@ -548,21 +533,21 @@ pub(super) async fn staged_original_bundle() {
 
 pub(super) async fn claimed_original_bundle() {
     let (offers, claims) = attempt_handoff_mailbox();
-    let directory = claims.mailbox.clone();
+    let directory = claims.directory_for_test();
     let mut retained = HandoffCase::install_retained((offers, claims)).await;
     let original = retained.0.as_mut().unwrap();
     let (stage, cell) = original.staged_then_original_bind().await;
     let _release = original.configure_original_root(true);
     original.wait_claimed_and_actual_read(&cell).await;
-    let key = ClaimKey {
-        activation: stage.activation,
-        root: stage.root,
-        plan: stage.plan,
-    };
-    assert!(claim_exact(directory.clone(), key).await.is_err());
-    assert!(directory.reserve(key.activation.execution()).is_err());
-    cell.close(Closed::OwnerConverging);
-    assert!(matches!(*cell.state.lock().unwrap(), State::Claimed(_)));
+    assert!(
+        directory
+            .claim(stage.activation, stage.root, stage.plan)
+            .await
+            .is_err()
+    );
+    assert!(directory.reserve(stage.activation.execution()).is_err());
+    cell.retire();
+    assert!(cell.claimed());
     let protocol = original
         .logical
         .as_ref()
@@ -625,7 +610,7 @@ pub(super) async fn claimed_original_bundle() {
         storage.as_ptr()
     ));
     original.finish_source_keep_ready().await;
-    assert!(matches!(*cell.state.lock().unwrap(), State::Claimed(_)));
+    assert!(cell.claimed());
     original.finish_all().await;
     drop(retained.0.take());
     assert!(storage.upgrade().is_none());

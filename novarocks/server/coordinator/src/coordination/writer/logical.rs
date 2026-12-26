@@ -18,6 +18,8 @@
 //! The four statement executors retain their owners and decide whether work waits.
 
 use super::*;
+use novarocks_coordination::delivery::ComputationReadyToken;
+use novarocks_coordination::logical_source::ExecutorStep;
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_execution_types::{
     SafeDetail,
@@ -29,7 +31,6 @@ use novarocks_logical_execution::{
     },
     input::{ActionResult, BackendFact, ConsumerFact, FailureReport, RelayFact},
 };
-use novarocks_query::{api::ComputationReadyToken, coordination::executor::ExecutorStep};
 use std::num::NonZeroU16;
 
 pub(in crate::coordination) fn infrastructure(detail: impl AsRef<str>) -> QueryExecutionError {

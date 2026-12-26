@@ -18,9 +18,9 @@
 //! Polling claims the only tail original. Keep it here even before the job is started.
 
 use super::*;
-use novarocks_query::coordination::{
-    StreamedRowsComputedCut,
-    executor::{OriginalTailJoinObligation, OriginalTailKind, OriginalTailWorkObligation},
+use novarocks_coordination::delivery::StreamedRowsComputedCut;
+use novarocks_query::coordination::executor::{
+    OriginalTailJoinObligation, OriginalTailKind, OriginalTailWorkObligation,
 };
 
 #[derive(Default)]

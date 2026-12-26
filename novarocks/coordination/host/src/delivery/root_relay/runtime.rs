@@ -17,10 +17,10 @@
 
 //! Original root read bindings, typed failures and producer-exit cuts.
 
-use crate::api::{BoundedRootReadPort, QueryExecutionError};
+use crate::delivery::BoundedRootReadPort;
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_execution_types::TaskIdentity;
-use novarocks_workload_control::WorkError;
+use novarocks_coordination_types::QueryExecutionError;
+
 use std::sync::Arc;
 
 /// Typed adapter failure, its original failure class and whether the same
@@ -28,17 +28,17 @@ use std::sync::Arc;
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootResultFetchFailure {
-    pub(in crate::coordination) error: QueryExecutionError,
+    pub(crate) error: QueryExecutionError,
     retryable: bool,
 }
 impl RootResultFetchFailure {
-    pub fn fatal(input: crate::execution_error::ExecutionFailureInput) -> Self {
+    pub fn fatal(input: novarocks_coordination_types::ExecutionFailureInput) -> Self {
         Self {
             error: QueryExecutionError::from_execution(input),
             retryable: false,
         }
     }
-    pub fn transient(input: crate::execution_error::ExecutionFailureInput) -> Self {
+    pub fn transient(input: novarocks_coordination_types::ExecutionFailureInput) -> Self {
         Self {
             error: QueryExecutionError::from_execution(input),
             retryable: true,
@@ -47,7 +47,7 @@ impl RootResultFetchFailure {
     pub const fn is_retryable(&self) -> bool {
         self.retryable
     }
-    pub fn input(&self) -> &crate::execution_error::ExecutionFailureInput {
+    pub fn input(&self) -> &novarocks_coordination_types::ExecutionFailureInput {
         self.error
             .execution_failure()
             .expect("typed constructor retains its original failure input")
@@ -70,42 +70,4 @@ pub struct RootRelayBinding {
     pub max_wait: std::time::Duration,
     /// How long consecutive transient read failures may last.
     pub error_window: std::time::Duration,
-}
-
-/// Minted only after this original pump consumed Root End, drained its
-/// real delivery/read slots and obtained its accepted completion or exact Internal Ready. Moving this
-/// token out is not P retirement: the original exit owner consumes it only
-/// after the relay work and its captures have actually returned.
-pub struct StreamedRowsComputedCut {
-    source: crate::admitted_query_context::StreamedComputationCutHandle,
-    _activation: novarocks_coordination_types::AttemptActivationIdentity,
-    _root: TaskIdentity,
-    sealing: Result<(), WorkError>,
-}
-impl StreamedRowsComputedCut {
-    pub(crate) fn new(
-        source: crate::admitted_query_context::StreamedComputationCutHandle,
-        activation: novarocks_coordination_types::AttemptActivationIdentity,
-        root: TaskIdentity,
-    ) -> Self {
-        let sealing = source.seal_producer();
-        Self {
-            source,
-            _activation: activation,
-            _root: root,
-            sealing,
-        }
-    }
-
-    pub(crate) fn is_for(
-        &self,
-        source: &crate::admitted_query_context::StreamedComputationCutHandle,
-    ) -> bool {
-        self.source.same_source(source)
-    }
-    pub async fn retire_after_pump_exit(self) -> Result<(), WorkError> {
-        self.sealing.clone()?;
-        let source = self.source.clone();
-        source.retire_after_pump_exit(self).await
-    }
 }

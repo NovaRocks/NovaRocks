@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::api::logical_runtime::LogicalHostFact;
+use novarocks_coordination::logical_source::LogicalHostFact;
 use novarocks_logical_execution::LogicalSourceId;
 use novarocks_workload_control::{
     ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,

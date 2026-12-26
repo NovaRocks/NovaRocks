@@ -52,7 +52,7 @@ use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::{TaskManifestBinding, ValidatedSubmission};
 #[cfg(test)]
 use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
-use crate::task_execution::error::TaskExecutionError;
+use novarocks_coordination::error::TaskExecutionError;
 use novarocks_coordination::graph::{TaskPlanFacts, TaskPlanSource};
 
 use novarocks_coordination::{

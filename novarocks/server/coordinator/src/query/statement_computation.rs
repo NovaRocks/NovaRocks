@@ -32,12 +32,10 @@ use crate::query_execution::{
     },
     maintenance::io_admission::MetadataIoAdmission,
 };
+use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    api::{
-        ComputationReadyToken, ExecutionOutputObligation, ReservedExecutionIdentity,
-        StatementBackendHealthFailure,
-    },
+    api::{ExecutionOutputObligation, ReservedExecutionIdentity, StatementBackendHealthFailure},
     session_control::GovernedActionContext,
     statement_workers::{StatementWorkers, WorkerRequirement, WorkerWaitError},
 };

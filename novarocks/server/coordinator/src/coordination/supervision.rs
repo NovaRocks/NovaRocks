@@ -36,13 +36,11 @@ use novarocks_attempt::port_projection;
 use novarocks_coordination::closing::CleanupRequest;
 use novarocks_coordination::closing::resend;
 use novarocks_coordination::closing::resend::NodeResult;
+use novarocks_coordination::logical_source::LogicalSourceClosed;
 use novarocks_coordination::subscription::read_record::SubscriptionEvent;
 use novarocks_coordination_types::{MonotonicInstant, QueryExecutionError};
 use novarocks_execution_types::{NodeExecutionRef, failure::FailureClass};
-use novarocks_query::api::{
-    StatementBackendHealthFailure,
-    logical_runtime::{LogicalExit, LogicalSourceClosed},
-};
+use novarocks_query::api::{StatementBackendHealthFailure, logical_runtime::LogicalExit};
 use std::{collections::BTreeMap, future::poll_fn, panic::AssertUnwindSafe, sync::Arc};
 use tokio::sync::oneshot;
 

@@ -17,10 +17,7 @@
 
 //! Publication of protocol facts to the original statement.
 
-use super::{
-    error::TaskExecutionError, manifest_projection::ManifestPublications,
-    protocol_facts::AttemptProtocolFactsPublisher,
-};
+use super::manifest_projection::ManifestPublications;
 use crate::query_execution::logical_binding::OriginalAttemptObservation;
 use novarocks_attempt::{
     effect::Publication,
@@ -29,10 +26,10 @@ use novarocks_attempt::{
     },
     input::{ExecutorFact, PublicationApplied},
 };
+use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
-    api::ComputationReadyToken,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
     query_control::{StatementExecutionError, StatementExecutionWriter},
 };
@@ -248,3 +245,9 @@ impl Publications {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_coordination::error::TaskExecutionError;
+type AttemptProtocolFactsPublisher =
+    novarocks_coordination::protocol_facts::AttemptProtocolFactsPublisher<
+        novarocks_query::query_control::StatementExecutionWriter,
+    >;

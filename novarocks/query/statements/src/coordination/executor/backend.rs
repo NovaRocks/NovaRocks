@@ -18,10 +18,7 @@
 //! Backend actions retain the original tickets, owners and borrowed-future causes.
 //! The FE carrier supplies work credentials and observes actual work joins.
 
-use super::ExecutorStep;
-use crate::api::{
-    BackendRowsAttemptRuntime, LogicalFuture, QueryExecutionError, QueryExecutionErrorKind,
-};
+use crate::api::{BackendRowsAttemptRuntime, QueryExecutionError, QueryExecutionErrorKind};
 use crate::coordination::{
     LogicalExecutionRegistration, LogicalExecutionRuntimeRegistryHandle,
     backend_active_custody::BackendActivationReturnObligation,
@@ -30,6 +27,8 @@ use crate::coordination::{
 use novarocks_coordination::AttemptSchedule;
 #[cfg(test)]
 use novarocks_coordination::build_attempt_schedule;
+use novarocks_coordination::logical_source::ExecutorStep;
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicClock,
     MonotonicInstant, QueryFailureReason,
@@ -73,15 +72,14 @@ type OriginalJoinFailure = Arc<dyn Error + Send + Sync>;
 /// Original per-attempt consumer input, not an execution grant or identity.
 struct OriginalConsumerStart {
     consumer: Arc<dyn crate::api::InternalComputationConsumer>,
-    activation: crate::api::InternalConsumerActivation,
-    exit: crate::api::InternalConsumerExitReporter,
+    activation: novarocks_coordination::delivery::InternalConsumerActivation,
+    exit: novarocks_coordination::delivery::InternalConsumerExitReporter,
     activity: Option<crate::admitted_query_context::ResultCapacityActivityLease>,
 }
-pub(crate) type RootAckFuture = LogicalFuture<
-    'static,
-    Result<crate::api::RetainedRootReply, crate::coordination::RootResultFetchFailure>,
->;
-
+use novarocks_coordination::delivery::{
+    InternalConsumerActivation, InternalConsumerExitReporter, RelayBackend, RootAckFuture,
+    RootRelayBinding, SealProducer,
+};
 /// Exactly two causes per original future: factory/poll and subsequent destruction.
 #[derive(Default)]
 struct FutureCauses {
@@ -189,7 +187,7 @@ struct ActiveOriginal {
     owner: Arc<AsyncMutex<BackendActivationReturnObligation>>,
     rows: Option<BackendRowsAttemptRuntime>,
     terminal_cut: Option<(MonotonicInstant, MonotonicInstant)>,
-    computation_ready: Option<crate::api::ComputationReadyToken>,
+    computation_ready: Option<novarocks_coordination::delivery::ComputationReadyToken>,
     run_started: bool,
     resources_exited: bool,
     cleanup_adopted: bool,
@@ -438,7 +436,8 @@ impl BackendExecutor {
     pub fn original_computation_ready(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> Result<Option<crate::api::ComputationReadyToken>, QueryExecutionError> {
+    ) -> Result<Option<novarocks_coordination::delivery::ComputationReadyToken>, QueryExecutionError>
+    {
         let original = self
             .lock()
             .active(activation)
@@ -541,7 +540,8 @@ impl BackendExecutor {
                 }
             }
             BackendEffect::RecordComputationReady { cut } => {
-                let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
+                let token =
+                    novarocks_coordination::delivery::ComputationReadyToken::from_runtime_cut(cut);
                 {
                     let mut storage = self.lock();
                     if cut.activation != self.initial_activation
@@ -1123,9 +1123,13 @@ enum OriginalTailInput {
 struct OriginalTailState {
     phase: TailPhase,
     input: Option<OriginalTailInput>,
-    ack_result:
-        Option<Result<crate::api::RetainedRootReply, crate::coordination::RootResultFetchFailure>>,
-    ack_failure: Option<crate::coordination::RootResultFetchFailure>,
+    ack_result: Option<
+        Result<
+            novarocks_coordination::delivery::RetainedRootReply,
+            novarocks_coordination::delivery::RootResultFetchFailure,
+        >,
+    >,
+    ack_failure: Option<novarocks_coordination::delivery::RootResultFetchFailure>,
     consumer_result: Option<Result<(), QueryExecutionError>>,
     activity: Option<crate::admitted_query_context::ResultCapacityActivityLease>,
     cleanup_returned: bool,
@@ -1346,13 +1350,13 @@ impl BackendExecutor {
         &self,
         identity: AttemptActivationIdentity,
         incoming: &mut Option<(
-            crate::api::InternalConsumerActivation,
-            crate::api::InternalConsumerExitReporter,
+            novarocks_coordination::delivery::InternalConsumerActivation,
+            novarocks_coordination::delivery::InternalConsumerExitReporter,
         )>,
     ) -> Result<(), QueryExecutionError> {
-        let matching = incoming.as_ref().is_some_and(|(activation, _)| {
-            activation.source.activation() == identity && activation.stream.activation() == identity
-        });
+        let matching = incoming
+            .as_ref()
+            .is_some_and(|(activation, _)| activation.matches(identity));
         if !matching {
             return Err(protocol("bound consumer has another activation identity"));
         }
@@ -1413,10 +1417,8 @@ impl BackendExecutor {
         let input = incoming
             .as_ref()
             .ok_or_else(|| protocol("original consumer input is absent"))?;
-        let root = input.activation.source.root();
-        if input.activation.source.activation() != activation
-            || input.activation.stream.activation() != activation
-        {
+        let root = input.activation.root();
+        if !input.activation.matches(activation) {
             return Err(protocol(
                 "original consumer stream and source have different activation identities",
             ));
@@ -1595,5 +1597,39 @@ impl crate::api::BackendInstalledAttemptPort for UnboundInstalledAttemptPort {
                 ),
             )
         })
+    }
+}
+
+impl RelayBackend for BackendExecutor {
+    fn take_rows(
+        &self,
+        activation: AttemptActivationIdentity,
+    ) -> Result<Option<RootRelayBinding>, QueryExecutionError> {
+        Ok(self.take_rows(activation)?.map(|rows| rows.binding))
+    }
+    fn streamed_computation_cut_handle(&self) -> LogicalFuture<'_, Option<SealProducer>> {
+        Box::pin(async move {
+            let source = self.streamed_computation_cut_handle().await?;
+            let seal: SealProducer = Box::new(move |activation, root| {
+                let cut = crate::coordination::StatementProducerCut::new(source, activation, root);
+                Box::pin(cut.retire_after_pump_exit())
+            });
+            Some(seal)
+        })
+    }
+    fn stage_supervised_consumer_in<'a>(
+        &'a self,
+        activation: AttemptActivationIdentity,
+        incoming: &'a mut Option<(InternalConsumerActivation, InternalConsumerExitReporter)>,
+    ) -> LogicalFuture<'a, Result<(), QueryExecutionError>> {
+        Box::pin(self.stage_supervised_consumer_in(activation, incoming))
+    }
+    fn stage_root_ack_in(
+        &self,
+        activation: AttemptActivationIdentity,
+        root: TaskIdentity,
+        incoming: &mut Option<RootAckFuture>,
+    ) -> Result<(), QueryExecutionError> {
+        self.stage_root_ack_in(activation, root, incoming)
     }
 }

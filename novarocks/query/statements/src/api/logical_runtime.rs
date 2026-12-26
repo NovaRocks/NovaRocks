@@ -18,132 +18,22 @@
 //! Query application contracts for an installed logical execution.
 
 pub use crate::coordination::LogicalRegistryCommit;
-use crate::coordination::executor::ConsumerObservationPort;
 use crate::coordination::executor::LogicalExecutors;
 use futures::future::BoxFuture;
+use novarocks_coordination::delivery::ConsumerObservationPort;
 use novarocks_coordination_types::{AttemptActivationIdentity, QueryExecutionError};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::{
-    LogicalRequestToken, LogicalSourceId,
-    cancel::LogicalCancellationReason,
-    input::{InternalRequest, LogicalInput, RegistryClose, RelayRequest},
+    input::RegistryClose,
     start::{LogicalStart, StartRefusal},
 };
 use novarocks_workload_control::WorkCancellationRequester;
 use std::{
-    future::Future,
-    pin::Pin,
     sync::Arc,
     task::{Context, Poll},
 };
 
-pub type LogicalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// The registered source determines which inputs it can submit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LogicalSourceKind {
-    AttemptData(AttemptActivationIdentity),
-    Cancellation,
-    Consumer,
-    Registry,
-}
-
-/// Continuous sources use this envelope. The writer handles each job
-/// result separately, together with its original action.
-#[derive(Clone, Debug)]
-pub enum LogicalHostFact {
-    Relay {
-        token: LogicalRequestToken,
-        activation: AttemptActivationIdentity,
-        request: RelayRequest,
-    },
-    Internal {
-        token: LogicalRequestToken,
-        activation: AttemptActivationIdentity,
-        request: InternalRequest,
-    },
-    Cancelled(LogicalCancellationReason),
-    RegistryJoinReadiness {
-        token: LogicalRequestToken,
-        close_ingress: bool,
-    },
-    ConsumerClosed,
-}
-
-impl LogicalHostFact {
-    /// Identity is attached by the registered inlet, never minted by a payload.
-    pub fn into_input(self, source: LogicalSourceId) -> LogicalInput {
-        match self {
-            Self::Relay {
-                token,
-                activation,
-                request,
-            } => LogicalInput::Relay {
-                source,
-                token,
-                activation,
-                request,
-            },
-            Self::Internal {
-                token,
-                activation,
-                request,
-            } => LogicalInput::Internal {
-                source,
-                token,
-                activation,
-                request,
-            },
-            Self::Cancelled(reason) => LogicalInput::Cancelled(reason),
-            Self::RegistryJoinReadiness {
-                token,
-                close_ingress,
-            } => LogicalInput::RegistryJoinReadiness {
-                source,
-                token,
-                close_ingress,
-            },
-            Self::ConsumerClosed => LogicalInput::ConsumerClosed { source },
-        }
-    }
-    pub fn belongs_to(&self, kind: LogicalSourceKind) -> bool {
-        match (self, kind) {
-            (Self::Relay { activation, .. }, LogicalSourceKind::AttemptData(expected)) => {
-                *activation == expected
-            }
-            (Self::Internal { .. } | Self::ConsumerClosed, LogicalSourceKind::Consumer)
-            | (Self::Cancelled(_), LogicalSourceKind::Cancellation)
-            | (Self::RegistryJoinReadiness { .. }, LogicalSourceKind::Registry) => true,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalSourceClosed;
-impl std::fmt::Display for LogicalSourceClosed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("original logical source is closed")
-    }
-}
-impl std::error::Error for LogicalSourceClosed {}
-
-/// Failure to acquire a source is a registration-contract error, never Busy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LogicalSourceRefusal {
-    AlreadyTaken,
-    ForeignActivation,
-    Closed,
-}
-
-pub trait LogicalFactSource: Send {
-    fn id(&self) -> LogicalSourceId;
-    /// Waits for this source's original standing position to retire. No retry,
-    /// polling, fresh queue or caller-selected capacity exists on this port.
-    fn send(&mut self, fact: LogicalHostFact)
-    -> LogicalFuture<'_, Result<(), LogicalSourceClosed>>;
-}
-
+use novarocks_coordination::logical_source::*;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LogicalInstallRefusal {
     InvalidStart(StartRefusal),

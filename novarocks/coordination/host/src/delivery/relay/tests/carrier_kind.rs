@@ -19,8 +19,8 @@ use super::super::{protocol, validate_binding};
 use super::{
     OriginalWindow, Port, activation, binding, original_consumer, original_window, profile,
 };
-use crate::coordination::{RootRelayBinding, RootRelayFrontier};
-use crate::execution_error::ExecutionFailurePresentation;
+use crate::delivery::{RootRelayBinding, RootRelayFrontier};
+
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_failure_types::FailureProjection;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
@@ -80,10 +80,6 @@ async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
         QueryFailureReason::ResultProtocol.failure_fact()
     );
     assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
-    assert_eq!(
-        (input.descriptor().errno, input.descriptor().sqlstate),
-        (1105, "HY000")
-    );
     assert_eq!(
         refusal,
         protocol("relay identity differs from its original root, carrier or window")

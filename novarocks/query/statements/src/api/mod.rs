@@ -24,7 +24,7 @@ mod local_owned;
 mod local_result;
 mod local_result_buffer;
 pub(crate) mod result;
-mod root_delivery;
+
 mod statement;
 
 pub use backend::*;
@@ -36,7 +36,7 @@ pub use local_owned::*;
 pub use local_result::*;
 pub use local_result_buffer::{LocalResultBuffer, PreparedLocalArrow};
 pub use result::*;
-pub use root_delivery::*;
+
 pub use statement::*;
 
 pub use crate::execution_error::{

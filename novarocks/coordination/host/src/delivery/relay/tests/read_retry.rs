@@ -18,7 +18,9 @@
 //! clock advances only when the relay has nothing left but its own timer.
 
 use super::*;
-use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
+use novarocks_coordination_types::{
+    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+};
 use novarocks_execution_types::{SafeDetail, failure::FailureClass};
 use novarocks_logical_execution::input::FailureReport;
 use tokio::time::Instant;
@@ -308,4 +310,33 @@ async fn a_failure_that_cannot_heal_is_reported_after_one_read() {
     let error = pumped.err().expect("a refusal ends the relay");
     assert_eq!(error.error.execution_failure().unwrap().fact(), fact);
     assert_eq!(wanted(&port), [1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_third_reply_retries_only_that_segment_after_the_second_receipt() {
+    const THIRD: &[u8] = &[1, 0, 0, 0, b'c'];
+    let relay = Relay::new(
+        KIND,
+        vec![
+            rows(1, FIRST, None),
+            rows(2, SECOND, None),
+            rows(3, THIRD, Some((4, 3))),
+        ],
+    )
+    .await;
+    relay
+        .port
+        .script([Scripted::Outcome, Scripted::Outcome, lost()]);
+    let (pumped, delivered, port) = relay.run().await;
+    let (end, ack, summary) = pumped.unwrap().unwrap();
+    assert_eq!(
+        port.requests(),
+        [(Some(1), 0), (Some(2), 0), (Some(3), 1), (Some(3), 2)]
+    );
+    assert_eq!(delivered, [FIRST, SECOND, THIRD]);
+    assert_eq!(summary.accepted_packets, 3);
+    assert_eq!(summary.delivered_through, Some(2));
+    assert_eq!(end.sequence, id(4));
+    assert_eq!(end.output_rows, 3);
+    assert!(ack.is_some());
 }

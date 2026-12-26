@@ -21,11 +21,11 @@ pub(super) mod scopes;
 
 use novarocks_coordination::send::job::SendJob;
 
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination::{subscription::read_record::StreamKey, subscription::reader::Reader};
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_logical_execution::LogicalActionId;
-use novarocks_query::api::LogicalFuture;
 
 #[derive(Clone, Copy)]
 pub(super) enum StatementJob {

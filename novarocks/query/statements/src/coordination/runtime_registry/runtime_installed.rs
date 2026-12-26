@@ -18,11 +18,13 @@
 //! Registry custody of one FE-runtime registration and one ordered Registry
 //! source. Borrowed waiter cancellation never drops the original send future.
 use super::*;
-#[cfg(test)]
-use crate::api::logical_runtime::LogicalHostFact;
 use crate::api::logical_runtime::{
-    InstalledLogicalExecution as InstalledRuntime, LogicalExit, LogicalFactSource, LogicalFuture,
-    LogicalJoinReadiness, LogicalSourceClosed,
+    InstalledLogicalExecution as InstalledRuntime, LogicalExit, LogicalJoinReadiness,
+};
+#[cfg(test)]
+use novarocks_coordination::logical_source::LogicalHostFact;
+use novarocks_coordination::logical_source::{
+    LogicalFactSource, LogicalFuture, LogicalSourceClosed,
 };
 use std::{
     collections::VecDeque,

@@ -20,7 +20,8 @@
 use super::super::jobs::scopes::Scopes;
 use super::*;
 use futures::task::AtomicWaker;
-use novarocks_query::api::logical_runtime::{InstalledLogicalExecution, LogicalSourceKind};
+use novarocks_coordination::logical_source::LogicalSourceKind;
+use novarocks_query::api::logical_runtime::InstalledLogicalExecution;
 use std::future::{pending, poll_fn};
 use tokio::sync::watch;
 
@@ -87,7 +88,7 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
                 match message {
                     Message::Statement(_, reply) => {
                         let _ = reply.send(Err(
-                            novarocks_query::api::logical_runtime::LogicalSourceClosed,
+                            novarocks_coordination::logical_source::LogicalSourceClosed,
                         ));
                     }
                     Message::Registry(_, reply) => {

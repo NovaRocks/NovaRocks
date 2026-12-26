@@ -18,7 +18,6 @@
 //! Original frozen graph and manifest contracts, preserved through logical cutover.
 
 use super::creation::tests as creation_tests;
-use super::error::TaskExecutionError;
 use crate::query_execution::artifact::{FragmentId, TaskManifestBinding};
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
@@ -26,6 +25,7 @@ use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
 use novarocks_attempt::{effect::OperationIntent, input::OperationReply};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_coordination::error::TaskExecutionError;
 use novarocks_coordination::graph::StaticSinkTarget;
 use novarocks_coordination::graph::{
     TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,

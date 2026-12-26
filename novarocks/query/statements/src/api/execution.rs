@@ -17,16 +17,19 @@
 
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
-use novarocks_workload_control::{CancellationReason, WorkCancellationRequester, WorkOwner};
+#[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
+use novarocks_coordination::delivery::ExecutionControl;
+use novarocks_coordination::delivery::StartedOutput;
+#[cfg(test)]
+use novarocks_workload_control::CancellationReason;
+use novarocks_workload_control::WorkOwner;
 
 #[cfg(test)]
 use super::BackendExecutionContractError;
-use super::{
-    AttemptPreparationPort, BackendLogicalExecutionSeed, ComputationReadyToken,
-    InternalComputationConsumer,
-};
+use super::{AttemptPreparationPort, BackendLogicalExecutionSeed, InternalComputationConsumer};
 use crate::admitted_query_context::QueryResultCapacityBinding;
 use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
+use novarocks_coordination::delivery::ComputationReadyToken;
 
 /// A product-independent query operation.
 ///
@@ -466,29 +469,6 @@ impl QueryExecutionClient {
     }
 }
 
-/// Driver-owned control of a running logical execution.
-pub trait ExecutionControl: Send + 'static {
-    fn request_cancel(&self) -> Result<(), QueryExecutionError>;
-}
-
-impl ExecutionControl for WorkCancellationRequester {
-    fn request_cancel(&self) -> Result<(), QueryExecutionError> {
-        self.request(CancellationReason::Requested)
-            .map_err(|error| {
-                use novarocks_execution_types::failure::FailureProjection;
-                QueryExecutionError::from_execution(
-                    crate::execution_error::ExecutionFailureInput::new(
-                        error.failure_fact(),
-                        novarocks_execution_types::SafeDetail::truncating(
-                            "query workload control refused the cancellation request",
-                        ),
-                        crate::execution_error::ExecutionFailureSite::Coordinator,
-                    ),
-                )
-            })
-    }
-}
-
 /// Move-only checked obligation for the initial logical execution output.
 ///
 /// In the Rows phase this retains the original result consumer and its schema
@@ -509,34 +489,23 @@ impl ExecutionControl for WorkCancellationRequester {
 /// }
 /// ```
 pub struct ExecutionOutputObligation {
-    control: Box<dyn ExecutionControl>,
-    output: Option<crate::api::ExecutionOutput>,
-    ready: Option<ComputationReadyToken>,
+    started: StartedOutput,
     original_exit: Option<LogicalExecutionExitObserver>,
 }
-
 impl ExecutionOutputObligation {
-    pub(crate) fn new(control: impl ExecutionControl, output: crate::api::ExecutionOutput) -> Self {
+    pub(crate) fn from_start(started: StartedOutput) -> Self {
         Self {
-            control: Box::new(control),
-            output: Some(output),
-            ready: None,
+            started,
             original_exit: None,
         }
     }
-
-    pub(crate) fn computation_ready(
+    #[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
+    pub(crate) fn new(
         control: impl ExecutionControl,
-        token: ComputationReadyToken,
+        output: novarocks_coordination::delivery::ExecutionOutput,
     ) -> Self {
-        Self {
-            control: Box::new(control),
-            output: None,
-            ready: Some(token),
-            original_exit: None,
-        }
+        Self::from_start(StartedOutput::for_test(control, output))
     }
-
     pub(crate) fn retain_original_exit(&mut self, observer: LogicalExecutionExitObserver) {
         assert!(self.original_exit.is_none());
         self.original_exit = Some(observer);
@@ -547,21 +516,21 @@ impl ExecutionOutputObligation {
     }
     /// Observes the accepted computation cut without granting publication rights.
     pub const fn ready_token(&self) -> Option<&ComputationReadyToken> {
-        self.ready.as_ref()
+        self.started.ready_token()
     }
 
     pub fn request_cancel(&self) -> Result<(), QueryExecutionError> {
-        self.control.request_cancel()
+        self.started.request_cancel()
     }
 
     /// Transfers the single result consumer to the protocol/application owner.
     /// Cancellation remains available on this handle while that output is in
     /// use, and taking it twice cannot create another consumer.
     pub(crate) fn has_rows_output(&self) -> bool {
-        matches!(self.output, Some(crate::api::ExecutionOutput::Rows(_)))
+        self.started.has_rows_output()
     }
-    pub fn take_output(&mut self) -> Option<crate::api::ExecutionOutput> {
-        self.output.take()
+    pub fn take_output(&mut self) -> Option<novarocks_coordination::delivery::ExecutionOutput> {
+        self.started.take_output()
     }
 }
 
@@ -573,7 +542,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::api::ExecutionOutput;
+    use novarocks_coordination::delivery::ExecutionOutput;
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
@@ -594,6 +563,7 @@ mod tests {
             RecordingControl(Arc::clone(&cancelled)),
             ExecutionOutput::Completion,
         );
+        assert!(obligation.take_exit_observer().is_none());
         assert!(matches!(
             obligation.take_output(),
             Some(ExecutionOutput::Completion)

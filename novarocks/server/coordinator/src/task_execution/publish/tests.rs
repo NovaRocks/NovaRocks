@@ -19,7 +19,6 @@
 
 use super::*;
 use crate::task_execution::{
-    protocol_facts::AttemptProtocolFactsReceiver,
     send::tests::action,
     statement::tests::fixtures::with_statement,
     tests::{start, unstarted_chain_graph},
@@ -277,3 +276,5 @@ fn unobserved_attempt_is_recorded_only_when_started() {
     });
     assert_eq!(snapshot.nodes, None);
 }
+
+use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;

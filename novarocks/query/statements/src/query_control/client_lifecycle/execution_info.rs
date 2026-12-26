@@ -1941,3 +1941,31 @@ fn info_retention_bytes(info: &FinalTaskInfo) -> Option<u64> {
 fn add(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     left?.checked_add(right?)
 }
+impl novarocks_coordination::protocol_facts::StatementTasks for StatementExecutionWriter {
+    type Observation = StatementTaskObservation;
+    fn observation(
+        identity: TaskIdentity,
+        accepted: Option<bool>,
+        status: Option<Arc<TaskStatus>>,
+    ) -> Self::Observation {
+        StatementTaskObservation {
+            identity,
+            status,
+            acceptance: accepted.map(|accepted| {
+                if accepted {
+                    StatementTaskAcceptance::Accepted
+                } else {
+                    StatementTaskAcceptance::Rejected
+                }
+            }),
+        }
+    }
+    fn observe_tasks(
+        &self,
+        changes: Vec<Self::Observation>,
+    ) -> Result<(), novarocks_coordination::error::TaskExecutionError> {
+        StatementExecutionWriter::observe_tasks(self, changes).map_err(|error| {
+            novarocks_coordination::error::TaskExecutionError::Schedule(error.to_string())
+        })
+    }
+}

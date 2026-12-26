@@ -20,6 +20,7 @@
 use super::jobs::SplitJobId;
 use crate::query_execution::split_assignment::source::SplitJobResult;
 use crate::task_execution::filters::FilterResult;
+use novarocks_coordination::logical_source::LogicalSourceClosed;
 use novarocks_coordination::send::report::SendReport;
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_coordination::subscription::read_record::{
@@ -30,7 +31,7 @@ use novarocks_logical_execution::{
     LogicalActionId,
     input::{ActionResult, LogicalInput},
 };
-use novarocks_query::api::logical_runtime::{LogicalJoinReadiness, LogicalSourceClosed};
+use novarocks_query::api::logical_runtime::LogicalJoinReadiness;
 use parking_lot::Mutex;
 use std::{collections::VecDeque, sync::Arc};
 use tokio::sync::{Notify, oneshot};

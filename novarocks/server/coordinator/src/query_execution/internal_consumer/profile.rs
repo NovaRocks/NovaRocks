@@ -20,16 +20,16 @@
 use std::sync::{Arc, Mutex};
 
 use novarocks_coordination::PlanSeal;
+use novarocks_coordination::delivery::{
+    ComputationReadySource, ComputationReadyToken, InternalConsumerActivation,
+    InternalResultDelivery, ResultRowCarrier,
+};
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{
     SafeDetail, TaskIdentity, failure::FailureProjection, root_result::RootResultEnd,
 };
 use novarocks_query::{
-    api::{
-        ComputationReadySource, ComputationReadyToken, InternalComputationConsumer,
-        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
-        QueryExecutionError, ResultRowCarrier,
-    },
+    api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
@@ -45,10 +45,7 @@ use crate::{
         lifecycle_plan::AttemptCredentialStorage,
         logical_execution::{ComputationDiagnostics, PreparedLogicalComputation},
     },
-    task_execution::{
-        profile_diagnostics::{ProfileDiagnosticObserver, ProfileDiagnosticSnapshot},
-        protocol_facts::AttemptProtocolProvenance,
-    },
+    task_execution::profile_diagnostics::{ProfileDiagnosticObserver, ProfileDiagnosticSnapshot},
 };
 
 /// Absence of diagnostics never changes an already accepted computation cut.
@@ -466,7 +463,7 @@ impl InternalComputationConsumer for ProfileComputationConsumer {
             }
             // Check the complete source before consuming the sole receiving slot.
             receiving.reserve(binding)?;
-            let (mut protocol, credentials, observer) = original.into_parts();
+            let (mut protocol, credentials, observer) = original.into_resources().into_parts();
             let initial = protocol
                 .changed(binding.activation, binding.root, binding.plan)
                 .await
@@ -520,3 +517,5 @@ fn profile_error(message: &'static str) -> QueryExecutionError {
         ExecutionFailureSite::Coordinator,
     ))
 }
+
+use novarocks_coordination::protocol_facts::AttemptProtocolProvenance;

@@ -540,8 +540,7 @@ async fn missing_material_cannot_dispatch_and_waiting_creations_keep_their_admis
         );
         assert_eq!(
             failures.project_failure(original).unwrap(),
-            crate::task_execution::error::TaskExecutionError::Workload(WorkError::NotReady)
-                .preparation_input()
+            novarocks_coordination::intent::workload_failure(&WorkError::NotReady)
         );
         assert!(matches!(
             fact.reply.result,

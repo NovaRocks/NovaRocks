@@ -54,6 +54,7 @@ use novarocks_attempt::{
     failure::HostFailureRef,
     input::{AttemptInput, ExecutorFact},
 };
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination::send::report::SendFailures;
 use novarocks_coordination::send::report::SendState;
 use novarocks_coordination::subscription::read_record::{ReadPermit, Reception, StreamKey};
@@ -69,7 +70,7 @@ use novarocks_logical_execution::{
     start::LogicalStart,
 };
 use novarocks_query::{
-    api::{LogicalFuture, StatementBackendHealthFailure, logical_runtime::LogicalJoinReadiness},
+    api::{StatementBackendHealthFailure, logical_runtime::LogicalJoinReadiness},
     coordination::executor::LogicalExecutors,
 };
 use std::{

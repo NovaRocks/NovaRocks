@@ -23,12 +23,14 @@ use super::{
     writer::Registry,
 };
 use futures::{FutureExt, task::AtomicWaker};
+use novarocks_coordination::logical_source::{
+    LogicalFactSource, LogicalFuture, LogicalHostFact, LogicalSourceClosed, LogicalSourceKind,
+    LogicalSourceRefusal,
+};
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_logical_execution::{LogicalRequestToken, LogicalSourceId, input::RegistryClose};
 use novarocks_query::api::logical_runtime::{
-    InstalledLogicalExecution, LogicalExit, LogicalFactSource, LogicalFuture, LogicalHostFact,
-    LogicalJoinReadiness, LogicalRegistryCommit, LogicalSourceClosed, LogicalSourceKind,
-    LogicalSourceRefusal,
+    InstalledLogicalExecution, LogicalExit, LogicalJoinReadiness, LogicalRegistryCommit,
 };
 use parking_lot::Mutex;
 use std::{

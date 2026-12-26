@@ -18,10 +18,14 @@
 //! Original result queues, decoded receipts and domain source capabilities.
 //! Logical decisions arrive as effects; no domain completeness rule lives here.
 
-use super::ExecutorStep;
-use crate::api::*;
+use super::*;
+use crate::{PlanSeal, logical_source::*};
+use novarocks_coordination_types::QueryExecutionError;
+/// Report only failures of a client stream that has already been exposed.
+pub trait ClientFailure: Send + Sync {
+    fn fail(&self, error: QueryExecutionError);
+}
 use futures::{FutureExt, future::Shared};
-use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, QueryFailureReason,
 };
@@ -186,13 +190,10 @@ struct Pending {
 }
 struct StartReply {
     requester: WorkCancellationRequester,
-    reply: Option<oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>>,
+    reply: Option<StartSink>,
     published: Option<Result<(), QueryExecutionError>>,
 }
-type StartHandoff = (
-    oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
-    WorkCancellationRequester,
-);
+type StartHandoff = (StartSink, WorkCancellationRequester);
 impl StartReply {
     fn reserve_success(&mut self) -> Result<Option<StartHandoff>, QueryExecutionError> {
         match &self.published {
@@ -258,7 +259,7 @@ pub struct ConsumerExecutor {
     plan: Option<PlanSeal>,
     capacity: Option<NonZeroUsize>,
     internal_mode: bool,
-    statement: Option<Arc<crate::cancellation::StatementDecision>>,
+    statement: Option<Arc<dyn ClientFailure>>,
     state: Mutex<State>,
     source: AsyncMutex<Option<Box<dyn LogicalFactSource>>>,
     observations: Option<Arc<dyn ConsumerObservationPort>>,
@@ -292,10 +293,7 @@ impl ConsumerExecutor {
             observations,
         ))
     }
-    pub(crate) fn with_client_statement(
-        mut self,
-        statement: Option<Arc<crate::cancellation::StatementDecision>>,
-    ) -> Self {
+    pub fn with_client_statement(mut self, statement: Option<Arc<dyn ClientFailure>>) -> Self {
         if self.carrier.is_some_and(|carrier| {
             carrier.kind == novarocks_result_types::RootOutputKind::ClientRows
         }) {
@@ -329,7 +327,7 @@ impl ConsumerExecutor {
     pub fn new_completion(
         activation: AttemptActivationIdentity,
         requester: WorkCancellationRequester,
-        original_reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
+        original_reply: StartSink,
     ) -> Self {
         let owner = Self::new(
             activation, None, None, None, false, None, None, None, None, None,
@@ -343,11 +341,7 @@ impl ConsumerExecutor {
     }
     /// Bind the statement's SAME original reply before the carrier starts.
     /// Rows/Ready publication owns this reply; installation owns no success.
-    pub(in crate::coordination) fn with_start_reply(
-        self,
-        requester: WorkCancellationRequester,
-        reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
-    ) -> Self {
+    pub fn with_start_reply(self, requester: WorkCancellationRequester, reply: StartSink) -> Self {
         {
             let mut state = self.lock();
             assert!(
@@ -458,7 +452,7 @@ impl ConsumerExecutor {
             original.notify();
         }
         if let Some(reply) = completion {
-            let _ = reply.send(Err(error));
+            reply.send(Err(error));
         }
     }
 
@@ -532,7 +526,7 @@ impl ConsumerExecutor {
         let mut s = self.lock();
         if s.exposed { s.output.take() } else { None }
     }
-    pub(crate) fn bind_internal(
+    pub(super) fn bind_internal(
         self: &Arc<Self>,
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
@@ -590,7 +584,7 @@ impl ConsumerExecutor {
         });
         Ok(InternalConsumerActivation { stream, source })
     }
-    pub(crate) async fn register_internal(
+    pub(super) async fn register_internal(
         &self,
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
@@ -985,7 +979,7 @@ impl ConsumerExecutor {
             .await?;
         Err(error)
     }
-    pub(crate) async fn observe_internal_source_exit(
+    pub(super) async fn observe_internal_source_exit(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<(), QueryExecutionError> {
@@ -1192,9 +1186,7 @@ impl ConsumerExecutor {
             let _ = reply.send(Ok(accepted));
         }
         if let Some((reply, requester)) = start {
-            let _ = reply.send(Ok(ExecutionOutputObligation::computation_ready(
-                requester, accepted,
-            )));
+            reply.send(Ok(StartedOutput::computation_ready(requester, accepted)));
         }
         Ok(())
     }
@@ -1369,16 +1361,13 @@ impl ConsumerExecutor {
                         let stream = state.output.take().expect("validated original stream");
                         (
                             reply,
-                            ExecutionOutputObligation::new(
-                                requester,
-                                ExecutionOutput::Rows(stream),
-                            ),
+                            StartedOutput::new(requester, ExecutionOutput::Rows(stream)),
                         )
                     });
                 state.exposed = true;
                 drop(state);
                 if let Some((reply, output)) = publication {
-                    let _ = reply.send(Ok(output));
+                    reply.send(Ok(output));
                 }
                 Ok(ConsumerFact::OutputExposed)
             }
@@ -1404,17 +1393,15 @@ impl ConsumerExecutor {
                         .take()
                         .ok_or_else(|| protocol("original completion reply is absent"))?;
                     original.published = Some(Ok(()));
-                    let output = ExecutionOutputObligation::new(
-                        original.requester.clone(),
-                        ExecutionOutput::Completion,
-                    );
+                    let output =
+                        StartedOutput::new(original.requester.clone(), ExecutionOutput::Completion);
                     Some((reply, output))
                 } else {
                     None
                 };
                 drop(state);
                 if let Some((reply, output)) = publication {
-                    let _ = reply.send(Ok(output));
+                    reply.send(Ok(output));
                 }
                 Ok(ConsumerFact::Applied)
             }
@@ -1464,16 +1451,14 @@ impl ConsumerExecutor {
                     (completion, failure, internal, state.exposed)
                 };
                 if let Some(reply) = completion {
-                    let _ = reply.send(Err(error));
+                    reply.send(Err(error));
                 }
                 if let Some((failure, original)) = failure {
                     // Startup and Internal failures still belong to their original
                     // recipients. Only an exposed, uncommitted row stream reports
                     // a final failure to the statement before waking its reader.
                     if exposed && let Some(statement) = &owner.statement {
-                        statement.fail(crate::session_outcome::governed_query_execution_error(
-                            original.clone(),
-                        ));
+                        statement.fail(original.clone());
                     }
                     notify_original_failure(&failure, original);
                 }
@@ -1679,3 +1664,43 @@ async fn consumed(receipt: ResultDeliveryReceipt) -> Result<(), QueryExecutionEr
 #[cfg(test)]
 #[path = "consumer/tests.rs"]
 mod tests;
+
+#[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
+impl ConsumerExecutor {
+    pub async fn segment_for_test(
+        &self,
+        activation: AttemptActivationIdentity,
+        delivery: RootSegmentDelivery,
+        receipt: ResultDeliveryReceipt,
+    ) -> Result<(), QueryExecutionError> {
+        let slot = self.reserve_segment(activation).await?;
+        self.deliver_segment(activation, slot, delivery, receipt)
+            .await
+    }
+    pub fn end_for_test(
+        &self,
+        activation: AttemptActivationIdentity,
+        end: RootResultEnd,
+    ) -> Result<(), QueryExecutionError> {
+        self.record_end(activation, end)
+    }
+    pub async fn bind_for_test(
+        self: &Arc<Self>,
+        activation: AttemptActivationIdentity,
+        root: TaskIdentity,
+    ) -> Result<(InternalConsumerActivation, InternalConsumerExitReporter), QueryExecutionError>
+    {
+        let input = self.bind_internal(activation, root)?;
+        let exit = input.supervise_exit().await?;
+        Ok((input, exit))
+    }
+    pub async fn observe_exit_for_test(
+        &self,
+        activation: AttemptActivationIdentity,
+    ) -> Result<(), QueryExecutionError> {
+        self.observe_internal_source_exit(activation).await
+    }
+    pub fn supervised_failure_for_test(&self) -> bool {
+        self.lock().supervision.is_some()
+    }
+}

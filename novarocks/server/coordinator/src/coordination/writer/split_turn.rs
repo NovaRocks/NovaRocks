@@ -23,10 +23,7 @@ use super::super::{
 use super::{
     actions::dispose, cores::attempt_fault, logical::infrastructure, splits::SplitSupply, *,
 };
-use crate::{
-    query_execution::split_assignment::source::SplitJobResult,
-    task_execution::error::{TaskExecutionError, project_task_error},
-};
+use crate::query_execution::split_assignment::source::SplitJobResult;
 use novarocks_attempt::{
     Core,
     failure::{AttemptFailure, AttemptFailureSite, HostFailureKind, HostProjectedFailure},
@@ -203,3 +200,5 @@ pub(in crate::coordination) fn withdraw_queued(output: &mut VecDeque<Request>) {
 }
 use novarocks_coordination::split::supply::ScanAnswer;
 use novarocks_coordination::split::supply::SchedulerResult;
+
+use novarocks_coordination::error::{TaskExecutionError, project_task_error};

@@ -17,12 +17,13 @@
 
 //! Closed ownership of a Local result graph and its pure render cursor.
 
-use super::{LocalResultBuffer, LocalUtf8Column, QueryResult, ResultField};
+use super::{LocalResultBuffer, LocalUtf8Column, QueryResult};
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::buffer::ScalarBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use novarocks_coordination::delivery::ResultField;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderError, RenderTurn, RenderTurnStatus,
@@ -900,9 +901,10 @@ mod tests {
     }
     #[test]
     fn delivery_backing_counts_spare_buffers_near_collector_for_both_window_classes() {
-        use super::super::{ResultField, build_arrow_query_result};
+        use super::super::build_arrow_query_result;
         use arrow::array::{Array, StringArray};
         use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
+        use novarocks_coordination::delivery::ResultField;
 
         for class in [ResultWindowClass::Local, ResultWindowClass::Internal] {
             {
@@ -975,7 +977,7 @@ mod tests {
 
     #[test]
     fn empty_local_graph_keeps_schema_and_future_scratch_observation_until_exit() {
-        use super::super::ResultField;
+        use novarocks_coordination::delivery::ResultField;
         let (host, capacity) = fixture();
         let (root, window) = host
             .root_admission()
@@ -1080,8 +1082,9 @@ mod tests {
     }
     #[test]
     fn declared_local_primitives_keep_exact_metadata_and_shared_render_bytes() {
-        use super::super::{ResultField, build_arrow_query_result};
+        use super::super::build_arrow_query_result;
         use arrow::array::{BooleanArray, Int32Array, Int64Array, StringArray};
+        use novarocks_coordination::delivery::ResultField;
         let (host, capacity) = fixture();
         let (root, window) = host
             .root_admission()
@@ -1159,8 +1162,9 @@ mod tests {
     }
     #[test]
     fn trino_local_primitives_freeze_family_and_render_json_rows() {
-        use super::super::{ResultField, build_arrow_query_result};
+        use super::super::build_arrow_query_result;
         use arrow::array::{BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
+        use novarocks_coordination::delivery::ResultField;
         use novarocks_result_types::TrinoJsonFacts;
         let (host, capacity) = fixture();
         let (root, window) = host
@@ -1343,8 +1347,9 @@ mod tests {
 
     #[test]
     fn inconsistent_batch_and_unknown_local_type_fail_without_guessing() {
-        use super::super::{ResultField, build_arrow_query_result};
+        use super::super::build_arrow_query_result;
         use arrow::array::{Int16Array, Int64Array};
+        use novarocks_coordination::delivery::ResultField;
         let (host, capacity) = fixture();
         for mismatch in [false, true] {
             let (root, window) = host

@@ -48,15 +48,13 @@ use novarocks_attempt::{
     status_validation::verify_final_info_key,
 };
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_coordination_types::{CounterObservation, MonotonicClock};
 use novarocks_execution_types::{
     FinalTaskInfo, FinalTaskInfoKey, MaxWait, NodeExecutionRef, OperationOutcome, QueryExecutionId,
     TaskIdentity,
 };
-use novarocks_query::{
-    api::ComputationReadyToken,
-    query_control::{StatementDetailMissingReason, StatementExecutionWriter},
-};
+use novarocks_query::query_control::{StatementDetailMissingReason, StatementExecutionWriter};
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use std::{
     collections::{BTreeMap, BTreeSet},

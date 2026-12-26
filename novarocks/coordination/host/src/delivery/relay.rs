@@ -22,18 +22,13 @@
 mod read_errors;
 
 use self::read_errors::ReadErrors;
-use super::ExecutorStep;
 use super::{
-    backend::BackendExecutor,
-    consumer::{ConsumerExecutor, protocol, report},
+    consumer::{protocol, report},
+    *,
 };
-use crate::{
-    api::*,
-    coordination::{
-        RootRelayBinding, RootRelayStep, RootResultFetchFailure, StreamedRowsComputedCut,
-    },
-};
+use crate::logical_source::*;
 use novarocks_coordination_types::AttemptActivationIdentity;
+use novarocks_coordination_types::QueryExecutionError;
 use novarocks_execution_types::{
     ResultPacketSequence, TaskIdentity,
     failure::FailureProjection,
@@ -53,12 +48,42 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 
+pub type RootAckFuture = LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>>;
+type Retirement = LogicalFuture<'static, Result<(), novarocks_workload_control::WorkError>>;
+/// Seal this producer now. Its original exit owner polls retirement after Join.
+pub type SealProducer =
+    Box<dyn FnOnce(AttemptActivationIdentity, TaskIdentity) -> Retirement + Send>;
+pub struct StreamedRowsComputedCut(Retirement);
+impl StreamedRowsComputedCut {
+    pub fn retire_after_pump_exit(self) -> Retirement {
+        self.0
+    }
+}
+
+pub trait RelayBackend: Send + Sync {
+    fn take_rows(
+        &self,
+        activation: AttemptActivationIdentity,
+    ) -> Result<Option<RootRelayBinding>, QueryExecutionError>;
+    fn streamed_computation_cut_handle(&self) -> LogicalFuture<'_, Option<SealProducer>>;
+    fn stage_supervised_consumer_in<'a>(
+        &'a self,
+        activation: AttemptActivationIdentity,
+        incoming: &'a mut Option<(InternalConsumerActivation, InternalConsumerExitReporter)>,
+    ) -> LogicalFuture<'a, Result<(), QueryExecutionError>>;
+    fn stage_root_ack_in(
+        &self,
+        activation: AttemptActivationIdentity,
+        root: TaskIdentity,
+        incoming: &mut Option<RootAckFuture>,
+    ) -> Result<(), QueryExecutionError>;
+}
 struct Attempt {
     source: Option<Box<dyn LogicalFactSource>>,
     stop: watch::Sender<bool>,
     started: bool,
     cut: Option<StreamedRowsComputedCut>,
-    rejected_ack: Option<super::backend::RootAckFuture>,
+    rejected_ack: Option<RootAckFuture>,
     rejected_consumer: Option<(InternalConsumerActivation, InternalConsumerExitReporter)>,
 }
 struct Pending {
@@ -83,14 +108,14 @@ impl State {
 }
 pub struct RelayExecutor {
     scope: WorkScope,
-    backend: Arc<BackendExecutor>,
+    backend: Arc<dyn RelayBackend>,
     consumer: Arc<ConsumerExecutor>,
     state: Mutex<State>,
 }
 impl RelayExecutor {
     pub fn new(
         scope: WorkScope,
-        backend: Arc<BackendExecutor>,
+        backend: Arc<dyn RelayBackend>,
         consumer: Arc<ConsumerExecutor>,
     ) -> Self {
         Self {
@@ -265,12 +290,11 @@ impl RelayExecutor {
         if *stop.borrow() {
             return Ok(None);
         }
-        let rows = self
+        let binding = self
             .backend
             .take_rows(activation)
             .map_err(report)?
             .ok_or_else(|| report(protocol("relay Start has no original backend rows")))?;
-        let binding = rows.binding;
         let root = binding.frontier.root();
         let carrier = self.consumer.carrier().map_err(report)?;
         validate_binding(&self.scope, &self.consumer, activation, &binding).map_err(report)?;
@@ -380,7 +404,7 @@ impl RelayExecutor {
             }
         }
         if let Some(original) = computation {
-            let cut = StreamedRowsComputedCut::new(original, activation, root);
+            let cut = StreamedRowsComputedCut(original(activation, root));
             self.lock()
                 .attempt
                 .as_mut()
@@ -478,12 +502,10 @@ impl RelayExecutor {
             {
                 // Keep the optional final ACK unpolled until the logical
                 // owner has accepted success or the exact Internal Ready.
-                let read = frontier
-                    .next_read()
-                    .unwrap_or(crate::coordination::RootRelayRead {
-                        wanted: None,
-                        consumed: end.sequence.get(),
-                    });
+                let read = frontier.next_read().unwrap_or(RootRelayRead {
+                    wanted: None,
+                    consumed: end.sequence.get(),
+                });
                 let final_ack = if read.wanted.is_none() {
                     RootResultRead::try_new(
                         root,

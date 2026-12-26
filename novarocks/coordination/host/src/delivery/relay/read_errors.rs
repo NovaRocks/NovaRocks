@@ -18,7 +18,7 @@
 //! Consecutive failures of one relay's Root reads.
 
 use super::fetch_report;
-use crate::coordination::RootResultFetchFailure;
+use crate::delivery::RootResultFetchFailure;
 use novarocks_coordination_types::{ErrorWindow, MonotonicInstant, RetryVerdict};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_logical_execution::input::FailureReport;

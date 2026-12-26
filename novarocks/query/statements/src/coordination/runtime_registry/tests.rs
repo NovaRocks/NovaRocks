@@ -20,7 +20,7 @@
 mod ownership;
 
 use super::*;
-use crate::api::logical_runtime::{
+use novarocks_coordination::logical_source::{
     LogicalFactSource, LogicalFuture, LogicalSourceClosed, LogicalSourceRefusal,
 };
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, MonotonicInstant};

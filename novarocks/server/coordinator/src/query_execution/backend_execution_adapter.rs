@@ -34,6 +34,7 @@ pub(crate) mod child_tests;
 pub(crate) mod original_install_fixture;
 
 use novarocks_coordination::AttemptSchedule;
+use novarocks_coordination::delivery::{RootRelayBinding, RootRelayFrontier};
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 #[cfg(all(test, novarocks_dev_controls))]
@@ -47,7 +48,6 @@ use novarocks_query::api::{
     LogicalBackendOpenRequest, LogicalExecutionBackendPort, QueryExecutionClient,
     QueryExecutionError, QueryExecutionRequest,
 };
-use novarocks_query::coordination::{RootRelayBinding, RootRelayFrontier};
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
@@ -598,10 +598,10 @@ pub(crate) enum ProductionRootDelivery {
 }
 impl ProductionRootDelivery {
     pub(crate) fn bind(
-        carrier: novarocks_query::api::ResultRowCarrier,
+        carrier: novarocks_coordination::delivery::ResultRowCarrier,
         window: Option<novarocks_workload_control::ResultWindowAlias>,
     ) -> Result<Self, QueryExecutionError> {
-        use novarocks_query::api::ResultRowCarrier as C;
+        use novarocks_coordination::delivery::ResultRowCarrier as C;
         use novarocks_result_types::RootOutputKind as K;
         use novarocks_workload_control::ResultWindowClass as W;
         match carrier {
@@ -740,7 +740,7 @@ impl DormantManifest {
 
     fn take_protocol_facts(
         &mut self,
-    ) -> Option<crate::task_execution::protocol_facts::AttemptProtocolFactsReceiver> {
+    ) -> Option<novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver> {
         self.prepared.as_mut()?.publications.protocol_facts.take()
     }
 
@@ -2387,7 +2387,7 @@ mod tests {
     #[test]
     fn frozen_root_carrier_requires_its_exact_admitted_window_class() {
         use super::ProductionRootDelivery;
-        use novarocks_query::api::ResultRowCarrier as C;
+        use novarocks_coordination::delivery::ResultRowCarrier as C;
         use novarocks_result_types::{
             ClientRowProfile, InternalResultDomain, RootOutputKind as K, RootProfileV1 as P,
         };

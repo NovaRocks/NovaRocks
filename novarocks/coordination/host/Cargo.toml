@@ -15,6 +15,10 @@ test-support = []
 
 [dependencies]
 uuid = { workspace = true, features = ["v7"] }
+novarocks-logical-execution.workspace = true
+novarocks-scalar-types.workspace = true
+arrow.workspace = true
+
 novarocks-connector-api.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-observation-markers.workspace = true
@@ -36,6 +40,7 @@ novarocks-physical-plan.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
+bytes.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 novarocks-rpc-codec.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }

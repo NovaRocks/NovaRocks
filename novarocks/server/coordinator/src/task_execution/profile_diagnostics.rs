@@ -22,9 +22,9 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{FinalTaskInfo, OperationOutcome, TaskIdentity};
-use novarocks_query::api::ComputationReadyToken;
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use tokio::sync::watch;
 
@@ -160,13 +160,16 @@ impl ProfileDiagnosticObserver {
     pub(crate) fn current(
         &self,
         ready: ComputationReadyToken,
-    ) -> Result<Option<Arc<ProfileDiagnosticSnapshot>>, super::error::TaskExecutionError> {
+    ) -> Result<
+        Option<Arc<ProfileDiagnosticSnapshot>>,
+        novarocks_coordination::error::TaskExecutionError,
+    > {
         let current = self.snapshot.borrow().clone();
         if current
             .as_ref()
             .is_some_and(|snapshot| snapshot.ready != ready)
         {
-            return Err(super::error::TaskExecutionError::Schedule(
+            return Err(novarocks_coordination::error::TaskExecutionError::Schedule(
                 "profile diagnostics belong to another computation cut".to_owned(),
             ));
         }

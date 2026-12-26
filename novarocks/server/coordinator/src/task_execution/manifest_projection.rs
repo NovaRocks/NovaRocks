@@ -17,10 +17,6 @@
 
 //! Frozen protocol facts and original payload ownership from one bound manifest.
 
-use super::{
-    error::TaskExecutionError,
-    protocol_facts::{AttemptProtocolFactsPublisher, AttemptProtocolFactsReceiver},
-};
 use crate::query_execution::artifact::TaskManifestBinding;
 use novarocks_attempt::start::{AttemptStart, PayloadRef};
 use novarocks_coordination::activation::{
@@ -279,3 +275,10 @@ impl AttemptManifestProjection {
         })
     }
 }
+
+use novarocks_coordination::error::TaskExecutionError;
+type AttemptProtocolFactsPublisher =
+    novarocks_coordination::protocol_facts::AttemptProtocolFactsPublisher<
+        novarocks_query::query_control::StatementExecutionWriter,
+    >;
+use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;

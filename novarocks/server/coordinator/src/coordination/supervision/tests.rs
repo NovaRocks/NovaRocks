@@ -401,7 +401,7 @@ impl Rig {
 
 impl Rig {
     async fn client_interruption(mut self, fault: Fault) {
-        use novarocks_query::api::ResultDelivery;
+        use novarocks_coordination::delivery::ResultDelivery;
         let mut c = self.client_query().await;
         let slot = c.slot().slot.clone();
         slot.probe.arm(&[fault]);
@@ -451,14 +451,15 @@ impl Case {
     pub(crate) async fn client_rows(
         &mut self,
     ) -> (
-        novarocks_query::api::QueryResultStream,
+        novarocks_coordination::delivery::QueryResultStream,
         novarocks_query::api::ExecutionOutputObligation,
     ) {
         let mut handle = tokio::time::timeout(WAIT, self.logical.ready.take().unwrap())
             .await
             .unwrap()
             .unwrap();
-        let Some(novarocks_query::api::ExecutionOutput::Rows(mut rows)) = handle.take_output()
+        let Some(novarocks_coordination::delivery::ExecutionOutput::Rows(mut rows)) =
+            handle.take_output()
         else {
             panic!("expected a client stream")
         };

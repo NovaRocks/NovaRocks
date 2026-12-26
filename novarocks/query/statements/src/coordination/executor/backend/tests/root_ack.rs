@@ -17,11 +17,10 @@
 
 //! Original-port component tests; scripted runtime exit is not FA Source proof.
 use super::*;
-use crate::api::{
-    BackendInstalledAttemptPort, BoundedRootReadPort, RetainedRootReply,
-    StatementBackendHealthFailure,
-};
-use crate::coordination::{LogicalExecutionRuntimeRegistry, RootRelayBinding, RootRelayFrontier};
+use crate::api::{BackendInstalledAttemptPort, StatementBackendHealthFailure};
+use crate::coordination::LogicalExecutionRuntimeRegistry;
+use novarocks_coordination::delivery::{BoundedRootReadPort, RetainedRootReply};
+use novarocks_coordination::delivery::{RootRelayBinding, RootRelayFrontier};
 use novarocks_execution_types::root_result::{
     RootReadOutcome, RootReadResponse, RootResultRead, RootResultReply,
 };
@@ -480,14 +479,14 @@ async fn writer_records_run_and_ready_without_calling_installed_ports() {
 
 #[tokio::test]
 async fn writer_joins_relay_start_and_stop_and_replies_in_place() {
-    use crate::coordination::executor::RelayExecutor;
+    use novarocks_coordination::delivery::RelayExecutor;
     use novarocks_logical_execution::{
         LogicalRequestToken, LogicalSourceId,
         effect::{RelayEffect, RelayResponse},
     };
     let f = Fixture::new();
     let consumer = consumer_owner_for_join_fixture();
-    let activation = consumer.activation;
+    let activation = activation();
     let relay = Arc::new(RelayExecutor::new(
         f.work.owner.scope(),
         f.backend.clone(),

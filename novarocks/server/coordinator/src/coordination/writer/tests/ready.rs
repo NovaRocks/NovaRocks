@@ -29,6 +29,9 @@ use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffClaimPort, attempt_handoff_mailbox,
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
+use novarocks_coordination::delivery::{
+    ComputationReadyToken, InternalConsumerActivation, InternalResultDelivery,
+};
 use novarocks_coordination_types::ExecutionFailureSite;
 use novarocks_execution_types::{
     SafeDetail,
@@ -37,8 +40,7 @@ use novarocks_execution_types::{
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
-        ComputationReadyToken, ExecutionOutputObligation, InternalComputationConsumer,
-        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
+        ExecutionOutputObligation, InternalComputationConsumer, InternalConsumerFuture,
         QueryExecutionError, StatementBackendHealthFailure,
     },
     execution_error::ExecutionFailureInput,

@@ -17,16 +17,23 @@
 
 //! One activation's bounded, coalesced accepted Task-protocol projection.
 
-use super::completion::{WriteCompletionTracker, WriteVerdict};
 use super::error::TaskExecutionError;
-use novarocks_coordination::PlanSeal;
-use novarocks_coordination::graph::TaskGraph;
+use crate::PlanSeal;
+use crate::graph::TaskGraph;
+use novarocks_attempt::completion::{WriteCompletionTracker, WriteVerdict};
 use novarocks_coordination_types::{AttemptActivationIdentity, SelectedTaskTermination};
 use novarocks_execution_types::{QueryExecutionId, TaskId};
 use novarocks_execution_types::{TaskIdentity, TaskStatus};
-use novarocks_query::query_control::{
-    StatementExecutionWriter, StatementTaskAcceptance, StatementTaskObservation,
-};
+/// The statement side prepares its observation directly from the accepted status.
+pub trait StatementTasks {
+    type Observation;
+    fn observation(
+        identity: TaskIdentity,
+        accepted: Option<bool>,
+        status: Option<Arc<TaskStatus>>,
+    ) -> Self::Observation;
+    fn observe_tasks(&self, changes: Vec<Self::Observation>) -> Result<(), TaskExecutionError>;
+}
 use novarocks_result_types::PerKind;
 #[cfg(test)]
 use novarocks_result_types::SummaryKind;
@@ -106,7 +113,7 @@ impl FrozenAttemptProtocol {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AttemptProtocolBinding {
+pub struct AttemptProtocolBinding {
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
     plan: PlanSeal,
@@ -152,20 +159,20 @@ struct Shared {
 
 /// Latest exact status of one changed frozen slot. Missing stays explicit.
 #[derive(Debug)]
-pub(crate) struct AcceptedTaskProtocolChange {
+pub struct AcceptedTaskProtocolChange {
     index: usize,
     identity: TaskIdentity,
     status: Option<Arc<TaskStatus>>,
     writer_witness: Option<Arc<TaskStatus>>,
 }
 impl AcceptedTaskProtocolChange {
-    pub(crate) const fn index(&self) -> usize {
+    pub const fn index(&self) -> usize {
         self.index
     }
-    pub(crate) const fn identity(&self) -> TaskIdentity {
+    pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
-    pub(crate) fn status(&self) -> Option<&TaskStatus> {
+    pub fn status(&self) -> Option<&TaskStatus> {
         self.status.as_deref()
     }
 }
@@ -173,7 +180,7 @@ impl AcceptedTaskProtocolChange {
 /// Full first read, then only coalesced changed slots. All metadata is sampled
 /// under the same private lock and belongs to this one exact revision.
 #[derive(Debug)]
-pub(crate) struct AcceptedAttemptProtocolChanges {
+pub struct AcceptedAttemptProtocolChanges {
     frozen: Arc<FrozenAttemptProtocol>,
     binding: AttemptProtocolBinding,
     revision: u64,
@@ -184,20 +191,20 @@ pub(crate) struct AcceptedAttemptProtocolChanges {
     root_success_sealed: bool,
 }
 impl AcceptedAttemptProtocolChanges {
-    pub(crate) const fn revision(&self) -> u64 {
+    pub const fn revision(&self) -> u64 {
         self.revision
     }
-    pub(crate) const fn is_initial(&self) -> bool {
+    pub const fn is_initial(&self) -> bool {
         self.initial
     }
-    pub(crate) fn tasks(&self) -> &[AcceptedTaskProtocolChange] {
+    pub fn tasks(&self) -> &[AcceptedTaskProtocolChange] {
         &self.tasks
     }
-    pub(crate) fn selected_failure(&self) -> Option<&SelectedTaskTermination> {
+    pub fn selected_failure(&self) -> Option<&SelectedTaskTermination> {
         self.failure.as_ref()
     }
     #[cfg(test)]
-    pub(crate) const fn root_success_sealed(&self) -> bool {
+    pub const fn root_success_sealed(&self) -> bool {
         self.root_success_sealed
     }
 }
@@ -205,12 +212,12 @@ impl AcceptedAttemptProtocolChanges {
 /// Exact source identity retained by a domain's incremental protocol observer.
 /// Correlation values cannot substitute for this original frozen allocation.
 #[derive(Clone, Debug)]
-pub(crate) struct AttemptProtocolProvenance {
+pub struct AttemptProtocolProvenance {
     frozen: Arc<FrozenAttemptProtocol>,
     binding: AttemptProtocolBinding,
 }
 impl AttemptProtocolProvenance {
-    pub(crate) fn from_initial(
+    pub fn from_initial(
         changes: &AcceptedAttemptProtocolChanges,
     ) -> Result<Self, TaskExecutionError> {
         if !changes.is_initial() {
@@ -223,7 +230,7 @@ impl AttemptProtocolProvenance {
             binding: changes.binding,
         })
     }
-    pub(crate) fn verify(
+    pub fn verify(
         &self,
         changes: &AcceptedAttemptProtocolChanges,
     ) -> Result<(), TaskExecutionError> {
@@ -234,43 +241,43 @@ impl AttemptProtocolProvenance {
         }
         Ok(())
     }
-    pub(crate) fn tasks(&self) -> &[TaskIdentity] {
+    pub fn tasks(&self) -> &[TaskIdentity] {
         &self.frozen.tasks
     }
 }
 
 /// The attempt's original accepted-protocol publisher.
 #[derive(Debug)]
-pub(super) struct AttemptProtocolFactsPublisher {
+pub struct AttemptProtocolFactsPublisher<W: StatementTasks> {
     shared: Arc<Shared>,
     activation: Option<AttemptActivationIdentity>,
     last_owner_revision: Option<u64>,
     last_sealed: bool,
     revisions: watch::Sender<u64>,
-    statement_execution: Option<StatementExecutionWriter>,
+    statement_execution: Option<W>,
 }
 /// Move-only: exactly one consumer drains the bounded coalesced dirty set.
 /// It retains its real current facts/tracker outside the transfer lock.
 #[derive(Debug)]
-pub(crate) struct AttemptProtocolFactsReceiver {
+pub struct AttemptProtocolFactsReceiver {
     shared: Arc<Shared>,
     revisions: watch::Receiver<u64>,
     last_read: Option<u64>,
 }
 /// Passive test view of the SAME accepted AP publication store. It never
 /// consumes/reset the only receiver's dirty frontier and never keeps it alive.
-#[cfg(all(test, novarocks_dev_controls))]
+#[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
 #[derive(Clone)]
-pub(crate) struct AttemptProtocolObservation {
+pub struct AttemptProtocolObservation {
     shared: std::sync::Weak<Shared>,
 }
-#[cfg(all(test, novarocks_dev_controls))]
-pub(crate) struct AttemptProtocolObservationSnapshot {
-    pub(crate) tasks: Vec<(TaskIdentity, Option<Arc<TaskStatus>>)>,
+#[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
+pub struct AttemptProtocolObservationSnapshot {
+    pub tasks: Vec<(TaskIdentity, Option<Arc<TaskStatus>>)>,
 }
-#[cfg(all(test, novarocks_dev_controls))]
+#[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
 impl AttemptProtocolObservation {
-    pub(crate) fn snapshot(
+    pub fn snapshot(
         &self,
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
@@ -298,16 +305,16 @@ impl AttemptProtocolObservation {
         }))
     }
 }
-struct Update {
+pub struct Update {
     index: usize,
     status: Option<Arc<TaskStatus>>,
     writer_witness: Option<Arc<TaskStatus>>,
 }
-impl AttemptProtocolFactsPublisher {
+impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
     /// Freeze only the original captured diagnostic Task roster. This
     /// component author owns no creation seed, Worker fact or Ready capability.
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(super) fn for_diagnostic_metadata(
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
+    pub fn for_diagnostic_metadata(
         plan: PlanSeal,
         root: TaskIdentity,
         tasks: &[TaskIdentity],
@@ -321,7 +328,7 @@ impl AttemptProtocolFactsPublisher {
         )?))
     }
 
-    pub(super) fn for_graph(
+    pub fn for_graph(
         plan: PlanSeal,
         graph: &TaskGraph,
         writers: &BTreeSet<TaskIdentity>,
@@ -366,7 +373,7 @@ impl AttemptProtocolFactsPublisher {
         )
     }
 
-    pub(super) fn bind_statement_execution(&mut self, writer: StatementExecutionWriter) {
+    pub fn bind_statement_execution(&mut self, writer: W) {
         assert!(
             self.statement_execution.replace(writer).is_none(),
             "one observation writer for the original attempt"
@@ -374,17 +381,24 @@ impl AttemptProtocolFactsPublisher {
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(super) fn has_selected_failure(&self) -> bool {
+    pub fn has_selected_failure(&self) -> bool {
         self.shared
             .store
             .lock()
             .is_ok_and(|store| store.failure.is_some())
     }
 
-    pub(super) fn statement_execution(&self) -> Option<&StatementExecutionWriter> {
+    pub fn statement_execution(&self) -> Option<&W> {
         self.statement_execution.as_ref()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bind_for_test(
+        &mut self,
+        activation: AttemptActivationIdentity,
+    ) -> Result<(), TaskExecutionError> {
+        self.bind_identity(activation)
+    }
     fn bind_identity(
         &mut self,
         activation: AttemptActivationIdentity,
@@ -405,7 +419,7 @@ impl AttemptProtocolFactsPublisher {
     /// Apply one core-authored accepted batch through the original publisher.
     /// The original frozen allocation, PlanSeal, slot map, lock and notification
     /// remain the only publication author; this method makes no protocol decision.
-    pub(super) fn publish_core_batch(
+    pub fn publish_core_batch(
         &mut self,
         activation: AttemptActivationIdentity,
         batch: &novarocks_attempt::publication::ProtocolPublication,
@@ -439,8 +453,8 @@ impl AttemptProtocolFactsPublisher {
             let status = change.status.clone().map(Arc::new);
             if let Some(observations) = &mut statement_updates {
                 let acceptance = match (change.create_ownership_proven, change.create_rejected) {
-                    (true, false) => Some(StatementTaskAcceptance::Accepted),
-                    (false, true) => Some(StatementTaskAcceptance::Rejected),
+                    (true, false) => Some(true),
+                    (false, true) => Some(false),
                     (false, false) => None,
                     (true, true) => {
                         return Err(protocol_error(
@@ -448,11 +462,7 @@ impl AttemptProtocolFactsPublisher {
                         ));
                     }
                 };
-                observations.push(StatementTaskObservation {
-                    identity: change.identity,
-                    acceptance,
-                    status: status.clone(),
-                });
+                observations.push(W::observation(change.identity, acceptance, status.clone()));
             }
             updates.push(Update {
                 index,
@@ -470,8 +480,8 @@ impl AttemptProtocolFactsPublisher {
         Ok(applied)
     }
 
-    #[cfg(test)]
-    fn publish_updates(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_updates(
         &mut self,
         owner_revision: u64,
         updates: Vec<Update>,
@@ -487,7 +497,7 @@ impl AttemptProtocolFactsPublisher {
         updates: Vec<Update>,
         failure: Option<&SelectedTaskTermination>,
         sealed: bool,
-        statement_updates: Option<Vec<StatementTaskObservation>>,
+        statement_updates: Option<Vec<W::Observation>>,
     ) -> Result<bool, TaskExecutionError> {
         if self.unchanged(owner_revision, sealed) {
             return Ok(false);
@@ -537,9 +547,7 @@ impl AttemptProtocolFactsPublisher {
             if let Some((writer, changes)) =
                 self.statement_execution.as_ref().zip(statement_updates)
             {
-                writer
-                    .observe_tasks(changes)
-                    .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
+                writer.observe_tasks(changes)?;
             }
             for update in updates {
                 let slot = &mut store.slots[update.index];
@@ -569,19 +577,23 @@ impl AttemptProtocolFactsPublisher {
     }
 }
 impl AttemptProtocolFactsReceiver {
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) fn for_handoff_fixture(plan: PlanSeal, root: TaskIdentity) -> Self {
-        AttemptProtocolFactsPublisher::for_diagnostic_metadata(plan, root, &[root])
-            .unwrap()
-            .1
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
+    pub fn for_handoff_fixture(plan: PlanSeal, root: TaskIdentity) -> Self {
+        AttemptProtocolFactsPublisher::<testing::Unbound>::for_diagnostic_metadata(
+            plan,
+            root,
+            &[root],
+        )
+        .unwrap()
+        .1
     }
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) fn observation_for_fixture(&self) -> AttemptProtocolObservation {
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
+    pub fn observation_for_fixture(&self) -> AttemptProtocolObservation {
         AttemptProtocolObservation {
             shared: Arc::downgrade(&self.shared),
         }
     }
-    pub(crate) fn take_changes(
+    pub fn take_changes(
         &mut self,
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
@@ -632,7 +644,7 @@ impl AttemptProtocolFactsReceiver {
         self.last_read = Some(store.revision);
         Ok(Some(changes))
     }
-    pub(crate) async fn changed(
+    pub async fn changed(
         &mut self,
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
@@ -655,7 +667,7 @@ impl AttemptProtocolFactsReceiver {
 /// Consumer-owned adapter around the original writer rules. It applies only
 /// transferred deltas and never holds the protocol lock during validation.
 #[derive(Debug)]
-pub(crate) struct WriteProtocolTracker {
+pub struct WriteProtocolTracker {
     frozen: Arc<FrozenAttemptProtocol>,
     binding: AttemptProtocolBinding,
     revision: u64,
@@ -663,7 +675,7 @@ pub(crate) struct WriteProtocolTracker {
     tracker: WriteCompletionTracker,
 }
 impl WriteProtocolTracker {
-    pub(crate) fn from_initial(
+    pub fn from_initial(
         changes: &AcceptedAttemptProtocolChanges,
     ) -> Result<Self, TaskExecutionError> {
         if !changes.initial {
@@ -680,12 +692,13 @@ impl WriteProtocolTracker {
                 changes.frozen.root,
                 changes.frozen.writers.iter().copied(),
                 changes.frozen.summary_sources.clone(),
-            )?,
+            )
+            .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?,
         };
         tracker.observe(changes)?;
         Ok(tracker)
     }
-    pub(crate) fn observe(
+    pub fn observe(
         &mut self,
         changes: &AcceptedAttemptProtocolChanges,
     ) -> Result<(), TaskExecutionError> {
@@ -714,10 +727,10 @@ impl WriteProtocolTracker {
         self.revision = changes.revision;
         Ok(())
     }
-    pub(crate) fn selected_failure(&self) -> Option<&SelectedTaskTermination> {
+    pub fn selected_failure(&self) -> Option<&SelectedTaskTermination> {
         self.failure.as_ref()
     }
-    pub(crate) fn execution_verdict(&self) -> WriteVerdict {
+    pub fn execution_verdict(&self) -> WriteVerdict {
         self.tracker.execution_verdict(self.failure.is_some())
     }
 }
@@ -725,5 +738,7 @@ fn protocol_error(message: &'static str) -> TaskExecutionError {
     TaskExecutionError::Schedule(message.to_owned())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

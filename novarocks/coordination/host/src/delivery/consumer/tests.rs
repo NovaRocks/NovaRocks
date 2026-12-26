@@ -419,10 +419,6 @@ async fn exercise_original_ready_handoff(supervise: bool) {
         actual_start.take_output().is_none(),
         "Internal Ready is not a client row stream"
     );
-    assert!(
-        actual_start.take_exit_observer().is_none(),
-        "Ready handoff does not create actual exit"
-    );
     assert_eq!(accepted.end(), end());
     if supervise {
         assert!(matches!(
@@ -831,7 +827,7 @@ fn completion() -> (
     novarocks_workload_control::WorkloadControl,
     novarocks_workload_control::RootWork,
     ConsumerExecutor,
-    oneshot::Receiver<Result<ExecutionOutputObligation, QueryExecutionError>>,
+    oneshot::Receiver<Result<StartedOutput, QueryExecutionError>>,
 ) {
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -853,7 +849,9 @@ fn completion() -> (
     let owner = ConsumerExecutor::new_completion(
         activation(1),
         original.owner.cancellation_requester(),
-        reply,
+        StartSink::new(move |result| {
+            let _ = reply.send(result);
+        }),
     );
     (control, original, owner, receiver)
 }
@@ -877,10 +875,6 @@ async fn completion_only_waits_for_owner_success_and_returns_original_completion
         Some(ExecutionOutput::Completion)
     ));
     assert!(output.ready_token().is_none());
-    assert!(
-        output.take_exit_observer().is_none(),
-        "completion publication does not manufacture actual exit"
-    );
     output.request_cancel().unwrap();
     assert_eq!(
         original.owner.scope().cancellation().unwrap().reason(),
@@ -1013,7 +1007,7 @@ async fn independent_stop_settles_original_internal_end_after_start_waiter_vanis
 #[tokio::test]
 async fn original_client_dropped_receipt_keeps_query_60_unexpected() {
     use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
-    let (signal, receipt) = crate::api::result::DeliverySignal::channel();
+    let (signal, receipt) = crate::delivery::result::DeliverySignal::channel();
     drop(signal);
     let error = consumed(receipt).await.unwrap_err();
     let input = error.execution_failure().unwrap();
@@ -1671,7 +1665,6 @@ async fn original_client_start_reply_waits_for_expose_and_moves_the_same_stream_
         "the original stream has one recipient"
     );
     assert!(output.ready_token().is_none());
-    assert!(output.take_exit_observer().is_none());
     output.request_cancel().unwrap();
     assert_eq!(
         original.owner.scope().cancellation().unwrap().reason(),
@@ -1749,7 +1742,7 @@ async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_
         control: novarocks_workload_control::WorkloadControl,
         root: Option<novarocks_workload_control::RootWork>,
         owner: Option<Arc<ConsumerExecutor>>,
-        receiver: Option<oneshot::Receiver<Result<ExecutionOutputObligation, QueryExecutionError>>>,
+        receiver: Option<oneshot::Receiver<Result<StartedOutput, QueryExecutionError>>>,
         publication: Option<Pin<Box<dyn Future<Output = ConsumerFact> + Send>>>,
         original_panic: Option<Box<dyn std::any::Any + Send>>,
         wake: Arc<ActualReplyWake>,
@@ -1946,77 +1939,4 @@ fn consumer_publications_are_immediate_except_diagnostics() {
     assert!(
         matches!(owner.start(ConsumerEffect::PublishConvergence { activation, all_node_executions_closed: false, remote_tracking_ended: true, local_resources_exited: false }), ExecutorStep::Done(ConsumerFact::Failed(error)) if error != failure)
     );
-}
-
-#[tokio::test]
-async fn ordinary_failure_reaches_only_the_exposed_client_rows_statement() {
-    use crate::session_control::{QueryControlService, SessionIdentity};
-    use novarocks_result_types::{ClientRowProfile, RootProfileV1};
-    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
-    for mode in ["count", "startup", "exposed"] {
-        let control = QueryControlService::new(Arc::new(
-            crate::query_control::QueryApplicationControl::default(),
-        ));
-        let lease = control
-            .register_session(SessionIdentity::client_statement(
-                control.mint_client_query_id(),
-                crate::identity::StatementIdentity::declared("root").unwrap(),
-            ))
-            .unwrap();
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        workload.mark_ready().unwrap();
-        let statement = control
-            .begin_queued_governed_query_statement(
-                lease.token(),
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        let consumer = if mode == "count" {
-            client()
-        } else {
-            ConsumerExecutor::new_client(
-                activation(1),
-                ResultSchema::new(Vec::<ResultField>::new()),
-                RootCarrier {
-                    kind: RootOutputKind::ClientRows,
-                    client_rows: Some(
-                        ClientRowProfile::try_new(
-                            RootProfileV1::SEGMENT_BYTES,
-                            RootProfileV1::ROW_PAYLOAD_BYTES,
-                        )
-                        .unwrap(),
-                    ),
-                },
-                plan(),
-                NonZeroUsize::MIN,
-                None,
-            )
-            .unwrap()
-        }
-        .with_client_statement(Some(statement.decision().clone()));
-        let output = if mode == "startup" {
-            None
-        } else {
-            Some(exposed(&consumer).await)
-        };
-        let error = protocol("original read failed");
-        assert!(matches!(
-            consumer
-                .execute(ConsumerEffect::PublishFailure(error.clone()))
-                .await,
-            ConsumerFact::Applied
-        ));
-        assert_eq!(statement.decision().first().is_some(), mode == "exposed");
-        if let Some(output) = output {
-            assert_eq!(output.failure_view().unwrap().current(), Some(error));
-        }
-        assert!(consumer.lock().supervision.is_none());
-        drop((consumer, statement));
-    }
 }

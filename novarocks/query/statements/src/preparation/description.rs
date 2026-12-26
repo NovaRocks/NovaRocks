@@ -30,7 +30,7 @@ use super::CompletedPhysicalPlanCandidate;
 /// ever read from it.
 #[derive(Clone, Debug)]
 pub enum OutputContract {
-    Rows(Arc<[crate::api::ResultField]>),
+    Rows(Arc<[novarocks_coordination::delivery::ResultField]>),
     CompletionOnly,
 }
 
@@ -48,7 +48,7 @@ impl OutputContract {
     /// legacy carrier only for plans whose sink has not yet been migrated.
     fn row_carrier_from_plan(
         plan: &novarocks_physical_plan::PhysicalPlan,
-    ) -> Result<Option<crate::api::ResultRowCarrier>, String> {
+    ) -> Result<Option<novarocks_coordination::delivery::ResultRowCarrier>, String> {
         use novarocks_physical_plan::FragmentSink;
         use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileV1};
         let sink = plan
@@ -68,9 +68,12 @@ impl OutputContract {
                 } else {
                     None
                 };
-                crate::api::ResultRowCarrier::relayed(contract.kind(), profile)
-                    .map(Some)
-                    .map_err(|error| error.to_string())
+                novarocks_coordination::delivery::ResultRowCarrier::relayed(
+                    contract.kind(),
+                    profile,
+                )
+                .map(Some)
+                .map_err(|error| error.to_string())
             }
             Some(FragmentSink::Result) => {
                 Err("completed result sink has no frozen root purpose".into())
@@ -142,7 +145,7 @@ impl OutputContract {
                         .fields
                         .iter()
                         .map(|field| {
-                            crate::api::ResultField::new(
+                            novarocks_coordination::delivery::ResultField::new(
                                 field.alias.as_deref().unwrap_or(&field.name).to_string(),
                                 field.ty.clone(),
                             )
@@ -157,7 +160,7 @@ impl OutputContract {
         }
     }
 
-    pub fn fields(&self) -> &[crate::api::ResultField] {
+    pub fn fields(&self) -> &[novarocks_coordination::delivery::ResultField] {
         match self {
             Self::Rows(fields) => fields,
             Self::CompletionOnly => &[],
@@ -304,7 +307,7 @@ pub struct FrozenExecutionDescription {
     kind: QueryExecutionKind,
     scan_identities: Arc<[novarocks_coordination::PlanScanIdentity]>,
     output: OutputContract,
-    row_carrier: Option<crate::api::ResultRowCarrier>,
+    row_carrier: Option<novarocks_coordination::delivery::ResultRowCarrier>,
     finish_boundary: ExecutionFinishBoundary,
     effect: ExecutionEffect,
     residuals: Arc<[ResidualResponsibility]>,
@@ -427,7 +430,9 @@ impl FrozenExecutionDescription {
     pub const fn output(&self) -> &OutputContract {
         &self.output
     }
-    pub fn row_carrier(&self) -> Result<crate::api::ResultRowCarrier, String> {
+    pub fn row_carrier(
+        &self,
+    ) -> Result<novarocks_coordination::delivery::ResultRowCarrier, String> {
         self.row_carrier
             .ok_or_else(|| "execution has no root row carrier".into())
     }
@@ -497,7 +502,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 OutputContract::row_carrier_from_plan(&plan).unwrap(),
-                Some(crate::api::ResultRowCarrier::relayed(kind, None).unwrap())
+                Some(
+                    novarocks_coordination::delivery::ResultRowCarrier::relayed(kind, None)
+                        .unwrap()
+                )
             );
         }
     }

@@ -37,7 +37,7 @@
 //! owner still joins it with the root's terminal facts.
 
 mod runtime;
-pub use runtime::{RootRelayBinding, RootResultFetchFailure, StreamedRowsComputedCut};
+pub use runtime::{RootRelayBinding, RootResultFetchFailure};
 
 use std::num::NonZeroU64;
 
@@ -121,7 +121,7 @@ impl novarocks_execution_types::failure::FailureProjection for RootRelayError {
             | Self::Retired
             | Self::EndMismatch
             | Self::ReceiptOrder => {
-                crate::execution_error::QueryFailureReason::ResultProtocol.failure_fact()
+                novarocks_coordination_types::QueryFailureReason::ResultProtocol.failure_fact()
             }
         }
     }
@@ -541,7 +541,7 @@ mod tests {
             use novarocks_execution_types::failure::FailureProjection;
             assert_eq!(
                 error.failure_fact(),
-                crate::execution_error::QueryFailureReason::ResultProtocol.failure_fact(),
+                novarocks_coordination_types::QueryFailureReason::ResultProtocol.failure_fact(),
             );
             assert_eq!(
                 error.safe_detail(),
@@ -600,7 +600,7 @@ mod tests {
         );
         assert_ne!(
             error.failure_fact().reason(),
-            crate::execution_error::QueryFailureReason::BackendLost
+            novarocks_coordination_types::QueryFailureReason::BackendLost
                 .failure_fact()
                 .reason(),
         );

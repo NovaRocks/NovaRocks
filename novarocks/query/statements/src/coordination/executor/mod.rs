@@ -18,24 +18,8 @@
 //! Concrete application executors. The FE carrier invokes their methods and
 //! owns the original work exit; executors return passive results only.
 
+use novarocks_coordination::delivery::{ConsumerExecutor, RelayExecutor};
 use std::sync::Arc;
-
-/// An action either finished on the writer or owns work to be joined.
-/// Creating a waiting step may already have handed off an End or signalled stop.
-#[must_use]
-pub enum ExecutorStep<'a, T> {
-    Done(T),
-    Wait(crate::api::LogicalFuture<'a, T>),
-}
-
-impl<T> ExecutorStep<'_, T> {
-    async fn finish(self) -> T {
-        match self {
-            Self::Done(fact) => fact,
-            Self::Wait(work) => work.await,
-        }
-    }
-}
 
 /// All application owners for one installed logical execution. The carrier
 /// retains this exact set through cleanup; no process-global executor registry.
@@ -51,7 +35,7 @@ pub struct LogicalExecutors {
 
 pub(crate) mod backend;
 pub(crate) mod cancel;
-pub(crate) mod consumer;
+
 pub(crate) mod governance;
 
 pub use backend::{
@@ -60,11 +44,8 @@ pub use backend::{
     OriginalTailWorkObligation,
 };
 pub use cancel::CancelObserver;
-pub use consumer::{ConsumerExecutor, ConsumerObservationPort};
+
 pub use governance::{
     GovernanceExecutor, GovernanceInstallRefusal, GovernanceObligationSnapshot,
     GovernanceObligationState, GovernanceOwnerState,
 };
-
-pub(crate) mod relay;
-pub use relay::RelayExecutor;

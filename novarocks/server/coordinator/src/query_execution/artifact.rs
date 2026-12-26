@@ -48,6 +48,8 @@ use crate::query_execution::preparation::runtime_filter_view::RuntimeFilterDeplo
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::query_execution::static_fragment::FragmentAttachment;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+#[cfg(test)]
+use novarocks_coordination::delivery::ResultField as QueryResultColumn;
 use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 #[cfg(test)]
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
@@ -56,7 +58,7 @@ use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
 #[cfg(test)]
-use novarocks_query::api::{QueryResult, ResultField as QueryResultColumn};
+use novarocks_query::api::QueryResult;
 use novarocks_rpc_codec::catalog::CatalogSet;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 

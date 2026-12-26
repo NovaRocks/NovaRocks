@@ -18,6 +18,8 @@
 //! What a caller sees when a logical execution is accepted, refused or
 //! cancelled before it has a writer.
 
+use novarocks_coordination::delivery::InternalConsumerActivation;
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{
     OperationWaitCaps, QueryExecutionId, QueryProcessNamespace, failure::FailureProjection,
@@ -32,12 +34,12 @@ use novarocks_query::{
     api::{
         AcceptedExecution, AttemptPreparationError, AttemptPreparationFailure,
         AttemptPreparationPort, AttemptPreparationWork, BackendInstalledAttemptPort, InstalledRun,
-        InternalComputationConsumer, InternalConsumerActivation, InternalConsumerFuture,
-        LogicalBackendOpenError, LogicalBackendOpenFailure, LogicalBackendOpenRequest,
-        LogicalBackendSession, LogicalExecutionBackendPort, LogicalExit, LogicalFuture,
-        LogicalInstallRefusal, LogicalRuntimeComposition, LogicalRuntimeInstall,
-        QueryExecutionClient, QueryExecutionError, QueryExecutionErrorKind, QueryExecutionFuture,
-        QueryExecutionKind, QueryExecutionRequest, StatementBackendHealthFailure,
+        InternalComputationConsumer, InternalConsumerFuture, LogicalBackendOpenError,
+        LogicalBackendOpenFailure, LogicalBackendOpenRequest, LogicalBackendSession,
+        LogicalExecutionBackendPort, LogicalExit, LogicalInstallRefusal, LogicalRuntimeComposition,
+        LogicalRuntimeInstall, QueryExecutionClient, QueryExecutionError, QueryExecutionErrorKind,
+        QueryExecutionFuture, QueryExecutionKind, QueryExecutionRequest,
+        StatementBackendHealthFailure,
     },
     coordination::{
         LogicalExecutionRowsConfig, LogicalExecutionSupervisor, LogicalExecutionSupervisorConfig,

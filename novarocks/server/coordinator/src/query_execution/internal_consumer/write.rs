@@ -32,19 +32,17 @@ use crate::query_execution::{
     write_result::{RootWriteDecodeContract, RootWriteResultDecoder},
     write_session::{AcceptedWriteSegment, ConnectorWriteSession, WriteComputationDecode},
 };
-use crate::task_execution::{
-    completion::WriteVerdict,
-    protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker},
-};
+use novarocks_attempt::completion::WriteVerdict;
 use novarocks_coordination::PlanSeal;
+use novarocks_coordination::delivery::{
+    ComputationReadyToken, InternalConsumerActivation, InternalResultDelivery,
+    InternalResultStream, ResultRowCarrier,
+};
+use novarocks_coordination::protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker};
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
-    api::{
-        ComputationReadyToken, InternalComputationConsumer, InternalConsumerActivation,
-        InternalConsumerFuture, InternalResultDelivery, InternalResultStream, QueryExecutionError,
-        ResultRowCarrier,
-    },
+    api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
     cancellation::QueryCancellationView,
     execution_error::ExecutionFailureInput,
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
@@ -420,7 +418,7 @@ impl InternalComputationConsumer for WriteComputationConsumer {
                 {
                     return Err(domain_error("write handoff has a foreign source"));
                 }
-                let (mut protocol, credentials, _) = handoff.into_parts();
+                let (mut protocol, credentials, _) = handoff.into_resources().into_parts();
                 let credentials = credentials.ok_or_else(|| {
                     domain_error("write handoff lost its original frozen credential table")
                 })?;
@@ -560,7 +558,7 @@ impl InternalComputationConsumer for WriteComputationConsumer {
         })
     }
 }
-fn task_error(error: crate::task_execution::error::TaskExecutionError) -> QueryExecutionError {
+fn task_error(error: novarocks_coordination::error::TaskExecutionError) -> QueryExecutionError {
     QueryExecutionError::from_execution(error.preparation_input())
 }
 async fn wait_write(
@@ -595,7 +593,7 @@ async fn wait_write(
             }
             if !verdict.is_pending() {
                 return Err(task_error(
-                    crate::task_execution::error::TaskExecutionError::Schedule(format!(
+                    novarocks_coordination::error::TaskExecutionError::Schedule(format!(
                         "write reached a non-committable terminal: {verdict}"
                     )),
                 ));

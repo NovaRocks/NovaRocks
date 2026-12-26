@@ -18,7 +18,7 @@
 //! One observer of the original scope latch. Stopping observation never
 //! requests query cancellation or supplies an actual-exit certificate.
 
-use crate::api::logical_runtime::{
+use novarocks_coordination::logical_source::{
     LogicalFactSource, LogicalFuture, LogicalHostFact, LogicalSourceClosed,
 };
 use novarocks_logical_execution::cancel::LogicalCancellationReason;

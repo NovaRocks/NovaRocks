@@ -18,18 +18,14 @@
 //! Per-request access to the resource exit and convergence.
 
 use crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;
+use novarocks_coordination::delivery::{ComputationReadyToken, ConsumerObservationPort};
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
     QueryFailureReason,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_query::{
-    api::{
-        BackendInstalledAttemptPort, ComputationReadyToken, LogicalFuture,
-        StatementBackendHealthFailure,
-    },
-    coordination::executor::ConsumerObservationPort,
-};
+use novarocks_query::api::{BackendInstalledAttemptPort, StatementBackendHealthFailure};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Notify;
 

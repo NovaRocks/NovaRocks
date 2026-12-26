@@ -117,8 +117,7 @@ fn local_refusals_preserve_the_original_workload_type_for_every_operation() {
                 assert_eq!(original.original, HostFailureRef(positive(effect.get())));
                 assert_eq!(
                     failures.project_failure(original.original).unwrap(),
-                    crate::task_execution::error::TaskExecutionError::Workload(error.clone())
-                        .preparation_input()
+                    novarocks_coordination::intent::workload_failure(&error)
                 );
             }
         }
