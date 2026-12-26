@@ -464,6 +464,69 @@ fn assign_through_every_entry(
 }
 
 #[test]
+fn query_priority_preserves_signed_values_and_explicit_equal_assignments() {
+    let registry = registry();
+    let mut original = registry.new_session_sql_state();
+    let property = registry
+        .lookup_system("query_priority", SessionPropertyOrigin::Header)
+        .unwrap();
+    assert_eq!(property.support(), SessionPropertySupport::Applied);
+    assert_eq!(
+        property.default_value(),
+        Some(&SessionPropertyValue::Integer(1))
+    );
+    assert!(!property.hidden());
+    assert_eq!(
+        original.property_inputs().query_priority().unwrap(),
+        QueryPriority {
+            value: 1,
+            origin: PriorityOrigin::Default
+        }
+    );
+    original
+        .apply_session_property_text(&registry, "query_priority", "3")
+        .unwrap();
+    for value in [i32::MIN, -1, 0, 1, 3, i32::MAX] {
+        for (entry, state) in assign_through_every_entry(
+            &registry,
+            &original,
+            "query_priority",
+            &SessionPropertyValue::Integer(value),
+        ) {
+            let origin = if entry == "WITH SESSION" {
+                PriorityOrigin::Statement
+            } else {
+                PriorityOrigin::Session
+            };
+            assert_eq!(
+                state.unwrap().property_inputs().query_priority().unwrap(),
+                QueryPriority { value, origin },
+                "{entry}={value}"
+            );
+        }
+    }
+    for raw in ["bad", "2147483648", "-2147483649"] {
+        let error = original
+            .apply_session_property_text(&registry, "query_priority", raw)
+            .unwrap_err();
+        let crate::session_value::StatementSessionError::Service(error) = error else {
+            panic!("expected invalid session property");
+        };
+        assert_eq!(
+            error.user_error().unwrap().code().as_str(),
+            "sql.admit.invalid_session_property"
+        );
+    }
+    assert_eq!(
+        original.property_inputs().query_priority().unwrap(),
+        QueryPriority {
+            value: 3,
+            origin: PriorityOrigin::Session
+        }
+    );
+}
+
+#[test]
 fn join_reordering_overrides_agree_through_every_entry() {
     use novarocks_sql::compiler::{JoinReorderingStrategy, SessionOptimizerSettings};
     let registry = registry();
@@ -2102,6 +2165,71 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
     assert_eq!(
         reset.reset_properties().collect::<Vec<_>>(),
         ["novarocks_pipeline_dop"]
+    );
+}
+
+#[test]
+fn catalog_query_priority_does_not_replace_a_system_priority() {
+    use arrow::{array::BooleanArray, datatypes::DataType};
+    use novarocks_scalar_types::FunctionValueType;
+
+    struct Catalog(Arc<CatalogPropertyMetadata>);
+    impl SessionCatalogPropertyPort for Catalog {
+        fn session_property_catalog(
+            &self,
+            name: &str,
+        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
+            assert_eq!(name, "lake");
+            Ok(SessionCatalogPropertyAdmission::Ready(self.0.clone()))
+        }
+    }
+
+    let registry = catalog_registry()
+        .with_catalog_application_declarations([(
+            ConnectorName::parse("iceberg").unwrap(),
+            application_declaration("query_priority"),
+        )])
+        .unwrap();
+    let catalog = Catalog(Arc::new(
+        registry
+            .bind_catalog(
+                "lake",
+                identity("lake", 1),
+                &[("default".into(), "4".into())],
+            )
+            .unwrap(),
+    ));
+    let mut original = registry.new_session_sql_state();
+    original
+        .apply_session_property_text(&registry, "query_priority", "3")
+        .unwrap();
+    let source = r#"WITH SESSION lake."QUERY_PRIORITY" = false SELECT 1"#;
+    let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
+    let pool = constant_pool(
+        Arc::new(BooleanArray::from(vec![false])),
+        FunctionValueType::new(DataType::Boolean, false),
+    );
+    let local = registry
+        .prepare_query_session(
+            source,
+            &query.session_properties,
+            &original,
+            &catalog,
+            &ConstantControl(None),
+            |_, _, _| Ok(pool.value(0).unwrap()),
+        )
+        .unwrap();
+    let inputs = local.property_inputs();
+    assert_eq!(
+        inputs.read_catalog_override(&catalog.0, "query_priority"),
+        Some(&SessionPropertyValue::Boolean(false))
+    );
+    assert_eq!(
+        inputs.query_priority().unwrap(),
+        QueryPriority {
+            value: 3,
+            origin: PriorityOrigin::Session
+        }
     );
 }
 

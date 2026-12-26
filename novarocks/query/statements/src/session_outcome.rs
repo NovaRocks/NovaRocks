@@ -164,6 +164,7 @@ pub fn governed_statement_begin_error(
         }
         GovernedQueryStatementBeginError::Admission(
             error @ (WorkError::QueryQueueFull(_)
+            | WorkError::NonPositiveQueryPriority
             | WorkError::Capacity(_)
             | WorkError::CapacityWaitTimeout
             | WorkError::ArithmeticOverflow),

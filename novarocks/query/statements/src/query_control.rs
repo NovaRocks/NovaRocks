@@ -1436,6 +1436,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Internal,
+                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
             )
             .now_or_never()
             .expect("Root retention must not wait for a compute position")
@@ -1506,6 +1507,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Client,
+                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
@@ -3623,6 +3625,7 @@ mod tests {
                 None,
                 None,
                 novarocks_workload_control::ResultWindowClass::Local,
+                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap()
@@ -3736,9 +3739,10 @@ mod tests {
                         return Poll::Pending;
                     }
                     self.release.take();
-                    match owner
-                        .queue_after_session_preparation(Some(Duration::from_millis(TIMEOUT_MS)))
-                    {
+                    match owner.queue_after_session_preparation(
+                        Some(Duration::from_millis(TIMEOUT_MS)),
+                        novarocks_resource_group_types::QueryPriority::DEFAULT,
+                    ) {
                         Ok(queue) => self.queue = Some(queue),
                         Err(SessionQueryAdmissionError::BindDeadline(error)) => {
                             assert!(owner.cancellation().deadline().is_none());
@@ -3814,6 +3818,7 @@ mod tests {
                     &workload.root_admission(),
                     Arc::<str>::from("WITH SESSION query_max_run_time = '500ms' SELECT 1"),
                     ResultWindowClass::Client,
+                    novarocks_workload_control::ResourceGroup::Global,
                 )
                 .unwrap(),
         );
@@ -4321,6 +4326,7 @@ mod tests {
                         None,
                         None,
                         ResultWindowClass::Local,
+                        novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
                     )
                     .await
                     .expect("same session can start its next real statement"),

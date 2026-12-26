@@ -124,6 +124,14 @@ impl MvSourceBindingFact {
     }
 }
 
+/// Whether the change in complete name mappings can affect published rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvSourceMappingComparison {
+    Same,
+    Changed,
+    NeedHistory,
+}
+
 /// A1–A4 for one source occurrence. Response paths correspond exactly to the
 /// request order. The Connector separately canonicalizes the unordered set.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -935,6 +943,20 @@ pub trait MvStorageObservationPort: Send + Sync {
         _columns: &[novarocks_connector_types::MvStorageColumnRequest],
         _context: ConnectorRequestContext,
     ) -> Result<novarocks_connector_types::MvCurrentStorageMapping, ConnectorError> {
+        Err(unavailable())
+    }
+
+    /// Compare the two canonical mapping facts at the original pin. Only the
+    /// caller can complete a partial observation and repeat the comparison.
+    fn compare_source_mapping(
+        &self,
+        _pin: &ConnectorControlPlanningPin,
+        _metadata: &ConnectorTableMetadata,
+        _published: &[u8],
+        _current: &[u8],
+        _from: Option<i64>,
+        _context: &ConnectorRequestContext,
+    ) -> Result<MvSourceMappingComparison, ConnectorError> {
         Err(unavailable())
     }
 

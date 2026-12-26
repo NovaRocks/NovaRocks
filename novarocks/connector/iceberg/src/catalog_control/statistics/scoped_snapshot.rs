@@ -39,6 +39,8 @@ pub(crate) enum SnapshotReadKind {
     Rewrite,
     ChangeWindow {
         schema: Arc<crate::iceberg::spec::Schema>,
+        /// Only this planning read may consult historical delete-key types.
+        current_from: bool,
     },
     /// Preserve the original prepared domain and expose only specs actually
     /// encountered by this endpoint's same complete manifest observation.
@@ -47,6 +49,8 @@ pub(crate) enum SnapshotReadKind {
     },
 }
 pub(crate) struct ScopedReadSnapshot {
+    /// A validated historical equality key absent from the Current projection.
+    pub(crate) historical_equality_key: Option<i32>,
     pub(crate) files: Vec<crate::read_model::IcebergReadFile>,
     pub(crate) referenced_specs: Option<ReferencedSpecInventory>,
     pub(crate) rewrite_entries: Option<crate::read_snapshot::rewrite_entries::RewriteEntries>,

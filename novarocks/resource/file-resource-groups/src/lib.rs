@@ -31,9 +31,8 @@ use std::fmt;
 use novarocks_config_value::DurationValue;
 
 pub use groups::{GroupId, GroupTemplate, SchedulingPolicy, Segment, SegmentPart, SoftMemoryLimit};
-pub use selectors::{
-    PatternField, QueryType, Range, ResourceEstimates, Selector, Target, VariableSource,
-};
+pub use novarocks_resource_group_types::QueryType;
+pub use selectors::{PatternField, Range, ResourceEstimates, Selector, Target, VariableSource};
 
 /// A complete and checked file.
 #[derive(Debug)]

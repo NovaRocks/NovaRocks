@@ -53,7 +53,10 @@ impl CoordinatorQuerySession {
             state: Arc::new(Mutex::new(state.clone())),
             prepared_statements: Mutex::default(),
 
-            principal: self.principal.clone(),
+            identity: self.identity.clone(),
+            selection_inputs: self.selection_inputs.clone(),
+            #[cfg(test)]
+            selected_queries: Mutex::default(),
             admission: Default::default(),
             output_shape: Mutex::new(Some(admission.shape)),
         }

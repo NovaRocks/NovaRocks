@@ -70,7 +70,8 @@ mod scope;
 
 pub use admission::{
     QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StagePermit, StatementAdmission,
-    StatementClaim, StatementPlace, StatementResultBytes,
+    StatementClaim, StatementPlace, StatementResultBytes, StatementScheduling,
+    select_resource_group,
 };
 pub use cancellation::{CancellationReason, CancellationView, PlanningTimeLimit};
 pub use observation::{
@@ -97,7 +98,7 @@ pub use scope::{
 };
 
 mod failure_projection;
-pub use failure_projection::QUERY_QUEUE_FULL;
+pub use failure_projection::{NON_POSITIVE_QUERY_PRIORITY, QUERY_QUEUE_FULL};
 
 /// Admission failures never imply cancellation, physical stop, or release.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub enum WorkError {
     Cancelled(CancellationReason),
     Capacity(&'static str),
     QueryQueueFull(ResourceGroup),
+    NonPositiveQueryPriority,
     /// Only this capacity wait expired; the logical work remains active.
     CapacityWaitTimeout,
     AlreadyAdmitted,
@@ -129,6 +131,7 @@ impl std::fmt::Display for WorkError {
             Self::ForeignAuthority => f.write_str("Scope belongs to a different local authority"),
             Self::Cancelled(reason) => write!(f, "Work is cancelled: {reason:?}"),
             Self::Capacity(resource) => write!(f, "Work capacity exhausted: {resource}"),
+            Self::NonPositiveQueryPriority => f.write_str("Query priority must be positive"),
             Self::QueryQueueFull(group) => write!(
                 f,
                 "Too many queued queries for resource group '{}'",

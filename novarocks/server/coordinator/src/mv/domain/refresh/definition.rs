@@ -55,9 +55,16 @@ pub fn read_stored_mv_query(
 }
 
 pub(crate) fn is_definition_failure(error: &AnalyzeError) -> bool {
-    if error.control_error().is_some()
-        || error.source_failure().is_some()
-        || error.is_policy_error()
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+
+    if error.is_policy_error()
+        || error.control_error().is_some()
+        || error.source_failure().is_some_and(|cause| {
+            matches!(
+                cause.failure_fact().class(),
+                FailureClass::Control | FailureClass::Resource | FailureClass::Dependency
+            )
+        })
     {
         return false;
     }
@@ -66,23 +73,11 @@ pub(crate) fn is_definition_failure(error: &AnalyzeError) -> bool {
     {
         return is_definition_failure(cause);
     }
-    matches!(
+    !matches!(
         error.kind(),
-        AnalyzeErrorKind::UnknownTable
-            | AnalyzeErrorKind::UnknownCatalog
-            | AnalyzeErrorKind::UnknownSchema
-            | AnalyzeErrorKind::UnknownColumn
-            | AnalyzeErrorKind::UnknownFunction
-            | AnalyzeErrorKind::UnknownType
-            | AnalyzeErrorKind::AmbiguousFunctionCall
-            | AnalyzeErrorKind::InvalidTypeArgument
-            | AnalyzeErrorKind::TypeMismatch
-            | AnalyzeErrorKind::InvalidFunctionArgument
-            | AnalyzeErrorKind::UnsupportedQueryShape
-            | AnalyzeErrorKind::MvDefinitionEffect
-            | AnalyzeErrorKind::InvalidView
-            | AnalyzeErrorKind::ViewIsStale
-            | AnalyzeErrorKind::ViewIsRecursive
+        AnalyzeErrorKind::Internal
+            | AnalyzeErrorKind::PermissionDenied
+            | AnalyzeErrorKind::UnavailableImplementation
     )
 }
 
@@ -184,5 +179,31 @@ mod tests {
                 .message()
                 .contains(&format!("{}:{}", location.line(), location.column()))
         );
+    }
+
+    #[test]
+    fn definition_failures_follow_the_analysis_cause_in_the_saved_query() {
+        use novarocks_scalar_types::CompileControlError;
+        let span = novarocks_sql_parser::Span::new(0, 1);
+        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
+        for reason in [
+            AnalyzeError::mismatched_column_aliases("missing alias", span),
+            AnalyzeError::duplicate_column_name("duplicate output", span),
+            AnalyzeError::unsupported_expression("unsupported expression", span),
+        ] {
+            assert!(is_definition_failure(&stored_analysis_error(
+                &target, "SELECT 1", reason
+            )));
+        }
+        for reason in [
+            AnalyzeError::internal("internal failure"),
+            AnalyzeError::permission_denied("access denied", span),
+            AnalyzeError::control(CompileControlError::Cancelled),
+            AnalyzeError::control(CompileControlError::ResourceExhausted),
+        ] {
+            assert!(!is_definition_failure(&stored_analysis_error(
+                &target, "SELECT 1", reason
+            )));
+        }
     }
 }

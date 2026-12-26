@@ -53,7 +53,7 @@ python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'orders' rename-column
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 30), ROW('north', 7);
 
 -- query 6
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 
 -- query 7

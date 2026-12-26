@@ -228,6 +228,7 @@ impl PinnedScan {
             snapshot_id: snapshot.snapshot_id(),
             manifest_list: snapshot.manifest_list().to_owned(),
             schema,
+            historical_delete_schema: None,
             field_names,
             partition_types: selection.partition_types,
             governed: governed.cloned(),
@@ -286,7 +287,7 @@ impl ManifestReader {
                 }
                 sources.push((Arc::from(path), entries))?;
             }
-            DeleteIndex::build(Arc::clone(&self.domain), sources, backing, || {
+            DeleteIndex::build(Arc::clone(&self.domain), sources, backing, None, || {
                 check_read_control(Some(self.context.as_ref()))
             })
         })

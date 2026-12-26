@@ -738,7 +738,7 @@ pub struct QueryTableBindingStore {
     pub(crate) mv_inventory_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,
-            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+            crate::mv::domain::view_read::MvInventoryRead,
         >,
     >,
     pub(crate) retained_mv_views: tokio::sync::Mutex<
@@ -903,6 +903,14 @@ impl QueryTableBindingStore {
             result.record(instance.clone(), qualification)?;
         }
         Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_catalog_qualification(
+        &self,
+        name: &novarocks_connector_types::CatalogName,
+    ) -> bool {
+        self.qualifications.lock().unwrap().contains(name)
     }
 
     pub(super) fn qualified_catalog_read(

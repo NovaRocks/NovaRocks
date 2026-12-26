@@ -29,9 +29,7 @@ use novarocks_connector_api::connector::{
     DiscoveryRelationKind,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
-use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
-use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
+use novarocks_mv::persistence::codec::BindingDocument;
 use novarocks_query::{
     system_tables::{
         SystemTableError, SystemTableLookup, SystemTableProvider, SystemTableRegistry,
@@ -89,7 +87,7 @@ struct Source {
     output_error: Option<ConnectorError>,
     stop_after_view: Option<StopSource>,
     mvs: Vec<MaterializedViewFacts>,
-    observed: Result<Vec<MvSourceObservation>, ConnectorError>,
+    observed: Result<Option<&'static str>, ConnectorError>,
     upstream: Result<Vec<String>, ConnectorError>,
     batch_sizes: Mutex<Vec<usize>>,
     snapshot: Mutex<Option<SnapshotInput>>,
@@ -111,7 +109,7 @@ impl Source {
             output_error: None,
             stop_after_view: None,
             mvs: vec![],
-            observed: Ok(vec![]),
+            observed: Ok(None),
             upstream: Ok(vec![]),
             batch_sizes: Mutex::new(vec![]),
             snapshot: Mutex::new(None),
@@ -313,13 +311,25 @@ impl StatementSystemTableSource for Source {
     }
     async fn materialized_views(
         &self,
-        _fresh: bool,
+        fresh: bool,
         _definition: bool,
-        _: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
         _context: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
         self.call("inventory");
-        Ok(Box::new(Inventory(self.mvs.clone().into_iter())))
+        let mut rows = self.mvs.clone();
+        for row in &mut rows {
+            if fresh
+                && !row.unavailable
+                && keys.allows(0, &row.catalog)
+                && keys.allows(1, &row.schema)
+                && keys.allows(2, &row.name)
+            {
+                self.call("observe");
+                row.qualified_freshness = self.observed.clone()?;
+            }
+        }
+        Ok(Box::new(Inventory(rows.into_iter())))
     }
     async fn materialized_view_states(
         &self,
@@ -335,14 +345,6 @@ impl StatementSystemTableSource for Source {
     ) -> Result<Vec<String>, SystemTableError> {
         self.call("dependencies");
         self.upstream.clone().map_err(Into::into)
-    }
-    async fn current_sources(
-        &self,
-        _occurrences: &[BindingOccurrence],
-        _context: &ConnectorRequestContext,
-    ) -> Result<Vec<MvSourceObservation>, SystemTableError> {
-        self.call("observe");
-        self.observed.clone().map_err(Into::into)
     }
     fn begin_snapshot(
         &self,
@@ -819,20 +821,6 @@ async fn system_catalog_uses_registry_and_large_zero_column_snapshots_keep_cardi
     assert!(!result.storage.is_pure());
     assert_eq!(*source.batch_sizes.lock().unwrap().last().unwrap(), 1);
 }
-fn occurrence() -> BindingOccurrence {
-    let mut source = novarocks_mv::persistence::test_support::relation(1, 1, "b");
-    source.namespace_at_binding = "db".into();
-    source.relation_at_binding = "base".into();
-    source.object_id = ObjectIdentity::try_new(vec![1]).unwrap();
-    source
-}
-fn input() -> PublicationInput {
-    PublicationInput {
-        relation_occurrence_id: 1,
-        object_id: ObjectIdentity::try_new(vec![1]).unwrap(),
-        native_data_version: NativeDataVersion::try_new(vec![1]).unwrap(),
-    }
-}
 fn mv(unavailable: bool) -> MaterializedViewFacts {
     MaterializedViewFacts {
         catalog: "ice".into(),
@@ -847,8 +835,6 @@ fn mv(unavailable: bool) -> MaterializedViewFacts {
         unavailable,
         manageability: None,
         qualified_freshness: None,
-        occurrences: vec![occurrence()],
-        publication: Some(vec![input()]),
         state: None,
     }
 }
@@ -904,14 +890,7 @@ async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_fresh
     assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
     let mut source = Source::new();
     source.mvs = vec![mv(false)];
-    let i = input();
-    source.observed = Ok(vec![MvSourceObservation {
-        relation_occurrence_id: 1,
-        state: MvSourceState::Present {
-            object_id: i.object_id,
-            native_data_version: i.native_data_version,
-        },
-    }]);
+    source.observed = Ok(Some("FRESH"));
     let source = Arc::new(source);
     let result = snapshot(
         source.clone(),
@@ -1098,6 +1077,42 @@ async fn mv_key_pruning_and_coverage_errors_do_not_hide_connector_failure() {
     .unwrap();
     assert!(result.batches.is_empty());
     assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+    let mut missing = Source::new();
+    missing.mvs = vec![mv(false)];
+    missing.observed = Ok(Some("STALE"));
+    let result = snapshot(
+        Arc::new(missing),
+        SystemTableBinding::System,
+        "metadata",
+        "materialized_views",
+        vec![6],
+        SystemTableKeyConstraint::default(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows(&result), vec![vec![Some("STALE".into())]]);
+    let mut failed = Source::new();
+    failed.mvs = vec![mv(false)];
+    let cause = ConnectorError::new(
+        ConnectorErrorKind::ResourceExhausted,
+        "source metadata capacity",
+    );
+    failed.observed = Err(cause.clone());
+    assert_eq!(
+        snapshot(
+            Arc::new(failed),
+            SystemTableBinding::System,
+            "metadata",
+            "materialized_views",
+            vec![6],
+            SystemTableKeyConstraint::default(),
+            2
+        )
+        .await
+        .unwrap_err(),
+        SystemTableError::Connector(cause)
+    );
     let mut source = Source::new();
     source.mvs = vec![mv(false)];
     assert!(matches!(

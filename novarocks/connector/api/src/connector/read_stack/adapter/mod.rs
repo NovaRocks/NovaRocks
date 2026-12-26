@@ -2472,7 +2472,7 @@ mod tests {
             Arc::new(41_i64),
         );
         let request = if window_facts.is_some() {
-            ConnectorReadSourcePreparationRequest::change_window(
+            ConnectorReadSourcePreparationRequest::current_change_window(
                 name,
                 prepared_source_metadata(adapter).table.clone(),
                 observation,
@@ -2521,6 +2521,15 @@ mod tests {
             ),
             (
                 Some(A::NotIncremental(
+                    ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+                        from_snapshot_id: 40,
+                    },
+                )),
+                false,
+                false,
+            ),
+            (
+                Some(A::NotIncremental(
                     ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken {
                         from_snapshot_id: 40,
                     },
@@ -2542,6 +2551,10 @@ mod tests {
             ),
         ] {
             let source = prepared_source(&adapter, window_facts);
+            assert_eq!(
+                source.request().uses_current_schema(),
+                source.window_facts().is_some()
+            );
             for projection in [P::To, P::From, P::Delta] {
                 let before = connector.created_calls.load(Ordering::SeqCst);
                 let result = adapter.project_prepared_source_read(&session(), &source, projection);

@@ -288,6 +288,7 @@ pub(super) fn verify(
         }))?,
     )?;
 
+    super::binding::reorder(context, rest, SOURCE, "operand")?;
     let mut published = Vec::new();
     for prior in initial {
         published.push(refresh(

@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 
 use novarocks_config_value::DurationValue;
 use novarocks_java_pattern::JavaPattern;
+use novarocks_resource_group_types::QueryType;
 use serde_json::Value;
 
 use crate::fields::Fields;
@@ -93,37 +94,20 @@ pub enum VariableSource {
     },
 }
 
-/// The statement kinds of Trino 484, including those NovaRocks does not run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum QueryType {
-    Select,
-    Explain,
-    Describe,
-    Insert,
-    Update,
-    Delete,
-    Analyze,
-    DataDefinition,
-    AlterTableExecute,
-    Merge,
-}
-
-impl QueryType {
-    fn parse(text: &str) -> Option<Self> {
-        Some(match text.to_uppercase().as_str() {
-            "SELECT" => Self::Select,
-            "EXPLAIN" => Self::Explain,
-            "DESCRIBE" => Self::Describe,
-            "INSERT" => Self::Insert,
-            "UPDATE" => Self::Update,
-            "DELETE" => Self::Delete,
-            "ANALYZE" => Self::Analyze,
-            "DATA_DEFINITION" => Self::DataDefinition,
-            "ALTER_TABLE_EXECUTE" => Self::AlterTableExecute,
-            "MERGE" => Self::Merge,
-            _ => return None,
-        })
-    }
+fn parse_query_type(text: &str) -> Option<QueryType> {
+    Some(match text.to_uppercase().as_str() {
+        "SELECT" => QueryType::Select,
+        "EXPLAIN" => QueryType::Explain,
+        "DESCRIBE" => QueryType::Describe,
+        "INSERT" => QueryType::Insert,
+        "UPDATE" => QueryType::Update,
+        "DELETE" => QueryType::Delete,
+        "ANALYZE" => QueryType::Analyze,
+        "DATA_DEFINITION" => QueryType::DataDefinition,
+        "ALTER_TABLE_EXECUTE" => QueryType::AlterTableExecute,
+        "MERGE" => QueryType::Merge,
+        _ => return None,
+    })
 }
 
 /// A present range requires the request to carry that estimate, even when the
@@ -169,7 +153,7 @@ pub(crate) fn read(
         query_type: fields
             .text("queryType")?
             .map(|text| {
-                QueryType::parse(&text).ok_or_else(|| {
+                parse_query_type(&text).ok_or_else(|| {
                     fields.error("queryType", "Expected a Trino query type such as SELECT")
                 })
             })

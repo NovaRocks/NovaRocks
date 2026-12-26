@@ -47,11 +47,35 @@ pub(crate) enum ChangeWindowPlan {
     Endpoints { schema: Arc<Schema> },
 }
 
-/// Pure lineage and the one original upper-endpoint schema author.
+/// The interpretation is pinned independently of the selected file revisions.
+/// Historical reads use the original schema ID for snapshots without one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SourceSchema {
+    Snapshot(i32),
+    Current,
+}
+
+/// Preserve historical admission for exact windows and lineage-only callers.
 pub(crate) fn prepare_change_window(
     metadata: &TableMetadata,
     from_exclusive: i64,
     to_inclusive: i64,
+    context: &ConnectorRequestContext,
+) -> Result<ChangeWindowPlan, ConnectorError> {
+    prepare_change_window_for_schema(
+        metadata,
+        from_exclusive,
+        to_inclusive,
+        SourceSchema::Snapshot(metadata.current_schema_id()),
+        context,
+    )
+}
+
+pub(crate) fn prepare_change_window_for_schema(
+    metadata: &TableMetadata,
+    from_exclusive: i64,
+    to_inclusive: i64,
+    projection: SourceSchema,
     context: &ConnectorRequestContext,
 ) -> Result<ChangeWindowPlan, ConnectorError> {
     check_active(context)?;
@@ -63,7 +87,7 @@ pub(crate) fn prepare_change_window(
             "Iceberg change-window scans require table format v2 or v3",
         ));
     }
-    classify_lineage(metadata, from_exclusive, to_inclusive, context)
+    classify_lineage(metadata, from_exclusive, to_inclusive, projection, context)
 }
 
 /// Admission and execution use the same pinned upper-endpoint interpretation.
@@ -276,6 +300,7 @@ fn classify_lineage(
     metadata: &TableMetadata,
     from_exclusive: i64,
     to_inclusive: i64,
+    projection: SourceSchema,
     context: &ConnectorRequestContext,
 ) -> Result<ChangeWindowPlan, ConnectorError> {
     if from_exclusive == to_inclusive {
@@ -309,7 +334,9 @@ fn classify_lineage(
             break;
         };
         changed |= step.data_effect != SnapshotDataEffect::Preserves;
-        if let Some(child) = previous {
+        if matches!(projection, SourceSchema::Snapshot(_))
+            && let Some(child) = previous
+        {
             remember_schema_pair(&mut schema_pairs, child, step.snapshot);
         }
         if history.next_id() == Some(from_exclusive) {
@@ -319,6 +346,11 @@ fn classify_lineage(
                         ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
                     ),
                 ));
+            }
+            if matches!(projection, SourceSchema::Current) {
+                return Ok(ChangeWindowPlan::Endpoints {
+                    schema: current_window_schema(metadata, from_exclusive, to_inclusive)?,
+                });
             }
             remember_schema_pair(&mut schema_pairs, step.snapshot, from);
             return classify_proven_change(metadata, to_inclusive, schema_pairs, context);
@@ -368,6 +400,91 @@ fn classify_proven_change(
     Ok(ChangeWindowPlan::Endpoints {
         schema: resolved_window_schema(metadata, to)?,
     })
+}
+
+/// A Current window may read snapshots older than the current schema, even
+/// when both snapshots name exactly the same schema ID. Check only the two
+/// projections we will read, after proving ancestry. A dropped field has no
+/// output slot. Live delete keys are checked separately with their manifests.
+pub(crate) fn current_window_schema(
+    metadata: &TableMetadata,
+    from: i64,
+    to: i64,
+) -> Result<Arc<Schema>, ConnectorError> {
+    let current = metadata.current_schema();
+    for id in [from, to] {
+        let source = resolved_window_schema(metadata, id)?;
+        if source.schema_id() != current.schema_id()
+            && !projects_struct(
+                metadata.format_version(),
+                &source,
+                source.as_struct(),
+                current.as_struct(),
+            )
+        {
+            return Err(corrupt(format!(
+                "Iceberg snapshot {id} has field identities or types incompatible with the current schema"
+            )));
+        }
+    }
+    Ok(current.clone())
+}
+
+fn projects_struct(
+    version: FormatVersion,
+    source: &Schema,
+    old: &crate::iceberg::spec::StructType,
+    current: &crate::iceberg::spec::StructType,
+) -> bool {
+    current.fields().iter().all(|field| {
+        match old.field_by_id(field.id) {
+            Some(previous) => projects_field(version, source, previous, field),
+            // Only a newly introduced field can be filled. Finding the ID
+            // under another parent would change the meaning of its path.
+            None => {
+                (!field.required || field.initial_default.is_some()) && new_subtree(source, field)
+            }
+        }
+    })
+}
+
+fn new_subtree(source: &Schema, field: &NestedField) -> bool {
+    source.field_by_id(field.id).is_none()
+        && match field.field_type.as_ref() {
+            Type::Struct(s) => s.fields().iter().all(|f| new_subtree(source, f)),
+            Type::List(list) => new_subtree(source, &list.element_field),
+            Type::Map(map) => {
+                new_subtree(source, &map.key_field) && new_subtree(source, &map.value_field)
+            }
+            Type::Primitive(_) | Type::Variant(_) => true,
+        }
+}
+
+fn projects_field(
+    version: FormatVersion,
+    source: &Schema,
+    old: &NestedField,
+    current: &NestedField,
+) -> bool {
+    if old.id != current.id || (!old.required && current.required) {
+        return false;
+    }
+    match (old.field_type.as_ref(), current.field_type.as_ref()) {
+        (Type::Primitive(a), Type::Primitive(b)) => {
+            crate::manifest::partition_types::legal_partition_type_join(version, a, b).as_ref()
+                == Some(b)
+        }
+        (Type::Struct(a), Type::Struct(b)) => projects_struct(version, source, a, b),
+        (Type::List(a), Type::List(b)) => {
+            projects_field(version, source, &a.element_field, &b.element_field)
+        }
+        (Type::Map(a), Type::Map(b)) => {
+            projects_field(version, source, &a.key_field, &b.key_field)
+                && projects_field(version, source, &a.value_field, &b.value_field)
+        }
+        (Type::Variant(a), Type::Variant(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn schema_differs_only_by_field_names(previous: &Schema, next: &Schema) -> bool {

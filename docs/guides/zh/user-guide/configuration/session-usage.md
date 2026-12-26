@@ -111,6 +111,20 @@ DROP TABLE sales;
 
 `SET SESSION query_max_run_time = '10m'` · `RESET SESSION query_max_run_time`
 
+### `query_priority`
+
+<!-- doc:session 系统 -->
+
+`integer`，内置默认值为 `1`。可以通过 `SET SESSION`、`X-Trino-Session` 或顶层查询的 `WITH SESSION` 设置。请求头中的非法整数和 SQL 中超出 INTEGER 范围的值均返回 `INVALID_SESSION_PROPERTY`（14）。
+
+顶层查询的会话属性在申请名额前一起生效。任何一项求值或授权失败，整条语句都不会排队。`EXECUTE` 和 `EXECUTE IMMEDIATE` 使用目标查询的覆盖值。`EXPLAIN` 和 `EXPLAIN ANALYZE` 按外层会话排队。
+
+默认组按先到先服务（FIFO）调度。调高优先级不会插队。能立即运行时允许零和负数。需要等待时，队列已满会返回 `QUERY_QUEUE_FULL`（131074）。还有等待位时，非正值返回 `GENERIC_INTERNAL_ERROR`（65536），消息为 `Query priority must be positive`。
+
+`SET SESSION query_priority = 3` · `WITH SESSION query_priority = 7 SELECT 1` · `RESET SESSION query_priority`
+
+提交时还可用 `X-Trino-Resource-Estimate` 提供独立的 `EXECUTION_TIME`、`CPU_TIME` 和 `PEAK_MEMORY`，例如 `CPU_TIME=1s,PEAK_MEMORY=1GB`。时间换算为毫秒，内存换算为字节。完全同名时取最后一个已解码值。大小写不同的同一资源须换算后相等，例如 `CPU_TIME=1s,cpu_time=1000ms`。编码错误、名称未知、值无效、值冲突或换算结果超出有符号 64 位整数范围都会在登记查询前返回 HTTP 400。默认组不按估计值排序，资源组文件仍不能启用。
+
 ### `novarocks_explain_detail`
 
 <!-- doc:session 系统 -->

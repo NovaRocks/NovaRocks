@@ -32,7 +32,13 @@ use novarocks_constant_types::{ConstantPool, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
-    sql::{property_admit::DdlPropertyScope, property_evaluation::*},
+    sql::{
+        property_admit::DdlPropertyScope,
+        property_evaluation::*,
+        session::registry::{
+            SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyRegistry,
+        },
+    },
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
@@ -1812,26 +1818,172 @@ fn add_files_enum_binding_preserves_trino_property_messages() {
     }
 }
 
+struct NoCatalog;
+impl SessionCatalogPropertyPort for NoCatalog {
+    fn session_property_catalog(
+        &self,
+        _: &str,
+    ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
+        panic!("system property has no catalog dependency")
+    }
+}
+
+#[test]
+fn query_priority_applies_set_on_replay_and_keeps_with_session_local() {
+    use novarocks_query::{
+        session_effects::SessionEffects, session_value::SessionValue, sql::session::SessionSqlState,
+    };
+    use novarocks_resource_group_types::{PriorityOrigin, QueryPriority};
+    use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
+    use novarocks_sql_parser::{
+        ast::TrinoStatement,
+        parser::{parse_query, parse_statement},
+    };
+
+    let registry = SessionPropertyRegistry::new().unwrap();
+    let control = Control::default();
+    let int = |value| {
+        constant(
+            Arc::new(Int32Array::from(vec![0, value])),
+            ValueLogicalType::Physical,
+        )
+    };
+    let TrinoStatement::SetSession(set) =
+        parse_statement("SET SESSION QUERY_PRIORITY = 3").unwrap()
+    else {
+        panic!("expected SET SESSION");
+    };
+    let resolved = registry
+        .resolve_sql_property(&set.name, &NoCatalog)
+        .unwrap();
+    let effects = SessionEffects::property(resolved.validate_sql_value(&int(3), &control).unwrap());
+    let replay: Vec<_> = effects.set_properties().collect();
+    assert_eq!(replay, [("query_priority".to_owned(), "3".to_owned())]);
+    let request = SessionValue::try_new(
+        None,
+        None,
+        replay,
+        None,
+        ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
+    )
+    .unwrap();
+    let mut original = SessionSqlState::from_session_value(request, &registry, &NoCatalog).unwrap();
+    let session = QueryPriority {
+        value: 3,
+        origin: PriorityOrigin::Session,
+    };
+    let source = r#"WITH SESSION "QUERY_PRIORITY" = 3 + 4, query_max_run_time = '2s' SELECT 1"#;
+    let query = parse_query(source).unwrap();
+    let mut calls = 0;
+    let local = registry
+        .prepare_query_session(
+            source,
+            &query.session_properties,
+            &original,
+            &NoCatalog,
+            &control,
+            |base, property, expr| {
+                assert!(std::ptr::eq(base, &original));
+                assert!(std::ptr::eq(expr, &query.session_properties[calls].value));
+                assert_eq!(base.property_inputs().query_priority().unwrap(), session);
+                calls += 1;
+                match property.name() {
+                    "query_priority" => Ok(int(7)),
+                    "query_max_run_time" => Ok(text(Some("2s"))),
+                    name => panic!("unexpected property {name}"),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(
+        local.execution_settings().query_max_run_time(),
+        Some(std::time::Duration::from_secs(2))
+    );
+    assert_eq!(
+        local.property_inputs().query_priority().unwrap(),
+        QueryPriority {
+            value: 7,
+            origin: PriorityOrigin::Statement
+        }
+    );
+    let reset = SessionEffects::reset_property(resolved);
+    assert_eq!(
+        reset.reset_properties().collect::<Vec<_>>(),
+        ["query_priority"]
+    );
+    assert_eq!(
+        original.property_inputs().query_priority().unwrap(),
+        session
+    );
+    original.apply_effects(&reset).unwrap();
+    assert_eq!(
+        original.property_inputs().query_priority().unwrap(),
+        QueryPriority::DEFAULT
+    );
+}
+
+#[test]
+fn query_priority_errors_discard_the_whole_batch() {
+    use novarocks_resource_group_types::QueryPriority;
+    use novarocks_sql_parser::parser::parse_query;
+
+    let registry = SessionPropertyRegistry::new().unwrap();
+    let original = registry.new_session_sql_state();
+    let integer = |value| {
+        constant(
+            Arc::new(Int32Array::from(vec![Some(1), value])),
+            ValueLogicalType::Physical,
+        )
+    };
+    for (assignments, values) in [
+        ("query_priority = 'bad'", vec![text(Some("bad"))]),
+        (
+            "query_priority = 0, QUERY_PRIORITY = 2",
+            vec![integer(Some(0))],
+        ),
+        (
+            "query_priority = 0, required_workers_count = NULL",
+            vec![integer(Some(0)), integer(None)],
+        ),
+    ] {
+        let source = format!("WITH SESSION {assignments} SELECT 1");
+        let query = parse_query(&source).unwrap();
+        let mut values = values.into_iter();
+        let error = registry
+            .prepare_query_session(
+                &source,
+                &query.session_properties,
+                &original,
+                &NoCatalog,
+                &Control::default(),
+                |_, _, _| {
+                    Ok(values
+                        .next()
+                        .expect("duplicate names fail before evaluation"))
+                },
+            )
+            .err()
+            .expect("invalid session assignment");
+        assert!(values.next().is_none());
+        assert_eq!(
+            error.user_error().unwrap().code().as_str(),
+            "sql.admit.invalid_session_property"
+        );
+        assert_eq!(
+            original.property_inputs().query_priority().unwrap(),
+            QueryPriority::DEFAULT
+        );
+    }
+}
+
 #[test]
 fn statement_environment_system_property_uses_checked_constants_and_preserves_live_zone() {
     use novarocks_query::sql::session::{
         SessionSqlState,
-        registry::{
-            SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyRegistry,
-            SessionPropertyScope, SessionPropertyType,
-        },
+        registry::{SessionPropertyScope, SessionPropertyType},
     };
     use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
-
-    struct NoCatalog;
-    impl SessionCatalogPropertyPort for NoCatalog {
-        fn session_property_catalog(
-            &self,
-            _: &str,
-        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
-            panic!("system property has no catalog dependency")
-        }
-    }
 
     let registry = SessionPropertyRegistry::new().unwrap();
     let environment = StatementTimeEnvironment {
@@ -1877,21 +2029,7 @@ fn statement_environment_system_property_uses_checked_constants_and_preserves_li
 
 #[test]
 fn cluster_memory_uses_frozen_request_values_and_independent_statement_overrides() {
-    use novarocks_query::sql::session::{
-        ClusterMemoryLimits,
-        registry::{
-            SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyRegistry,
-        },
-    };
-    struct NoCatalog;
-    impl SessionCatalogPropertyPort for NoCatalog {
-        fn session_property_catalog(
-            &self,
-            _: &str,
-        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
-            panic!("system property has no catalog dependency")
-        }
-    }
+    use novarocks_query::sql::session::ClusterMemoryLimits;
 
     let registry = SessionPropertyRegistry::new().unwrap();
     let mut original = registry.new_session_sql_state();

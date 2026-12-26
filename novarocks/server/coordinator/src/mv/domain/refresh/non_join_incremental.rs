@@ -168,6 +168,13 @@ pub(crate) fn not_incremental_reason_message(
         ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken { from_snapshot_id } => {
             format!("previous snapshot {from_snapshot_id} is not reachable")
         }
+        ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+            from_snapshot_id,
+        } => {
+            format!(
+                "previous snapshot {from_snapshot_id} cannot be projected through the current schema"
+            )
+        }
         ConnectorChangeWindowNotIncrementalReason::SchemaChanged { snapshot_id } => {
             format!("snapshot {snapshot_id} changes the schema beyond field renames")
         }

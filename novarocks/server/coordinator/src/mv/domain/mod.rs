@@ -22,7 +22,6 @@ pub mod application;
 pub mod dependency;
 pub(crate) mod dependency_resolver;
 pub(crate) mod flow;
-pub(crate) mod freshness;
 pub mod iceberg_guard;
 pub mod iceberg_join_branch;
 pub mod iceberg_refresh;
@@ -32,6 +31,7 @@ pub mod model;
 pub(crate) mod partition;
 pub(crate) mod persistence;
 
+pub(crate) mod policy_sources;
 pub(crate) mod ref_flow;
 pub mod refresh;
 pub mod refresh_io;

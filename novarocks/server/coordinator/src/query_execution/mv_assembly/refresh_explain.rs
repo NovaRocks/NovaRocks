@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
+use super::refresh_preparation::async_facts::PreparationError;
 use crate::mv::domain::application::MvRefreshRequest;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
+use crate::mv::domain::iceberg_refresh::async_preparation::refresh_binding_error;
 use crate::mv::domain::refresh::strategy::RefreshStrategy;
 use crate::mv::domain::refresh::target::resolve_refresh_target;
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
+use novarocks_mv::persistence::rebuild_classification::BindingRefusal;
 
 /// The unique pure SQL explain author; its catalog cannot perform live I/O.
 fn compile_captured_refresh_explain(
@@ -48,6 +51,62 @@ fn empty_refresh_explain_lines(
     })
 }
 
+/// Only a deterministic refusal of the stored definition is an explain result.
+/// Access, control and storage failures retain their original category.
+pub(crate) fn explain_binding_refusal(
+    refusal: BindingRefusal<PreparationError>,
+) -> Result<Vec<String>, PreparationError> {
+    match refusal {
+        BindingRefusal::Analysis(_) | BindingRefusal::ChangedOutput => {
+            let error = refresh_binding_error(refusal);
+            Ok(vec![
+                "MV refresh: InvalidDefinition".into(),
+                error.0.message().into(),
+            ])
+        }
+        BindingRefusal::Transient(cause) | BindingRefusal::IncompatibleStorage(cause) => Err(cause),
+    }
+}
+
+fn binding_change_line(
+    previous: &novarocks_mv::persistence::codec::BindingDocument,
+    current: &novarocks_mv::persistence::codec::BindingDocument,
+    mapping_changed: Option<u32>,
+) -> String {
+    if let Some(id) = mapping_changed {
+        return format!("MV binding changed: complete name mapping for source occurrence {id}");
+    }
+    if previous.dependencies != current.dependencies {
+        return "MV binding changed: view dependencies".into();
+    }
+    for (old, new) in previous.occurrences.iter().zip(&current.occurrences) {
+        let detail = if old.object_id != new.object_id {
+            "object identity"
+        } else if old.facts.field_paths != new.facts.field_paths {
+            "field identity"
+        } else if old.facts.field_types != new.facts.field_types {
+            "field type or nullability"
+        } else if old
+            .paths
+            .iter()
+            .zip(&new.paths)
+            .any(|(a, b)| a.read_declaration != b.read_declaration)
+        {
+            "read declaration"
+        } else {
+            continue;
+        };
+        return format!(
+            "MV binding changed: {detail} for source occurrence {}",
+            new.occurrence_id
+        );
+    }
+    if previous.digests().resolution != current.digests().resolution {
+        return "MV binding changed: source resolution or ordered field uses".into();
+    }
+    "MV binding changed: source or storage layout".into()
+}
+
 /// Read-only inputs; no refresh identity, publication admission or writer.
 pub(crate) struct MvExplainPreparationInput {
     pub(crate) query_memory_budget_bytes: u64,
@@ -81,8 +140,7 @@ async fn explain_original_inner(
     };
     use crate::mv::domain::iceberg_refresh::async_preparation::{
         RefreshBindingObservation, current_binding, fresh_result,
-        prepare_refresh_binding_candidate, refresh_row_visibility_proven,
-        refresh_view_version_changed,
+        prepare_refresh_binding_candidate, refresh_view_version_changed,
     };
     use crate::mv::domain::refresh::rewrite_context::RefreshRewriteInputs;
     use novarocks_mv::persistence::rebuild_classification::CurrentBinding;
@@ -128,10 +186,34 @@ async fn explain_original_inner(
             current.clone(),
         )
         .map_err(super::refresh_preparation::io_gate::contract_error)?;
-    if let Some(state) = current
+    let aggregate_state = current
         .root_aggregate_state_binding()
-        .map_err(super::refresh_preparation::io_gate::document_error)?
-    {
+        .map_err(super::refresh_preparation::io_gate::document_error)?;
+    let analyzed = prepare_refresh_binding_candidate(
+        io,
+        ports,
+        &projection,
+        &binding,
+        &schema,
+        false,
+        context,
+    )
+    .await;
+    let unchanged = match current_binding(&current, &analyzed) {
+        Ok(decision) => decision == CurrentBinding::Unchanged,
+        Err(refusal) => return explain_binding_refusal(refusal),
+    };
+    let RefreshBindingObservation::Complete(candidate) = analyzed? else {
+        return Err("EXPLAIN REFRESH has no admitted current binding".into());
+    };
+    let change = (!unchanged).then(|| {
+        binding_change_line(
+            projection.binding(),
+            &candidate.observed.document,
+            candidate.mapping_changed,
+        )
+    });
+    if let Some(state) = aggregate_state {
         use crate::mv::domain::iceberg_refresh::{
             async_preparation::private_aggregate_refresh::{
                 PrivateAggregateRefreshRequest, plan_private_aggregate_refresh,
@@ -153,6 +235,8 @@ async fn explain_original_inner(
                 target_binding_key: connector,
                 mv_definition: projection,
                 observed_current: current,
+                candidate,
+                unchanged,
                 binding: state,
                 result_baseline: baseline,
                 force_source,
@@ -160,21 +244,7 @@ async fn explain_original_inner(
             },
             context,
         )
-        .await;
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                if let Some(stale) = error.0.analyze_error().filter(|error| {
-                    error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
-                }) {
-                    return Ok(vec![
-                        "MV refresh: InvalidDefinition".into(),
-                        stale.message().into(),
-                    ]);
-                }
-                return Err(error);
-            }
-        };
+        .await?;
         let Some(state) = result.aggregate_state else {
             return Ok(vec![
                 "MV refresh: NoChange".into(),
@@ -184,6 +254,7 @@ async fn explain_original_inner(
         };
         let strategy = state.strategy_label();
         let mut lines = aggregate_explain_lines(strategy, state.write, state.publication);
+        lines.extend(change);
         if let Some((delta, complete)) = state.scan_costs {
             lines.extend([
                 format!("Aggregate incremental scan bytes: {delta:?}"),
@@ -219,37 +290,19 @@ async fn explain_original_inner(
         }
         return Ok(lines);
     }
-    let can_incrementally_refresh = !unattributed_full && !version_changed;
-    let analyzed =
-        prepare_refresh_binding_candidate(io, ports, &projection, &binding, &schema, context).await;
-    match current_binding(&current, &analyzed) {
-        Ok(CurrentBinding::Unchanged) => {}
-        Ok(CurrentBinding::FullRefresh) => {
-            return Ok(vec![
-                "MV refresh: FullReplace".into(),
-                "Data write: full overwrite with the newly analyzed sources".into(),
-            ]);
-        }
-        Err(error)
-            if error.0.analyze_error().is_some_and(|e| {
-                e.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
-            }) =>
-        {
-            return Ok(vec![
-                "MV refresh: InvalidDefinition".into(),
-                error.to_string(),
-            ]);
-        }
-        Err(error) => return Err(error),
+    let can_incrementally_refresh =
+        !unattributed_full && !version_changed && !candidate.policy_requires_full;
+    if let Some(reason) = change {
+        return Ok(vec![
+            "MV refresh: FullReplace".into(),
+            "Data write: full overwrite with the newly analyzed sources".into(),
+            reason,
+        ]);
     }
-    let RefreshBindingObservation::Complete(candidate) = analyzed? else {
-        return Err("EXPLAIN REFRESH has no admitted current binding".into());
-    };
-    let visibility_proven = refresh_row_visibility_proven(&current, &candidate.observed);
     if fresh_result(&current, &candidate, !input.statement.is_full(), true) {
         return Ok(vec!["MV refresh: NoChange".into()]);
     }
-    let full = full || !visibility_proven || candidate.policy_requires_full;
+    let full = full || candidate.policy_requires_full;
     let runtime_bindings = crate::mv::domain::refresh::schema_contract::validate_projection_target(
         &projection,
         &schema,
@@ -270,6 +323,7 @@ async fn explain_original_inner(
             io,
             ports,
             &projection,
+            &candidate.observed.document,
             &runtime_bindings,
             &baseline,
             query,
@@ -314,6 +368,7 @@ async fn explain_original_inner(
             io,
             RefreshRewriteInputs {
                 functions: ports.function_catalog(),
+                current_binding: &candidate.observed.document,
                 rebuild_layout: None,
                 connector_control: ports.connector_control(),
                 storage_observation: ports.storage_observation(),

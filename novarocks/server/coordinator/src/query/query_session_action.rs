@@ -251,6 +251,7 @@ impl GovernedStatementAction for ScopedQueryAction {
 impl CoordinatorQuerySession {
     pub(super) async fn execute_trino_query_family(
         &self,
+        group: ResourceGroup,
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
         action: novarocks_query::sql::trino_admission::TrinoQueryAction,
@@ -270,6 +271,7 @@ impl CoordinatorQuerySession {
             shape: StatementOutputShape::ResultSet,
         };
         self.execute_query_family(
+            group,
             statement_source,
             parameters,
             family,
@@ -281,6 +283,7 @@ impl CoordinatorQuerySession {
 
     async fn execute_query_family(
         &self,
+        group: ResourceGroup,
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
         family: QueryFamily,
@@ -306,6 +309,7 @@ impl CoordinatorQuerySession {
                 &self.service.workload_root_admission,
                 Arc::clone(&source),
                 class,
+                group,
             )
         } else {
             let (deadline, timeout_ms) = governed_query_deadline(&original)?;
@@ -317,6 +321,7 @@ impl CoordinatorQuerySession {
                     timeout_ms,
                     Some(Arc::clone(&source)),
                     class,
+                    statement_scheduling(group, &original)?,
                 )
                 .await
         }

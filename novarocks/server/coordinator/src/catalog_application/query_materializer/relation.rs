@@ -144,10 +144,12 @@ impl CatalogServiceMaterializer<'_> {
                         observe_mv_storage_candidate(&view, context.clone(), Some(io))
                             .await
                             .map_err(MvApplicationError::from_compile)?;
-                    if let Some(value) = &mut candidate {
-                        value.policy_current = crate::mv::domain::freshness::policy_sources_current(
-                            value.current.servable_publication(), controls, &context, Some(io)
-                        ).await.map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::connector_error)?;
+                    if let Some(value) = &candidate
+                        && !crate::mv::domain::policy_sources::policy_sources_current(
+                            value.current.servable_publication(), controls, &context, Some(io),
+                        ).await.map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::connector_error)?
+                    {
+                        candidate = None;
                     }
                     candidate
                 } else {
@@ -169,23 +171,17 @@ impl CatalogServiceMaterializer<'_> {
                                     storage.as_ref(),
                                     &self.bindings,
                                     Some(binding),
-                                    Default::default(),
+                                    None,
                                     context,
                                 )
                                 .map_err(MvApplicationError::from_compile)?,
                         ))
                     }
-                    Some(candidate) if candidate.usable_refresh_dependency() => {
-                        optional_read(candidate.bind(
-                            storage.as_ref(),
-                            &self.bindings,
-                            None,
-                            Default::default(),
-                            context,
-                        ))
-                        .map_err(MvApplicationError::from_compile)?
-                        .map(Arc::new)
-                    }
+                    Some(candidate) if candidate.usable_refresh_dependency() => optional_read(
+                        candidate.bind(storage.as_ref(), &self.bindings, None, None, context),
+                    )
+                    .map_err(MvApplicationError::from_compile)?
+                    .map(Arc::new),
                     Some(_) | None => None,
                 };
                 self.bindings
@@ -201,7 +197,8 @@ impl CatalogServiceMaterializer<'_> {
                     .map_err(MvApplicationError::from_compile);
             }
         }
-        Ok(fact)
+        self.complete_view_fact(fact)
+            .map_err(crate::mv::domain::application::MvApplicationError::from_compile)
     }
 
     fn bind_captured_mv_storage(
@@ -253,14 +250,26 @@ impl CatalogServiceMaterializer<'_> {
         need: &CatalogRelationNeed,
         definition: Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
     ) -> Result<CatalogRelationFact, SqlCompileError> {
-        let fact = CatalogRelationFact::view(need, definition.clone()).map_err(fact_error)?;
+        self.complete_view_fact(CatalogRelationFact::view(need, definition).map_err(fact_error)?)
+    }
+
+    /// A published MV can answer a relation without opening its definition.
+    /// Only prepare quoted metadata names when the compiler needs the view.
+    pub(crate) fn complete_view_fact(
+        &self,
+        fact: CatalogRelationFact,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        let novarocks_sql::compiler::CatalogRelationOutcome::View(definition) = fact.outcome()
+        else {
+            return Ok(fact);
+        };
         let Some((_, context)) = self.loader.connector_read_context() else {
             return Ok(fact);
         };
         let control =
             crate::query_execution::planning::sql_compile_control_from_connector_request(context);
         let candidates =
-            novarocks_sql::compiler::quoted_metadata_catalogs_for_view(&definition, &control)?;
+            novarocks_sql::compiler::quoted_metadata_catalogs_for_view(definition, &control)?;
         if candidates.is_empty() {
             return Ok(fact);
         }
@@ -303,7 +312,7 @@ impl CatalogServiceMaterializer<'_> {
                         "view memo and its retained generation name another catalog".into(),
                     ));
                 }
-                self.view_fact(need, view.definition)
+                CatalogRelationFact::view(need, view.definition).map_err(fact_error)
             }
             MemoizedQueryRelation::SelectionRefused(fact) => {
                 fact.selection_refusal_for(need).map_err(fact_error)
@@ -629,7 +638,7 @@ impl CatalogServiceMaterializer<'_> {
         &self,
         need: &CatalogRelationNeed,
     ) -> Result<CatalogRelationFact, SqlCompileError> {
-        self.resolve_relation_fact_with_coverage(need, need.version().is_some())
+        self.resolve_relation_fact_with_coverage(need, need.version().is_some(), false)
             .await
     }
 
@@ -637,6 +646,7 @@ impl CatalogServiceMaterializer<'_> {
         &self,
         need: &CatalogRelationNeed,
         complete_first: bool,
+        defer_view: bool,
     ) -> Result<CatalogRelationFact, SqlCompileError> {
         let relation = need.relation();
         if let CatalogLookupTarget::IcebergMetadata { kind } = need.target() {
@@ -702,7 +712,11 @@ impl CatalogServiceMaterializer<'_> {
             .map_err(CatalogResolutionError::into_compile);
         let fact = result?;
         admission?;
-        Ok(fact)
+        if defer_view {
+            Ok(fact)
+        } else {
+            self.complete_view_fact(fact)
+        }
     }
 }
 

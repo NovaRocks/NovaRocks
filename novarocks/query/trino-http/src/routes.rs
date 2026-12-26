@@ -179,6 +179,7 @@ async fn submit(
     let request = match ParsedStatementRequest::parse_with_identity(
         &headers,
         body,
+        Some(Arc::clone(&identity.mapped_user)),
         identity,
         policy,
         state.limit,

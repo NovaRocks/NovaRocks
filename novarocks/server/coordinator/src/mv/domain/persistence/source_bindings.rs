@@ -105,8 +105,9 @@ pub(crate) struct MvNestedViewObservation {
     pub(crate) snapshot: Option<i64>,
     pub(crate) publication_snapshot: Option<i64>,
     pub(crate) publication_version: Option<i32>,
-    pub(crate) sources_exact: bool,
     pub(crate) policy_applied: bool,
+    /// None means this read selected a publication without checking its sources.
+    pub(crate) sources_exact: Option<bool>,
     pub(crate) original_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
 }
 
@@ -119,7 +120,10 @@ impl MvNestedViewObservation {
             && self.publication_snapshot == other.publication_snapshot
             && self.publication_version == other.publication_version
             && self.policy_applied == other.policy_applied
-            && self.sources_exact == other.sources_exact
+            && self
+                .sources_exact
+                .zip(other.sources_exact)
+                .is_none_or(|(a, b)| a == b)
             && self.original_metadata.identity == other.original_metadata.identity
             && self.original_metadata.table == other.original_metadata.table
     }

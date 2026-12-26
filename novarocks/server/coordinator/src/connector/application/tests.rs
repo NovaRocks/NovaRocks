@@ -52,6 +52,7 @@ async fn registered_publication_follows_the_original_decision_across_stop_replac
             None,
             None,
             ResultWindowClass::Local,
+            novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
         )
         .await
         .unwrap();

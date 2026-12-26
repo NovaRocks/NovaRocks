@@ -191,8 +191,9 @@ pub use mv_storage_observation::{
     MvObservedSourceField, MvRefreshBaseObservation, MvRefreshTargetObservation,
     MvSchemaValidationObservation, MvSourceBindingFact, MvSourceBindingObservation,
     MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldCoordinate, MvSourceFieldKind,
-    MvSourceFieldPath, MvSourceFormatVersion, MvSourceObjectKind, MvSourcePathBinding,
-    MvSourceSchemaObservation, MvStorageObservationPort, UnavailableMvStorageObservationPort,
+    MvSourceFieldPath, MvSourceFormatVersion, MvSourceMappingComparison, MvSourceObjectKind,
+    MvSourcePathBinding, MvSourceSchemaObservation, MvStorageObservationPort,
+    UnavailableMvStorageObservationPort,
 };
 pub use novarocks_connector_types::ConnectorNamespaceListPage;
 pub use original_result_scope::{

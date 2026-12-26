@@ -52,7 +52,7 @@ pub(crate) mod reset_storage;
 #[path = "staged_create/current_metadata_cpu.rs"]
 mod current_metadata_cpu;
 pub(crate) use current_metadata_cpu::{
-    CaptureFailure, CurrentBindingMetadataCpu, CurrentMetadataCapture, new_current_metadata_capture,
+    CurrentBindingMetadataCpu, CurrentMetadataCapture, new_current_metadata_capture,
 };
 
 pub(crate) fn now_unix_millis() -> Result<u64, String> {

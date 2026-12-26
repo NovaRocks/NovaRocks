@@ -157,6 +157,7 @@ impl RegisteredStream {
         let request = ParsedStatementRequest::parse_with_identity(
             &headers,
             StatementBody::Complete("SELECT 7".into()),
+            None,
             StatementIdentity::declared("root").unwrap(),
             policy.clone(),
             QueryTextLimit::default(),

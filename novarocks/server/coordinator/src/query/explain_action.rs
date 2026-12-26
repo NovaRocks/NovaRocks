@@ -1274,6 +1274,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Local,
+                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();

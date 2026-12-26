@@ -407,7 +407,13 @@ async fn original_statement_releases_before_the_claim_or_the_window_is_returned(
             let first = pending_query(&control);
             let second = pending_query(&control);
             let place = std::sync::Arc::new(StatementPlace::default());
-            let mut claim = place.queue(&first.owner.scope(), class).unwrap();
+            let mut claim = place
+                .queue(
+                    &first.owner.scope(),
+                    StatementScheduling::GLOBAL_DEFAULT,
+                    class,
+                )
+                .unwrap();
             let mut waiting = second.owner.scope().admit_query().unwrap();
             let history = first.owner.scope().statement_admission().unwrap();
             assert!(history.granted_at().is_some());
@@ -445,14 +451,24 @@ async fn settlement_prevents_late_submission_and_withdraws_a_waiter_without_poll
     let grant = first.owner.scope().admit_query().unwrap().await.unwrap();
     let second = pending_query(&control);
     let place = std::sync::Arc::new(StatementPlace::default());
-    let pending = place.queue(&second.owner.scope(), None).unwrap();
+    let pending = place
+        .queue(
+            &second.owner.scope(),
+            StatementScheduling::GLOBAL_DEFAULT,
+            None,
+        )
+        .unwrap();
     assert_eq!(control.snapshot().queued_queries, 1);
     assert!(!place.settle());
     assert_eq!(control.snapshot().queued_queries, 0);
     assert!(matches!(pending.await, Err(WorkError::Released)));
     grant.release();
     assert!(matches!(
-        place.queue(&second.owner.scope(), None),
+        place.queue(
+            &second.owner.scope(),
+            StatementScheduling::GLOBAL_DEFAULT,
+            None
+        ),
         Err(WorkError::Released)
     ));
     assert_eq!(control.snapshot().admitted_queries, 0);
@@ -694,4 +710,69 @@ async fn the_earlier_of_the_statement_and_planning_limits_is_reported() {
             Err(WorkError::Cancelled(expected))
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
+    use novarocks_resource_group_types::{PriorityOrigin, QueryPriority};
+    use std::sync::Arc;
+    let schedule = |value| StatementScheduling {
+        group: ResourceGroup::Global,
+        priority: QueryPriority {
+            value,
+            origin: PriorityOrigin::Statement,
+        },
+    };
+    let control = statement_control(1, 2);
+    let first = pending_query(&control);
+    let held = Arc::new(StatementPlace::default());
+    held.queue(&first.owner.scope(), schedule(0), None)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(control.snapshot().admitted_queries, 1);
+
+    let refuse = |value, error| {
+        let root = pending_query(&control);
+        let scope = root.owner.scope();
+        let place = Arc::new(StatementPlace::default());
+        let result = place.queue(&scope, schedule(value), None);
+        assert!(matches!(result, Err(actual) if actual == error));
+        let history = scope.statement_admission().unwrap();
+        assert_eq!(history.group(), ResourceGroup::Global);
+        assert!(history.queued_at().is_none());
+        assert!(history.dequeued_at().is_none());
+        assert!(history.granted_at().is_none());
+        assert!(history.released_at().is_none());
+        assert_eq!(history.wait_duration(Instant::now()), Duration::ZERO);
+        assert!(!place.settle());
+        root.owner.complete();
+    };
+    for value in [0, -1, i32::MIN] {
+        refuse(value, WorkError::NonPositiveQueryPriority);
+        assert_eq!(control.snapshot().queued_queries, 0);
+    }
+
+    let low = pending_query(&control);
+    let high = pending_query(&control);
+    let early = Arc::new(StatementPlace::default());
+    let late = Arc::new(StatementPlace::default());
+    let one = early.queue(&low.owner.scope(), schedule(1), None).unwrap();
+    let mut two = late
+        .queue(&high.owner.scope(), schedule(i32::MAX), None)
+        .unwrap();
+    refuse(0, WorkError::QueryQueueFull(ResourceGroup::Global));
+    assert_eq!(control.snapshot().queued_queries, 2);
+    assert!(held.settle());
+    assert!(poll(&mut two).is_pending());
+    one.await.unwrap();
+    assert!(early.settle());
+    two.await.unwrap();
+    assert!(late.settle());
+    for root in [first, low, high] {
+        root.owner.complete();
+    }
+    assert_eq!(control.snapshot().queued_queries, 0);
+    assert_eq!(control.snapshot().admitted_queries, 0);
+    assert_eq!(control.snapshot().root_responsibilities, 0);
 }

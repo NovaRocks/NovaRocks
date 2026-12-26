@@ -23,6 +23,20 @@ case "$phase" in
       call='HiddenEqualityKeyFixture.seed(false)'
     fi
     ;;
+  seed-evolution)
+    marker=EVOLUTION_SOURCES_READY
+    call='HiddenEqualityKeyFixture.seedEvolution()'
+    ;;
+  drop-key)
+    marker=HISTORICAL_KEY_ONLY
+    call='HiddenEqualityKeyFixture.dropHistoricalKey()'
+    ;;
+  extend)
+    marker=MAPPING_EXTENDED
+    column=${4:?column name}
+    [[ "$column" =~ ^extra_[abc]$ ]]
+    call="HiddenEqualityKeyFixture.addUnrelated(\"$column\")"
+    ;;
   remap)
     marker=HIDDEN_EQUALITY_MAPPING_CHANGED
     call='HiddenEqualityKeyFixture.remap()'
