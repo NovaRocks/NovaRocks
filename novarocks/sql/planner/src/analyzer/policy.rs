@@ -276,7 +276,7 @@ impl AnalyzerContext<'_> {
             let expr = if let Some(value) = masks.remove(&name.to_lowercase()) {
                 let id = self.alloc_column_id(None, field.name.clone(), value.value_type.clone());
                 let mut factory = self.factory.borrow_mut();
-                let logical = factory.logical_type(field.column_id);
+                let logical = factory.borrowed_logical_type(field.column_id).cloned();
                 factory.set_logical_type(id, logical);
                 factory.access.extend(input, [(id, name)]);
                 field.column_id = id;

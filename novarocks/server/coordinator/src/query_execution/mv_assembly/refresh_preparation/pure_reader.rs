@@ -532,7 +532,13 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ports.connector_control_host().access_control(),
     )?
     .subject;
-    let captured_catalog = super::async_original::capture_catalog_with_source_history(
+    use super::async_original::CapturePurpose;
+    let purpose = if public.is_some() {
+        CapturePurpose::Refresh
+    } else {
+        CapturePurpose::Generated
+    };
+    let mut captured_catalog = super::async_original::capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(visible_query.clone())),
             ports: ports.clone(),
@@ -548,7 +554,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
             )?,
         },
         io,
-        super::async_original::CapturePurpose::Refresh,
+        purpose,
     )
     .await?;
     if let Some(saved) = saved_binding {
@@ -575,16 +581,23 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ),
     )
     .map_err(PreparationError::from)?;
+    // Layout reanalysis reads the captured definition, including its
+    // original policy identities. Only a new definition round selects rules.
+    if public.is_none() {
+        io.captured_sources()
+            .inherit_policies(&mut captured_catalog.catalog)?;
+    }
     let inherited = captured_catalog
         .bindings
         .mv_nested_view_reads()
         .values()
         .any(|upstream| upstream.policy_applied);
-    let applied = captured_catalog.declaration.is_some() || inherited;
+    let applied = captured_catalog.catalog.policy_applied() || inherited;
     let previous = saved_binding
         .and_then(|binding| binding.view.as_ref())
         .is_some_and(|view| view.policy_applied);
-    let policies = if applied || previous {
+    let mut policies = None;
+    if applied || previous {
         let policy = super::definition_access::policy_analysis(
             ports,
             &captured_catalog.catalog,
@@ -593,22 +606,23 @@ pub(crate) async fn capture_visible_refresh_analysis(
             caller,
             connector_context,
         )?;
-        let (sources, freshness) = crate::mv::domain::persistence::source_bindings::policy_sources(
-            &policy,
-            &captured_catalog.bindings,
-        )?;
+        if public.is_some() {
+            let (sources, freshness) =
+                crate::mv::domain::persistence::source_bindings::policy_sources(
+                    &policy,
+                    &captured_catalog.bindings,
+                )?;
+            policies = Some(super::captured_sources::RefreshPolicies {
+                catalog: captured_catalog.catalog,
+                bindings: (!policy.bindings.is_empty()).then(|| captured_catalog.bindings.clone()),
+                sources,
+                freshness,
+                simple_scan: policy.simple_scan,
+                applied,
+            });
+        }
         analysis.access = policy.access;
-        Some(super::captured_sources::RefreshPolicies {
-            catalog: captured_catalog.catalog,
-            bindings: (!policy.bindings.is_empty()).then(|| captured_catalog.bindings.clone()),
-            sources,
-            freshness,
-            simple_scan: policy.simple_scan,
-            applied,
-        })
-    } else {
-        None
-    };
+    }
     if public.is_some() {
         io.captured_sources().replace_policies(policies);
     }
@@ -1931,16 +1945,8 @@ pub(crate) async fn choose_content_strategy(
         partition_admitted: false,
         complete_to_available: true,
     };
-    // A protected result can retain old rows only for a proved append.
-    // Cost-based replacement or a content lookup would change which rows
-    // came from which refresh.
     if io.captured_sources().policies().is_some() {
-        let mut decision =
-            facts.decide(|| Err("Read policies require complete recomputation".into()))?;
-        if decision.strategy != RefreshStrategy::AppendOnly {
-            decision.strategy = RefreshStrategy::FullReplace;
-        }
-        return Ok((decision, None));
+        return Ok((facts.decide_for_policy()?, None));
     }
     let admission = if facts.can_locate_content() {
         estimate_content_admission(
