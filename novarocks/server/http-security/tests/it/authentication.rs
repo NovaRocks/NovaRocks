@@ -144,6 +144,8 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     headers.insert("x-trino-user", "ALICE@acme".parse().unwrap());
     let alice = role.authenticate(&headers, true, Statement).await.unwrap();
     assert_eq!(alice.user, "alice_ops");
+    assert_eq!(alice.mapped_user, "alice_ops");
+    assert_eq!(alice.original_user, "alice_ops");
     assert_eq!(alice.principal, "ALICE@acme");
     assert_eq!(alice.method, Method::Password);
     assert_eq!(
@@ -557,6 +559,8 @@ async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
         .start(0)
         .unwrap();
     let id = role.authenticate(&bearer, true, Statement).await.unwrap();
+    assert_eq!(id.mapped_user, "alice");
+    assert_eq!(id.original_user, "alice");
     assert_eq!(
         (id.principal.as_str(), id.user.as_str(), id.method),
         ("alice@corp", "alice", Method::Jwt)
