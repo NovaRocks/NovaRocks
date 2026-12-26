@@ -97,7 +97,7 @@ impl CheckSubject {
 }
 
 #[derive(Debug, Clone)]
-struct ViewFrame {
+pub(super) struct ViewFrame {
     parent: PolicyParent,
     policy_input: Option<usize>,
     occurrence: usize,
@@ -301,8 +301,15 @@ impl AccessColumns {
         });
     }
 
-    pub(super) fn leave_policy(&mut self) -> &Names {
-        let frame = self.views.pop().expect("policy expression frame");
+    pub(super) fn resume_policy(&mut self, frame: ViewFrame) {
+        self.views.push(frame);
+    }
+
+    pub(super) fn leave_policy(&mut self) -> ViewFrame {
+        self.views.pop().expect("policy expression frame")
+    }
+
+    pub(super) fn policy_columns(&self, frame: &ViewFrame) -> &Names {
         &self.reads[frame.occurrence]
             .relation()
             .expect("raw input")

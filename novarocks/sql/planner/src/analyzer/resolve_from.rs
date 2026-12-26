@@ -984,7 +984,7 @@ impl<'a> super::AnalyzerContext<'a> {
             None => (relation, scope),
         };
         if let Some(alias) = alias {
-            scope.apply_column_aliases(alias.columns, alias.span)?;
+            scope.apply_system_column_aliases(alias.columns, alias.span)?;
         }
         Ok((relation, scope))
     }

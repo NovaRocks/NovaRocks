@@ -31,6 +31,68 @@ use std::collections::HashMap;
 
 type Fields = Vec<(AnalyzedOutputField, bool)>;
 
+enum PolicyLayer {
+    Filter(TypedExpr),
+    Masks(HashMap<String, TypedExpr>),
+}
+
+// The expression pass records placeholders. Their relations are analyzed
+// later, against the same occurrence and subject as the original expression.
+struct DeferredPolicy<'a> {
+    frame: super::access_columns::ViewFrame,
+    nested: Vec<super::SubqueryInfo>,
+    expression: &'a BoundPolicy,
+    site: &'a PolicyOccurrence,
+    hidden: &'a [String],
+}
+
+impl AnalyzerContext<'_> {
+    fn finish_policy<T>(
+        &self,
+        result: Result<T, AnalyzeError>,
+        site: &PolicyOccurrence,
+        expression: &BoundPolicy,
+        hidden: &[String],
+    ) -> Result<(T, super::access_columns::ViewFrame), AnalyzeError> {
+        let mut factory = self.factory.borrow_mut();
+        let frame = factory.access.leave_policy();
+        let used = factory.access.policy_columns(&frame);
+        if let Some(name) = hidden.iter().find(|name| used.contains(*name)) {
+            return Err(AnalyzeError::unsupported_query_shape(
+                format!("Cannot evaluate INSERT row filter using hidden target column '{name}'"),
+                site.request.span,
+            ));
+        }
+        let value = result.map_err(|error| {
+            error.at_policy_reference(
+                &site.request.relation.fqn(),
+                expression.column.as_deref(),
+                site.request.span,
+            )
+        })?;
+        Ok((value, frame))
+    }
+
+    fn rewrite_policy_subqueries(
+        &self,
+        select: &mut ResolvedSelect,
+        scope: &AnalyzerScope,
+        pending: Vec<DeferredPolicy<'_>>,
+    ) -> Result<(), AnalyzeError> {
+        let mut scope = scope.clone();
+        for deferred in pending {
+            self.factory
+                .borrow_mut()
+                .access
+                .resume_policy(deferred.frame);
+            *self.collected_subqueries.borrow_mut() = deferred.nested;
+            let result = self.rewrite_subqueries(select, &mut scope);
+            self.finish_policy(result, deferred.site, deferred.expression, deferred.hidden)?;
+        }
+        Ok(())
+    }
+}
+
 impl AnalyzerContext<'_> {
     // Design: ADR-0411 (docs/adr/ADR-0411-apply-row-filters-and-column-masks-at-relation-boundaries.md)
     pub(super) fn protect_relation(
@@ -153,7 +215,7 @@ impl AnalyzerContext<'_> {
         };
         let mut assertions = Vec::new();
         let mut masks = HashMap::new();
-        let mut mask_subqueries = Vec::new();
+        let mut projection_subqueries = Vec::new();
         for expression in &site.expressions {
             self.check_control()?;
             self.factory
@@ -161,48 +223,44 @@ impl AnalyzerContext<'_> {
                 .access
                 .enter_policy(input, expression);
             let result = self.policy_expression(expression, &raw, &fields);
-            let unavailable = {
-                let mut factory = self.factory.borrow_mut();
-                let used = factory.access.leave_policy();
-                hidden.iter().find(|name| used.contains(*name))
-            };
-            if let Some(name) = unavailable {
-                return Err(AnalyzeError::unsupported_query_shape(
-                    format!(
-                        "Cannot evaluate INSERT row filter using hidden target column '{name}'"
-                    ),
-                    site.request.span,
-                ));
-            }
-            let value = result.map_err(|error| {
-                error.at_policy_reference(
-                    &identity.fqn(),
-                    expression.column.as_deref(),
-                    site.request.span,
-                )
-            })?;
+            let (value, frame) = self.finish_policy(result, site, expression, &hidden)?;
+            let nested = self.collected_subqueries.take();
+            let deferred = (!nested.is_empty()).then_some(DeferredPolicy {
+                frame,
+                nested,
+                expression,
+                site,
+                hidden: &hidden,
+            });
             if insert {
                 assertions.push(self.insert_assertion(value)?);
+                projection_subqueries.extend(deferred);
             } else if let Some(name) = &expression.column {
                 masks.insert(name.to_lowercase(), value);
-                mask_subqueries.extend(self.collected_subqueries.borrow_mut().drain(..));
+                projection_subqueries.extend(deferred);
             } else {
                 relation = self.policy_layer(
                     relation,
                     &mut fields,
-                    Some(value),
-                    HashMap::new(),
+                    PolicyLayer::Filter(value),
                     &raw,
                     input,
+                    deferred.into_iter().collect(),
                 )?;
             }
         }
         if insert {
-            relation = self.assertion_project(relation, &fields, assertions, &raw)?;
-        }
-        if !masks.is_empty() {
-            *self.collected_subqueries.borrow_mut() = mask_subqueries;
-            relation = self.policy_layer(relation, &mut fields, None, masks, &raw, input)?;
+            relation =
+                self.assertion_project(relation, &fields, assertions, &raw, projection_subqueries)?;
+        } else if !masks.is_empty() {
+            relation = self.policy_layer(
+                relation,
+                &mut fields,
+                PolicyLayer::Masks(masks),
+                &raw,
+                input,
+                projection_subqueries,
+            )?;
             let ids = fields.iter().map(|(f, _)| f.column_id).collect::<Vec<_>>();
             self.describe_table_origin(&ids, identity);
         }
@@ -269,11 +327,15 @@ impl AnalyzerContext<'_> {
         &self,
         from: Relation,
         fields: &mut Fields,
-        filter: Option<TypedExpr>,
-        mut masks: HashMap<String, TypedExpr>,
+        layer: PolicyLayer,
         scope: &AnalyzerScope,
         input: usize,
+        pending: Vec<DeferredPolicy<'_>>,
     ) -> Result<Relation, AnalyzeError> {
+        let (filter, mut masks) = match layer {
+            PolicyLayer::Filter(value) => (Some(value), HashMap::new()),
+            PolicyLayer::Masks(masks) => (None, masks),
+        };
         let mut projection = Vec::with_capacity(fields.len());
         let mut output_columns = Vec::with_capacity(fields.len());
         for (field, _) in fields {
@@ -317,7 +379,7 @@ impl AnalyzerContext<'_> {
             apply_specs: Vec::new().into(),
             predicate_apply_specs: Vec::new().into(),
         };
-        self.rewrite_subqueries(&mut select, &mut scope.clone())?;
+        self.rewrite_policy_subqueries(&mut select, scope, pending)?;
         let query = ResolvedQuery {
             body: QueryBody::Select(select),
             order_by: vec![],
@@ -441,6 +503,7 @@ impl AnalyzerContext<'_> {
         fields: &Fields,
         checks: Vec<TypedExpr>,
         scope: &AnalyzerScope,
+        pending: Vec<DeferredPolicy<'_>>,
     ) -> Result<Relation, AnalyzeError> {
         let mut query = project_query(from, fields.iter().map(|(f, _)| f.clone()).collect());
         let QueryBody::Select(select) = &mut query.body else {
@@ -463,7 +526,7 @@ impl AnalyzerContext<'_> {
                 output_column_id: id,
             });
         }
-        self.rewrite_subqueries(select, &mut scope.clone())?;
+        self.rewrite_policy_subqueries(select, scope, pending)?;
         Ok(Relation::Subquery {
             output_columns: query.output_columns.clone(),
             query: ast::AstBox::new(query),
