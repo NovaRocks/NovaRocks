@@ -314,9 +314,11 @@ async fn statement_supervision_wakes_the_original_token_at_the_bound_deadline() 
         .unwrap();
     let token = owner.query_cancellation().stop_token();
     assert!(!token.is_stopped());
+    let stop = novarocks_resource_api::stop::StopSource::new();
     tokio::select! {
         biased;
         _ = token.stopped() => (),
+        _ = workload.run_deadlines(stop.view()) => panic!("deadline service exited early"),
         _ = owner.decision().due() => panic!("deadline must propagate before the cleanup cut"),
     }
     assert_eq!(tokio::time::Instant::now(), deadline);

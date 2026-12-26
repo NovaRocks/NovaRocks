@@ -322,6 +322,10 @@ impl StatementContext {
     }
 
     pub fn bind_timeout(&self, duration: Option<Duration>) -> Result<(), AdmissionError> {
+        if let DecisionOutcome::Failed(error, _) = self.place().outcome() {
+            self.propagate();
+            return Err(error);
+        }
         let at = duration
             .map(|d| {
                 Instant::now()

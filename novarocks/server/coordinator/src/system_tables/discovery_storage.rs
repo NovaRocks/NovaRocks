@@ -92,7 +92,7 @@ mod tests {
         assert!(matches!(
             error,
             CompileControlError::Source(cause)
-                if matches!(cause.downcast_ref::<StatementError>(), Some(StatementError::ArithmeticOverflow))
+                if matches!(cause.downcast_ref::<StatementError>(), Some(StatementError::Result(novarocks_query_results::ResultError::ArithmeticOverflow)))
         ));
         drop(overflow);
         assert_eq!(window.retained_payload_bytes(), retained);

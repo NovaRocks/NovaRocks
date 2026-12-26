@@ -1458,7 +1458,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_delivery_cut_retains_business_and_does_not_fabricate_cancel() {
+    fn failed_delivery_cut_returns_one_permit_without_fabricating_cancel() {
         for previously_sealed in [false, true] {
             for finish_path in 0..3 {
                 let (control, service, workload) = governed_control();
@@ -1473,10 +1473,11 @@ mod tests {
                     );
                 }
                 assert_eq!(workload.admission.snapshot().admitted_queries, 1);
-                // This entry owns a business permit rather than a compute
-                // permit. The failure cut retains that business owner.
+                // Delivery cut releases admission once. The session still owns
+                // the original conclusion until finish consumes it.
+                assert!(statement.accept_failed_delivery_cut().unwrap());
                 assert!(!statement.accept_failed_delivery_cut().unwrap());
-                assert_eq!(workload.admission.snapshot().admitted_queries, 1);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
                 assert!(statement.cancellation().reason().is_none());
                 assert_eq!(
                     statement.seal_success_visibility(),
@@ -1896,15 +1897,15 @@ mod tests {
             )
             .expect("deadline-bound governed query statement");
 
-        assert_eq!(
-            tokio::time::timeout(
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        let reason = tokio::select! {
+            _ = workload.run_deadlines(stop.view()) => panic!("deadline service exited early"),
+            result = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 statement.cancellation().cancelled(),
-            )
-            .await
-            .expect("deadline cancellation arrives"),
-            CancellationReason::DeadlineExceeded
-        );
+            ) => result.expect("deadline cancellation arrives"),
+        };
+        assert_eq!(reason, CancellationReason::DeadlineExceeded);
         // The configured duration is distinct from both the remaining time
         // and the cleanup budget. Preserve it through late error selection.
         assert_eq!(

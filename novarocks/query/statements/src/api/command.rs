@@ -97,6 +97,12 @@ impl CommandContext {
                 format!("bind command result window: {error}"),
             )
         })?;
+        if !self.scope.place().is_granted() {
+            return Err(CommandError::new(
+                CommandErrorKind::Rejected,
+                "command result binding requires an active statement grant",
+            ));
+        }
         self.result_window = Some(window);
         Ok(self)
     }
@@ -704,7 +710,7 @@ mod tests {
         let capacity = control.results.clone();
         control.admission.open();
         let (root, window) = control.test_window(ResultWindowClass::Local);
-        let other = control.test_query();
+        let other = control.statement(None);
         let context_for = |scope| {
             CommandContext::new(
                 scope,
@@ -725,7 +731,7 @@ mod tests {
             )
         };
         assert_eq!(
-            context_for(other.statement.clone())
+            context_for(other)
                 .with_result_window(window.retain_alias())
                 .err()
                 .unwrap()
@@ -773,8 +779,6 @@ mod tests {
                 .kind(),
             CommandErrorKind::Rejected
         );
-
-        other.statement.settle();
 
         drop(window);
         drop(context);

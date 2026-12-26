@@ -434,8 +434,7 @@ impl CoordinatorExecutionRuntimeOwner {
         tokio::time::timeout_at(deadline.into(), self.deadline_supervisor.shutdown())
             .await
             .map_err(|_| {
-                "coordinator statement notification shutdown exceeded the cleanup deadline"
-                    .to_string()
+                "coordinator statement notification shutdown deadline exceeded".to_string()
             })?
             .map_err(|_| "coordinator deadline service failed before actual join".to_string())?;
         trace_shutdown_stage("deadline_service_joined");

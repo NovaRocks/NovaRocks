@@ -287,7 +287,10 @@ fn computation_capacity(
     let capacity = execution
         .result_capacity()
         .ok_or(StatementError::NotReady)?;
-    if !capacity.is_root_backed_internal() || !capacity.window_alias().belongs_to(stage.results()) {
+    if !capacity.is_root_backed_internal()
+        || capacity.window_alias().is_preparation()
+        || !capacity.window_alias().belongs_to(stage.results())
+    {
         return Err(StatementError::Conflict);
     }
     stage.check()?;
@@ -704,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn statistics_preparation_rejects_a_legacy_window_without_the_original_computation() {
+    fn statistics_computation_requires_an_internal_window_beyond_preparation() {
         use crate::task_execution::blocking_io::tests::admitted;
         use novarocks_query::cancellation::QueryCancellationSource;
         let (control, root, window) = admitted();
@@ -722,14 +725,14 @@ mod tests {
             computation_capacity(&execution, &stage),
             Err(StatementError::NotReady)
         ));
-        let binding = QueryResultCapacityBinding::try_new(&stage, window.retain_alias()).unwrap();
+        let binding =
+            QueryResultCapacityBinding::try_new(&stage, stage.results().preparation()).unwrap();
         let execution = execution.with_result_capacity(binding).unwrap();
         assert!(matches!(
             computation_capacity(&execution, &stage),
             Err(StatementError::Conflict)
         ));
-        // This is a real admitted legacy window, not an invalid handle. It
-        // cannot substitute for the stage's original positive P1 grant.
+        // Reusing the same budget cannot turn a preparation alias into a grant.
         assert_eq!(control.results.snapshot().held_positions[2], 1);
         drop(execution);
         drop(window);

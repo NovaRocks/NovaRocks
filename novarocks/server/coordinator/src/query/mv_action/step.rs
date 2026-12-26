@@ -1186,7 +1186,7 @@ mod product_failure_tests {
                 .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .expect("same private capacity source")
                 .to_string(),
-            "Work capacity exhausted: private original Connector responsibility detail",
+            "Insufficient capacity: private original Connector responsibility detail",
         );
         let original_fact = cause.failure_fact();
         assert_eq!(original_fact.class(), FailureClass::Resource);

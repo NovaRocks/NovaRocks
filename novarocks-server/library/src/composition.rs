@@ -1127,11 +1127,12 @@ mod coordinator_runtime_policy_tests {
         let mut runtime = crate::app_config::RuntimeConfig::default();
         runtime.coordinator_workload.waiting_limit = 0;
         let error = validate_coordinator_workload(&runtime).unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<novarocks_query::statement_error::StatementError>()
-                .is_some()
-        );
+        assert!(matches!(
+            error.downcast_ref::<novarocks_query_admission::AdmissionError>(),
+            Some(novarocks_query_admission::AdmissionError::InvalidConfig(
+                "waiting_limit"
+            ))
+        ));
     }
     #[test]
     fn concurrency_is_independent_of_result_holders() {

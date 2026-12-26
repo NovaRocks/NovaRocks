@@ -566,7 +566,9 @@ impl QuerySessionPreparation {
             self.admission = Some(owner.queue_after_session_preparation(timeout).map_err(
                 |error| match error {
                     SessionQueryAdmissionError::BindDeadline(
-                        novarocks_query::statement_error::StatementError::ArithmeticOverflow,
+                        novarocks_query::statement_error::StatementError::Admission(
+                            novarocks_query_admission::AdmissionError::DeadlineOverflow,
+                        ),
                     ) => super::internal_error("query deadline exceeds monotonic clock range"),
                     SessionQueryAdmissionError::BindDeadline(error)
                     | SessionQueryAdmissionError::Queue(error) => {

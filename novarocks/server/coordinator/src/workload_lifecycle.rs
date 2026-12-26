@@ -496,7 +496,8 @@ mod tests {
         assert_eq!(control.admission.snapshot().admitted_queries, 1);
         work.statement.settle();
         let snapshot = reader.coordinator_serving_snapshot();
-        assert_eq!(snapshot.schema_version, 8);
+        // This is the role snapshot. The cluster endpoint owns its wire version.
+        assert_eq!(snapshot.schema_version, 1);
         assert_eq!(snapshot.workload.governance.admitted_queries, 0);
         assert_eq!(snapshot.workload.active.statement, 0);
         assert_eq!(snapshot.workload.deadline_cancelled.statement, 1);
