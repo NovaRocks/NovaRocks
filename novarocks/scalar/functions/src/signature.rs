@@ -388,7 +388,7 @@ impl TypeSpec {
             Self::QDigestReal => output.push_str("qdigest(real)"),
             Self::QDigestDouble => output.push_str("qdigest(double)"),
             Self::TDigest => output.push_str("tdigest"),
-            Self::SetDigest => output.push_str("SetDigest"),
+            Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
