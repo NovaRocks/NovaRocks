@@ -777,6 +777,10 @@ Iceberg file, manifest, and partition elimination during scans
 - `system-scenario:connector/predicate-page-index-pruning` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
+**System secondary**
+
+- `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
+
 ### `iceberg.publication`
 
 Iceberg commit validation, conflict handling, and snapshot publication
@@ -844,6 +848,7 @@ Iceberg scan results, lineage, and data decoding
 
 **System primary**
 
+- `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
 - `system-scenario:connector/iceberg-scan-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 - `system-scenario:iceberg/short-range-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)

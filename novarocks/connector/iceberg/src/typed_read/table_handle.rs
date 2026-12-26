@@ -711,8 +711,8 @@ impl IcebergTableHandle {
         Ok(self)
     }
 
-    pub(crate) fn prepared_manifest_list(&self) -> Option<&PreparedReadManifestList> {
-        self.prepared_manifest_list.as_deref()
+    pub(crate) fn prepared_manifest_list(&self) -> Option<&Arc<PreparedReadManifestList>> {
+        self.prepared_manifest_list.as_ref()
     }
 
     pub(crate) fn complete_delete_filter(&self) -> Option<&Arc<OriginalDeleteFilter>> {
@@ -723,9 +723,7 @@ impl IcebergTableHandle {
     }
 
     pub(crate) fn absorption_spec_ids(&self) -> impl Iterator<Item = i32> + Clone + '_ {
-        let observed = self
-            .prepared_manifest_list()
-            .map(PreparedReadManifestList::spec_ids);
+        let observed = self.prepared_manifest_list().map(|list| list.spec_ids());
         let use_inventory = observed.is_none() && self.snapshot_id.is_some();
         let default = if observed.is_none() && self.snapshot_id.is_none() {
             self.spec_id
@@ -818,7 +816,17 @@ impl IcebergTableHandle {
         offered: &TupleDomain<IcebergColumnHandle>,
         schema: Option<&Schema>,
     ) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
-        let effective = self.effective_predicate()?;
+        self.effective_predicate()?
+            .intersect(&self.physical_pruning_domains(offered, schema)?)
+    }
+
+    /// Restate SQL temporal domains in the values this table stores. A domain
+    /// without such a form is dropped, so it restricts nothing.
+    pub(crate) fn physical_pruning_domains(
+        &self,
+        offered: &TupleDomain<IcebergColumnHandle>,
+        schema: Option<&Schema>,
+    ) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
         let Some(domains) = offered.domains() else {
             return Ok(TupleDomain::none());
         };
@@ -826,7 +834,7 @@ impl IcebergTableHandle {
             .values()
             .any(|domain| matches!(domain.value_type(), ConnectorValueType::Temporal(_)))
         {
-            return effective.intersect(offered);
+            return Ok(offered.clone());
         }
         let parsed;
         let schema = match schema {
@@ -847,7 +855,7 @@ impl IcebergTableHandle {
                 .map(|domain| (column.clone(), domain))
             })
             .collect();
-        effective.intersect(&TupleDomain::with_column_domains(domains)?)
+        TupleDomain::with_column_domains(domains)
     }
 
     /// Accept domains proved by every partition spec used in the snapshot.

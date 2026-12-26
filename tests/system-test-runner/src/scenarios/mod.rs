@@ -29,6 +29,7 @@ mod iceberg_delete_warm;
 mod iceberg_large_read;
 mod iceberg_large_schema;
 mod iceberg_manifest_pruning;
+mod iceberg_progressive_discovery;
 mod iceberg_range_reads;
 #[cfg(unix)]
 mod independent_root_target;
@@ -128,6 +129,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     ));
     scenarios.push(Box::new(
         iceberg_manifest_pruning::IcebergManifestPruning::default(),
+    ));
+    scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergProgressiveDiscovery::default(),
     ));
     scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),

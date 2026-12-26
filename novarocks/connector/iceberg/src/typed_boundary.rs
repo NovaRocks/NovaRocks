@@ -40,15 +40,17 @@
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 mod file_metrics;
+pub(crate) mod file_selector;
 #[cfg(test)]
 pub(crate) use file_metrics::tests::projected_file_stats;
 mod row_mutation_current;
+use file_selector::FileSelector;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::read_stack::adapter::{
     TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
@@ -89,6 +91,7 @@ use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
 use crate::manifest::scan_pruning::PartitionProjections;
 use crate::metadata_context::IcebergMetadataContext;
 use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
+use crate::read_snapshot::manifest_scan::PinnedScan;
 use crate::read_snapshot::owned_backing::ScanBacking;
 use crate::read_snapshot::{ObservationSource, PreparedReadManifestList};
 use crate::ref_snapshot::resolve_branch_head_snapshot_id;
@@ -96,6 +99,9 @@ use crate::scalar_integer_domain::ScalarIntegerDomains;
 use crate::schema_facts::row_lineage_enabled;
 use crate::typed_read::codec::public_read_schema;
 use crate::typed_read::column_handle::{corrupt, invalid, unsupported};
+use crate::typed_read::manifest_split_source::{
+    FileSelection, ManifestSplitSource, ManifestSplitSourceParams,
+};
 #[cfg(test)]
 use crate::typed_read::read_static_facts::decode_sha256_hex;
 use crate::typed_read::read_static_facts::iceberg_final_static_facts;
@@ -106,7 +112,7 @@ use crate::typed_read::{
     IcebergFileFormat, IcebergMetadataColumn, IcebergPinnedDataFileSet, IcebergPlannedDataFile,
     IcebergSplit, IcebergSplitEnumerator, IcebergSplitEnumeratorOptions,
     IcebergSystemTableReference, IcebergTableHandle, IcebergTableHandleParams,
-    ROW_LINEAGE_METADATA_COLUMNS, SystemManifestSplit, SystemManifestSplitEnumerator,
+    ROW_LINEAGE_METADATA_COLUMNS, SplitCutter, SystemManifestSplit, SystemManifestSplitEnumerator,
     SystemRelationSplit, SystemTableScan, TrinoManifestFile, change_op_column_handle,
     plan_change_window_splits,
 };
@@ -1373,6 +1379,7 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             if context.io_admission().is_some() {
                 let owned_list = table
                     .prepared_manifest_list()
+                    .map(Arc::as_ref)
                     .map_or(0, PreparedReadManifestList::owned_bytes);
                 let sealed = delete_seal_backing(
                     schema,
@@ -3094,9 +3101,17 @@ impl IcebergTypedBoundary {
                         .apply_projection(&OrderedAssignments::try_new(columns.to_vec())?)?
                         .into_handle()
                 };
+                let initial_dynamic_filter_wait = if dynamic_filter_columns.is_empty() {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(1)
+                };
                 let planned = match handle.snapshot_id() {
                     None => Vec::new(),
-                    Some(snapshot_id) => {
+                    // These reads need every file before their first split.
+                    Some(snapshot_id)
+                        if handle.is_mv_refresh_input() || handle.pinned_data_files().is_some() =>
+                    {
                         self.planned_files_runtime(
                             handle,
                             snapshot_id,
@@ -3105,11 +3120,21 @@ impl IcebergTypedBoundary {
                         )
                         .await?
                     }
-                };
-                let initial_dynamic_filter_wait = if !dynamic_filter_columns.is_empty() {
-                    std::time::Duration::from_secs(1)
-                } else {
-                    std::time::Duration::default()
+                    Some(_) => {
+                        let source = self
+                            .manifest_split_source(
+                                handle,
+                                &enumeration_handle,
+                                constraint,
+                                dynamic_filter_columns,
+                                initial_dynamic_filter_wait,
+                            )
+                            .await?;
+                        if let Some(source) = source {
+                            return Ok(Box::new(source));
+                        }
+                        Vec::new()
+                    }
                 };
                 Ok(Box::new(
                     IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::try_new(
@@ -3237,6 +3262,64 @@ integer_domains: &ScalarIntegerDomains,
         )
     }
 
+    /// Open a scan that reads its manifests while it hands out splits. `None`
+    /// means that planning already proved the scan empty.
+    async fn manifest_split_source(
+        &self,
+        handle: &IcebergTableHandle,
+        enumeration_handle: &IcebergTableHandle,
+        constraint: &Constraint<IcebergColumnHandle>,
+        dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+        initial_dynamic_filter_wait: Duration,
+    ) -> Result<Option<ManifestSplitSource>, ConnectorError> {
+        let schema = Arc::new(handle.parse_table_schema()?);
+        let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
+        let cutter = SplitCutter::try_new(enumeration_handle, self.split_enumerator_options)?;
+        if predicate.is_none() || enumeration_handle.reads_nothing()? {
+            return Ok(None);
+        }
+        let context = Arc::new(self.request_context.clone().ok_or_else(|| {
+            invalid("Iceberg table scan reads manifests only for an actual request")
+        })?);
+        let physical = self
+            .load_pinned_relation_async(handle.schema_table_name())
+            .await?;
+        context.check_active()?;
+        let domain = handle
+            .read_domain()
+            .cloned()
+            .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
+        let governed = context.io_admission().is_some().then_some(&context);
+        let projections = PartitionProjections::new(
+            Arc::clone(&schema),
+            physical.table.metadata().format_version(),
+            Arc::new(predicate),
+            ScanBacking::new(governed),
+        );
+        let scan = PinnedScan::try_new(
+            physical.table.clone(),
+            domain,
+            Arc::clone(&context),
+            Arc::clone(&schema),
+            handle.prepared_manifest_list().cloned(),
+        )?;
+        ManifestSplitSource::try_new(ManifestSplitSourceParams {
+            scan,
+            projections,
+            selection: FileSelection {
+                handle: handle.clone(),
+                schema,
+                dynamic_filter_columns: dynamic_filter_columns.clone(),
+            },
+            cutter,
+            context,
+            runtime: self.runtime.resources().catalog_runtime().clone(),
+            jobs: self.runtime.scan_manifest_jobs().cloned(),
+            initial_dynamic_filter_wait,
+        })
+        .map(Some)
+    }
+
     async fn planned_files_runtime(
         &self,
         handle: &IcebergTableHandle,
@@ -3245,7 +3328,7 @@ integer_domains: &ScalarIntegerDomains,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
     ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
         // Keep the original schema validation before predicate pruning and I/O.
-        let schema = handle.parse_table_schema()?;
+        let schema = Arc::new(handle.parse_table_schema()?);
         let predicate = (!handle.is_mv_content_target() && handle.pinned_data_files().is_none())
             .then(|| handle.split_pruning_predicate(constraint.summary(), Some(&schema)))
             .transpose()?;
@@ -3277,9 +3360,9 @@ integer_domains: &ScalarIntegerDomains,
             let admitted =
                 control.filter(|context| selects_manifests && context.io_admission().is_some());
             PartitionProjections::new(
-                &schema,
+                Arc::clone(&schema),
                 table.metadata().format_version(),
-                predicate,
+                Arc::new(predicate.clone()),
                 ScanBacking::new(admitted.map(|context| Arc::new(context.clone())).as_ref()),
             )
         });
@@ -3289,7 +3372,7 @@ integer_domains: &ScalarIntegerDomains,
                 domain,
                 control,
                 self.runtime.scan_manifest_jobs(),
-                handle.prepared_manifest_list(),
+                handle.prepared_manifest_list().map(Arc::as_ref),
                 projections,
             )
             .await
@@ -3298,7 +3381,7 @@ integer_domains: &ScalarIntegerDomains,
                 table.clone(),
                 domain,
                 self.observation_source(),
-                handle.prepared_manifest_list(),
+                handle.prepared_manifest_list().map(Arc::as_ref),
             )
             .await
             .map(|result| result.files)
@@ -3323,9 +3406,9 @@ integer_domains: &ScalarIntegerDomains,
         read_files: Vec<IcebergReadFile>,
         constraint: &Constraint<IcebergColumnHandle>,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-        projections: Option<&mut PartitionProjections<'_>>,
+        projections: Option<&mut PartitionProjections>,
     ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
-        let schema = handle.parse_table_schema()?;
+        let schema = Arc::new(handle.parse_table_schema()?);
         if handle.pinned_data_files().is_some() {
             return self.select_planned_files(
                 handle,
@@ -3352,8 +3435,12 @@ integer_domains: &ScalarIntegerDomains,
             2 => FormatVersion::V2,
             _ => FormatVersion::V3,
         };
-        let mut projections =
-            PartitionProjections::new(&schema, version, &predicate, ScanBacking::new(None));
+        let mut projections = PartitionProjections::new(
+            Arc::clone(&schema),
+            version,
+            Arc::new(predicate),
+            ScanBacking::new(None),
+        );
         self.select_planned_files(
             handle,
             snapshot_id,
@@ -3372,7 +3459,7 @@ integer_domains: &ScalarIntegerDomains,
         read_files: Vec<IcebergReadFile>,
         schema: &Schema,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-        projections: Option<&mut PartitionProjections<'_>>,
+        projections: Option<&mut PartitionProjections>,
     ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
         let pinned = handle.pinned_data_files();
         if projections
@@ -3385,18 +3472,13 @@ integer_domains: &ScalarIntegerDomains,
         let projections = projections.filter(|projections| !projections.predicate().is_all());
         let predicate = projections
             .as_ref()
-            .map(|projections| projections.predicate());
+            .map(|projections| Arc::clone(projections.predicate()));
         // Only a handle built by hand has no endpoint to resolve partition
         // types, and then partition values prove nothing.
         let mut projections = projections.zip(handle.read_domain());
         let mut parsed_specs = BTreeMap::new();
-        let static_bindings = file_metrics::static_bindings(schema, handle, predicate)?;
-        let dynamic_bindings = dynamic_filter_columns
-            .iter()
-            .filter_map(|column| {
-                file_metrics::ColumnBinding::bind(schema, handle, column).transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let selector =
+            FileSelector::try_new(handle, schema, predicate.as_deref(), dynamic_filter_columns)?;
         let mut planned = Vec::with_capacity(read_files.len());
         let mut pinned_seen = 0_usize;
         for read_file in read_files {
@@ -3434,35 +3516,7 @@ integer_domains: &ScalarIntegerDomains,
                     }
                 }),
             };
-            let data_facts = read_file.manifest.as_ref();
-            // Validate supplied narrow-domain facts before they can prove that
-            // a file is prunable. Missing bounds remain conservative.
-            validate_scalar_integer_manifest_facts(
-                handle.scalar_integer_domains(),
-                data_facts,
-                partition_spec,
-                read_file.partition_values.as_ref(),
-            )?;
-            if predicate.is_some()
-                && !file_metrics::may_match(&static_bindings, &read_file, partition_spec)?
-            {
-                // A zero-row file no longer reaches dynamic projection. Retain
-                // the count checks for columns requested only by that path.
-                if read_file.record_count == Some(0) {
-                    for binding in &dynamic_bindings {
-                        binding.facts(&read_file, partition_spec)?;
-                    }
-                }
-                continue;
-            }
-            if let Some(projection) = projection
-                && !projection.file_may_match(read_file.partition_values.as_ref())?
-            {
-                continue;
-            }
-            let file_domain =
-                file_metrics::dynamic_domain(&dynamic_bindings, &read_file, partition_spec)?;
-            planned.push(planned_data_file(read_file, file_domain)?);
+            planned.extend(selector.select(read_file, partition_spec, projection)?);
         }
         if let Some(pinned) = pinned
             && pinned_seen != pinned.len()
@@ -3998,7 +4052,7 @@ pub(crate) fn projection_schema_for_pinned_snapshot(
     )
 }
 
-fn pinned_table_handle_with_schema(
+pub(crate) fn pinned_table_handle_with_schema(
     name: &SchemaTableName,
     metadata: &TableMetadata,
     snapshot_id: Option<i64>,
