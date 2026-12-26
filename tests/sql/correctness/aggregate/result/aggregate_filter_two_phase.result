@@ -76,7 +76,7 @@ g	kinds	slope
 -- query 20
 -- types	integer	bigint	bigint	bigint	bigint	boolean
 g	n	key_count	contributions	union_keys	has_selected
-7	12	1	12	1	true
+7	72	1	72	1	true
 
 -- query 21
 -- types	integer	bigint	array(integer)

@@ -240,7 +240,7 @@ impl SendJob {
                 observer.split_request(intent, bytes);
             }
         }
-        if let Err(dispatch) = send_operations_in(
+        match send_operations_in(
             #[cfg(any(test, novarocks_dev_controls))]
             &env.client,
             request.request,
@@ -251,7 +251,13 @@ impl SendJob {
         )
         .await
         {
-            receipts.uniform(dispatch);
+            Ok(()) => {}
+            // The selected connection was lost before submission, as it can be
+            // while waiting for readiness. Settle only this send.
+            Err(OperationDispatchResult::DefinitelyUnsent) => {
+                reports.result(SendOutcome::Withdrawn { unlaunched: false });
+            }
+            Err(dispatch) => receipts.uniform(dispatch),
         }
     }
 

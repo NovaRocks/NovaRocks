@@ -30,6 +30,17 @@ INSERT INTO ${case_db}.filter_two_phase VALUES
     ROW(4, 7, 4, true), ROW(4, 7, 104, false),
     ROW(5, 7, 5, true), ROW(5, 7, 105, false),
     ROW(6, 7, 6, true), ROW(6, 7, 106, false);
+-- The same rows with ten NULL rows added to each partition. Several aggregate
+-- states are wider than twelve input rows, so the optimizer splits those
+-- aggregations only when each partition has more rows to reduce.
+CREATE TABLE ${case_db}.filter_two_phase_padded (
+    part_id INTEGER, g INTEGER, x INTEGER, keep_row BOOLEAN
+) WITH (format_version = 3, partitioning = ARRAY['part_id']);
+INSERT INTO ${case_db}.filter_two_phase_padded
+SELECT part_id, g, x, keep_row FROM ${case_db}.filter_two_phase
+UNION ALL
+SELECT CAST(p AS INTEGER), 7, CAST(NULL AS INTEGER), CAST(NULL AS BOOLEAN)
+FROM TABLE(sequence(1, 6)) AS parts(p) CROSS JOIN TABLE(sequence(1, 10)) AS copies(i);
 
 -- query 2
 -- @order_sensitive=false
@@ -74,13 +85,13 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- @result_contains=HASH AGGREGATE (LOCAL,
 -- @result_contains=HASH AGGREGATE (GLOBAL,
 -- @result_contains=HASH EXCHANGE
--- @result_contains=SCAN ${case_db}.filter_two_phase
+-- @result_contains=SCAN ${case_db}.filter_two_phase_padded
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
        approx_distinct(x) FILTER (WHERE false) AS empty_count
-FROM ${case_db}.filter_two_phase GROUP BY g;
+FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 
 -- query 8
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
@@ -88,7 +99,7 @@ SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
        approx_distinct(x) FILTER (WHERE false) AS empty_count
-FROM ${case_db}.filter_two_phase GROUP BY g;
+FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 
 -- query 9
 -- @explain_contains=HASH AGGREGATE (SINGLE,
@@ -98,7 +109,7 @@ SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
        approx_distinct(x) FILTER (WHERE false) AS empty_count
-FROM ${case_db}.filter_two_phase GROUP BY g;
+FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 
 -- query 10
 SELECT g, count(DISTINCT x) FILTER (WHERE keep_row) AS kept,
@@ -124,7 +135,7 @@ SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
        approx_distinct(x) FILTER (WHERE false) AS empty_count
-FROM ${case_db}.filter_two_phase GROUP BY g;
+FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 
 -- query 13
 -- @skip_result_check=true
@@ -177,7 +188,7 @@ SELECT g, geometric_mean(x ORDER BY part_id DESC) FILTER (WHERE keep_row) AS gm,
        regr_intercept(2e0 * x + 3, CAST(x AS DOUBLE)) FILTER (WHERE NOT keep_row) AS intercept,
        geometric_mean(x) FILTER (WHERE part_id = 1 AND keep_row) AS sparse_mean,
        regr_slope(x, x) FILTER (WHERE false) AS empty_slope
-FROM ${case_db}.filter_two_phase GROUP BY g;
+FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 
 -- query 18
 -- @float_epsilon=1e-12
@@ -191,7 +202,7 @@ SELECT g, geometric_mean(x ORDER BY part_id DESC) FILTER (WHERE keep_row) AS gm,
        regr_intercept(2e0 * x + 3, CAST(x AS DOUBLE)) FILTER (WHERE NOT keep_row) AS intercept,
        geometric_mean(x) FILTER (WHERE part_id = 1 AND keep_row) AS sparse_mean,
        regr_slope(x, x) FILTER (WHERE false) AS empty_slope
-FROM ${case_db}.filter_two_phase GROUP BY g;
+FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 
 -- query 19
 -- @float_epsilon=1e-12
@@ -205,12 +216,13 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+-- The padding rows have k = 0 and a NULL v, so all 72 rows share one key.
 SELECT g, histogram(k ORDER BY x)[0e0] AS n, cardinality(multimap_agg(k,v)) AS key_count,
        cardinality(multimap_agg(k,v)[0e0]) AS contributions,
        cardinality(map_union(MAP(ARRAY[k],ARRAY[v]) ORDER BY x)) AS union_keys,
        histogram(x) FILTER (WHERE keep_row) IS NOT NULL AS has_selected
 FROM (SELECT g,x,keep_row, IF(keep_row,DOUBLE '-0.0',0e0) AS k, IF(keep_row,x) AS v
-      FROM ${case_db}.filter_two_phase) t GROUP BY g;
+      FROM ${case_db}.filter_two_phase_padded) t GROUP BY g;
 
 -- query 21
 -- @explain_contains=HASH AGGREGATE (SINGLE,

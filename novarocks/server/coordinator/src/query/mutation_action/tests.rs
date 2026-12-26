@@ -141,3 +141,23 @@ fn mutation_failure_keeps_the_complete_text_of_an_optimizer_timeout() {
         Some(text)
     );
 }
+
+#[test]
+fn residual_retires_after_an_ordinary_io_refusal() {
+    crate::query_execution::maintenance::io_admission::fixtures::refused_statement_io(|io| {
+        Box::new(MutationResidual {
+            local_pending: false,
+            inline_tail: None,
+            session: None,
+            publication: None,
+            io: Some(io),
+            continuation_error: None,
+            failure: None,
+            health: StatementBackendHealthFailure::actual_exit_unproven(
+                "component mutation health cause",
+                Arc::new(WorkError::Conflict),
+            ),
+            busy: false,
+        })
+    });
+}
