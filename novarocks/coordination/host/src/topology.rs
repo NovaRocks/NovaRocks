@@ -803,7 +803,7 @@ impl CoordinatorNodeManager {
         self.complete_probe(&probe, outcome, Some(now));
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn expire_for_test(&self, now: Instant) {
         Membership::new(self).expire(now);
     }

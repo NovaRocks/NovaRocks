@@ -20,8 +20,8 @@ use crate::cluster_memory::{
     ClusterMemoryFailure as Reason, MemoryEnd, QueryId,
     policy::{Wait, previous},
 };
+use crate::topology::WorkerNodeState;
 use novarocks_cluster_types::testkit::worker_process_id;
-use novarocks_coordination::topology::WorkerNodeState;
 use novarocks_execution_types::RuntimeEndpoint;
 
 fn member(i: u64) -> MemoryMember {
@@ -253,70 +253,6 @@ fn cluster_memory_failed_read_retains_only_d2_evidence_not_trigger() {
 }
 
 #[tokio::test]
-async fn cluster_memory_stop_releases_inflight_dial_and_joins_the_original_runner() {
-    use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
-    use novarocks_execution_types::WorkerProcessDescriptor;
-    use novarocks_query::coordination::LogicalExecutionRuntimeRegistry;
-    let topology = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
-    let mut registry = LogicalExecutionRuntimeRegistry::new();
-    let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let metrics = crate::cluster_memory::Metrics::new(registry.handle()).unwrap();
-    let telemetry = Telemetry::new(
-        metrics.clone(),
-        #[cfg(novarocks_dev_controls)]
-        None,
-    );
-    let mut manager = Manager::start(
-        topology.clone(),
-        runtime.clone(),
-        registry.handle(),
-        Default::default(),
-        Default::default(),
-        telemetry,
-    );
-    let mut reader = manager.subscribe();
-    let id = worker_process_id();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let data = RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], address.port() ^ 1).into());
-    let descriptor = WorkerProcessDescriptor::try_new(
-        id,
-        data,
-        RuntimeEndpoint::from_socket_addr(address),
-        "topology-test",
-        "test-build",
-        NodeVersion::try_new("novarocks-00000071").unwrap(),
-        Some(InstallationNodeId::try_new("worker-memory-test").unwrap()),
-    )
-    .unwrap();
-    topology.observe_backend_for_test(&descriptor);
-    let bound = Duration::from_secs(5);
-    tokio::time::timeout(bound, reader.changed())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(reader.current().nodes.contains_key(&id));
-    let (peer, _) = tokio::time::timeout(bound, listener.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(manager.running());
-    assert!(reader.current().nodes[&id].last_result.is_none());
-    manager.stop();
-    let deadline = Instant::now() + bound;
-    manager.shutdown_until(deadline).await.unwrap();
-    assert!(!manager.join_pending());
-    assert!(!manager.running());
-    assert_eq!(
-        registry.handle().memory_failure_totals(),
-        Default::default()
-    );
-    drop(peer);
-    runtime.drain_rpc_outgoing_until(deadline).await.unwrap();
-    registry.shutdown_until(deadline).await.unwrap();
-}
-
-#[tokio::test]
 async fn cluster_memory_pending_shutdown_retains_the_same_join() {
     let (stop, mut closing) = watch::channel(false);
     let (release, done) = tokio::sync::oneshot::channel();
@@ -344,4 +280,72 @@ async fn cluster_memory_pending_shutdown_retains_the_same_join() {
         .await
         .unwrap();
     assert!(!manager.join_pending());
+}
+
+/// Reconcile before deduplicating by sample version. Coalesced changes
+/// must invalidate a departed worker's reading even at the same address.
+#[tokio::test]
+async fn membership_wakes_the_subscription_without_a_new_memory_sample() {
+    use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
+    use novarocks_execution_types::WorkerProcessDescriptor;
+    let topology = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
+    let id = worker_process_id();
+    let descriptor = WorkerProcessDescriptor::try_new(
+        id,
+        RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], 9101).into()),
+        RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], 9102).into()),
+        "topology-test",
+        "test-build",
+        NodeVersion::try_new("novarocks-00000071").unwrap(),
+        Some(InstallationNodeId::try_new("memory-subscription").unwrap()),
+    )
+    .unwrap();
+    topology.observe_backend_for_test(&descriptor);
+    let (publish, published) = watch::channel(Arc::default());
+    let mut reader = Subscription {
+        membership: topology.subscribe_memory_changes(),
+        topology: topology.clone(),
+        published,
+    };
+    let mut sampler = Sampler::default();
+    let members = topology.memory_members();
+    let member = &members[&id];
+    sampler.reconcile(&members);
+    let at = Instant::now();
+    finish(&mut sampler, member, at, 32);
+    sampler.publish(at, &publish);
+    let success = reader.current();
+    assert_eq!(success.nodes[&id].last_result, Some(Ok(at)));
+    for round in 1..=2 {
+        let time = at + PERIOD * round;
+        let mut failure = request(&mut sampler, member, time, 0);
+        failure.result = Err(MemoryInfoError::Timeout);
+        sampler.complete(Some(failure));
+        sampler.publish(time, &publish);
+        reader.changed().await.unwrap();
+        let current = reader.current();
+        let node = &current.nodes[&id];
+        assert_eq!(
+            node.last_result,
+            Some(Err((time, MemoryInfoError::Timeout)))
+        );
+        assert!(node.usable().is_none());
+        let last = node.last_success.as_ref().unwrap();
+        assert_eq!(last.at, at);
+        assert!(Arc::ptr_eq(
+            &last.reading,
+            &success.nodes[&id].last_success.as_ref().unwrap().reading
+        ));
+    }
+    let version = reader.current().version;
+    topology.expire_for_test(at + Duration::from_secs(31));
+    assert!(topology.memory_members().is_empty());
+    topology.observe_backend_for_test(&descriptor);
+    assert!(reader.changed().now_or_never().unwrap().is_ok());
+    let next = reader.current();
+    assert_eq!(next.version, version);
+    assert_ne!(next.nodes[&id].member.membership, member.membership);
+    assert!(next.nodes[&id].last_result.is_none());
+    assert!(next.nodes[&id].last_success.is_none());
+    assert!(!topology.memory_members_current(&members));
 }

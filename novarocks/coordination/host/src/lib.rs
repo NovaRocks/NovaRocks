@@ -19,6 +19,7 @@
 
 pub mod activation;
 pub mod closing;
+pub mod cluster_memory;
 pub mod creation;
 pub mod dispatch;
 pub mod graph;

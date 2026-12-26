@@ -3492,6 +3492,7 @@ dependencies = [
  "novarocks-execution-types",
  "novarocks-failure-types",
  "novarocks-logical-execution",
+ "novarocks-memory",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-process-stop",

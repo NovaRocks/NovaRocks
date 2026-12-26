@@ -25,23 +25,16 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-pub(crate) struct Sample {
-    #[cfg_attr(
-        not(any(test, novarocks_dev_controls)),
-        allow(
-            dead_code,
-            reason = "Timestamp retained for subscribers of the last successful sample"
-        )
-    )]
-    pub(crate) at: Instant,
-    pub(crate) reading: Arc<MemoryInfo>,
+pub struct Sample {
+    pub at: Instant,
+    pub reading: Arc<MemoryInfo>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Node {
-    pub(crate) member: MemoryMember,
-    pub(crate) last_result: Option<Result<Instant, (Instant, MemoryInfoError)>>,
-    pub(crate) last_success: Option<Sample>,
+pub struct Node {
+    pub member: MemoryMember,
+    pub last_result: Option<Result<Instant, (Instant, MemoryInfoError)>>,
+    pub last_success: Option<Sample>,
 }
 
 impl Node {
@@ -66,16 +59,16 @@ impl Node {
         });
     }
 
-    pub(super) fn usable(&self) -> Option<&MemoryInfo> {
+    pub fn usable(&self) -> Option<&MemoryInfo> {
         self.last_result.as_ref()?.as_ref().ok()?;
         Some(&self.last_success.as_ref()?.reading)
     }
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ClusterMemoryView {
-    pub(crate) version: u64,
-    pub(crate) nodes: BTreeMap<WorkerProcessId, Node>,
+pub struct ClusterMemoryView {
+    pub version: u64,
+    pub nodes: BTreeMap<WorkerProcessId, Node>,
 }
 
 impl ClusterMemoryView {
@@ -129,17 +122,17 @@ impl ClusterMemoryView {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Balance {
-    pub(super) total: u128,
-    pub(super) blocked: u128,
-    pub(super) fresh_pressure: bool,
+pub struct Balance {
+    pub total: u128,
+    pub blocked: u128,
+    pub fresh_pressure: bool,
 }
 
 #[derive(Default)]
-pub(super) struct Scores {
-    pub(super) queries: BTreeMap<QueryId, Balance>,
-    pub(super) usable: usize,
-    pub(super) full: usize,
+pub struct Scores {
+    pub queries: BTreeMap<QueryId, Balance>,
+    pub usable: usize,
+    pub full: usize,
 }
 
 impl Scores {

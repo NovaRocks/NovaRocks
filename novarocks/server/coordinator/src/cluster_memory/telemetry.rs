@@ -18,10 +18,21 @@
 //! Role-local counters use fixed reason labels. Per-query evidence is emitted
 //! only for the original statements bound to an active observation grant.
 
-use super::{
-    Balance, ClusterMemoryFailure, ClusterMemoryView, Decision, LowMemoryKillerPolicy,
-    MemoryCandidate, MemoryEnd, MemoryRequest, OriginalRegistry, QueryId, Wait, WorkerProcessId,
+use novarocks_cluster_types::WorkerProcessId;
+#[cfg(novarocks_dev_controls)]
+use novarocks_coordination::cluster_memory::{Scores, Stage};
+use novarocks_coordination::{
+    cluster_memory::{
+        Balance, ClusterMemoryView, Decision, LowMemoryKillerPolicy, MemoryInfoError,
+        RoundObserver, Wait,
+    },
+    execution::{
+        LogicalExecutionRuntimeRegistryHandle as OriginalRegistry, MemoryCandidate, MemoryEnd,
+        MemoryEndObservation, MemoryRequest,
+    },
 };
+use novarocks_coordination_types::ClusterMemoryFailure;
+use novarocks_execution_types::QueryId;
 use prometheus::{IntCounter, IntCounterVec, IntGauge, Opts, Registry};
 #[cfg(novarocks_dev_controls)]
 use serde_json::{Value, json};
@@ -137,27 +148,20 @@ struct Evidence {
 }
 
 #[cfg(novarocks_dev_controls)]
-impl super::policy::Stage {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Limit => "limit",
-            Self::Pressure => "pressure",
-        }
+fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Limit => "limit",
+        Stage::Pressure => "pressure",
     }
 }
 
 #[cfg(novarocks_dev_controls)]
 impl Evidence {
-    fn traversal(
-        &mut self,
-        stage: super::policy::Stage,
-        scores: &super::view::Scores,
-        candidates: &[MemoryCandidate],
-    ) {
+    fn traversal(&mut self, stage: Stage, scores: &Scores, candidates: &[MemoryCandidate]) {
         // A partial list could look like the complete ranking. Do not
         // disclose any missing identity, score, or count.
         if candidates.iter().any(|c| !self.queries.contains(&c.query)) {
-            self.body[stage.name()] = json!({"coverage": "incomplete"});
+            self.body[stage_name(stage)] = json!({"coverage": "incomplete"});
             return;
         }
         let rows: Vec<_> = candidates
@@ -172,7 +176,7 @@ impl Evidence {
                 })
             })
             .collect();
-        self.body[stage.name()] = json!({"coverage": "complete", "candidates": rows});
+        self.body[stage_name(stage)] = json!({"coverage": "complete", "candidates": rows});
     }
 
     fn decision<T>(&mut self, decision: &Decision<T>) {
@@ -274,8 +278,10 @@ impl Telemetry {
             evidence: None,
         }
     }
+}
 
-    pub(super) fn begin(
+impl RoundObserver for Telemetry {
+    fn begin(
         &mut self,
         view: &ClusterMemoryView,
         fresh: &BTreeSet<WorkerProcessId>,
@@ -294,10 +300,10 @@ impl Telemetry {
             if fresh.contains(&node.member.process_id) {
                 let outcome = match node.last_result.as_ref() {
                     Some(Ok(_)) => "success",
-                    Some(Err((_, super::MemoryInfoError::Timeout))) => "timeout",
-                    Some(Err((_, super::MemoryInfoError::Rejected(_)))) => "rejected",
-                    Some(Err((_, super::MemoryInfoError::Invalid(_)))) => "invalid",
-                    Some(Err((_, super::MemoryInfoError::Transport(_)))) => "transport",
+                    Some(Err((_, MemoryInfoError::Timeout))) => "timeout",
+                    Some(Err((_, MemoryInfoError::Rejected(_)))) => "rejected",
+                    Some(Err((_, MemoryInfoError::Invalid(_)))) => "invalid",
+                    Some(Err((_, MemoryInfoError::Transport(_)))) => "transport",
                     None => continue,
                 };
                 self.metrics.reads.with_label_values(&[outcome]).inc();
@@ -345,18 +351,13 @@ impl Telemetry {
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(super) fn candidates(
-        &mut self,
-        stage: super::policy::Stage,
-        scores: &super::view::Scores,
-        candidates: &[MemoryCandidate],
-    ) {
+    fn candidates(&mut self, stage: Stage, scores: &Scores, candidates: &[MemoryCandidate]) {
         if let Some(e) = &mut self.evidence {
             e.traversal(stage, scores, candidates);
         }
     }
 
-    pub(super) fn submission(
+    fn submission(
         &mut self,
         candidate: MemoryCandidate,
         reason: ClusterMemoryFailure,
@@ -382,18 +383,18 @@ impl Telemetry {
             && e.queries.contains(&candidate.query)
         {
             let stage = match reason {
-                ClusterMemoryFailure::Pressure => super::policy::Stage::Pressure,
-                _ => super::policy::Stage::Limit,
+                ClusterMemoryFailure::Pressure => Stage::Pressure,
+                _ => Stage::Limit,
             };
             e.body["requests"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"id":[candidate.query.high(),candidate.query.low()],
-                "stage":stage.name(), "generation":candidate.generation,"reason":label(reason),"result":result}));
+                "stage":stage_name(stage), "generation":candidate.generation,"reason":label(reason),"result":result}));
         }
     }
 
-    pub(super) fn wait(&mut self, query: QueryId, end: Option<MemoryEnd>, state: Wait) {
+    fn wait(&mut self, query: QueryId, end: Option<MemoryEnd>, state: Wait) {
         if state == Wait::SuspectedLeak {
             self.metrics.leaks.inc();
             tracing::warn!(%query,?end,"Suspected memory leak after cluster pressure failure");
@@ -413,11 +414,7 @@ impl Telemetry {
         }
     }
 
-    pub(super) fn finish(
-        &mut self,
-        decision: &Decision<super::MemoryEndObservation>,
-        waiting: bool,
-    ) {
+    fn finish(&mut self, decision: &Decision<MemoryEndObservation>, waiting: bool) {
         self.metrics.waiting.set(i64::from(
             waiting || matches!(decision, Decision::Pressure(..)),
         ));
@@ -436,7 +433,7 @@ impl Telemetry {
 #[cfg(all(test, novarocks_dev_controls))]
 mod tests {
     use super::*;
-    use crate::cluster_memory::{ClusterMemoryLimits, policy::Stage, view::Scores};
+    use novarocks_coordination::memory::ClusterMemoryLimits;
     use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
 
     #[test]

@@ -1661,7 +1661,8 @@ impl CoordinatorApplicationHost {
         );
         self.memory_manager = Some(crate::cluster_memory::Manager::start(
             topology.clone(),
-            self.data_runtime.clone(),
+            self.data_runtime.handle(),
+            self.data_runtime.calls.clone(),
             self.execution_runtime_owner.supervisor.memory_registry(),
             limits,
             self.memory_policy,

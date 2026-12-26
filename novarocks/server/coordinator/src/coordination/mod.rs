@@ -18,6 +18,7 @@
 //! Bind the execution host to this coordinator's services.
 mod bindings;
 pub(crate) use bindings::Coordinator;
+#[cfg(test)]
 pub(crate) mod running;
 pub(crate) mod writer;
 pub(crate) mod install {

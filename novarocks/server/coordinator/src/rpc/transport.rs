@@ -1,10 +1,10 @@
 //! FE ownership of observation hooks and conversion into topology inputs.
 use super::data_runtime::CoordinatorDataRuntime;
 #[cfg(test)]
-pub(crate) use calls::AuthenticatedOperationTestGrpc;
+pub(crate) use calls::{AuthenticatedOperationTestGrpc, MemoryInfoError, get_memory_info};
 pub(crate) use calls::{
-    CatalogPruneSendOutcome, ChannelAcquisitionError, MemoryInfoError, apply_operations_max_bytes,
-    apply_response_limit, get_memory_info, prune_catalogs,
+    CatalogPruneSendOutcome, ChannelAcquisitionError, apply_operations_max_bytes,
+    apply_response_limit, prune_catalogs,
 };
 #[cfg(test)]
 use novarocks_cluster_types::RpcEndpoint;

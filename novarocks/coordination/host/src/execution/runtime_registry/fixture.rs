@@ -246,6 +246,7 @@ impl InstalledFixture {
 }
 
 pub fn install_with_memory(
+    execution: QueryExecutionId,
     handle: &LogicalExecutionRuntimeRegistryHandle,
     control: Option<crate::memory::StatementMemoryControl>,
     statement: Option<Arc<dyn crate::feedback::ExecutionStatement>>,
@@ -254,11 +255,14 @@ pub fn install_with_memory(
 ) -> (MemoryConclusion, InstalledFixture) {
     let source = original(statement);
     let mut reservation = handle
-        .reserve_with_original_exit(execution(), vec![], Some(source.clone()))
+        .reserve_with_original_exit(execution, vec![], Some(source.clone()))
         .unwrap();
     let end = reservation.bind_memory(control).unwrap();
     before();
-    let start = start(reservation.actor_instance());
+    let mut start = start(reservation.actor_instance());
+    start.identity = execution.query_id();
+    start.first_attempt.activation =
+        AttemptActivationIdentity::from_parts(start.actor_instance.get(), execution, 1);
     let port = Arc::new(Port::default());
     *port.commit_observer.lock().unwrap() = Some(Box::new(move |_| committed()));
     port.state.lock().unwrap().readiness = Some(LogicalJoinReadiness::Ready);

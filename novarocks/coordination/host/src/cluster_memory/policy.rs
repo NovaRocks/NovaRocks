@@ -25,7 +25,7 @@ use super::{
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Stage {
+pub enum Stage {
     Limit,
     Pressure,
 }
@@ -43,7 +43,7 @@ pub(super) trait Originals {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Wait {
+pub enum Wait {
     Pending,
     Positive,
     Cleared,
@@ -83,7 +83,7 @@ fn exceeded(candidate: MemoryCandidate, bytes: u128) -> Option<Reason> {
     }
 }
 
-pub(super) enum Decision<T> {
+pub enum Decision<T> {
     Limit,
     Waiting,
     NoTrigger,

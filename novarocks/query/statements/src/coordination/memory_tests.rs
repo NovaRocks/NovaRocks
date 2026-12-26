@@ -72,6 +72,7 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
     for cycle in 0..3 {
         let context = GovernedActionContext::new(&scope, &mut owner, &view, None, None);
         let (end, installed) = install_with_memory(
+            execution(),
             &handle,
             context.memory_control(),
             None,
@@ -241,6 +242,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         let original_place = place.clone();
         let committed_registry = handle.clone();
         let (end, installed) = install_with_memory(
+            execution(),
             &handle,
             statement.action_context(None).memory_control(),
             feedback.clone(),
@@ -255,8 +257,40 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
                 );
             },
         );
-        let candidate = handle.memory_candidates(Default::default())[0];
+        // Two computations of one refresh share a grant. The first is
+        // no longer selectable, even while its resources have yet to exit.
+        let t = handle.memory_candidates(Default::default())[0];
+        assert_eq!(t.limits, limits);
+        end.finish(None);
+        let table_t = installed;
+        let table_s = novarocks_execution_types::QueryExecutionId::new(
+            novarocks_execution_types::QueryId::new(81, 8),
+            novarocks_execution_types::AttemptId::new(1).unwrap(),
+        )
+        .unwrap();
+        let both = [t.query, table_s.query_id()].into();
+        let (end, installed) = install_with_memory(
+            table_s,
+            &handle,
+            statement.action_context(None).memory_control(),
+            feedback.clone(),
+            || assert!(handle.memory_candidates(Default::default()).is_empty()),
+            || {},
+        );
+        feedback.as_ref().unwrap().associate_execution(t.query);
+        assert_eq!(place.executions(), both);
+        let candidates = handle.memory_candidates(Default::default());
+        assert_eq!(candidates.len(), 1);
+        let candidate = candidates[0];
+        assert_eq!(candidate.query, table_s.query_id());
         assert_eq!(candidate.limits, limits);
+        assert!(matches!(
+            handle.request_memory_failure(t, Failure::Pressure, || true),
+            MemoryRequest::Withdrawn
+        ));
+        assert!(statement.decision().first().is_none());
+        table_t.finish(&handle).await;
+        assert_eq!(place.executions(), both);
         let failure = Failure::TotalLimit(13);
         if let Some(reason) = &first {
             assert_eq!(
@@ -291,7 +325,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             )));
         }
         installed.finish(&handle).await;
-        assert_eq!(place.executions(), [execution().query_id()].into());
+        assert_eq!(place.executions(), both);
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(decision)

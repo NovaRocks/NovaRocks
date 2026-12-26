@@ -40,6 +40,7 @@ novarocks-physical-plan.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
+novarocks-memory.workspace = true
 bytes.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 novarocks-rpc-codec.workspace = true

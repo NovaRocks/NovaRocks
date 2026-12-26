@@ -64,7 +64,14 @@ fn cluster_memory_report_couples_effective_capacity_with_its_original_balance() 
                     .map(|(key, bytes)| (QueryId::new(key.high() as i64, key.low() as i64), bytes)),
             )
             .unwrap();
-        request.decode(wire).unwrap()
+        let report = request.decode(wire).unwrap();
+        MemoryInfo {
+            process_id: report.process_id,
+            capacity_bytes: report.capacity_bytes,
+            accounted_bytes: report.accounted_bytes,
+            residual_bytes: report.residual_bytes,
+            balances: report.balances,
+        }
     });
     let mut view = ClusterMemoryView::default();
     let member = MemoryMember {
@@ -73,7 +80,7 @@ fn cluster_memory_report_couples_effective_capacity_with_its_original_balance() 
         endpoint: novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
             ([127, 0, 0, 1], 9143).into(),
         ),
-        state: novarocks_coordination::topology::WorkerNodeState::Active,
+        state: crate::topology::WorkerNodeState::Active,
     };
     view.reconcile(&BTreeMap::from([(id, member)]));
     let query = QueryId::new(1, 2);
@@ -121,7 +128,7 @@ fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_tran
         endpoint: novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
             ([127, 0, 0, 1], 9143).into(),
         ),
-        state: novarocks_coordination::topology::WorkerNodeState::Active,
+        state: crate::topology::WorkerNodeState::Active,
     };
     let mut view = ClusterMemoryView::default();
     view.reconcile(&BTreeMap::from([(id, member)]));

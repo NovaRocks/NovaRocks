@@ -20,15 +20,15 @@
 
 use super::{
     Arbitration, ClusterMemoryLimits, ClusterMemoryView, LowMemoryKillerPolicy, MemoryInfo,
-    MemoryInfoError, MemoryMember, OriginalRegistry, Telemetry, WorkerProcessId,
+    MemoryInfoError, MemoryMember, MemoryReader, OriginalRegistry, RoundObserver, WorkerProcessId,
 };
-use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::get_memory_info};
+
+use crate::topology::CoordinatorNodeManager;
 use futures::{
     FutureExt, StreamExt,
     future::{AbortHandle, BoxFuture, abortable},
     stream::FuturesUnordered,
 };
-use novarocks_coordination::topology::CoordinatorNodeManager;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -44,28 +44,20 @@ const PERIOD: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
-#[allow(
-    dead_code,
-    reason = "Read-only view for resource group memory accounting"
-)]
-pub(crate) struct Subscription {
+pub struct Subscription {
     topology: Arc<CoordinatorNodeManager>,
     published: watch::Receiver<Arc<ClusterMemoryView>>,
     membership: watch::Receiver<()>,
 }
-#[allow(
-    dead_code,
-    reason = "Read-only view for resource group memory accounting"
-)]
 impl Subscription {
-    pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         tokio::select! {
             result = self.membership.changed() => result,
             result = self.published.changed() => result,
         }
     }
 
-    pub(crate) fn current(&mut self) -> Arc<ClusterMemoryView> {
+    pub fn current(&mut self) -> Arc<ClusterMemoryView> {
         // Membership invalidation must be applied before version deduplication.
         self.membership.borrow_and_update();
         let view = self.published.borrow_and_update().clone();
@@ -83,7 +75,7 @@ impl Subscription {
     }
 }
 
-pub(crate) struct Manager {
+pub struct Manager {
     stop: watch::Sender<bool>,
     worker: Option<JoinHandle<()>>,
     exit: Result<(), String>,
@@ -91,13 +83,14 @@ pub(crate) struct Manager {
 }
 
 impl Manager {
-    pub(crate) fn start(
+    pub fn start(
         topology: Arc<CoordinatorNodeManager>,
-        runtime: CoordinatorDataRuntime,
+        runtime: &tokio::runtime::Handle,
+        reader: impl MemoryReader,
         registry: OriginalRegistry,
         limits: ClusterMemoryLimits,
         policy: LowMemoryKillerPolicy,
-        telemetry: Telemetry,
+        telemetry: impl RoundObserver,
     ) -> Self {
         let (stop, mut stopped) = watch::channel(false);
         let (publish, published) = watch::channel(Arc::default());
@@ -107,7 +100,7 @@ impl Manager {
             published,
             membership: changes.clone(),
         };
-        let worker = runtime.clone().spawn(async move {
+        let worker = runtime.spawn(async move {
             let mut sampler = Sampler::default();
             let mut arbitration = Arbitration::new(registry, limits, policy, telemetry);
             let mut timer = tokio::time::interval(PERIOD);
@@ -127,7 +120,7 @@ impl Manager {
                         // after the fold contributes to the next round.
                         sampler.collect_ready();
                         if *stopped.borrow() { break; }
-                        sampler.dispatch(&runtime, &stopped);
+                        sampler.dispatch(&reader, &stopped);
                     }
                     change = changes.changed() => {
                         if change.is_err() { break; }
@@ -146,25 +139,25 @@ impl Manager {
         }
     }
 
-    pub(crate) fn subscribe(&self) -> Subscription {
+    pub fn subscribe(&self) -> Subscription {
         self.subscription.clone()
     }
 
-    pub(crate) fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         self.worker
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
     }
 
-    pub(crate) fn stop(&self) {
+    pub fn stop(&self) {
         self.stop.send_replace(true);
     }
 
-    pub(crate) fn join_pending(&self) -> bool {
+    pub fn join_pending(&self) -> bool {
         self.worker.is_some()
     }
 
-    pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+    pub async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
         self.stop();
         let Some(worker) = self.worker.as_mut() else {
             return self.exit.clone();
@@ -288,7 +281,7 @@ impl Sampler {
         std::mem::take(&mut self.completed)
     }
 
-    fn dispatch(&mut self, runtime: &CoordinatorDataRuntime, stopped: &watch::Receiver<bool>) {
+    fn dispatch(&mut self, reader: &impl MemoryReader, stopped: &watch::Receiver<bool>) {
         for (&id, node) in &self.view.nodes {
             if *stopped.borrow() {
                 break;
@@ -298,10 +291,10 @@ impl Sampler {
             }
             let endpoint = node.member.endpoint.clone();
             let membership = node.member.membership;
-            let runtime = runtime.clone();
+            let reader = reader.clone();
             let deadline = Clock::now().into_std() + TIMEOUT;
             let (call, abort) = abortable(async move {
-                let result = get_memory_info(&runtime, &endpoint, id, deadline).await;
+                let result = reader.read(&endpoint, id, deadline).await;
                 Completion {
                     id,
                     membership,

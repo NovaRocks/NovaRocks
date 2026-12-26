@@ -16,31 +16,20 @@
 // under the License.
 
 pub(crate) type Running = novarocks_coordination::runtime::running::Running<super::Coordinator>;
-#[cfg(test)]
 use super::handle::Handle;
-#[cfg(test)]
 use super::writer;
-#[cfg(test)]
 use futures::future::BoxFuture;
-#[cfg(test)]
 use novarocks_coordination::execution::logical_runtime::{
     AcceptedExecution, InstalledLogicalExecution, LogicalExit, LogicalInstallRefusal,
 };
-#[cfg(test)]
 use novarocks_coordination_runtime::CoordinationExecutor;
-#[cfg(test)]
 use novarocks_logical_execution::input::RegistryClose;
-#[cfg(test)]
 use novarocks_workload_control::CancellationReason;
-#[cfg(test)]
 use std::{sync::Arc, time::Instant};
-#[cfg(test)]
 mod tests;
-#[cfg(test)]
 pub(crate) trait FinishUnproven {
     async fn finish_unproven(&self, original: Box<dyn Send>);
 }
-#[cfg(test)]
 impl FinishUnproven for super::install::Process {
     /// Complete a registered execution with an unresolved original, using
     /// the same process table and cleanup owner as normal supervision.

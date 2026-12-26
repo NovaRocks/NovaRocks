@@ -36,6 +36,7 @@ use novarocks_coordination::split::supply::ScanAnswer;
 use novarocks_execution_types::{DomainVersion, TaskIdentity, TaskOperationId};
 use std::sync::Arc;
 
+#[cfg(test)]
 pub(crate) type FilterResult = filters::FilterResult<TaskExecutionError>;
 pub(crate) type DynamicFilters = filters::DynamicFilters<Feedback>;
 pub(crate) struct Feedback {
