@@ -25,7 +25,8 @@ use novarocks_query::{
     query_control::{
         ClientQueryDetailLookup, ClientQueryLifecyclePort, ClientQueryRegistration,
         ClientQueryStart, ClientQueryTime, QueryApplicationControl, StatementDetailMissingReason,
-        StatementDetailOperators, StatementExecutionWriter, StatementStagePlan,
+        StatementDetailOperators, StatementDetailTask, StatementExecutionWriter,
+        StatementStagePlan,
     },
     session_control::{QueryControlService, SessionIdentity},
 };
@@ -123,7 +124,7 @@ impl Details {
         }
     }
 
-    pub(crate) fn operators(&self, task: TaskIdentity) -> StatementDetailOperators {
+    pub(crate) fn task(&self, task: TaskIdentity) -> StatementDetailTask {
         let now = ClientQueryTime::now();
         let id = self.registration.id().as_str();
         let (query, _) = self.control.query_owner(id, now).expect("a live query");
@@ -136,21 +137,18 @@ impl Details {
             .stages
             .iter()
             .flat_map(|stage| &stage.tasks);
-        rows.find(|row| row.identity == task)
-            .unwrap()
-            .operators
-            .clone()
+        rows.find(|row| row.identity == task).unwrap().clone()
     }
 
     pub(crate) fn missing(&self, task: TaskIdentity) -> StatementDetailMissingReason {
-        match self.operators(task) {
+        match self.task(task).operators {
             StatementDetailOperators::Missing(reason) => reason,
             StatementDetailOperators::Available(_) => panic!("{task} has operator details"),
         }
     }
 
     pub(crate) fn available(&self, task: TaskIdentity) -> Arc<FinalTaskInfo> {
-        match self.operators(task) {
+        match self.task(task).operators {
             StatementDetailOperators::Available(info) => info,
             StatementDetailOperators::Missing(reason) => panic!("{task} is missing: {reason:?}"),
         }

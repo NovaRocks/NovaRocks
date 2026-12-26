@@ -2641,11 +2641,16 @@ mod tests {
             shutdown_error.kind(),
             CoordinatorApplicationErrorKind::Shutdown
         );
+        assert_eq!(
+            host.serving_lifecycle().admission().phase().state,
+            novarocks_query::serving_admission::CoordinatorServingState::Stopping
+        );
         // The first owner to observe the shared cutoff depends on scheduling.
         let message = shutdown_error.to_string();
         assert!(
             message.contains("shutdown deadline")
-                || message.contains("query reaper shutdown pending"),
+                || message.contains("query reaper shutdown pending")
+                || message.contains("drain Coordinator RPC outgoing public exits: timed out"),
             "expected an expired shutdown deadline, got {message}"
         );
         drop(host);

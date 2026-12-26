@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_query::query_control::{StatementDetailOperators, StatementTaskAcceptance};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn activation_reader_and_send_panics_retire_the_registered_query() {
@@ -78,11 +79,25 @@ async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
     let root = c.root();
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
-    // An abort can otherwise supply a stop and trigger a final Task read.
+    // Keep the Task without a stop even if creation wins the race with the panic.
     rig.peer.withhold_single_root_stop();
     assert!(c.outcome(&[Fault::Split]).await.is_err());
     rig.finish(c, Retired::ByWriter).await;
-    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
+    // Split and Create run independently. A Task known never to have entered
+    // Worker custody has no profile to lose.
+    let task = details.task(root);
+    let expected = match task.acceptance {
+        Some(StatementTaskAcceptance::Rejected) => {
+            assert!(task.status.is_none());
+            StatementDetailMissingReason::Unavailable
+        }
+        _ => StatementDetailMissingReason::Lost,
+    };
+    let StatementDetailOperators::Missing(reason) = task.operators else {
+        panic!("a Task without a stop cannot have operator details");
+    };
+    assert_eq!(reason, expected);
+    assert!(task.final_counters.is_none());
     assert!(rig.peer.original_final_task_info_reads().is_empty());
     // The panic took the source with it, so nobody could close it.
     assert_eq!(split.closes.load(Ordering::Acquire), 0);
