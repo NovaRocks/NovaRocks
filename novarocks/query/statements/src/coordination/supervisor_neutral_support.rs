@@ -172,13 +172,13 @@ impl AttemptPreparationPort for HeldPreparation {
 /// Accepts executions that end before a writer is built.
 #[derive(Default)]
 struct TestExecutions {
-    cancels: std::sync::Mutex<Vec<novarocks_workload_control::WorkCancellationRequester>>,
+    cancels: std::sync::Mutex<Vec<crate::cancellation::deadlines::StatementContext>>,
     tasks: std::sync::Mutex<Vec<JoinHandle<crate::api::LogicalExit>>>,
 }
 impl TestExecutions {
     fn stop(&self) {
         for cancel in std::mem::take(&mut *self.cancels.lock().unwrap()) {
-            cancel.request(CancellationReason::ServerShutdown).unwrap();
+            cancel.cancel(CancellationReason::ServerShutdown);
         }
     }
     async fn join(&self) {
@@ -224,7 +224,7 @@ impl crate::api::BackendInstalledAttemptPort for TestExecutions {
 /// The caller's own slots around one observed start.
 struct StartSlots {
     input: Option<crate::coordination::OriginalLogicalStartInput>,
-    owner: Option<WorkOwner>,
+    owner: Option<StatementContext>,
     ready: Option<crate::api::QueryExecutionFuture>,
     exit: Option<crate::coordination::LogicalExecutionExitObserver>,
 }
@@ -232,7 +232,7 @@ impl StartSlots {
     fn new(
         client: &QueryExecutionClient,
         request: QueryExecutionRequest,
-        owner: WorkOwner,
+        owner: StatementContext,
     ) -> Self {
         Self {
             input: Some(

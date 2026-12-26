@@ -15,46 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise the codec's callbacks against real Work reservations and refusals.
-
-use novarocks_workload_control::{
-    Reservation, ResourceClass, ResourceConfig, WorkError, WorkloadConfig, WorkloadControl,
-};
+//! Exercise codec callbacks with original result receipts and typed refusals.
+use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_results::ResultPayloadBytes;
 
 mod binding;
 mod constant;
 mod types;
 
-fn owner(total_bytes: u64) -> WorkloadControl {
-    let owner = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes,
-            control_bytes: 1024,
-            per_scope_bytes: total_bytes - 1024,
-        },
-    )
-    .unwrap();
-    owner.mark_ready().unwrap();
-    owner
+fn owner() -> StatementService {
+    StatementService::test_ready(Default::default())
 }
 
 fn stock(
-    held: &mut Option<Reservation>,
-    authority: &novarocks_workload_control::LocalResourceAuthority,
-    scope: &novarocks_workload_control::WorkScope,
+    held: &mut Option<ResultPayloadBytes>,
+    service: &StatementService,
+    statement: &StatementContext,
     bytes: usize,
-) -> Result<(), WorkError> {
-    let bytes = u64::try_from(bytes).unwrap();
-    match held {
-        Some(current) if bytes > current.remaining_bytes() => {
-            current.grow(bytes - current.remaining_bytes())
-        }
-        Some(_) => Ok(()),
-        None if bytes > 0 => {
-            *held = Some(authority.reserve(scope, bytes, ResourceClass::Data)?);
-            Ok(())
-        }
-        None => Ok(()),
+) -> Result<(), StatementError> {
+    if !statement.place().belongs_to(&service.admission) {
+        return Err(StatementError::Conflict);
     }
+    let bytes = u64::try_from(bytes).unwrap();
+    let receipt = held.get_or_insert(statement.results().preparation().track_payload_bytes(0)?);
+    receipt.try_grow(bytes.saturating_sub(receipt.bytes()))?;
+    Ok(())
 }

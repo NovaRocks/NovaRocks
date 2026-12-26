@@ -141,19 +141,17 @@ pub enum ConsumerEffect {
 
 #[derive(Clone, Debug)]
 pub enum GovernanceEffect {
-    RegisterObligation {
+    StartRemoteTracking {
         activation: AttemptActivationIdentity,
     },
-    ResolveObligation {
+    SettleRemoteTracking {
         activation: AttemptActivationIdentity,
     },
-    EndRemoteTracking {
+    EndRemoteTrackingUnknown {
         activation: AttemptActivationIdentity,
     },
-    ReleaseExecutionStage,
     RequestShutdownCancellation,
     RequestClientCancellation,
-    CompleteWorkOwner,
 }
 
 #[derive(Clone, Debug)]
@@ -210,7 +208,7 @@ impl LogicalEffect {
                 | ConsumerEffect::EnqueueEnd { .. }
                 | ConsumerEffect::ExposeOutput { .. },
             )
-            | LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. }) => {
+            | LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. }) => {
                 LogicalWorkKind::Business
             }
             LogicalEffectBody::AttemptPort(_)
@@ -231,12 +229,10 @@ impl LogicalEffect {
                 | ConsumerEffect::PublishConvergence { .. },
             )
             | LogicalEffectBody::Governance(
-                GovernanceEffect::ResolveObligation { .. }
-                | GovernanceEffect::EndRemoteTracking { .. }
-                | GovernanceEffect::ReleaseExecutionStage
+                GovernanceEffect::SettleRemoteTracking { .. }
+                | GovernanceEffect::EndRemoteTrackingUnknown { .. }
                 | GovernanceEffect::RequestShutdownCancellation
-                | GovernanceEffect::RequestClientCancellation
-                | GovernanceEffect::CompleteWorkOwner,
+                | GovernanceEffect::RequestClientCancellation,
             )
             | LogicalEffectBody::SupervisionFailed(_)
             | LogicalEffectBody::RegistryJoinReply { .. }

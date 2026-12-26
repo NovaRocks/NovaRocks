@@ -39,8 +39,8 @@ pub enum CleanupPath {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CleanupIntent {
-    ResolveObligation,
-    EndRemoteTracking,
+    SettleRemoteTracking,
+    EndRemoteTrackingUnknown,
     FinishResources,
     AbandonResources,
 }
@@ -62,7 +62,7 @@ pub(crate) enum ConvergenceError {
     NotStarted,
     UnknownAction,
     ActionIdentityConflict,
-    UnexpectedObligation,
+    UnexpectedTracking,
     ConflictingResult,
     ResponsibilitySettlementFailed,
     ResourceSettlementFailed,
@@ -74,7 +74,7 @@ impl fmt::Display for ConvergenceError {
             Self::NotStarted => "attempt convergence has not started",
             Self::UnknownAction => "convergence fact names an unknown original action",
             Self::ActionIdentityConflict => "convergence action identity was already issued",
-            Self::UnexpectedObligation => "convergence fact names an undeclared obligation",
+            Self::UnexpectedTracking => "convergence fact names an undeclared obligation",
             Self::ConflictingResult => "convergence action has conflicting original results",
             Self::ResponsibilitySettlementFailed => {
                 "stand-down residual responsibility could not be settled"
@@ -94,7 +94,7 @@ impl novarocks_execution_types::failure::FailureProjection for ConvergenceError 
         let (class, code) = match self {
             Self::ResponsibilitySettlementFailed => (FailureClass::Unexpected, 93),
             Self::ResourceSettlementFailed => (FailureClass::Unexpected, 93),
-            Self::NotStarted | Self::UnexpectedObligation => (FailureClass::Control, 85),
+            Self::NotStarted | Self::UnexpectedTracking => (FailureClass::Control, 85),
             Self::UnknownAction | Self::ActionIdentityConflict | Self::ConflictingResult => {
                 (FailureClass::Invariant, 84)
             }
@@ -136,13 +136,13 @@ impl Completion {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ObligationProgress {
+struct TrackingProgress {
     expected: bool,
     registered: bool,
     completion: Option<Completion>,
 }
 
-impl ObligationProgress {
+impl TrackingProgress {
     const fn new(expected: bool) -> Self {
         Self {
             expected,
@@ -165,7 +165,7 @@ pub(crate) struct ConvergenceRecord {
     relay_stopped: bool,
     deliveries_settled: bool,
     attempt_local_exited: bool,
-    running_work: ObligationProgress,
+    remote_tracking: TrackingProgress,
     resources_present: bool,
     resources: Option<Completion>,
     selected: Option<CleanupPath>,
@@ -177,7 +177,7 @@ impl ConvergenceRecord {
         activation: AttemptActivationIdentity,
         relay_expected: bool,
         resources_present: bool,
-        running_work: bool,
+        remote_tracking: bool,
     ) -> Self {
         Self {
             activation,
@@ -187,7 +187,7 @@ impl ConvergenceRecord {
             relay_stopped: false,
             deliveries_settled: false,
             attempt_local_exited: false,
-            running_work: ObligationProgress::new(running_work),
+            remote_tracking: TrackingProgress::new(remote_tracking),
             resources_present,
             resources: None,
             selected: None,
@@ -231,13 +231,13 @@ impl ConvergenceRecord {
     }
 
     pub(crate) fn running_work_registered(&self) -> bool {
-        self.running_work.registered
+        self.remote_tracking.registered
     }
 
-    pub fn observe_obligation_registered(&mut self) -> Result<(), ConvergenceError> {
-        let obligation = &mut self.running_work;
+    pub fn observe_tracking_started(&mut self) -> Result<(), ConvergenceError> {
+        let obligation = &mut self.remote_tracking;
         if !obligation.expected {
-            return Err(ConvergenceError::UnexpectedObligation);
+            return Err(ConvergenceError::UnexpectedTracking);
         }
         obligation.registered = true;
         Ok(())
@@ -245,10 +245,10 @@ impl ConvergenceRecord {
 
     /// A failed registration returned no original Obligation. It cannot be
     /// settled later as though a registration had succeeded.
-    pub(crate) fn observe_obligation_not_created(&mut self) -> Result<(), ConvergenceError> {
-        let obligation = &mut self.running_work;
+    pub(crate) fn observe_tracking_skipped(&mut self) -> Result<(), ConvergenceError> {
+        let obligation = &mut self.remote_tracking;
         if !obligation.expected || obligation.registered || obligation.completion.is_some() {
-            return Err(ConvergenceError::UnexpectedObligation);
+            return Err(ConvergenceError::UnexpectedTracking);
         }
         obligation.expected = false;
         Ok(())
@@ -280,19 +280,19 @@ impl ConvergenceRecord {
             self.selected = Some(path);
         }
         let path = self.selected.unwrap();
-        if self.running_work.expected
-            && self.running_work.registered
-            && self.running_work.completion.is_none()
+        if self.remote_tracking.expected
+            && self.remote_tracking.registered
+            && self.remote_tracking.completion.is_none()
         {
             self.check_fresh_action(action)?;
-            self.running_work.completion = Some(Completion::new(action));
+            self.remote_tracking.completion = Some(Completion::new(action));
             let intent = match path {
-                CleanupPath::ResolveThenFinish => CleanupIntent::ResolveObligation,
-                CleanupPath::EndTrackingThenAbandon => CleanupIntent::EndRemoteTracking,
+                CleanupPath::ResolveThenFinish => CleanupIntent::SettleRemoteTracking,
+                CleanupPath::EndTrackingThenAbandon => CleanupIntent::EndRemoteTrackingUnknown,
             };
             return Ok(CleanupPoll::Issued(CleanupAction { action, intent }));
         }
-        if self.running_work.complete() && self.resources_present && self.resources.is_none() {
+        if self.remote_tracking.complete() && self.resources_present && self.resources.is_none() {
             self.check_fresh_action(action)?;
             self.resources = Some(Completion::new(action));
             let intent = match path {
@@ -310,7 +310,7 @@ impl ConvergenceRecord {
         result: Result<(), QueryExecutionError>,
     ) -> Result<(), ConvergenceError> {
         let completion = self
-            .running_work
+            .remote_tracking
             .completion
             .as_mut()
             .ok_or(ConvergenceError::UnknownAction)?;
@@ -348,7 +348,7 @@ impl ConvergenceRecord {
     }
 
     pub fn observe_action_exit(&mut self, action: LogicalActionId) -> Result<(), ConvergenceError> {
-        if let Some(completion) = &mut self.running_work.completion
+        if let Some(completion) = &mut self.remote_tracking.completion
             && completion.action == action
         {
             completion.exited = true;
@@ -370,13 +370,13 @@ impl ConvergenceRecord {
             && remote.tracking_complete
             && (!self.relay_expected || (self.relay_stopped && self.deliveries_settled))
             && self.attempt_local_exited
-            && self.running_work.complete()
+            && self.remote_tracking.complete()
             && (!self.resources_present || self.resources.is_some_and(Completion::complete))
     }
 
     fn check_fresh_action(&self, action: LogicalActionId) -> Result<(), ConvergenceError> {
         if self
-            .running_work
+            .remote_tracking
             .completion
             .is_some_and(|c| c.action == action)
             || self.resources.is_some_and(|c| c.action == action)

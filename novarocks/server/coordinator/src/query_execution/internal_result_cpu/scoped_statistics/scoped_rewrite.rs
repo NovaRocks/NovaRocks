@@ -26,8 +26,8 @@ type RewriteCpuPorts = (
     Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
 );
 
-fn trace_rewrite_cpu_work_refusal(site: &'static str, error: &WorkError) {
-    // WorkError has a closed first-party projection; never format the cause.
+fn trace_rewrite_cpu_work_refusal(site: &'static str, error: &StatementError) {
+    // StatementError has a closed first-party projection; never format the cause.
     let fact = novarocks_failure_types::FailureProjection::failure_fact(error);
     tracing::debug!(
         target: "novarocks_coordinator::maintenance_error",
@@ -44,17 +44,17 @@ impl InternalResultCpu {
     /// Connector source or the closed first-party FE cohort/seal input.
     pub(crate) fn rewrite_cpu_ports(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &SharedConnectorDistributedRewrite,
         write: &novarocks_catalog::ConnectorWriteStackPin,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<RewriteCpuPorts, WorkError> {
-        if !window.is_for_scope(scope) || window.class() != ResultWindowClass::Internal {
-            trace_rewrite_cpu_work_refusal("tm.cpu_ports.window", &WorkError::Conflict);
-            return Err(WorkError::Conflict);
+    ) -> Result<RewriteCpuPorts, StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() != ResultWindowClass::Internal {
+            trace_rewrite_cpu_work_refusal("tm.cpu_ports.window", &StatementError::Conflict);
+            return Err(StatementError::Conflict);
         }
         scope.check().inspect_err(|error| {
             trace_rewrite_cpu_work_refusal("tm.cpu_ports.scope", error);
@@ -62,24 +62,24 @@ impl InternalResultCpu {
         let _ = self.connector_creator_source(scope).inspect_err(|error| {
             trace_rewrite_cpu_work_refusal("tm.cpu_ports.creator_source", error);
         })?;
-        let connector = lease
-            .scoped_cpu_source_type_id()
-            .map_err(|_| WorkError::InvalidConfig("selected Rewrite CPU source is unsupported"))?;
+        let connector = lease.scoped_cpu_source_type_id().map_err(|_| {
+            StatementError::InvalidConfig("selected Rewrite CPU source is unsupported")
+        })?;
         let source_type = lease.metadata_cpu_source_type_id().map_err(|_| {
-            WorkError::InvalidConfig("selected metadata binding CPU author is unsupported")
+            StatementError::InvalidConfig("selected metadata binding CPU author is unsupported")
         })?;
         let (write_key, write_begin) =
             write
                 .session()
                 .rewrite_begin_cpu_author()
-                .ok_or(WorkError::InvalidConfig(
+                .ok_or(StatementError::InvalidConfig(
                     "selected WriteControl has no governed Rewrite begin author",
                 ))?;
         if write_key.catalog_name != lease.descriptor().catalog_name
             || write_key.incarnation != lease.incarnation()
         {
-            trace_rewrite_cpu_work_refusal("tm.cpu_ports.write_author", &WorkError::Conflict);
-            return Err(WorkError::Conflict);
+            trace_rewrite_cpu_work_refusal("tm.cpu_ports.write_author", &StatementError::Conflict);
+            return Err(StatementError::Conflict);
         }
         let source = Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
@@ -108,36 +108,32 @@ impl InternalResultCpu {
     /// their original Root without claiming a computation position.
     pub(crate) fn planning_metadata_cpu_port(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>, WorkError>
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>, StatementError>
     {
         let authorized_window = match window.class() {
             ResultWindowClass::Client | ResultWindowClass::Local => true,
-            ResultWindowClass::Internal => window.is_root_backed_internal(),
+            ResultWindowClass::Internal => window.is_preparation(),
             ResultWindowClass::Closing => false,
         };
-        if !window.is_for_scope(scope) || !authorized_window {
-            return Err(WorkError::Conflict);
+        if !window.belongs_to(scope.results()) || !authorized_window {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         let _ = self.connector_creator_source(scope)?;
         let binding = planning.binding();
-        let (key, source_type) =
-            binding
-                .metadata()
-                .connector_metadata_cpu_author()
-                .ok_or(WorkError::InvalidConfig(
-                    "selected metadata CPU author is unsupported",
-                ))?;
+        let (key, source_type) = binding.metadata().connector_metadata_cpu_author().ok_or(
+            StatementError::InvalidConfig("selected metadata CPU author is unsupported"),
+        )?;
         if key.catalog_name != binding.descriptor().catalog_name
             || key.incarnation != binding.incarnation()
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         Ok(Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
@@ -159,21 +155,21 @@ impl InternalResultCpu {
 
     pub(crate) fn cleanup_metadata_cpu_port(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>, WorkError>
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>, StatementError>
     {
-        if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
-            return Err(WorkError::Conflict);
+        if !window.belongs_to(scope.results()) || !window.is_preparation() {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         let _ = self.connector_creator_source(scope)?;
         let source_type = lease.metadata_cpu_source_type_id().map_err(|_| {
-            WorkError::InvalidConfig("selected Cleanup metadata CPU author is unsupported")
+            StatementError::InvalidConfig("selected Cleanup metadata CPU author is unsupported")
         })?;
         Ok(Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
@@ -234,9 +230,7 @@ impl RewriteCpuPort for ScopedConnectorCreatorCpu {
             .map_err(|e| {
                 ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
             })?;
-        let window = self.window.try_clone().map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
+        let window = self.window.clone();
         // Every refusal above precedes the move from the actual input slot.
         loan.job = Some(self.cpu.submit_creator_input_with_control(
             ClosedCreatorInput::RewriteConnector(input.take().expect("checked Rewrite input")),

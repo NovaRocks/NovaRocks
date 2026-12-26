@@ -73,7 +73,8 @@ novarocks-coordinator-rpc.workspace = true
 novarocks-table-maintenance.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
-novarocks-workload-control.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
 prost.workspace = true
 recursive.workspace = true
 serde = { workspace = true, features = ["derive"] }

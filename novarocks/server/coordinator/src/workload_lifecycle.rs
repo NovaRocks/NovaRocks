@@ -25,12 +25,12 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use novarocks_query::cancellation::deadlines::StatementService;
 #[cfg(test)]
 use novarocks_query::serving_admission::CoordinatorAdmissionError;
 use novarocks_query::serving_admission::{
     CoordinatorServingAdmission, CoordinatorServingPhase, CoordinatorServingState,
 };
-use novarocks_workload_control::{WorkClass, WorkClassTotals, WorkloadObservationHandle};
 use serde::Serialize;
 
 /// Closed source labels exposed by the sanitized FE management surface.
@@ -114,18 +114,10 @@ pub struct CoordinatorWorkloadServingSnapshot {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct CoordinatorWorkloadGovernanceSnapshot {
-    pub root_responsibilities: usize,
-    /// Queries currently holding the warehouse-wide execution permit.
     pub admitted_queries: usize,
-    pub preparation: usize,
-    pub execution: usize,
-    /// All live remote-observation records held by the Coordinator.
-    pub obligations: usize,
-    /// Cumulative records closed by actual remote settlement evidence.
-    pub obligations_settled_with_evidence: usize,
-    /// Cumulative records whose Coordinator tracking ended while remote state
-    /// remained unknown. This is deliberately distinct from physical stop.
-    pub obligations_tracking_ended_remote_unknown: usize,
+    pub active_executions: usize,
+    pub remote_tracking: RemoteTrackingSnapshot,
+    pub pending_terminal_deliveries: usize,
     pub queued_queries: usize,
     pub peak_queued_queries: usize,
     pub result_bytes: [u64; 5],
@@ -139,6 +131,13 @@ pub struct CoordinatorDrainServingSnapshot {
     pub started_at_unix_ms: Option<u64>,
     pub deadline_unix_ms: Option<u64>,
     pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct RemoteTrackingSnapshot {
+    pub active: usize,
+    pub settled_with_evidence: u64,
+    pub ended_unknown: u64,
 }
 
 /// The sanitized coordinator workload observation included in `/novarocks/v1/cluster`.
@@ -214,19 +213,14 @@ impl CoordinatorServingSnapshotReader for LateBoundCoordinatorServingSnapshotRea
     }
 }
 
-/// Read-only management composition of the FE serving lifecycle and the sole
-/// workload authority. The lifecycle retains only serving/catalog/drain facts;
-/// root admission and cancellation history are observed from WorkloadControl.
+/// The lifecycle samples each owner separately. Management observations do not govern execution.
 pub struct CoordinatorServingWorkloadSnapshotReader {
     lifecycle: Arc<CoordinatorServingLifecycle>,
-    workload: WorkloadObservationHandle,
+    workload: StatementService,
 }
 
 impl CoordinatorServingWorkloadSnapshotReader {
-    pub fn new(
-        lifecycle: Arc<CoordinatorServingLifecycle>,
-        workload: WorkloadObservationHandle,
-    ) -> Self {
+    pub fn new(lifecycle: Arc<CoordinatorServingLifecycle>, workload: StatementService) -> Self {
         Self {
             lifecycle,
             workload,
@@ -245,65 +239,44 @@ impl CoordinatorServingSnapshotReader for CoordinatorServingWorkloadSnapshotRead
 
     fn coordinator_serving_snapshot(&self) -> CoordinatorServingSnapshot {
         let mut serving = self.lifecycle.coordinator_serving_snapshot();
-        serving.workload = coordinator_workload_snapshot(
-            self.workload.snapshot(),
-            serving.workload.rejected_admissions.session,
-        );
+        let admission = self.workload.admission.snapshot();
+        let results = self.workload.results.snapshot();
+        let sources = &self.lifecycle.shared;
+        let business = sources
+            .business
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|q| q.client_business())
+            .unwrap_or_default();
+        let (active_executions, tracking) = sources
+            .running
+            .get()
+            .map(|r| r.snapshot())
+            .unwrap_or_default();
+        serving.workload.active.statement = business.active;
+        serving.workload.rejected_admissions.statement = business.rejected;
+        serving.workload.completed_during_drain.statement = business.completed_during_drain;
+        serving.workload.deadline_cancelled.statement =
+            sources.cancelled.load(std::sync::atomic::Ordering::Relaxed);
+        serving.workload.governance = CoordinatorWorkloadGovernanceSnapshot {
+            admitted_queries: admission.admitted_queries,
+            queued_queries: admission.queued_queries,
+            peak_queued_queries: admission.peak_queued_queries,
+            result_window_positions: results.held_positions,
+            result_bytes: results.current_bytes,
+            peak_result_bytes: results.peak_bytes,
+            active_executions,
+            remote_tracking: RemoteTrackingSnapshot {
+                active: tracking.active,
+                settled_with_evidence: tracking.settled_with_evidence,
+                ended_unknown: tracking.ended_unknown,
+            },
+            pending_terminal_deliveries: sources
+                .delivery
+                .get()
+                .map_or(0, |h| h.pending_terminal_deliveries()),
+        };
         serving
-    }
-}
-
-fn coordinator_workload_snapshot(
-    workload: novarocks_workload_control::WorkloadSnapshot,
-    rejected_sessions: u64,
-) -> CoordinatorWorkloadServingSnapshot {
-    let mut active = CoordinatorActiveWorkloads::default();
-    for scope in workload.scopes {
-        if scope.parent.is_none() {
-            match scope.class {
-                WorkClass::Query | WorkClass::Management => active.statement += 1,
-                WorkClass::MaterializedView | WorkClass::TableMaintenance => active.background += 1,
-            }
-        }
-    }
-    let mut rejected_admissions =
-        coordinator_totals_from_root(&workload.root_lifecycle.rejected_admissions);
-    rejected_admissions.session = rejected_sessions;
-    CoordinatorWorkloadServingSnapshot {
-        active,
-        governance: CoordinatorWorkloadGovernanceSnapshot {
-            root_responsibilities: workload.root_responsibilities,
-            admitted_queries: workload.admitted_queries,
-            preparation: workload.preparation,
-            execution: workload.execution,
-            obligations: workload.obligations,
-            obligations_settled_with_evidence: workload.obligation_endings.settled_with_evidence,
-            obligations_tracking_ended_remote_unknown: workload
-                .obligation_endings
-                .tracking_ended_remote_unknown,
-            queued_queries: workload.queued_queries,
-            peak_queued_queries: workload.peak_queued_queries,
-            result_window_positions: workload.result_windows.held_positions,
-            result_bytes: workload.result_windows.current_bytes,
-            peak_result_bytes: workload.result_windows.peak_bytes,
-        },
-        rejected_admissions,
-        completed_during_drain: coordinator_totals_from_root(
-            &workload.root_lifecycle.completed_after_admission_closed,
-        ),
-        deadline_cancelled: coordinator_totals_from_root(
-            &workload.root_lifecycle.coordinator_drain_deadline_cancelled,
-        ),
-    }
-}
-
-fn coordinator_totals_from_root(totals: &WorkClassTotals) -> CoordinatorWorkloadTotals {
-    CoordinatorWorkloadTotals {
-        session: 0,
-        statement: totals.query.saturating_add(totals.management),
-        background: totals
-            .materialized_view
-            .saturating_add(totals.table_maintenance),
     }
 }
 
@@ -312,7 +285,14 @@ struct Inner {
     catalog: CoordinatorCatalogServingSnapshot,
 }
 
+#[derive(Default)]
 struct LifecycleShared {
+    business: std::sync::OnceLock<
+        std::sync::Weak<novarocks_query::query_control::QueryApplicationControl>,
+    >,
+    delivery: std::sync::OnceLock<novarocks_trino_http::TrinoProtocolObservation>,
+    running: std::sync::OnceLock<crate::coordination::running::Running>,
+    cancelled: std::sync::atomic::AtomicU64,
     inner: Mutex<Inner>,
 }
 
@@ -334,10 +314,35 @@ impl CoordinatorServingLifecycle {
     pub fn new() -> Self {
         Self {
             admission: CoordinatorServingAdmission::new(),
-            shared: Arc::new(LifecycleShared {
-                inner: Mutex::new(Inner::default()),
-            }),
+            shared: Arc::default(),
         }
+    }
+
+    pub(crate) fn install_business(
+        &self,
+        queries: &Arc<novarocks_query::query_control::QueryApplicationControl>,
+        running: crate::coordination::running::Running,
+    ) {
+        assert!(self.shared.business.set(Arc::downgrade(queries)).is_ok());
+        assert!(self.shared.running.set(running).is_ok());
+    }
+    pub(crate) fn business(&self) -> Arc<novarocks_query::query_control::QueryApplicationControl> {
+        self.shared
+            .business
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .expect("query control installed before serving")
+    }
+    pub(crate) fn install_delivery(
+        &self,
+        observation: novarocks_trino_http::TrinoProtocolObservation,
+    ) {
+        assert!(self.shared.delivery.set(observation).is_ok());
+    }
+    pub(crate) fn count_drain_cancellations(&self, n: usize) {
+        self.shared
+            .cancelled
+            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The query application's exact session-admission owner.
@@ -448,9 +453,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use novarocks_workload_control::{
-        CancellationReason, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
     use super::*;
 
@@ -458,60 +462,43 @@ mod tests {
     fn serving_state_and_governed_workload_observation_share_one_drain_boundary() {
         let lifecycle = Arc::new(CoordinatorServingLifecycle::new());
         lifecycle.mark_ready().expect("mark ready");
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .expect("valid workload control")
-            .owner;
-        let capacity = control.result_handles();
-        control.mark_ready().expect("workload ready");
-        let reader = CoordinatorServingWorkloadSnapshotReader::new(
-            Arc::clone(&lifecycle),
-            control.observation(),
-        );
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("admit query root");
-        let window = capacity
-            .try_acquire(
-                &work.owner.scope(),
-                novarocks_workload_control::ResultWindowClass::Client,
-            )
-            .unwrap();
+        let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("valid workload control");
+        control.admission.open();
+        let reader =
+            CoordinatorServingWorkloadSnapshotReader::new(Arc::clone(&lifecycle), control.clone());
+        let (work, window) =
+            control.test_window(novarocks_query_results::ResultWindowClass::Client);
         let tail = window.retain_alias();
         drop(window);
         assert_eq!(
             reader
                 .coordinator_serving_snapshot()
                 .workload
-                .active
-                .statement,
+                .governance
+                .admitted_queries,
             1
         );
-        assert!(control.resources().is_err());
-        assert_eq!(control.snapshot().resource_limit_bytes, None);
-
         assert_eq!(
             lifecycle.begin_drain(Duration::from_secs(1)),
             CoordinatorServingState::Draining
         );
-        control.close_admission();
+        control.admission.close();
         assert!(matches!(
-            control.try_begin_root(WorkRequest::new(WorkClass::Management)),
-            Err(novarocks_workload_control::WorkError::Closed)
+            control.statement(None).submit(None),
+            Err(novarocks_query_admission::AdmissionError::Closed)
         ));
-        assert_eq!(
-            control.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded),
-            1
-        );
-        drop(work.business);
-        work.owner.complete();
-
+        let cut = tokio::time::Instant::now();
+        let cancel =
+            || control.cancel_at(CancellationReason::CoordinatorDrainDeadlineExceeded, cut);
+        lifecycle.count_drain_cancellations(cancel());
+        assert_eq!(cancel(), 0);
+        assert_eq!(control.admission.snapshot().admitted_queries, 1);
+        work.statement.settle();
         let snapshot = reader.coordinator_serving_snapshot();
-        assert_eq!(
-            snapshot.workload.active.statement, 1,
-            "a requested cancellation retains its real root responsibility until control settles"
-        );
-        assert_eq!(snapshot.workload.rejected_admissions.statement, 1);
-        assert_eq!(snapshot.workload.completed_during_drain.statement, 1);
+        assert_eq!(snapshot.schema_version, 8);
+        assert_eq!(snapshot.workload.governance.admitted_queries, 0);
+        assert_eq!(snapshot.workload.active.statement, 0);
         assert_eq!(snapshot.workload.deadline_cancelled.statement, 1);
         assert_eq!(
             snapshot.workload.governance.result_window_positions,

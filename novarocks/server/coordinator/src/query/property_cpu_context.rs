@@ -18,9 +18,11 @@
 //! The original constant evaluator environment shared by Catalog and Table DDL.
 
 use novarocks_functions::ConstantValue;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::sql::property_evaluation::{
     DdlPropertyConstantError, DdlPropertyConstantPort,
 };
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_sql::{
     compiler::{
         RequiredConstantInput, RequiredConstantTarget, SqlCompileControl, SqlFunctionCatalog,
@@ -29,7 +31,6 @@ use novarocks_sql::{
     sql_mode::SqlSemanticSettings,
 };
 use novarocks_sql_parser::ast::Expr;
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::{Arc, RwLock};
 
 pub(crate) struct PropertyCpuContext {
@@ -37,7 +38,7 @@ pub(crate) struct PropertyCpuContext {
     pub(super) sql_semantics: SqlSemanticSettings,
     pub(super) interpreter: Arc<crate::RequiredConstantInterpreter>,
     pub(super) control: SqlCompileControl,
-    pub(super) scope: WorkScope,
+    pub(super) scope: StatementContext,
     pub(super) window: ResultWindowAlias,
     pub(super) catalog: Arc<RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>>,
     pub(super) functions: Arc<dyn SqlFunctionCatalog>,

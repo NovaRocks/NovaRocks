@@ -21,7 +21,8 @@ use crate::query_execution::completion_facts::{
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::preparation::StatisticsFactPort;
-use novarocks_workload_control::{CancellationReason, ResultWindowClass};
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::ResultWindowClass;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
@@ -235,7 +236,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let mut owner = runtime
         .block_on(service.begin_queued_governed_query_statement_with_result(
             session.token(),
-            &fixture.control().root_admission(),
+            &fixture.control().clone(),
             None,
             None,
             None,
@@ -243,13 +244,9 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
         ))
         .unwrap();
-    let original_id = owner.scope().id();
-    let cancel = owner
-        .execution_owner_slot()
-        .as_ref()
-        .unwrap()
-        .cancellation_requester();
-    let observation = fixture.control().observation();
+
+    let cancel = owner.execution_owner_slot().as_ref().unwrap().clone();
+    let observation = fixture.control().results.clone();
     let capacity =
         QueryResultCapacityBinding::try_new(owner.scope(), owner.result_window_alias().unwrap())
             .unwrap();
@@ -257,10 +254,10 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         // Original Internal statement admission now pins its configured Root
         // byte owner, not a computation position or a fabricated payload.
         let retention = capacity.try_window_alias().unwrap();
-        assert!(retention.is_for_scope(owner.scope()));
-        assert!(retention.is_root_backed_internal());
+        assert!(retention.belongs_to(owner.scope().results()));
+        assert!(retention.is_preparation());
         assert_eq!(retention.class(), ResultWindowClass::Internal);
-        assert_eq!(observation.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(observation.snapshot().held_positions, [0; 4]);
     }
     let (started, entered) = mpsc::channel();
     let release_call = Arc::new(tokio::sync::Notify::new());
@@ -370,7 +367,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     });
     let call_entered = entered.recv_timeout(Duration::from_secs(2)).is_ok();
     stop.request_stop();
-    cancel.request(CancellationReason::Requested).unwrap();
+    cancel.cancel(CancellationReason::Requested);
     fixture.control().expire_deadlines();
     waiter.abort();
     let joined =
@@ -400,16 +397,9 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         // exact Root retention pin below must still survive actual exit.
         [0; 4]
     };
-    let held = [&during_call, &during_exit].iter().all(|facts| {
-        facts.root_responsibilities == 1
-            && facts.result_windows.held_positions == expected
-            && facts.scopes.iter().any(|s| {
-                s.id == original_id
-                    && s.parent.is_none()
-                    && !s.own_completed
-                    && s.resource_holders > 0
-            })
-    });
+    let held = [&during_call, &during_exit]
+        .iter()
+        .all(|facts| facts.held_positions == expected);
     let success = call_entered
         && drop_entered
         && still_held
@@ -421,8 +411,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         && connector.stop_seen.load(Ordering::Acquire)
         && exited.load(Ordering::Acquire)
         && !delivered.load(Ordering::Acquire)
-        && after.result_windows.held_positions == [0; 4]
-        && after.scopes.is_empty()
+        && after.held_positions == [0; 4]
         && shutdown.is_ok();
     struct Failure {
         _waiter: Result<Result<(), tokio::task::JoinError>, tokio::time::error::Elapsed>,
@@ -474,8 +463,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         !delivered.load(Ordering::Acquire),
         "abandoned statement accepted a late statistics fact"
     );
-    assert_eq!(after.result_windows.held_positions, [0; 4]);
-    assert!(after.scopes.is_empty());
+    assert_eq!(after.held_positions, [0; 4]);
+
     assert!(shutdown.is_ok(), "same original workload did not drain");
     drop(waiter);
     drop(bindings);

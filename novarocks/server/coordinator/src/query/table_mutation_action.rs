@@ -41,7 +41,7 @@ use novarocks_connector_api::connector::{
     ExternalMutationOutcome, MvStorageObservationPort,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{
         CatalogNamespacePropertyBinding, CatalogTablePropertyBinding, CommandContext, CommandError,
@@ -53,7 +53,7 @@ use novarocks_query::{
         StatementActionValue, StatementCommandCompletion,
     },
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkError};
+use novarocks_query_results::ResultWindowAlias;
 use std::{
     future::Future,
     pin::Pin,
@@ -87,13 +87,13 @@ impl AlterTableMvGuard {
         context: ConnectorRequestContext,
     ) -> Result<(), QueryServiceError> {
         let MutationBinding::Table(table) = binding else {
-            return Err(work_service(WorkError::Conflict));
+            return Err(work_service(StatementError::Conflict));
         };
         let identity = table.table();
         let cpu = context
             .metadata_cpu()
             .cloned()
-            .ok_or_else(|| work_service(WorkError::Conflict))?;
+            .ok_or_else(|| work_service(StatementError::Conflict))?;
         let target = ResolvedTableTarget {
             connector_name: table.mutation().descriptor().connector_name.clone(),
             catalog: identity.catalog_name.as_str().to_owned(),
@@ -148,7 +148,7 @@ impl PreparedTableMutationInput {
             }
         };
         if table != binding.table() {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         Self::checked(MutationBinding::Table(binding), original_request)
     }
@@ -166,7 +166,7 @@ impl PreparedTableMutationInput {
             ));
         };
         if namespace != binding.namespace() {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         Self::checked(MutationBinding::Namespace(binding), original_request)
     }
@@ -178,12 +178,12 @@ impl PreparedTableMutationInput {
         if original_request.target.catalog_name != binding.mutation().descriptor().catalog_name
             || original_request.target.incarnation != binding.planning().binding().incarnation()
         {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         if original_request.context.io_admission().is_some()
             || original_request.context.metadata_cpu().is_some()
         {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         // SPI execute owns a request while reconciliation borrows the
         // original request. This one necessary body copy belongs to the
@@ -329,7 +329,7 @@ impl Call {
         (self.in_poll || self.dropping || self.receiving.foreign_exit_unproven()).then(|| {
             StatementBackendHealthFailure::actual_exit_unproven(
                 "table mutation original future exit is unproven",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             )
         })
     }
@@ -448,9 +448,9 @@ impl Source {
             let original = owner
                 .execution_owner_slot()
                 .as_ref()
-                .ok_or_else(|| work_command(WorkError::Conflict))?;
-            if !original.is_for_scope(self.command.scope()) {
-                return Err(work_command(WorkError::Conflict));
+                .ok_or_else(|| work_command(StatementError::Conflict))?;
+            if !original.same_statement(self.command.scope()) {
+                return Err(work_command(StatementError::Conflict));
             }
             if let Some(io) = self.io.as_ref() {
                 io.check_original_positive_owner(original)
@@ -489,7 +489,7 @@ impl Source {
                     .map_err(work_command)?,
                 ),
                 (MutationBinding::Namespace(_), None) => None,
-                _ => return Err(work_command(WorkError::Conflict)),
+                _ => return Err(work_command(StatementError::Conflict)),
             };
             self.metadata_cpu.clone_from(&port);
             let PreparedTableMutationInput {
@@ -533,7 +533,7 @@ impl Source {
         } else if self.before_call_failure.is_none() {
             match owner.execution_owner_slot().as_ref() {
                 Some(original) => io.poll_progress(original, cx),
-                None => Err(WorkError::Conflict),
+                None => Err(StatementError::Conflict),
             }
         } else {
             return;
@@ -716,7 +716,7 @@ impl GovernedStatementAction for Action {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "table mutation residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         *target = self
@@ -740,8 +740,8 @@ impl GovernedStatementAction for Action {
             if let Some(reason) = owner.cancellation().reason() {
                 source.fail_before_call(governed_cancellation_error(reason));
             }
-            if !source.window.is_for_scope(owner.scope()) {
-                source.fail_before_call(work_service(WorkError::Conflict));
+            if !source.window.belongs_to(owner.scope().results()) {
+                source.fail_before_call(work_service(StatementError::Conflict));
             }
         }
         source.setup(owner);
@@ -785,12 +785,11 @@ impl GovernedStatementResidual for Source {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }
-        self.poll_closed(cx)
-            .map(|()| Ok(ResidualDisposition::Retired))
+        self.poll_closed(cx).map(|()| Ok(()))
     }
 }
 fn select_recovery(
@@ -822,10 +821,10 @@ fn resolve(outcome: Outcome) -> ResolvedCatalogMutation {
         }
     }
 }
-fn work_command(error: WorkError) -> CommandError {
+fn work_command(error: StatementError) -> CommandError {
     CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
-fn work_service(error: WorkError) -> QueryServiceError {
+fn work_service(error: StatementError) -> QueryServiceError {
     product_command_service_error(work_command(error))
 }
 
@@ -899,13 +898,13 @@ fn prepare_mutation_owned(
         ConnectorCatalogMutationOperation::SetTableProperties { .. }
     );
     if requires_guard != alter_guard.is_some() {
-        return Err(work_command(WorkError::Conflict));
+        return Err(work_command(StatementError::Conflict));
     }
     let window = command
         .result_window_alias()
-        .ok_or_else(|| work_command(WorkError::Conflict))?;
-    if !window.is_for_scope(command.scope()) {
-        return Err(work_command(WorkError::Conflict));
+        .ok_or_else(|| work_command(StatementError::Conflict))?;
+    if !window.belongs_to(command.scope().results()) {
+        return Err(work_command(StatementError::Conflict));
     }
     Ok(Action {
         source: Some(Box::new(Source {
@@ -1110,7 +1109,7 @@ mod recovery_tests {
             if this.connector.raw_error {
                 return Poll::Ready(Err(ConnectorError::from_domain(
                     ConnectorErrorKind::ResourceExhausted,
-                    WorkError::Capacity("original table call refusal"),
+                    StatementError::Capacity("original table call refusal"),
                 )));
             }
             Poll::Ready(Ok(Outcome::KnownCommitted {

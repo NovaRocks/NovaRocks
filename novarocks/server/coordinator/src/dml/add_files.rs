@@ -41,7 +41,9 @@ use crate::query_execution::dml::add_files::{
     ResolvedAddFiles,
 };
 use novarocks_query::admitted_query_context::RequestContext;
-use novarocks_workload_control::{CancellationReason, ResultWindowAlias, WorkError};
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
 struct RegistrationByteAuthor(ResultWindowAlias);
@@ -52,11 +54,11 @@ impl ConnectorPayloadByteBudget for RegistrationByteAuthor {
         bytes: usize,
     ) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
         let bytes = u64::try_from(bytes)
-            .map_err(|_| registration_work_error(WorkError::ArithmeticOverflow))?;
+            .map_err(|_| registration_work_error(StatementError::ArithmeticOverflow))?;
         let receipt = self
             .0
             .track_payload_bytes(bytes)
-            .map_err(registration_work_error)?;
+            .map_err(|e| registration_work_error(e.into()))?;
         Ok(ConnectorPayloadRetentionGuard::new(receipt))
     }
 }
@@ -67,17 +69,17 @@ pub(crate) fn registration_byte_author(
     ConnectorPayloadRetentionGuard::from_byte_budget(Arc::new(RegistrationByteAuthor(window)))
 }
 
-fn registration_work_error(error: WorkError) -> ConnectorError {
+fn registration_work_error(error: StatementError) -> ConnectorError {
     let kind = match &error {
-        WorkError::Capacity(_) | WorkError::CapacityWaitTimeout | WorkError::ArithmeticOverflow => {
+        StatementError::Capacity(_) | StatementError::ArithmeticOverflow => {
             ConnectorErrorKind::ResourceExhausted
         }
-        WorkError::Cancelled(
+        StatementError::Cancelled(
             CancellationReason::DeadlineExceeded
             | CancellationReason::PlanningTimeExceeded { .. }
             | CancellationReason::CoordinatorDrainDeadlineExceeded,
         ) => ConnectorErrorKind::DeadlineExceeded,
-        WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {
+        StatementError::Cancelled(_) | StatementError::Closed | StatementError::Released => {
             ConnectorErrorKind::Cancelled
         }
         _ => ConnectorErrorKind::Internal,

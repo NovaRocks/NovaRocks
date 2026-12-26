@@ -18,6 +18,7 @@
 //! One deadline index per coordinator. An entry is never reused. The index
 //! owns no statement, and advancement never calls a waiter or a connector.
 
+use crate::statement_error::StatementError;
 use novarocks_query_admission::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, PlanningTimeLimit,
     QueryAdmission, StatementPlace,
@@ -136,6 +137,16 @@ impl StatementService {
             .count()
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.next()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn expire_deadlines(&self) {
+        self.advance()
+    }
+
     fn next(&self) -> Option<Instant> {
         self.deadlines
             .index
@@ -179,7 +190,6 @@ impl StatementService {
             tokio::select! {
                 biased;
                 _ = stop.stopped() => return,
-                _ = changed.changed() => (),
                 _ = async {
                     if let Some(at) = next {
                         tokio::time::sleep_until(at).await;
@@ -187,9 +197,25 @@ impl StatementService {
                         std::future::pending::<()>().await;
                     }
                 } => self.advance(),
+                _ = changed.changed() => (),
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct StatementId(u64);
+impl StatementId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Historical views hold observations alone, never an admission or a window.
+#[derive(Clone, Debug)]
+pub struct StatementObservation {
+    pub admission: novarocks_query_admission::StatementAdmission,
+    pub results: novarocks_query_results::ResultObservation,
 }
 
 struct Original {
@@ -227,6 +253,29 @@ impl Original {
 pub struct StatementContext(Arc<Original>);
 
 impl StatementContext {
+    pub fn id(&self) -> StatementId {
+        StatementId(self.0.id)
+    }
+    pub fn same_statement(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+    pub fn observation(&self) -> StatementObservation {
+        StatementObservation {
+            admission: self.place().observation(),
+            results: self.results().observation(),
+        }
+    }
+    pub fn check(&self) -> Result<(), StatementError> {
+        if let DecisionOutcome::Failed(error, _) = self.place().check_at(Instant::now()) {
+            self.propagate();
+            return Err(error.into());
+        }
+        Ok(())
+    }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.cancellation().deadline()
+    }
+
     pub fn place(&self) -> &Arc<StatementPlace> {
         &self.0.place
     }
@@ -396,6 +445,17 @@ impl StatementContext {
 pub struct CancellationView(StatementContext);
 
 impl CancellationView {
+    pub fn belongs_to(&self, statement: &StatementContext) -> bool {
+        self.0.same_statement(statement)
+    }
+    pub fn check_reason(&self) -> Option<CancellationReason> {
+        self.0.place().check_at(Instant::now());
+        self.recorded_reason()
+    }
+    pub fn recorded_reason(&self) -> Option<CancellationReason> {
+        self.decision().map(|p| p.0)
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.0.0.bound.get().and_then(|b| b.0)
     }

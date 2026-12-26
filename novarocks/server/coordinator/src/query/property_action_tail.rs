@@ -18,13 +18,12 @@
 //! Keep the original property CPU and its actual exit through command handoff.
 
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
-use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{GovernedStatementAction, GovernedStatementResidual},
     session_error::QueryServiceError,
 };
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -88,7 +87,7 @@ impl<T> PropertyActionTail<T> {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "property preparation residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         let original = tail
@@ -126,7 +125,7 @@ impl<T: Send + 'static> GovernedStatementResidual for PropertyActionTail<T> {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health() {
             return Poll::Ready(Err(health));
         }
@@ -138,6 +137,6 @@ impl<T: Send + 'static> GovernedStatementResidual for PropertyActionTail<T> {
         if let Some(residual) = self.inner_residual.as_mut() {
             return residual.poll_retirement(cx);
         }
-        Poll::Ready(Ok(ResidualDisposition::Retired))
+        Poll::Ready(Ok(()))
     }
 }

@@ -17,6 +17,7 @@
 
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution_types::{QueryExecutionId, QueryProcessNamespace};
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     api::{
         AcceptedExecution, BackendInstalledAttemptPort, InstalledRun, LogicalExecutionBackendPort,
@@ -28,13 +29,13 @@ use novarocks_query::{
         LogicalExecutionSupervisorShutdownError,
     },
 };
-use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+use novarocks_query_admission::AdmissionConfig;
 use std::{num::NonZeroUsize, sync::Arc, time::Instant};
 
 pub(crate) struct IdentityTestOwner {
     _dispatcher: novarocks_query::cpu::DispatchExecutorOwner,
     supervisor: Option<LogicalExecutionSupervisor>,
-    control: Option<WorkloadControl>,
+    control: Option<StatementService>,
     complete: bool,
 }
 pub(crate) fn process(
@@ -75,12 +76,14 @@ fn process_inner(
     statements: Option<novarocks_query::session_control::QueryControlService>,
 ) -> (IdentityTestOwner, QueryExecutionClient) {
     let count = 4;
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: count,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
+    let control = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: count,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let (mut supervisor, client) = LogicalExecutionSupervisor::new(
         NonZeroUsize::new(7).unwrap(),
@@ -94,7 +97,7 @@ fn process_inner(
     if let Some(service) = statements {
         supervisor.install_statement_control(service).unwrap();
     }
-    control.mark_ready().unwrap();
+    control.admission.open();
     (
         IdentityTestOwner {
             _dispatcher: dispatcher,
@@ -106,7 +109,7 @@ fn process_inner(
     )
 }
 impl IdentityTestOwner {
-    pub(crate) fn control(&self) -> &WorkloadControl {
+    pub(crate) fn control(&self) -> &StatementService {
         self.control.as_ref().unwrap()
     }
 
@@ -122,13 +125,9 @@ impl IdentityTestOwner {
             .unwrap()
             .shutdown_until(deadline)
             .await?;
-        self.control.as_ref().unwrap().close_admission();
+        self.control.as_ref().unwrap().admission.close();
         let owner = self.control.take().unwrap();
-        if let Err(failure) = owner.shutdown() {
-            let (error, owner) = failure.into_parts();
-            self.control = Some(owner);
-            panic!("identity fixture kept actual unresolved responsibility: {error}");
-        }
+        owner.assert_idle();
         self.complete = true;
         Ok(())
     }

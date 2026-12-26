@@ -24,12 +24,11 @@ use novarocks_plan_codec::physical_type_v2::{
 };
 use novarocks_plan_codec_testkit::Control;
 use novarocks_plan_codec_testkit::types::{limits, value};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
-};
-use novarocks_workload_control::{
-    ResourceClass, ResourceConfig, WorkClass, WorkError, WorkRequest, WorkloadConfig,
-    WorkloadControl,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -53,12 +52,10 @@ fn sql_dependency_type_host_abort_control_adapter_matches_full_original_emission
         &mut work,
     )
     .unwrap();
-    let owner = owner(64 * 1024 * 1024);
-    let task = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let resources = owner.resources().expect("test workload resource authority");
-    let scope = task.owner.scope();
+    let owner = owner();
+    let task = owner.test_query();
+    let resources = owner.clone();
+    let scope = task.statement.clone();
     let mut reservation = None;
     let mut callbacks = 0;
     let same = encode_borrowed_type_table_writer_sources_with_host_in(
@@ -67,7 +64,7 @@ fn sql_dependency_type_host_abort_control_adapter_matches_full_original_emission
         &[],
         source,
         limits(),
-        &mut |facts| -> Result<(), AdmissionRefusal<WorkError>> {
+        &mut |facts| -> Result<(), AdmissionRefusal<StatementError>> {
             callbacks += 1;
             stock(
                 &mut reservation,
@@ -82,26 +79,18 @@ fn sql_dependency_type_host_abort_control_adapter_matches_full_original_emission
     .unwrap();
     assert_eq!(same.as_wire(), original.as_wire());
     assert!(callbacks > 1);
-    assert!(resources.snapshot().data_reserved_bytes > 0);
-    assert_eq!(resources.snapshot().data_used_bytes, 0);
+    assert!(resources.results.snapshot().retained_bytes > 0);
     drop(same);
     drop(reservation);
-    assert_eq!(resources.snapshot().held_bytes(), 0);
+    assert_eq!(resources.results.snapshot().retained_bytes, 0);
 }
 #[test]
 fn sql_dependency_type_host_abort_borrows_the_actual_foreign_authority_cause_without_control() {
-    let actual = owner(64 * 1024 * 1024);
-    let foreign = owner(64 * 1024 * 1024);
-    let task = actual
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let cause = foreign
-        .resources()
-        .expect("test workload resource authority")
-        .reserve(&task.owner.scope(), 1, ResourceClass::Data)
-        .err()
-        .unwrap();
-    assert_eq!(cause, WorkError::ForeignAuthority);
+    let actual = owner();
+    let foreign = owner();
+    let task = actual.test_query();
+    let cause = stock(&mut None, &foreign, &task.statement, 1).unwrap_err();
+    assert_eq!(cause, StatementError::Conflict);
     let v = FunctionValueType::try_with_logical_type(
         DataType::Int64,
         false,
@@ -130,22 +119,8 @@ fn sql_dependency_type_host_abort_borrows_the_actual_foreign_authority_cause_wit
     assert!(matches!(error,ProjectionFailure::Host(error) if std::ptr::eq(error,&cause)));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(control.checkpoint_count(), 1);
-    assert_eq!(
-        actual
-            .resources()
-            .expect("test workload resource authority")
-            .snapshot()
-            .held_bytes(),
-        0
-    );
-    assert_eq!(
-        foreign
-            .resources()
-            .expect("test workload resource authority")
-            .snapshot()
-            .held_bytes(),
-        0
-    );
+    assert_eq!(actual.results.snapshot().retained_bytes, 0);
+    assert_eq!(foreign.results.snapshot().retained_bytes, 0);
 }
 #[test]
 fn sql_dependency_type_host_abort_every_actual_admission_rolls_back_and_has_no_tail() {
@@ -154,15 +129,11 @@ fn sql_dependency_type_host_abort_every_actual_admission_rolls_back_and_has_no_t
     // Explicit finite fixture source envelope, not the actual retained total.
     // It includes Arrow Field/metadata backing omitted by the old inline-only invoice.
     let source = 64 * 1024;
-    let actual = owner(64 * 1024 * 1024);
-    let resources = actual
-        .resources()
-        .expect("test workload resource authority");
-    let task = actual
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = task.owner.scope();
-    let foreign = owner(64 * 1024 * 1024);
+    let actual = owner();
+    let resources = actual.clone();
+    let task = actual.test_query();
+    let scope = task.statement.clone();
+    let foreign = owner();
     let count = AtomicUsize::new(0);
     let mut held = None;
     let control = Control::new(None);
@@ -173,7 +144,7 @@ fn sql_dependency_type_host_abort_every_actual_admission_rolls_back_and_has_no_t
         &[],
         source,
         limits(),
-        &mut |facts| -> Result<(), AdmissionRefusal<WorkError>> {
+        &mut |facts| -> Result<(), AdmissionRefusal<StatementError>> {
             count.fetch_add(1, Ordering::Relaxed);
             stock(
                 &mut held,
@@ -199,19 +170,10 @@ fn sql_dependency_type_host_abort_every_actual_admission_rolls_back_and_has_no_t
             &[],
             source,
             limits(),
-            &mut |facts| -> Result<(), AdmissionRefusal<WorkError>> {
+            &mut |facts| -> Result<(), AdmissionRefusal<StatementError>> {
                 seen += 1;
                 if seen == at {
-                    let cause = foreign
-                        .resources()
-                        .expect("test workload resource authority")
-                        .reserve(
-                            &scope,
-                            facts.allocation_request_bytes_upper_bound.max(1) as u64,
-                            ResourceClass::Data,
-                        )
-                        .err()
-                        .unwrap();
+                    let cause = stock(&mut None, &foreign, &task.statement, 1).unwrap_err();
                     return Err(AdmissionRefusal::Host(cause));
                 }
                 stock(
@@ -228,47 +190,21 @@ fn sql_dependency_type_host_abort_every_actual_admission_rolls_back_and_has_no_t
         .unwrap();
         assert!(matches!(
             error,
-            ProjectionFailure::Host(WorkError::ForeignAuthority)
+            ProjectionFailure::Host(StatementError::Conflict)
         ));
         assert_eq!(seen, at);
         drop(held);
-        assert_eq!(resources.snapshot().held_bytes(), 0);
-        assert_eq!(
-            foreign
-                .resources()
-                .expect("test workload resource authority")
-                .snapshot()
-                .held_bytes(),
-            0
-        );
+        assert_eq!(resources.results.snapshot().retained_bytes, 0);
+        assert_eq!(foreign.results.snapshot().retained_bytes, 0);
     }
 }
 
 #[test]
-fn sql_dependency_type_host_abort_only_real_capacity_uses_control_projection_and_keeps_work_cause()
-{
-    const DATA_BYTES: u64 = 192;
-    let actual = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: DATA_BYTES + 64,
-            control_bytes: 64,
-            per_scope_bytes: DATA_BYTES,
-        },
-    )
-    .unwrap();
-    actual.mark_ready().unwrap();
-    let task = actual
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let resources = actual
-        .resources()
-        .expect("test workload resource authority");
-    let scope = task.owner.scope();
-    // Exhaust the real data budget independently of the projected type's size.
-    let held = resources
-        .reserve(&scope, DATA_BYTES, ResourceClass::Data)
-        .unwrap();
+fn sql_dependency_type_host_abort_only_result_overflow_uses_control_projection_and_keeps_cause() {
+    let actual = owner();
+    let task = actual.test_query();
+    let window = task.statement.results().preparation();
+    let held = window.track_payload_bytes(u64::MAX).unwrap();
     let v = FunctionValueType::try_with_logical_type(
         DataType::Int64,
         false,
@@ -286,22 +222,18 @@ fn sql_dependency_type_host_abort_only_real_capacity_uses_control_projection_and
         &[],
         source,
         limits(),
-        &mut |facts| -> Result<(), AdmissionRefusal<WorkError>> {
+        &mut |facts| -> Result<(), AdmissionRefusal<StatementError>> {
             let bytes = u64::try_from(facts.allocation_request_bytes_upper_bound).unwrap();
             assert!(bytes > 0);
-            let cause = resources
-                .reserve(&scope, bytes, ResourceClass::Data)
-                .err()
-                .unwrap();
-            match &cause {
-                WorkError::Capacity(_) => {
-                    provenance = Some(cause);
-                    Err(AdmissionRefusal::Control(
-                        CompileControlError::ResourceExhausted,
-                    ))
-                }
-                _ => Err(AdmissionRefusal::Host(cause)),
-            }
+            let cause = window.track_payload_bytes(bytes).unwrap_err();
+            assert_eq!(
+                cause,
+                novarocks_query_results::ResultError::ArithmeticOverflow
+            );
+            provenance = Some(cause);
+            Err(AdmissionRefusal::Control(
+                CompileControlError::ResourceExhausted,
+            ))
         },
         &mut work,
     )
@@ -313,8 +245,11 @@ fn sql_dependency_type_host_abort_only_real_capacity_uses_control_projection_and
             CompileControlError::ResourceExhausted
         ))
     ));
-    assert!(matches!(provenance, Some(WorkError::Capacity(_))));
-    assert_eq!(resources.snapshot().held_bytes(), DATA_BYTES);
+    assert_eq!(
+        provenance,
+        Some(novarocks_query_results::ResultError::ArithmeticOverflow)
+    );
+    assert_eq!(window.retained_payload_bytes(), u64::MAX);
     drop(held);
-    assert_eq!(resources.snapshot().held_bytes(), 0);
+    assert_eq!(window.retained_payload_bytes(), 0);
 }

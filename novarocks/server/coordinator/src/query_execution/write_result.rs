@@ -709,7 +709,7 @@ impl RootWriteResultDecoder {
     fn record_fragment_arrival(&mut self) -> Result<(), RootWriteDecodeFailure> {
         self.fragment_count = self.fragment_count.checked_add(1).ok_or_else(|| {
             RootWriteDecodeFailure::source(
-                novarocks_workload_control::WorkError::ArithmeticOverflow,
+                novarocks_query::statement_error::StatementError::ArithmeticOverflow,
             )
         })?;
         Ok(())

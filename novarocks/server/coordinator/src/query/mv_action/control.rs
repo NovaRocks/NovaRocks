@@ -98,8 +98,8 @@ pub(super) struct MvControlStepOriginal {
     input: Arc<CommandInput>,
     request: MvControlRequest,
     io: Arc<MetadataIoAdmission>,
-    root: novarocks_workload_control::WorkScope,
-    window: novarocks_workload_control::ResultWindowAlias,
+    root: novarocks_query::cancellation::deadlines::StatementContext,
+    window: novarocks_query_results::ResultWindowAlias,
     context: ConnectorRequestContext,
     wake: Arc<MvWake>,
     source: Option<Arc<ControlSource>>,
@@ -108,7 +108,7 @@ pub(super) struct MvControlStepOriginal {
     published: bool,
     selected: Option<Result<(), MvPhaseFailure>>,
     health: Option<StatementBackendHealthFailure>,
-    progress_refusal: Option<novarocks_workload_control::WorkError>,
+    progress_refusal: Option<novarocks_query::statement_error::StatementError>,
 }
 impl MvControlStepOriginal {
     pub(super) fn new(

@@ -5,7 +5,7 @@ use novarocks_access_control::{
     AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
 };
 use novarocks_access_control_testkit::{Call, TestPolicy};
-use novarocks_workload_control::WorkloadConfig;
+use novarocks_query_admission::AdmissionConfig;
 
 mod operation_access;
 mod planning_limit;
@@ -116,7 +116,7 @@ async fn invisible_use_keeps_the_original_catalog_and_schema() {
     policy.hide_schema("default_catalog", "hidden");
     let host = control(policy);
     crate::server::with_statement_service_and_control(
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
@@ -152,7 +152,7 @@ async fn invisible_use_keeps_the_original_catalog_and_schema() {
                 (Some("default_catalog".into()), Some("allowed".into()))
             );
             session.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
         },
     )
     .await;
@@ -163,7 +163,7 @@ async fn invoker_view_checks_the_definition_before_creating_or_replacing_the_loc
     let (policy, _) = policy();
     let host = control(policy.clone());
     crate::server::with_statement_service_and_control(
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
@@ -176,7 +176,7 @@ async fn invoker_view_checks_the_definition_before_creating_or_replacing_the_loc
                     .unwrap();
                 let result = execute(&session, sql).await;
                 session.close();
-                workload.wait_until_no_root_responsibilities().await;
+                workload.wait_until_idle().await;
                 result
             };
             run("CREATE VIEW src AS SELECT 1 AS secret").await.unwrap();
@@ -233,7 +233,7 @@ async fn denied_statement_never_reaches_the_connector_or_the_mutation_owner() {
     // lookup or storage preparation would fail with a different diagnosis.
     let host = control(policy.clone());
     crate::server::with_statement_service_and_control(
-        WorkloadConfig {
+        AdmissionConfig {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
@@ -264,8 +264,8 @@ async fn denied_statement_never_reaches_the_connector_or_the_mutation_owner() {
                     .unwrap();
                 let result = execute(&session, sql).await;
                 session.close();
-                workload.wait_until_no_root_responsibilities().await;
-                assert_eq!(workload.snapshot().admitted_queries, 0);
+                workload.wait_until_idle().await;
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
                 let error = result.unwrap_err();
                 assert_eq!(
                     error.kind(),

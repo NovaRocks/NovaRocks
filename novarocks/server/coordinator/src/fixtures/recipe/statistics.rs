@@ -48,12 +48,13 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, api::ExecutionOutputObligation,
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
 };
+use novarocks_query_results::QueryResults;
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_workload_control::{ResultCapacityHandle, WorkloadControl};
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex, OnceLock},
@@ -89,25 +90,19 @@ pub(crate) fn original_statistics_body() -> Vec<u8> {
 }
 
 pub(crate) struct TypedStatisticsCustody {
-    pub(crate) root: novarocks_workload_control::RootWork,
-    pub(crate) retired: novarocks_workload_control::WorkRetirementObserver,
+    pub(crate) root: novarocks_query::test_support::AdmittedQuery,
 }
 
 pub(crate) fn admit_statistics_originals(
-    control: &novarocks_workload_control::WorkloadControl,
+    control: &novarocks_query::cancellation::deadlines::StatementService,
 ) -> (
-    novarocks_workload_control::RootWork,
-    novarocks_workload_control::WorkOwner,
-    novarocks_workload_control::WorkRetirementObserver,
+    novarocks_query::test_support::AdmittedQuery,
+    novarocks_query::cancellation::deadlines::StatementContext,
 ) {
-    use novarocks_workload_control::{WorkClass, WorkRequest};
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let stage = scope.child_inherited().unwrap();
-    let retired = stage.retirement_observer().unwrap();
-    (root, stage, retired)
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let stage = scope.clone();
+    (root, stage)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,9 +170,9 @@ struct ActualStatisticsRun {
     process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedStatisticsCustody>,
-    workload: Option<WorkloadControl>,
+    workload: Option<StatementService>,
     supervisor: Option<LogicalExecutionSupervisor>,
-    capacity: ResultCapacityHandle,
+    capacity: QueryResults,
     output: Option<StatisticsComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -332,7 +327,6 @@ impl ActualStatisticsRun {
             .is_pending(),
             "End alone cannot publish Ready before the original full-Task proof"
         );
-        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         let expected_failure = case.is_task_failure().then(|| {
             let selected = novarocks_coordination_types::SelectedTaskTermination::new(
                 root_task,
@@ -485,7 +479,7 @@ impl ActualStatisticsRun {
                 ready
                     ._binding
                     .window_alias()
-                    .is_for_scope(&self.typed.as_ref().unwrap().root.owner.scope())
+                    .belongs_to(self.typed.as_ref().unwrap().root.statement.results())
             );
             if case == StatisticsRecipeCase::Success {
                 drop(self.ready.take());
@@ -620,19 +614,6 @@ impl ActualStatisticsRun {
         drop(self.output.take());
         drop(self.custody.take());
         drop(self.binding.take());
-        let typed = self.typed.as_mut().unwrap();
-        let retired = &typed.retired;
-        drive_until_with_original_clock(
-            async {
-                while !retired.is_reclaimed().unwrap() {
-                    tokio::task::yield_now().await;
-                }
-            },
-            exit_until,
-            None,
-        )
-        .await
-        .expect("the original stage retires independently of the retained domain output");
         if case.is_success() {
             assert_eq!(
                 self.artifact_body.as_ref().unwrap().as_ref(),
@@ -641,18 +622,13 @@ impl ActualStatisticsRun {
         }
         if case == StatisticsRecipeCase::TypedRootSuccess {
             let typed = self.typed.as_mut().unwrap();
-            let next = typed.root.owner.scope().child_inherited().unwrap();
-            let next_retired = next.retirement_observer().unwrap();
-            let next_binding = QueryResultCapacityBinding::from_internal_computation(
-                &typed.root.owner.scope(),
-                &next,
-            )
-            .unwrap();
-            let activity = next_binding.begin_result_activity().unwrap();
-            assert!(!next_retired.is_reclaimed().unwrap());
-            drop((activity, next_binding));
-            next.complete();
-            assert!(next_retired.is_reclaimed().unwrap());
+            let observed = typed.root.statement.observation().results;
+            let positions = observed.snapshot().held_positions[2];
+            let next = QueryResultCapacityBinding::internal(&typed.root.statement).unwrap();
+            let activity = next.begin_result_activity().unwrap();
+            assert_eq!(observed.snapshot().held_positions[2], positions + 1);
+            drop((activity, next));
+            assert_eq!(observed.snapshot().held_positions[2], positions);
             assert_eq!(
                 self.ready.as_ref().unwrap().artifacts[0].body().as_ref(),
                 b"original artifact"
@@ -682,19 +658,13 @@ impl ActualStatisticsRun {
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         let TypedStatisticsCustody { root, .. } = self.typed.take().unwrap();
-        let scope = root.owner.scope();
-        root.owner.complete();
-        root.business.release();
-        tokio::time::timeout(wait, scope.wait_released())
-            .await
-            .unwrap();
+        let scope = root.statement.clone();
+        root.statement.settle();
+
+        scope.settle();
         drop(scope);
-        self.workload.as_ref().unwrap().close_admission();
-        if let Err(failure) = self.workload.take().unwrap().shutdown() {
-            let (error, owner) = failure.into_parts();
-            self.workload = Some(owner);
-            panic!("the same statistics Control did not drain: {error:?}");
-        }
+        self.workload.as_ref().unwrap().admission.close();
+        self.workload.take().unwrap().assert_idle();
         self.data
             .drain_original_apply_until(Instant::now() + wait)
             .await
@@ -723,11 +693,9 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         capacity,
         descriptor,
     } = prepare_original_recipe_process(&data, descriptor, Some(&mut cpu_owner));
-    let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);
-    let typed = crate::fixtures::recipe::TypedStatisticsCustody { root, retired };
-    let binding =
-        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
-            .unwrap();
+    let (root, stage) = crate::fixtures::recipe::admit_statistics_originals(&workload);
+    let typed = crate::fixtures::recipe::TypedStatisticsCustody { root };
+    let binding = QueryResultCapacityBinding::internal(&typed.root.statement.clone()).unwrap();
     let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
     let compile = novarocks_sql::compiler::SqlCompileControl::unbounded();
     let (description, plan, recipe_root) =
@@ -743,10 +711,7 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
             runtime: data.clone(),
-            cancellation: QueryCancellationView::governed(
-                stage.scope().cancellation().unwrap(),
-                None,
-            ),
+            cancellation: QueryCancellationView::governed(stage.clone().cancellation(), None),
         },
     )
     .unwrap();

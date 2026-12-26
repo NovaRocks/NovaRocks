@@ -2834,14 +2834,13 @@ mod tests {
     /// Each candidate alone fits the limit. The second one still expires.
     #[tokio::test(start_paused = true)]
     async fn the_second_candidate_stops_at_the_limit_shared_with_the_first() {
+        use novarocks_query::cancellation::deadlines::StatementService;
         use novarocks_query::{
             query_control::QueryApplicationControl,
             session_control::{QueryControlService, SessionIdentity},
         };
-        use novarocks_workload_control::{
-            CancellationReason, PlanningTimeLimit, ResultWindowClass, WorkloadConfig,
-            WorkloadControl,
-        };
+        use novarocks_query_admission::{AdmissionConfig, CancellationReason, PlanningTimeLimit};
+        use novarocks_query_results::ResultWindowClass;
         use std::time::Duration;
 
         let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
@@ -2851,15 +2850,14 @@ mod tests {
                 novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let deadlines = workload.deadline_expiry_handle();
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let deadlines = workload.clone();
+        workload.admission.open();
         let owner = service
             .begin_queued_governed_query_statement_with_result(
                 session.token(),
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
@@ -2887,7 +2885,7 @@ mod tests {
         ];
         assert!(cost_candidates(&cancellation, costs).await.is_err());
         assert_eq!(
-            owner.scope().cancellation().unwrap().reason(),
+            owner.cancellation().reason(),
             Some(CancellationReason::PlanningTimeExceeded { limit })
         );
         let _ = owner.protocol_fail();

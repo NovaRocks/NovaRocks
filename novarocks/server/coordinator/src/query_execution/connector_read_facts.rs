@@ -486,7 +486,7 @@ impl CoordinatorConnectorReadFacts {
             let window = responsibility.window().map_err(ConnectorReadError::from)?;
             let backing = responsibility.retain_backing();
             let cancellation = novarocks_query::cancellation::QueryCancellationView::governed(
-                scope.cancellation().map_err(ConnectorReadError::from)?,
+                scope.cancellation(),
                 None,
             );
             let input = ConnectorReadCreatorInput::new(

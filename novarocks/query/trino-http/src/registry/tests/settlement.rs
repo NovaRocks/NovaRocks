@@ -27,7 +27,7 @@ use novarocks_query::query_control::{
     StatementTaskObservation,
 };
 use novarocks_query::session_error::QueryServiceError;
-use novarocks_workload_control::ResultWindowAlias;
+use novarocks_query_results::ResultWindowAlias;
 
 fn capture_observation_window(
     fixture: &Fixture,
@@ -461,7 +461,7 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
             .as_ref()
             .expect("real data retains its original window");
         assert_eq!(window.class(), class);
-        assert!(window.is_for_scope(&original.scope));
+        assert!(window.belongs_to(original.scope.results()));
         let held_positions = fixture.state.capacity.snapshot().held_positions;
         let expected_bytes = bytes(&page);
         let weak_page = Arc::downgrade(&page);
@@ -534,15 +534,6 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
         // backing still held by the old HTTP write.
         assert!(weak_page.upgrade().is_some());
         assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            1
-        );
-        assert_eq!(
             fixture.state.capacity.snapshot().held_positions,
             held_positions
         );
@@ -556,15 +547,6 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
         assert_eq!(fixture.protocol_metrics(), (0, 1));
         assert!(weak_page.upgrade().is_some());
         assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            1
-        );
-        assert_eq!(
             fixture.state.capacity.snapshot().held_positions,
             held_positions
         );
@@ -575,15 +557,6 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
         // failed-connection custody Drop can refund their original backing.
         drop(frames);
         assert!(weak_page.upgrade().is_some());
-        assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            1
-        );
         assert_eq!(
             fixture.state.capacity.snapshot().held_positions,
             held_positions
@@ -653,15 +626,6 @@ async fn originating_governed_failure_survives_late_commands_before_and_after_dr
                     assert!(entry.command.borrow().is_none());
                 } else {
                     let join = begin_late_command(&fixture, &entry, command).await;
-                    assert_eq!(
-                        fixture
-                            .state
-                            .host
-                            .observation()
-                            .snapshot()
-                            .root_responsibilities,
-                        1
-                    );
                     assert_eq!(fixture.state.completed.load(Ordering::Acquire), 0);
                     fixture.release_execute();
                     if let Some(join) = join {
@@ -854,136 +818,95 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
     use crate::entry::{EntryState, Outcome, Production};
     use loom::sync::{Arc as ModelArc, Mutex as ModelMutex};
 
-    for fail in [false, true] {
-        loom::model(move || {
-            let fixture = Fixture::standard();
-            let lease = fixture
+    loom::model(|| {
+        let fixture = Fixture::standard();
+        let lease = fixture
+            .state
+            .control
+            .register_session(SessionIdentity::client_statement(
+                fixture.state.control.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let owner = futures::FutureExt::now_or_never(
+            fixture
                 .state
                 .control
-                .register_session(SessionIdentity::client_statement(
-                    fixture.state.control.mint_client_query_id(),
-                    novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-                ))
-                .unwrap();
-            let owner = futures::FutureExt::now_or_never(
-                fixture
-                    .state
-                    .control
-                    .begin_queued_governed_query_statement_with_result(
-                        lease.token(),
-                        &fixture.state.host.root_admission(),
-                        None,
-                        None,
-                        None,
-                        ResultWindowClass::Client,
-                        novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
-                    ),
-            )
-            .expect("available statement slot")
+                .begin_queued_governed_query_statement_with_result(
+                    lease.token(),
+                    &fixture.state.host,
+                    None,
+                    None,
+                    None,
+                    ResultWindowClass::Local,
+                ),
+        )
+        .expect("available statement slot")
+        .unwrap();
+        let mut pipeline = PagePipeline::new(
+            owner.result_window_alias().unwrap(),
+            Arc::new(Notify::new()),
+        );
+        pipeline
+            .append(BorrowedPayloadSpan {
+                starts_row: NonZeroU32::new(3),
+                bytes: b"[7]",
+                completes_row: true,
+            })
             .unwrap();
-            let mut pipeline = PagePipeline::new(
-                owner.result_window_alias().unwrap(),
-                Arc::new(Notify::new()),
-            );
-            pipeline
-                .append(BorrowedPayloadSpan {
-                    starts_row: NonZeroU32::new(3),
-                    bytes: b"[7]",
-                    completes_row: true,
-                })
-                .unwrap();
-            let decision = owner.decision().clone();
-            let production = ModelArc::new(ModelMutex::new(Production {
-                stream: Some(crate::entry::StreamProgress {
-                    decision: decision.clone(),
-                    seen_end: false,
-                    finished: false,
-                }),
-                outcome: Some(Outcome {
+        let production = ModelArc::new(ModelMutex::new(Production {
+            pipeline: Some(pipeline),
+            ..Production::default()
+        }));
+        let state = ModelArc::new(ModelMutex::new(EntryState {
+            phase: Phase::Executing,
+            next_token: 0,
+            retained: None,
+        }));
+        let end = {
+            let production = production.clone();
+            let state = state.clone();
+            loom::thread::spawn(move || {
+                // The producer returns its outcome before taking the request lock.
+                production.lock().unwrap().outcome = Some(Outcome {
                     settlement: None,
                     error: None,
                     disposition: Disposition::Complete,
                     replay_usage: None,
                     effects: SessionEffects::default(),
-                }),
-                pipeline: Some(pipeline),
-                ..Production::default()
-            }));
-            let state = ModelArc::new(ModelMutex::new(EntryState {
-                phase: Phase::Executing,
-                next_token: 0,
-                retained: None,
-            }));
-            // Instrument the real first-cause read and write as one decision cell.
-            // The production lock never excludes an independent execution failure.
-            let first = ModelArc::new(ModelMutex::new(false));
-            let competing = {
-                let production = production.clone();
-                let state = state.clone();
-                let first = first.clone();
-                loom::thread::spawn(move || {
-                    if fail {
-                        let mut recorded = first.lock().unwrap();
-                        assert!(decision.fail(crate::fixtures::originating_error(
-                            QueryFailureReason::ResultProtocol
-                        )));
-                        *recorded = true;
-                    } else {
-                        let mut original = production.lock().unwrap();
-                        let stream = original.stream.as_mut().unwrap();
-                        stream.seen_end = true;
-                        stream.finished = true;
-                    }
-                    let state = state.lock().unwrap();
-                    let took = production.lock().unwrap().take_terminal().is_some();
-                    if took && !fail {
-                        assert!(state.retained.is_some());
-                    }
-                    took
-                })
-            };
-            let (published, settled) = {
-                let mut state = state.lock().unwrap();
-                let mut original = production.lock().unwrap();
-                let mut published = false;
-                if !original.closed {
-                    let pipeline = original.pipeline.as_mut().unwrap();
-                    let data = pipeline.take_rows().unwrap();
-                    let page = Arc::new(QueryResultsResponse {
-                        chunks: vec![data.rows],
-                        headers: HeaderMap::new(),
-                        status: StatusCode::OK,
-                        wire: None,
-                        _window: Some(pipeline.window.clone()),
-                    });
-                    let blocked = {
-                        let recorded = first.lock().unwrap();
-                        let blocked = original.stream_failed();
-                        assert_eq!(blocked, *recorded);
-                        blocked
-                    };
-                    if !blocked {
-                        state.publish_page(&mut original, 1, page);
-                        published = true;
-                    }
+                });
+                let state = state.lock().unwrap();
+                let took = production.lock().unwrap().take_terminal().is_some();
+                if took {
+                    assert!(state.retained.is_some());
                 }
-                drop(original);
-                let settled = production.lock().unwrap().take_terminal().is_some();
-                (published, settled)
-            };
-            assert_ne!(settled, competing.join().unwrap());
-            let state = state.lock().unwrap();
-            assert_eq!(state.next_token, u64::from(published));
-            if published {
-                let (token, page) = state.retained.as_ref().unwrap();
-                assert_eq!(*token, 0);
-                assert_eq!(bytes(page), b"[7]");
-            } else {
-                assert!(fail && state.retained.is_none());
-            }
-            assert!(production.lock().unwrap().take_terminal().is_none());
-        });
-    }
+                took
+            })
+        };
+        let published = {
+            let mut state = state.lock().unwrap();
+            let mut original = production.lock().unwrap();
+            let pipeline = original.pipeline.as_mut().unwrap();
+            let data = pipeline.take_rows().unwrap();
+            let page = Arc::new(QueryResultsResponse {
+                chunks: vec![data.rows],
+                headers: HeaderMap::new(),
+                status: StatusCode::OK,
+                wire: None,
+                _window: Some(pipeline.window.clone()),
+            });
+            state.publish_page(&mut original, 1, page);
+            drop(original);
+            production.lock().unwrap().take_terminal().is_some()
+        };
+        assert_ne!(published, end.join().unwrap());
+        let state = state.lock().unwrap();
+        assert_eq!(state.next_token, 1);
+        let (token, page) = state.retained.as_ref().unwrap();
+        assert_eq!(*token, 0);
+        assert_eq!(bytes(page), b"[7]");
+        assert!(production.lock().unwrap().take_terminal().is_none());
+    });
 }
 
 #[tokio::test(start_paused = true)]
@@ -1010,15 +933,12 @@ async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
-    let admission = fixture.state.host.root_admission();
+    let admission = fixture.state.host.clone();
     let waiter =
         control.begin_queued_governed_query_statement(second.token(), &admission, None, None, None);
     tokio::pin!(waiter);
     assert!(futures::poll!(&mut waiter).is_pending());
-    assert_eq!(
-        fixture.state.host.observation().snapshot().queued_queries,
-        1
-    );
+    assert_eq!(fixture.state.host.admission.snapshot().queued_queries, 1);
     let token = next(&pending);
     assert!(fixture.registry.heartbeat(&entry, token).await);
     assert!(Arc::ptr_eq(
@@ -1038,10 +958,7 @@ async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
         fixture.observe(entry.id.as_str(), false).unwrap().state,
         ClientQueryState::Finished
     );
-    assert_eq!(
-        fixture.state.host.observation().snapshot().admitted_queries,
-        1
-    );
+    assert_eq!(fixture.state.host.admission.snapshot().admitted_queries, 1);
     assert!(fixture.registry.heartbeat(&entry, token).await);
     assert!(Arc::ptr_eq(
         &data,
@@ -1378,9 +1295,8 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
         assert_eq!(tokio::time::Instant::now(), cut);
         assert!(decision.is_frozen());
         assert_eq!(decision.facts().disposition, Some(effect));
-        let snapshot = fixture.state.host.observation().snapshot();
+        let snapshot = fixture.state.host.admission.snapshot();
         assert_eq!(snapshot.admitted_queries, 0);
-        assert_eq!(snapshot.root_responsibilities, 1);
         let wire = json(&terminal);
         assert!(wire.get("nextUri").is_none());
         assert_eq!(wire["error"]["errorCode"], code);
@@ -1396,9 +1312,7 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
         for exited in [false, true] {
             if exited {
                 release.wait().await;
-                let host = fixture.state.host.observation();
-                host.wait_until_no_root_responsibilities().await;
-                assert_eq!(host.snapshot().root_responsibilities, 0);
+                fixture.wait_for_terminal_drop().await;
             }
             assert_eq!(bytes(&prefix), prefix_bytes);
             assert!(Arc::ptr_eq(

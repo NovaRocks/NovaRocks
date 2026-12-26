@@ -26,12 +26,14 @@ use novarocks_sql::compiler::SessionOptimizerSettings;
 
 #[tokio::test]
 async fn registered_publication_follows_the_original_decision_across_stop_replacement() {
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::{
         api::StatementExternalEffectDisposition as Effect,
         query_control::QueryApplicationControl,
         session_control::{QueryControlService, SessionIdentity},
     };
-    use novarocks_workload_control::{ResultWindowClass, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
     use std::sync::Arc;
     let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
     let session = service
@@ -40,14 +42,13 @@ async fn registered_publication_follows_the_original_decision_across_stop_replac
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    workload.mark_ready().unwrap();
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    workload.admission.open();
     let owner = service
         .begin_queued_governed_query_statement_with_result(
             session.token(),
-            &workload.root_admission(),
+            &workload.clone(),
             None,
             None,
             None,

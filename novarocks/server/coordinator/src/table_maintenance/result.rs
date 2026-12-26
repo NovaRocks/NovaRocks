@@ -27,7 +27,7 @@ use novarocks_query::api::{
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, build_arrow_query_result};
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
-use novarocks_workload_control::ResultPayloadBytes;
+use novarocks_query_results::ResultPayloadBytes;
 use std::{alloc::Layout, sync::Arc};
 
 use novarocks_table_maintenance::{MaintenanceActionOutcome, ProcedureMetrics};

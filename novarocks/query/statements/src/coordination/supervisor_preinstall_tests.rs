@@ -37,25 +37,6 @@ fn startup_cancellation_keeps_the_original_coordinator_drain_reason() {
     );
 }
 
-#[test]
-fn producer_failures_keep_their_facts_instead_of_claiming_query_cancellation_or_deadline() {
-    use novarocks_execution_types::failure::{FailureClass, FailureEvidence};
-    let source = WorkError::CapacityWaitTimeout;
-    let error = super::work_error(source.clone());
-    let input = error.execution_failure().unwrap();
-    assert_eq!(input.fact(), source.failure_fact());
-    assert_eq!(input.fact().class(), FailureClass::Resource);
-    assert_eq!(input.fact().resource(), None);
-    assert_eq!(error.kind(), QueryExecutionErrorKind::Rejected);
-
-    let source = WorkError::Cancelled(CancellationReason::Requested);
-    let error = super::work_error(source.clone());
-    let input = error.execution_failure().unwrap();
-    assert_eq!(input.fact(), source.failure_fact());
-    assert_eq!(input.fact().evidence(), FailureEvidence::StopObservation);
-    assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
-}
-
 #[tokio::test]
 async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
     let mut control = {
@@ -141,13 +122,7 @@ async fn owner_error_reaches_the_original_statement_and_observer_once() {
         ))
         .unwrap();
     let statement = service
-        .begin_governed_query_statement(
-            session.token(),
-            &control.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_governed_query_statement(session.token(), &control.clone(), None, None, None)
         .unwrap();
     let mut source = OriginalLogicalExit::new();
     Arc::get_mut(&mut source).unwrap().decision = Some(statement.decision().clone());
@@ -279,16 +254,19 @@ async fn registry_shutdown_error_retries_without_promoting_logical_failure() {
             supervisor_config(),
         );
 
-        let scope = root.owner.scope();
+        let scope = root.statement.clone();
         let error = match client
-            .start(completion_request(UnreachablePreparationPort), root.owner)
+            .start(
+                completion_request(UnreachablePreparationPort),
+                root.statement,
+            )
             .await
         {
             Ok(_) => panic!("panicking backend open must fail the logical task"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
-        root.business.release();
+
         supervisor.inject_registry_shutdown_error_once(
             LogicalExecutionRuntimeRegistryError::JoinNotReady,
         );
@@ -310,7 +288,7 @@ async fn registry_shutdown_error_retries_without_promoting_logical_failure() {
         assert!(supervisor.shutdown_complete);
         // The reclaimer keeps what the panic left. The statement's own work is
         // released without it.
-        scope.wait_released().await;
+        scope.settle();
         assert_eq!(supervisor.registry.recovery().count(), 1);
         supervisor.registry.recovery().release_fixture();
 
@@ -327,7 +305,6 @@ fn cluster_memory_start_preserves_the_committed_root_failure() {
         for error in [
             start_cancellation_error(reason.clone()),
             pre_install_cancellation_error(reason.clone()),
-            super::work_error(WorkError::Cancelled(reason)),
         ] {
             assert_eq!(
                 error.execution_failure().unwrap().cluster_memory_failure(),
@@ -383,13 +360,7 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
             .unwrap();
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session.token(),
-                    &control.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session.token(), &control.clone(), None, None, None)
                 .unwrap(),
         );
         let (release, gate) = tokio::sync::oneshot::channel();

@@ -343,8 +343,8 @@ mod tests {
         binding.wait_result_activities_exited();
         assert!(finished.value().statistics_finished());
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         let artifacts = finished.hand_off(|slot, _| slot.into_statistics()).unwrap();
         assert!(artifacts.is_empty());
@@ -418,8 +418,8 @@ mod tests {
         assert!(claim(&mut job).await.is_err());
         binding.wait_result_activities_exited();
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))

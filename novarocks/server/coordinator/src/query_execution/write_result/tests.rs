@@ -264,33 +264,20 @@ fn production_write_decoder_without_author_is_refused_even_in_tests() {
 }
 
 fn original_assembly() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
+    novarocks_query::cancellation::deadlines::StatementService,
+    novarocks_query::test_support::AdmittedQuery,
     novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) {
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    control.mark_ready().unwrap();
-    let (root, window) = control
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Internal,
-        )
-        .unwrap();
+    control.admission.open();
+    let (root, window) = control.test_window(ResultWindowClass::Internal);
     let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-        &root.owner.scope(),
+        &root.statement.clone(),
         window.retain_alias(),
     )
     .unwrap();
@@ -319,8 +306,7 @@ fn partial_header_retains_input_until_the_record_is_complete() {
     drop(decoder);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -341,15 +327,14 @@ fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
     assert_eq!(decoder.relay_assembly.retained_bytes(), record.len());
     assert_eq!(window.retained_payload_bytes(), record.len() as u64);
     assert_eq!(
-        _control.result_handles().snapshot().peak_retained_bytes,
+        _control.results.clone().snapshot().peak_retained_bytes,
         (header + record.len()) as u64
     );
     assert!(decoder.fragments.is_empty());
     drop(decoder);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -365,7 +350,11 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
         window
             .track_payload_bytes(bytes as u64)
             .map(novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new)
-            .map_err(RootWriteDecodeFailure::source)
+            .map_err(|error| {
+                RootWriteDecodeFailure::source(
+                    novarocks_query::statement_error::StatementError::from(error),
+                )
+            })
     };
     assembly
         .push_budgeted(&record[..header - 1], &mut reserve, |_| Ok(()))
@@ -387,7 +376,11 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
                 window
                     .track_payload_bytes(bytes as u64)
                     .map(novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new)
-                    .map_err(RootWriteDecodeFailure::source)
+                    .map_err(|error| {
+                        RootWriteDecodeFailure::source(
+                            novarocks_query::statement_error::StatementError::from(error),
+                        )
+                    })
             },
             |received| {
                 assert_eq!(received, record.as_slice());
@@ -407,8 +400,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
     drop(assembly);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -459,8 +451,7 @@ fn complete_borrowed_record_charges_only_its_retained_fragment_and_hands_receipt
     drop(prepared);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -482,8 +473,8 @@ fn prepared_payload_and_last_statistics_body_clone_retain_actual_capacity() {
     let prepared = finish(decoder).unwrap();
     let body = prepared.statistics[0].draft().body().clone();
     drop(binding);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
     drop(prepared);
     assert_eq!(body.as_ref(), b"sketch");
@@ -506,8 +497,8 @@ fn fragment_only_prepared_set_retains_capacity_until_its_payload_exits() {
     }
     let prepared = finish(decoder).unwrap();
     drop(binding);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
     drop(prepared);
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);

@@ -124,7 +124,7 @@ impl CoordinatorManagementSnapshot {
     ) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 7,
+            schema_version: 8,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,

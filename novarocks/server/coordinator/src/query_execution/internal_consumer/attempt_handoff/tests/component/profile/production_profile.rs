@@ -47,6 +47,7 @@ use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress,
     CatalogManifestReader, RuntimeEndpoint, WorkerProcessDescriptor, failure::FailureEvidence,
 };
+use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
@@ -57,7 +58,6 @@ use novarocks_query::{
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::{ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::{RootWork, WorkClass, WorkRequest};
 use std::{
     num::NonZeroUsize,
     sync::OnceLock,
@@ -185,7 +185,7 @@ struct OriginalProfileRun {
     bootstrap: PreparedOriginalRecipeProcess,
     data: CoordinatorDataRuntime,
     peers: Vec<Loopback>,
-    root: Option<RootWork>,
+    root: Option<AdmittedQuery>,
     metadata: Option<Arc<MetadataIoAdmission>>,
     stage: Option<StatementStageAdmission>,
     binding: Option<QueryResultCapacityBinding>,
@@ -248,7 +248,7 @@ async fn drive<F: Future>(
             "Profile recovery timed out in {phase}, clock={:?}, executions={:?}, workload={:?}",
             original.clock.now(),
             original.process.running.remaining(),
-            original.workload.snapshot()
+            original.workload.results.snapshot()
         );
         if let Some((start, peers)) = originals {
             // Borrow the original exit view only. Do not poll/take/drop Ready,
@@ -395,22 +395,20 @@ async fn run_original(scenario: Scenario) {
         original
             .bootstrap
             .workload
-            .try_begin_root(WorkRequest {
-                class: WorkClass::Query,
-                deadline: Some(
-                    tokio::time::Instant::now() + Duration::from_millis(QUERY_MAX_RUN_TIME_MS),
-                ),
-            })
-            .unwrap(),
+            .test_admit(
+                None,
+                Some(tokio::time::Instant::now() + Duration::from_millis(QUERY_MAX_RUN_TIME_MS)),
+            )
+            .0,
     );
     let root = original.root.as_ref().unwrap();
     original.metadata =
-        Some(MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap());
+        Some(MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap());
     let metadata = original.metadata.as_ref().unwrap().clone();
     watchdog("same positive original metadata Root", async {
         loop {
             if metadata
-                .poll_progress(&root.owner, &mut Context::from_waker(Waker::noop()))
+                .poll_progress(&root.statement, &mut Context::from_waker(Waker::noop()))
                 .unwrap()
             {
                 break;
@@ -424,7 +422,7 @@ async fn run_original(scenario: Scenario) {
         distributed::description(&carrier)
     } else {
         crate::query_execution::internal_consumer::test_fixture::internal_profile_encoded_description(
-            &root.owner.scope(), &carrier, &novarocks_sql::compiler::SqlCompileControl::unbounded()).await.unwrap()
+            &root.statement.clone(), &carrier, &novarocks_sql::compiler::SqlCompileControl::unbounded()).await.unwrap()
     };
     assert_eq!(
         description.kind(),
@@ -437,7 +435,7 @@ async fn run_original(scenario: Scenario) {
     assert!(description.matches_plan_seal(plan));
     let novarocks_query::api::PlanSeal::Version(version) = plan;
     let template = encoded.into_attempt_template(version);
-    original.stage = Some(StatementStageAdmission::new(root.owner.scope()));
+    original.stage = Some(StatementStageAdmission::new(root.statement.clone()));
     let stage = original.stage.as_mut().unwrap();
     drive(
         "original metadata stage admission",
@@ -446,7 +444,7 @@ async fn run_original(scenario: Scenario) {
         &mut original.bootstrap,
         &metadata,
         false,
-        std::future::poll_fn(|cx| stage.poll_admit(&metadata, &root.owner, cx)),
+        std::future::poll_fn(|cx| stage.poll_admit(&metadata, &root.statement, cx)),
     )
     .await
     .unwrap();
@@ -754,7 +752,7 @@ async fn finish_original_run(
     drop(original.stage.take());
     drop(original.binding.take());
     drop(launcher);
-    let root_owner = &original.root.as_ref().unwrap().owner;
+    let root_owner = &original.root.as_ref().unwrap().statement;
     drive(
         "original metadata quiescence",
         Some(probe),
@@ -781,17 +779,15 @@ async fn finish_original_run(
     original.bootstrap.fixture.finish().await;
     assert!(probe.row(0).unwrap().actual_exit_observed());
     let root = original.root.take().unwrap();
-    let scope = root.owner.scope();
+    let scope = root.statement.clone();
     if cancelled {
-        root.owner.complete_after_terminal_cancel_settled();
+        root.statement.settle();
     } else {
-        root.owner.complete();
+        root.statement.settle();
     }
-    root.business.release();
-    tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
-        .await
-        .unwrap();
-    original.bootstrap.workload.close_admission();
+
+    scope.settle();
+    original.bootstrap.workload.admission.close();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     original
         .data
@@ -811,19 +807,7 @@ async fn finish_original_run(
     // owner and disarming the assertion-unwind custody guard.
     drop(scope);
     let completed = *retained.0.take().unwrap();
-    if let Err(failure) = completed.bootstrap.workload.shutdown() {
-        let (error, owner) = failure.into_parts();
-        // All actual Source/peer joins above were observed. Preserve the
-        // remaining SAME WC owner if its independent final drain refuses.
-        static UNRESOLVED_WC: OnceLock<Mutex<Vec<novarocks_workload_control::WorkloadControl>>> =
-            OnceLock::new();
-        UNRESOLVED_WC
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .push(owner);
-        panic!("same original workload shutdown failed: {error:?}");
-    }
+    completed.bootstrap.workload.assert_idle();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

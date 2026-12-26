@@ -19,7 +19,7 @@ use super::*;
 use novarocks_connector_api::connector::ConnectorPlanningContext;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRequestControl;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_workload_control::WorkError;
+use novarocks_query::statement_error::StatementError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct OriginalReadFactory {
@@ -79,7 +79,7 @@ fn factory_refusal_keeps_original_connector_source_and_fact_in_the_same_binding(
     // choose Control, never a facade label or the resulting diagnostic.
     let error = ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
+        StatementError::Cancelled(novarocks_query_admission::CancellationReason::Requested),
     );
     let cause = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<SharedFailureCause>())

@@ -239,11 +239,11 @@ impl StatementFactScope {
         bindings: Arc<QueryTableBindingStore>,
         connector_context: ConnectorRequestContext,
         current_catalog: Option<&str>,
-        work_scope: &novarocks_workload_control::WorkScope,
+        work_scope: &novarocks_query::cancellation::deadlines::StatementContext,
         capacity: QueryResultCapacityBinding,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
-        if !capacity.window_alias().is_for_scope(work_scope) {
-            return Err(novarocks_workload_control::WorkError::Conflict);
+    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
+        if !capacity.window_alias().belongs_to(work_scope.results()) {
+            return Err(novarocks_query::statement_error::StatementError::Conflict);
         }
         Ok(Self {
             view_owners: view_owners.clone(),
@@ -274,15 +274,15 @@ impl StatementFactScope {
         bindings: Arc<QueryTableBindingStore>,
         connector_context: ConnectorRequestContext,
         current_catalog: Option<&str>,
-        work_scope: &novarocks_workload_control::WorkScope,
+        work_scope: &novarocks_query::cancellation::deadlines::StatementContext,
         capacity: QueryResultCapacityBinding,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
+    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
         if connector_context
             .io_admission()
             .and_then(|p| p.upgrade())
             .is_none()
         {
-            return Err(novarocks_workload_control::WorkError::NotReady);
+            return Err(novarocks_query::statement_error::StatementError::NotReady);
         }
         let mut scope = Self::binding_only(
             view_owners,

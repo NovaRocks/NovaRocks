@@ -19,8 +19,10 @@
 use super::fixtures::original_governor;
 use super::*;
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::CancellationReason;
 use novarocks_resource_api::stop::StopSource;
-use novarocks_workload_control::{CancellationReason, RootWork, WorkloadControl};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 
@@ -35,7 +37,7 @@ impl Wake for OriginalWake {
     }
 }
 
-fn source(root: &WorkOwner) -> Arc<MetadataIoAdmission> {
+fn source(root: &StatementContext) -> Arc<MetadataIoAdmission> {
     let bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
     let profile = ConnectorMetadataMaintenanceIoProfile::try_new(
         std::num::NonZeroUsize::new(1).unwrap(),
@@ -44,7 +46,7 @@ fn source(root: &WorkOwner) -> Arc<MetadataIoAdmission> {
         vec![SharedDependency::LocalHost],
     )
     .unwrap();
-    MetadataIoAdmission::new(root.scope(), profile, bytes).unwrap()
+    MetadataIoAdmission::new(root.clone(), profile, bytes).unwrap()
 }
 fn route() -> SharedDependency {
     SharedDependency::Network(
@@ -63,7 +65,7 @@ fn context(source: &Arc<MetadataIoAdmission>) -> ConnectorRequestContext {
     .unwrap()
     .with_io_admission(source.clone())
 }
-fn ready(source: &MetadataIoAdmission, root: &WorkOwner, cx: &mut Context<'_>) -> bool {
+fn ready(source: &MetadataIoAdmission, root: &StatementContext, cx: &mut Context<'_>) -> bool {
     for _ in 0..256 {
         if source.poll_progress(root, cx).unwrap() {
             return true;
@@ -73,8 +75,8 @@ fn ready(source: &MetadataIoAdmission, root: &WorkOwner, cx: &mut Context<'_>) -
 }
 fn finish(
     source: Arc<MetadataIoAdmission>,
-    root: RootWork,
-    control: WorkloadControl,
+    root: AdmittedQuery,
+    control: StatementService,
     cx: &mut Context<'_>,
 ) -> bool {
     let mut exited = false;
@@ -86,10 +88,11 @@ fn finish(
     }
     let healthy = source.health_failure().is_none();
     drop(source);
-    root.business.release();
-    root.owner.complete_after_terminal_cancel_settled();
-    control.close_admission();
-    let drained = control.shutdown().is_ok();
+
+    root.statement.settle();
+    control.admission.close();
+    let drained = control.results.snapshot().held_positions == [0; 4]
+        && control.admission.snapshot().admitted_queries == 0;
     exited && healthy && drained
 }
 fn released(error: &ConnectorError) -> bool {
@@ -97,18 +100,18 @@ fn released(error: &ConnectorError) -> bool {
     error
         .source()
         .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
-        .and_then(|cause| cause.downcast_ref::<WorkError>())
-        .is_some_and(|error| *error == WorkError::Released)
+        .and_then(|cause| cause.downcast_ref::<StatementError>())
+        .is_some_and(|error| *error == StatementError::Released)
 }
 
 #[test]
 fn receiving_wakes_the_same_source_and_dropped_caller_never_dispatches() {
     let (control, root) = original_governor();
-    let source = source(&root.owner);
+    let source = source(&root.statement);
     let wake = Arc::new(OriginalWake::default());
     let waker = Waker::from(Arc::clone(&wake));
     let mut cx = Context::from_waker(&waker);
-    let was_ready = ready(&source, &root.owner, &mut cx);
+    let was_ready = ready(&source, &root.statement, &mut cx);
     let context = context(&source);
     let dependency = route();
     let borrowed = loan(&source.original).unwrap();
@@ -159,7 +162,7 @@ fn receiving_wakes_the_same_source_and_dropped_caller_never_dispatches() {
     let retained = source.requests.lock().unwrap().pending.len() == 1;
     drop(borrowed);
     let phase_exited = matches!(
-        source.poll_quiescent(&root.owner, &mut cx),
+        source.poll_quiescent(&root.statement, &mut cx),
         Poll::Ready(Ok(()))
     );
     let (same_original, no_dispatch) = {
@@ -194,7 +197,7 @@ fn receiving_wakes_the_same_source_and_dropped_caller_never_dispatches() {
 #[test]
 fn never_started_withdrawal_rejects_but_retains_the_original_pending_caller() {
     let (control, root) = original_governor();
-    let source = source(&root.owner);
+    let source = source(&root.statement);
     let mut cx = Context::from_waker(Waker::noop());
     let borrowed = loan(&source.original).unwrap();
     let request = source.request(route()).unwrap();
@@ -233,24 +236,24 @@ fn pending_request_keeps_exact_root_cancellation_until_actual_alias_exit() {
         CancellationReason::DeadlineExceeded,
     ] {
         let (control, root) = original_governor();
-        let source = source(&root.owner);
+        let source = source(&root.statement);
         let mut cx = Context::from_waker(Waker::noop());
-        let was_ready = ready(&source, &root.owner, &mut cx);
+        let was_ready = ready(&source, &root.statement, &mut cx);
         let borrowed = loan(&source.original).unwrap();
         let request = source.request(SharedDependency::LocalHost).unwrap();
         let mut permit = None;
         let first_pending = request.poll_admitted_in(&mut permit, &mut cx).is_pending();
         drop(borrowed);
-        root.owner.cancel(reason.clone());
+        root.statement.cancel(reason.clone());
         let mut observed = None;
         for _ in 0..256 {
-            source.poll_progress(&root.owner, &mut cx).unwrap();
+            source.poll_progress(&root.statement, &mut cx).unwrap();
             if let Poll::Ready(Err(error)) = request.poll_admitted_in(&mut permit, &mut cx) {
                 observed = Some(error);
                 break;
             }
         }
-        let same_failure = source.failure() == Some(WorkError::Cancelled(reason.clone()));
+        let same_failure = source.failure() == Some(StatementError::Cancelled(reason.clone()));
         let held_alias = source
             .poll_actual_quiescent_continuing(&mut cx)
             .is_pending();
@@ -263,18 +266,18 @@ fn pending_request_keeps_exact_root_cancellation_until_actual_alias_exit() {
         let cleaned = finish(source, root, control, &mut cx);
         assert!(cleaned && was_ready && first_pending && held_alias && no_permit);
         assert!(observed.is_some_and(|error| error.kind() == ConnectorErrorKind::Cancelled));
-        assert!(same_failure && observed_exit == Some(WorkError::Cancelled(reason)));
+        assert!(same_failure && observed_exit == Some(StatementError::Cancelled(reason)));
     }
 }
 
 #[test]
 fn phase_quiescence_keeps_the_same_source_open_for_the_next_original_request() {
     let (control, root) = original_governor();
-    let source = source(&root.owner);
+    let source = source(&root.statement);
     let mut cx = Context::from_waker(Waker::noop());
-    let was_ready = ready(&source, &root.owner, &mut cx);
+    let was_ready = ready(&source, &root.statement, &mut cx);
     let phase_exited = matches!(
-        source.poll_quiescent(&root.owner, &mut cx),
+        source.poll_quiescent(&root.statement, &mut cx),
         Poll::Ready(Ok(()))
     );
     let borrowed = loan(&source.original).unwrap();
@@ -283,23 +286,23 @@ fn phase_quiescence_keeps_the_same_source_open_for_the_next_original_request() {
     let first_pending = request.poll_admitted_in(&mut permit, &mut cx).is_pending();
     drop(borrowed);
     for _ in 0..256 {
-        source.poll_progress(&root.owner, &mut cx).unwrap();
+        source.poll_progress(&root.statement, &mut cx).unwrap();
         if let Poll::Ready(result) = request.poll_admitted_in(&mut permit, &mut cx) {
             result.unwrap();
             break;
         }
     }
     let original_granted = permit.is_some();
-    let held = source.poll_quiescent(&root.owner, &mut cx).is_pending();
+    let held = source.poll_quiescent(&root.statement, &mut cx).is_pending();
     drop((permit, request));
     let next_phase_exited = matches!(
-        source.poll_quiescent(&root.owner, &mut cx),
+        source.poll_quiescent(&root.statement, &mut cx),
         Poll::Ready(Ok(()))
     );
     // An original journal fact, not registration or quiescence, selects the
     // existing necessary-settlement lane after original Root cancellation.
     source.publication_obligation_started();
-    root.owner.cancel(CancellationReason::Requested);
+    root.statement.cancel(CancellationReason::Requested);
     let borrowed = loan(&source.original).unwrap();
     let settlement = source.request(SharedDependency::LocalHost).unwrap();
     let mut permit = None;
@@ -327,7 +330,7 @@ fn phase_quiescence_keeps_the_same_source_open_for_the_next_original_request() {
 #[test]
 fn withdrawn_request_exit_wakes_the_current_source_without_repeating_its_refusal() {
     let (control, root) = original_governor();
-    let source = source(&root.owner);
+    let source = source(&root.statement);
     let prior_wake = Arc::new(OriginalWake::default());
     let prior_waker = Waker::from(Arc::clone(&prior_wake));
     let current_wake = Arc::new(OriginalWake::default());
@@ -383,9 +386,9 @@ fn withdrawn_request_exit_wakes_the_current_source_without_repeating_its_refusal
 #[test]
 fn every_scan_waiting_for_the_loaned_body_is_woken_by_its_return() {
     let (control, root) = original_governor();
-    let source = source(&root.owner);
+    let source = source(&root.statement);
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(ready(&source, &root.owner, &mut cx));
+    assert!(ready(&source, &root.statement, &mut cx));
     let context = context(&source);
     let scans = [(); 2].map(|()| Arc::new(OriginalWake::default()));
     let open = |scan: &Arc<OriginalWake>| {

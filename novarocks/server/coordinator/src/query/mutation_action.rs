@@ -37,7 +37,8 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorWriteOperationId;
-use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -46,7 +47,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
 struct OriginalInput {
@@ -204,7 +204,7 @@ struct MutationAction {
     #[cfg(novarocks_dev_controls)]
     finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     original: Arc<OriginalInput>,
-    root: WorkScope,
+    root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
     session_receiving: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
     context: ConnectorRequestContext,
@@ -281,7 +281,7 @@ impl MutationAction {
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| internal_error("mutation lost its original Root owner"))?;
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             return Poll::Ready(Err(internal_error("mutation has a foreign Root")));
         }
         match self.io.as_ref().unwrap().poll_progress(root_owner, cx) {
@@ -387,13 +387,6 @@ impl MutationAction {
                         }
                         PhaseValue::Mor(prepared) => {
                             self.mor = Some(prepared);
-                            if let Some(reason) = cancellation.reason() {
-                                self.fail(cancellation_error(reason));
-                            }
-                            if self.selected.is_some() {
-                                self.phase = Phase::Publication;
-                                continue;
-                            }
                             let p = Arc::clone(self.mor.as_ref().unwrap());
                             self.compile(|c| PhaseRequest::CompileMor(p, c));
                         }
@@ -695,7 +688,6 @@ impl GovernedStatementAction for MutationAction {
             publication: None,
             io: None,
             continuation_error: None,
-            cleanup_refusal: None,
             failure: None,
             health: self.health.clone(),
             busy: false,
@@ -726,8 +718,7 @@ struct MutationResidual {
     session: Option<Arc<ConnectorWriteSession>>,
     publication: Option<StatementPublication>,
     io: Option<Arc<MetadataIoAdmission>>,
-    continuation_error: Option<WorkError>,
-    cleanup_refusal: Option<novarocks_connector_types::ConnectorError>,
+    continuation_error: Option<StatementError>,
     failure: Option<DmlExecutionError>,
     health: StatementBackendHealthFailure,
     busy: bool,
@@ -739,7 +730,7 @@ impl GovernedStatementResidual for MutationResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.local_pending = false;
         if self.busy {
             return Poll::Ready(Err(self.health.clone()));
@@ -783,30 +774,23 @@ impl GovernedStatementResidual for MutationResidual {
                     self.busy = false;
                     return Poll::Pending;
                 }
-                Poll::Ready(Err(error)) => {
+                Poll::Ready(Err(health)) => {
                     self.busy = false;
-                    return Poll::Ready(Err(error));
+                    return Poll::Ready(Err(health));
                 }
-                Poll::Ready(Ok(observed)) => {
-                    if self.continuation_error.is_none() {
-                        self.continuation_error = observed.into_ordinary_failure();
-                    }
-                }
+                Poll::Ready(Ok(_)) => {}
             }
         }
         if pending {
             self.busy = false;
             return Poll::Pending;
         }
-        if let Some(session) = &self.session {
-            match session.cleanup_responsibility() {
-                Ok(ConnectorMetadataCleanupResponsibility::Disposed) => {}
-                observed => {
-                    self.cleanup_refusal = observed.err();
-                    self.busy = false;
-                    return Poll::Ready(Ok(ResidualDisposition::Retained));
-                }
+        match self.session.as_ref().map(|s| s.cleanup_responsibility()) {
+            Some(Ok(ConnectorMetadataCleanupResponsibility::Retained)) | Some(Err(_)) => {
+                self.busy = false;
+                return Poll::Pending;
             }
+            _ => {}
         }
         drop(self.publication.take());
         drop(self.session.take());
@@ -814,7 +798,7 @@ impl GovernedStatementResidual for MutationResidual {
         drop(self.failure.take());
         drop(self.io.take());
         self.busy = false;
-        Poll::Ready(Ok(ResidualDisposition::Retired))
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -935,25 +919,6 @@ pub(crate) fn prepare(
         busy: false,
         health: health(),
     }))
-}
-
-#[cfg(test)]
-pub(super) fn cleanup_for_test(
-    session: Arc<ConnectorWriteSession>,
-    publication: StatementPublication,
-) -> Box<dyn GovernedStatementResidual> {
-    Box::new(MutationResidual {
-        local_pending: false,
-        inline_tail: None,
-        session: Some(session),
-        publication: Some(publication),
-        io: None,
-        continuation_error: None,
-        cleanup_refusal: None,
-        failure: None,
-        health: health(),
-        busy: false,
-    })
 }
 
 #[cfg(test)]

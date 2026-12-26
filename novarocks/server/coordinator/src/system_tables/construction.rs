@@ -20,11 +20,13 @@
 use super::source::{MaterializedSystemTableBatch, SystemTableRow, SystemValue, SystemValueRef};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use novarocks_sql::{compiler::SqlCompileControl, system_table::SystemTableDeclaration};
-use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError, WorkScope};
 use std::{alloc::Layout, fmt, sync::Arc};
 
 pub(crate) fn control_error(cause: CompileControlError) -> SystemTableError {
@@ -38,13 +40,13 @@ pub(crate) fn control_error(cause: CompileControlError) -> SystemTableError {
     };
     ConnectorError::from_domain_static(kind, cause, "System table construction refused").into()
 }
-pub(super) fn work_error(error: WorkError) -> SystemTableError {
+pub(super) fn work_error(error: StatementError) -> SystemTableError {
     control_error(CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
     ))
 }
 fn overflow() -> SystemTableError {
-    work_error(WorkError::ArithmeticOverflow)
+    work_error(StatementError::ArithmeticOverflow)
 }
 pub(crate) fn array_layout<T>(count: usize) -> Result<Layout, SystemTableError> {
     Layout::array::<T>(count).map_err(|_| overflow())
@@ -55,7 +57,7 @@ pub(crate) fn layout_error(error: LayoutResourceError) -> SystemTableError {
 fn reserve(bytes: &mut ResultPayloadBytes, additional: usize) -> Result<(), SystemTableError> {
     bytes
         .try_grow(u64::try_from(additional).map_err(|_| overflow())?)
-        .map_err(work_error)
+        .map_err(|e| work_error(e.into()))
 }
 fn release(bytes: &mut ResultPayloadBytes, destroyed: usize) {
     bytes
@@ -230,7 +232,7 @@ pub(crate) struct SystemTableCpuStaging {
     input_bytes: ResultPayloadBytes,
     live_row_bytes: usize,
     declaration: Arc<SystemTableDeclaration>,
-    root: WorkScope,
+    root: StatementContext,
     window: ResultWindowAlias,
     control: SqlCompileControl,
 }
@@ -238,12 +240,12 @@ impl SystemTableCpuStaging {
     pub(crate) fn new(
         declaration: Arc<SystemTableDeclaration>,
         required: &[usize],
-        root: WorkScope,
+        root: StatementContext,
         window: ResultWindowAlias,
         control: SqlCompileControl,
     ) -> Result<Self, SystemTableError> {
-        if !window.is_for_scope(&root) {
-            return Err(work_error(WorkError::ForeignAuthority));
+        if !window.belongs_to(root.results()) {
+            return Err(work_error(StatementError::Conflict));
         }
         root.check().map_err(work_error)?;
         novarocks_scalar_types::PureCompileControl::checkpoint(
@@ -260,7 +262,9 @@ impl SystemTableCpuStaging {
                 "system table projection ordinal is outside declaration".into(),
             ));
         }
-        let mut input_bytes = window.track_snapshot_bytes(0).map_err(work_error)?;
+        let mut input_bytes = window
+            .track_snapshot_bytes(0)
+            .map_err(|e| work_error(e.into()))?;
         reserve(
             &mut input_bytes,
             extent_add(
@@ -543,7 +547,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             declaration(),
             &[3, 1],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )
@@ -602,7 +606,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             Arc::new(explicit),
             &[0, 1],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )
@@ -669,7 +673,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             declaration.clone(),
             &[4, 5],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )
@@ -751,7 +755,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             declaration(),
             &[],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )
@@ -775,7 +779,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             declaration(),
             &[2],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )
@@ -834,7 +838,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             state_declaration(),
             &[4, 5, 3, 6, 7, 8],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )
@@ -915,7 +919,7 @@ mod tests {
         let mut staging = SystemTableCpuStaging::new(
             state_declaration(),
             &[7],
-            root.owner.scope(),
+            root.statement.clone(),
             window.clone(),
             SqlCompileControl::unbounded(),
         )

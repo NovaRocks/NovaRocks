@@ -17,14 +17,13 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::cancellation::deadlines::StatementService;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, ExplainLevel, SessionOptimizerSettings, SqlCompileControl,
     SqlCompileIntent, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
     SqlStatementInput,
-};
-use novarocks_workload_control::{
-    ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 
 use super::*;
@@ -122,21 +121,12 @@ impl SqlCompletionFactSource for NoFactSource {
     }
 }
 
-fn scope() -> (novarocks_workload_control::RootWork, WorkScope) {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024,
-            control_bytes: 128,
-            per_scope_bytes: 896,
-        },
-    )
-    .expect("workload control");
-    control.mark_ready().expect("workload control ready");
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .expect("query root");
-    let scope = root.owner.scope();
+fn scope() -> (crate::test_support::AdmittedQuery, StatementContext) {
+    let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+        .expect("workload control");
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
     (root, scope)
 }
 
@@ -183,16 +173,17 @@ fn values_request() -> SqlFinalPlanCompileRequest {
 async fn cancelled_root_keeps_original_work_cause_through_final_plan_completion() {
     use crate::cancellation::QueryCancellationView;
     use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+    use crate::statement_error::StatementError;
     use novarocks_execution_types::failure::FailureEvidence;
-    use novarocks_workload_control::{CancellationReason, WorkError};
+    use novarocks_query_admission::CancellationReason;
 
     let source = Arc::new(NoFactSource {
         calls: AtomicUsize::new(0),
     });
     let driver = FinalPlanCompletionDriver::new(source.clone());
     let (root, scope) = scope();
-    let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), Some(5_000));
-    root.owner.cancel(CancellationReason::DeadlineExceeded);
+    let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(5_000));
+    root.statement.cancel(CancellationReason::DeadlineExceeded);
     let expected =
         crate::session_outcome::cancellation_failure_input(cancellation.reason().unwrap());
     let completed = driver.complete_for_test(values_request(), &scope).await;
@@ -223,16 +214,17 @@ async fn cancelled_root_keeps_original_work_cause_through_final_plan_completion(
     // contract. Its entry check must not launch CPU work or connector IO.
     drop((driver, source, cancellation, scope));
     // Both calls consume their Root fields, including the owner pin.
-    root.owner.complete_after_terminal_cancel_settled();
-    root.business.release();
+    root.statement.settle();
 
     let (taken_count, cause, evidence, selected) =
         observed.expect("completion must retain the original workload cause");
     assert_eq!(taken_count, 0);
     assert_eq!(fact_calls, 0);
     assert!(matches!(
-        cause.downcast_ref::<WorkError>(),
-        Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded)),
+        cause.downcast_ref::<StatementError>(),
+        Some(StatementError::Cancelled(
+            CancellationReason::DeadlineExceeded
+        )),
     ));
     assert_eq!(evidence, Some(FailureEvidence::StopObservation));
     assert_eq!(selected.kind(), QueryServiceErrorKind::Timeout);

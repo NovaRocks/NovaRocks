@@ -2008,7 +2008,7 @@ pub(crate) mod external_listing_tests {
 
         pub(crate) fn stop_inside_view_poll(
             &self,
-            original: novarocks_workload_control::WorkCancellationRequester,
+            original: novarocks_query::cancellation::deadlines::StatementContext,
         ) {
             *self.connector.stop_in_view_poll.lock().unwrap() = Some(original);
         }
@@ -2082,7 +2082,8 @@ pub(crate) mod external_listing_tests {
         metadata_in_views: std::sync::atomic::AtomicBool,
         metadata_gate: Mutex<Option<Arc<ListingMetadataGate>>>,
         held_view: Mutex<Option<Arc<tokio::sync::Notify>>>,
-        stop_in_view_poll: Mutex<Option<novarocks_workload_control::WorkCancellationRequester>>,
+        stop_in_view_poll:
+            Mutex<Option<novarocks_query::cancellation::deadlines::StatementContext>>,
         table_observation: Mutex<Option<Result<DiscoveredRelation, ConnectorError>>>,
     }
 
@@ -2305,8 +2306,7 @@ pub(crate) mod external_listing_tests {
                 let stop = self.stop_in_view_poll.lock().unwrap().take();
                 if let Some(original) = stop {
                     original
-                        .request(novarocks_workload_control::CancellationReason::DeadlineExceeded)
-                        .unwrap();
+                        .cancel(novarocks_query_admission::CancellationReason::DeadlineExceeded);
                 }
                 if self
                     .metadata_in_views

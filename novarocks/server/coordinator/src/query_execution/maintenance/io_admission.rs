@@ -16,7 +16,7 @@
 // under the License.
 
 //! Same metadata Source and dynamically retained original request cells.
-//! Connector I/O never owns the WorkOwner. Every foreign poll/Drop/wake occurs
+//! Connector I/O never owns the StatementContext. Every foreign poll/Drop/wake occurs
 //! after the metadata mutex is released, with original custody restored on unwind.
 
 use futures::task::AtomicWaker;
@@ -29,10 +29,10 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_resource_api::SharedDependency;
-use novarocks_workload_control::{
-    ResultPayloadBytes, ResultWindowAlias, WorkError, WorkOwner, WorkScope,
-};
 use std::{
     any::Any,
     num::NonZeroU64,
@@ -79,6 +79,7 @@ pub(crate) struct MetadataIoAdmission {
     // original per-root storage. Registration grants neither I/O nor capacity.
     requests: Mutex<RequestIngress>,
     // Both the read facade and direct computation context use this original budget.
+    statement: StatementContext,
     backing_budget: OnceLock<ResultWindowAlias>,
     owned_metadata_inventory: Arc<ConnectorOwnedMetadataInventory>,
     // Publication is an original journal fact, not permission minted by a loan.
@@ -88,15 +89,17 @@ pub(crate) struct MetadataIoAdmission {
 
 struct MetadataBacking {
     bytes: ResultPayloadBytes,
-    root: WorkScope,
+    root: StatementContext,
 }
 
 impl ConnectorMetadataBacking for MetadataBacking {
     fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
-        self.root.check().map_err(metadata_source_error)?;
+        self.root
+            .check()
+            .map_err(|e| metadata_source_error(e.into()))?;
         self.bytes
             .try_grow(additional)
-            .map_err(metadata_source_error)
+            .map_err(|e| metadata_source_error(e.into()))
     }
 
     fn release_destroyed(&mut self, bytes: u64) {
@@ -165,7 +168,7 @@ enum ProgressObservation {
     ActualExit,
 }
 struct Body {
-    root: WorkScope,
+    root: StatementContext,
     initial_dependencies: Vec<SharedDependency>,
     bound: Vec<SharedDependency>,
     full: Option<Arc<[SharedDependency]>>,
@@ -174,7 +177,7 @@ struct Body {
     unstarted_withdrawing: bool,
     unstarted_withdrawn: bool,
     first_ready: bool,
-    failure: Option<WorkError>,
+    failure: Option<StatementError>,
     changed: bool,
 }
 struct RequestCell {
@@ -193,7 +196,7 @@ struct CellBody {
     claimed: bool,
     full: Option<Arc<[SharedDependency]>>,
     extension: Option<SharedDependency>,
-    failure: Option<WorkError>,
+    failure: Option<StatementError>,
 }
 #[derive(Default)]
 struct StreamBody {
@@ -259,23 +262,23 @@ fn loan<T>(source: &Mutex<Option<T>>) -> Option<Loan<'_, T>> {
         on_return: None,
     })
 }
-fn error(error: &WorkError) -> ConnectorError {
+fn error(error: &StatementError) -> ConnectorError {
     ConnectorError::from_domain_static(
         match error {
-            WorkError::Cancelled(_) => ConnectorErrorKind::Cancelled,
-            WorkError::Capacity(_) => ConnectorErrorKind::ResourceExhausted,
+            StatementError::Cancelled(_) => ConnectorErrorKind::Cancelled,
+            StatementError::Capacity(_) => ConnectorErrorKind::ResourceExhausted,
             _ => ConnectorErrorKind::Internal,
         },
         error.clone(),
         "original metadata I/O admission refused",
     )
 }
-pub(crate) fn metadata_source_error(error: WorkError) -> ConnectorError {
+pub(crate) fn metadata_source_error(error: StatementError) -> ConnectorError {
     let kind = match &error {
-        WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {
+        StatementError::Cancelled(_) | StatementError::Closed | StatementError::Released => {
             ConnectorErrorKind::Cancelled
         }
-        WorkError::Capacity(_) | WorkError::CapacityWaitTimeout | WorkError::ArithmeticOverflow => {
+        StatementError::Capacity(_) | StatementError::ArithmeticOverflow => {
             ConnectorErrorKind::ResourceExhausted
         }
         _ => ConnectorErrorKind::Internal,
@@ -584,10 +587,10 @@ impl ConnectorIoRequestSource for RequestCell {
 /// that a physical source is still running. Only this owner constructs it.
 #[derive(Debug)]
 pub(crate) struct MetadataIoQuiescence {
-    ordinary_failure: Option<WorkError>,
+    ordinary_failure: Option<StatementError>,
 }
 impl MetadataIoQuiescence {
-    pub(crate) fn into_ordinary_failure(self) -> Option<WorkError> {
+    pub(crate) fn into_ordinary_failure(self) -> Option<StatementError> {
         self.ordinary_failure
     }
 }
@@ -608,10 +611,10 @@ impl MetadataIoAdmission {
         std::mem::size_of::<CellBody>() as u64
     }
     pub(crate) fn new(
-        root: WorkScope,
+        root: StatementContext,
         profile: ConnectorMetadataMaintenanceIoProfile,
         source_metadata_bytes: u64,
-    ) -> Result<Arc<Self>, WorkError> {
+    ) -> Result<Arc<Self>, StatementError> {
         let initial_owned_bytes = profile.initial_owned_bytes();
         let initial_dependencies = profile.initial_dependencies().to_vec();
         Self::from_original_facts(
@@ -623,14 +626,14 @@ impl MetadataIoAdmission {
     }
 
     pub(crate) fn for_profiled_probe(
-        owner: &WorkOwner,
+        owner: &StatementContext,
         profile: ConnectorMetadataMaintenanceIoProfile,
         mut read_dependencies: Vec<SharedDependency>,
-    ) -> Result<Arc<Self>, WorkError> {
+    ) -> Result<Arc<Self>, StatementError> {
         read_dependencies.push(SharedDependency::LocalHost);
         extend_original_dependencies(&mut read_dependencies, profile.initial_dependencies());
         Self::from_original_facts(
-            owner.scope(),
+            owner.clone(),
             read_dependencies,
             profile.geometry().metadata_bytes().get(),
             profile.initial_owned_bytes(),
@@ -641,9 +644,9 @@ impl MetadataIoAdmission {
     /// dependencies. SDK geometry and future commit concurrency are not an
     /// authority for this metadata Source's preparation or I/O.
     pub(crate) fn for_original_source(
-        owner: &WorkOwner,
+        owner: &StatementContext,
         mut initial_dependencies: Vec<SharedDependency>,
-    ) -> Result<Arc<Self>, WorkError> {
+    ) -> Result<Arc<Self>, StatementError> {
         // This Source actually performs local preparation and retains its
         // original metadata on this host, including for a pure Connector whose
         // external dependency set is empty. This does not invent Connector I/O.
@@ -653,9 +656,10 @@ impl MetadataIoAdmission {
         // Start with the actual local Body. Connector requests carry their own
         // observed growth and do not inherit a process result quota.
         let body_bytes = Self::body_metadata_bytes()?;
-        let configured_bytes = NonZeroU64::new(body_bytes).ok_or(WorkError::ArithmeticOverflow)?;
+        let configured_bytes =
+            NonZeroU64::new(body_bytes).ok_or(StatementError::ArithmeticOverflow)?;
         Self::from_original_facts(
-            owner.scope(),
+            owner.clone(),
             initial_dependencies,
             body_bytes,
             configured_bytes,
@@ -665,16 +669,16 @@ impl MetadataIoAdmission {
     // Fixed loaned-Body responsibility only, shared with finite fixtures.
     // This is not the full Arc<Self> or its pointees' allocation footprint.
     // Stable inline fields remain in that same Source's per-root backing.
-    fn body_metadata_bytes() -> Result<u64, WorkError> {
-        u64::try_from(std::mem::size_of::<Body>()).map_err(|_| WorkError::ArithmeticOverflow)
+    fn body_metadata_bytes() -> Result<u64, StatementError> {
+        u64::try_from(std::mem::size_of::<Body>()).map_err(|_| StatementError::ArithmeticOverflow)
     }
 
     fn from_original_facts(
-        root: WorkScope,
+        root: StatementContext,
         initial_dependencies: Vec<SharedDependency>,
         _source_metadata_bytes: u64,
         initial_owned_bytes: NonZeroU64,
-    ) -> Result<Arc<Self>, WorkError> {
+    ) -> Result<Arc<Self>, StatementError> {
         let wake = Arc::new(MetadataWake::new());
         // One real bootstrap/local-preparation request is required by the
         // original source protocol. Later actual requests grow/reuse this Vec.
@@ -684,6 +688,7 @@ impl MetadataIoAdmission {
             wake,
             body_returned: BodyReturn::default(),
             requests: Mutex::new(RequestIngress::default()),
+            statement: root.clone(),
             backing_budget: OnceLock::new(),
             owned_metadata_inventory: Arc::new(ConnectorOwnedMetadataInventory::new(
                 initial_owned_bytes,
@@ -728,7 +733,7 @@ impl MetadataIoAdmission {
             .first
             .clone()
     }
-    pub(crate) fn failure(&self) -> Option<WorkError> {
+    pub(crate) fn failure(&self) -> Option<StatementError> {
         self.original
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -793,14 +798,17 @@ impl MetadataIoAdmission {
         }
         None
     }
-    pub(crate) fn check_original_positive_owner(&self, owner: &WorkOwner) -> Result<(), WorkError> {
-        let original = self.loan_body().ok_or(WorkError::Conflict)?;
-        let body = original.body.as_ref().ok_or(WorkError::Released)?;
-        if !owner.is_for_scope(&body.root) {
-            return Err(WorkError::ForeignAuthority);
+    pub(crate) fn check_original_positive_owner(
+        &self,
+        owner: &StatementContext,
+    ) -> Result<(), StatementError> {
+        let original = self.loan_body().ok_or(StatementError::Conflict)?;
+        let body = original.body.as_ref().ok_or(StatementError::Released)?;
+        if !owner.same_statement(&body.root) {
+            return Err(StatementError::Conflict);
         }
         if !body.first_ready {
-            return Err(WorkError::NotReady);
+            return Err(StatementError::NotReady);
         }
         Ok(())
     }
@@ -847,15 +855,15 @@ impl MetadataIoAdmission {
     /// A false result asks the caller to poll again before proceeding.
     pub(crate) fn poll_progress(
         &self,
-        owner: &WorkOwner,
+        owner: &StatementContext,
         cx: &mut Context<'_>,
-    ) -> Result<bool, WorkError> {
+    ) -> Result<bool, StatementError> {
         self.poll_readiness(Some(owner), cx, ProgressObservation::Business)
     }
     /// Only the same already-positive Root Source may continue after its owner
     /// moved into a stable statement/protocol receiver. Initial construction
     /// still requires that actual owner; aliases cannot enable this method.
-    pub(crate) fn poll_continuing(&self, cx: &mut Context<'_>) -> Result<bool, WorkError> {
+    pub(crate) fn poll_continuing(&self, cx: &mut Context<'_>) -> Result<bool, StatementError> {
         self.poll_readiness(None, cx, ProgressObservation::Business)
     }
     /// Advance the original requests while another actual-exit observer is
@@ -864,15 +872,15 @@ impl MetadataIoAdmission {
     pub(crate) fn poll_actual_progress_continuing(
         &self,
         cx: &mut Context<'_>,
-    ) -> Result<bool, WorkError> {
+    ) -> Result<bool, StatementError> {
         self.poll_readiness(None, cx, ProgressObservation::ActualExit)
     }
     fn poll_readiness(
         &self,
-        owner: Option<&WorkOwner>,
+        owner: Option<&StatementContext>,
         cx: &mut Context<'_>,
         observation: ProgressObservation,
-    ) -> Result<bool, WorkError> {
+    ) -> Result<bool, StatementError> {
         match self.poll_with_original_owner(owner, cx, observation) {
             Poll::Ready(observed) => observed,
             Poll::Pending => Ok(false),
@@ -881,15 +889,15 @@ impl MetadataIoAdmission {
 
     fn poll_with_original_owner(
         &self,
-        owner: Option<&WorkOwner>,
+        owner: Option<&StatementContext>,
         cx: &mut Context<'_>,
         observation: ProgressObservation,
-    ) -> Poll<Result<bool, WorkError>> {
+    ) -> Poll<Result<bool, StatementError>> {
         self.wake.register(cx.waker());
         let (result, cells, changed) = {
             let mut requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
             if requests.withdrawing {
-                return Poll::Ready(Err(WorkError::Released));
+                return Poll::Ready(Err(StatementError::Released));
             }
             let mut original = match self.try_loan_body() {
                 Ok(original) => original,
@@ -898,7 +906,7 @@ impl MetadataIoAdmission {
                     self.observe_body_return(cx);
                     return Poll::Pending;
                 }
-                Err(BodyLoanError::Missing) => return Poll::Ready(Err(WorkError::Conflict)),
+                Err(BodyLoanError::Missing) => return Poll::Ready(Err(StatementError::Conflict)),
             };
             let body = original.body.as_mut().unwrap();
             let reserve = body.cells.try_reserve(requests.pending.len());
@@ -909,7 +917,7 @@ impl MetadataIoAdmission {
             // All WC, foreign polls/destructors and wakes follow this short gate.
             drop(requests);
             reserve.map_err(|_| {
-                WorkError::Capacity("metadata request record allocation was refused")
+                StatementError::Capacity("metadata request record allocation was refused")
             })?;
             body.changed = false;
             let mut result = self.progress(body, owner);
@@ -941,22 +949,27 @@ impl MetadataIoAdmission {
         Poll::Ready(result)
     }
 
-    fn progress(&self, body: &mut Body, owner: Option<&WorkOwner>) -> Result<bool, WorkError> {
+    fn progress(
+        &self,
+        body: &mut Body,
+        owner: Option<&StatementContext>,
+    ) -> Result<bool, StatementError> {
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Err(WorkError::Released);
+            return Err(StatementError::Released);
         }
         if !body.started {
-            let owner = owner.ok_or(WorkError::NotReady)?;
-            if !owner.is_for_scope(&body.root) {
-                return Err(WorkError::ForeignAuthority);
+            let owner = owner.ok_or(StatementError::NotReady)?;
+            if !owner.same_statement(&body.root) {
+                return Err(StatementError::Conflict);
             }
             if let Some(error) = &body.failure {
                 return Err(error.clone());
             }
-            let window = ResultWindowAlias::from_root_owner(owner)?;
+            owner.check()?;
+            let window = owner.results().preparation();
             self.backing_budget
                 .set(window)
-                .map_err(|_| WorkError::Conflict)?;
+                .map_err(|_| StatementError::Conflict)?;
             body.bound.clone_from(&body.initial_dependencies);
             body.full = Some(body.bound.clone().into());
             body.started = true;
@@ -970,7 +983,7 @@ impl MetadataIoAdmission {
         };
         for original in &mut body.cells {
             let idle = original.stream_clear() && Arc::get_mut(original).is_some();
-            let mut loaned = loan(&original.original).ok_or(WorkError::Conflict)?;
+            let mut loaned = loan(&original.original).ok_or(StatementError::Conflict)?;
             let cell = loaned.body.as_mut().unwrap();
             if idle {
                 *cell = CellBody::default();
@@ -1003,17 +1016,20 @@ impl MetadataIoAdmission {
         Ok(body.first_ready)
     }
 
-    pub(crate) fn root_capacity(&self) -> Result<QueryResultCapacityBinding, WorkError> {
-        let loan = self.loan_body().ok_or(WorkError::Conflict)?;
-        self.capacity_from_body(loan.body.as_ref().ok_or(WorkError::NotReady)?)
+    pub(crate) fn root_capacity(&self) -> Result<QueryResultCapacityBinding, StatementError> {
+        let loan = self.loan_body().ok_or(StatementError::Conflict)?;
+        self.capacity_from_body(loan.body.as_ref().ok_or(StatementError::NotReady)?)
     }
 
-    fn capacity_from_body(&self, body: &Body) -> Result<QueryResultCapacityBinding, WorkError> {
+    fn capacity_from_body(
+        &self,
+        body: &Body,
+    ) -> Result<QueryResultCapacityBinding, StatementError> {
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Err(WorkError::Released);
+            return Err(StatementError::Released);
         }
-        let window = self.backing_budget.get().ok_or(WorkError::NotReady)?;
-        QueryResultCapacityBinding::try_new(&body.root, window.try_clone()?)
+        let window = self.backing_budget.get().ok_or(StatementError::NotReady)?;
+        QueryResultCapacityBinding::try_new(&body.root, window.clone())
     }
 
     /// Prepare a split using one positive Root observation. A progress turn
@@ -1038,13 +1054,13 @@ impl MetadataIoAdmission {
                     return Poll::Pending;
                 }
                 Err(BodyLoanError::Missing) => {
-                    return Poll::Ready(Err(admission(WorkError::Conflict)));
+                    return Poll::Ready(Err(admission(StatementError::Conflict)));
                 }
             };
             self.capacity_from_body(
                 loan.body
                     .as_ref()
-                    .ok_or_else(|| admission(WorkError::NotReady))?,
+                    .ok_or_else(|| admission(StatementError::NotReady))?,
             )
             .map_err(admission)?
         };
@@ -1070,46 +1086,48 @@ impl MetadataIoAdmission {
     #[cfg(test)]
     pub(crate) fn check_existing_metadata_obligation(
         &self,
-        root: &WorkScope,
-    ) -> Result<(), WorkError> {
-        let original = self.loan_body().ok_or(WorkError::Conflict)?;
-        let body = original.body.as_ref().ok_or(WorkError::NotReady)?;
+        root: &StatementContext,
+    ) -> Result<(), StatementError> {
+        let original = self.loan_body().ok_or(StatementError::Conflict)?;
+        let body = original.body.as_ref().ok_or(StatementError::NotReady)?;
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Err(WorkError::Released);
+            return Err(StatementError::Released);
         }
         if !body.first_ready || !self.settlement.load(AtomicOrdering::Acquire) {
-            return Err(WorkError::NotReady);
+            return Err(StatementError::NotReady);
         }
         if !self
             .backing_budget
             .get()
-            .is_some_and(|window| window.is_for_root_scope(root))
+            .is_some_and(|window| window.belongs_to(root.results()))
         {
-            return Err(WorkError::ForeignAuthority);
+            return Err(StatementError::Conflict);
         }
         Ok(())
     }
 
     pub(crate) fn stage_capacity(
         &self,
-        stage: &WorkOwner,
-    ) -> Result<QueryResultCapacityBinding, WorkError> {
-        let window = self.backing_budget.get().ok_or(WorkError::NotReady)?;
-        QueryResultCapacityBinding::from_internal_computation(window.root_scope(), stage)
+        stage: &StatementContext,
+    ) -> Result<QueryResultCapacityBinding, StatementError> {
+        let window = self.backing_budget.get().ok_or(StatementError::NotReady)?;
+        if !window.belongs_to(stage.results()) {
+            return Err(StatementError::Conflict);
+        }
+        QueryResultCapacityBinding::internal(stage)
     }
 
     pub(crate) fn install_streaming_capacity_in(
         &self,
-        stage: &WorkOwner,
+        stage: &StatementContext,
         client: Option<&ResultWindowAlias>,
         target: &mut Option<QueryResultCapacityBinding>,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         if target.is_some() {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
-        let original = self.backing_budget.get().ok_or(WorkError::NotReady)?;
+        let original = self.backing_budget.get().ok_or(StatementError::NotReady)?;
         *target = Some(QueryResultCapacityBinding::streamed(
-            original.root_scope(),
             stage,
             client.unwrap_or(original),
         )?);
@@ -1118,24 +1136,26 @@ impl MetadataIoAdmission {
 
     pub(crate) fn poll_quiescent(
         &self,
-        owner: &WorkOwner,
+        owner: &StatementContext,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), WorkError>> {
+    ) -> Poll<Result<(), StatementError>> {
         // Keep the original business-error contract while the action still
         // selects its result.
         self.poll_quiescence_with_owner(Some(owner), cx, ProgressObservation::Business)
             .map(|result| result.and_then(|observed| observed.ordinary_failure.map_or(Ok(()), Err)))
     }
     /// Withdraw only a never-installed original bootstrap, preserving refusal facts.
-    pub(crate) fn withdraw_unstarted_in(&self) -> Result<Option<MetadataIoQuiescence>, WorkError> {
+    pub(crate) fn withdraw_unstarted_in(
+        &self,
+    ) -> Result<Option<MetadataIoQuiescence>, StatementError> {
         let retired = {
-            let mut original = self.loan_body().ok_or(WorkError::Conflict)?;
-            let body = original.body.as_mut().ok_or(WorkError::Released)?;
+            let mut original = self.loan_body().ok_or(StatementError::Conflict)?;
+            let body = original.body.as_mut().ok_or(StatementError::Released)?;
             if body.started {
                 return Ok(None);
             }
             if body.unstarted_withdrawing {
-                return Err(WorkError::Conflict);
+                return Err(StatementError::Conflict);
             }
             if body.unstarted_withdrawn {
                 return Ok(Some(MetadataIoQuiescence {
@@ -1152,17 +1172,17 @@ impl MetadataIoAdmission {
                         .is_some()
                     || cell.has_health_failure()
                 {
-                    return Err(WorkError::Conflict);
+                    return Err(StatementError::Conflict);
                 }
                 let state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
-                let state = state.as_ref().ok_or(WorkError::Conflict)?;
+                let state = state.as_ref().ok_or(StatementError::Conflict)?;
                 if state.requested.is_some()
                     || state.owned.is_some()
                     || state.admitted
                     || state.claimed
                     || state.extension.is_some()
                 {
-                    return Err(WorkError::Conflict);
+                    return Err(StatementError::Conflict);
                 }
             }
             let mut requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
@@ -1178,7 +1198,7 @@ impl MetadataIoAdmission {
                 let mut state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
                 let state = state.as_mut().expect("pending original request");
                 if state.failure.is_none() {
-                    state.failure = Some(WorkError::Released);
+                    state.failure = Some(StatementError::Released);
                     if live {
                         wake.push(Arc::clone(cell));
                     }
@@ -1201,10 +1221,10 @@ impl MetadataIoAdmission {
         // original Statement Source keeps its raw cause and whole Action;
         // `withdrawing` remains poisoned rather than reporting false exit.
         drop(retired);
-        let mut original = self.loan_body().ok_or(WorkError::Conflict)?;
-        let body = original.body.as_mut().ok_or(WorkError::Released)?;
+        let mut original = self.loan_body().ok_or(StatementError::Conflict)?;
+        let body = original.body.as_mut().ok_or(StatementError::Released)?;
         if body.started || !body.unstarted_withdrawing {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         body.unstarted_withdrawing = false;
         body.unstarted_withdrawn = true;
@@ -1262,10 +1282,10 @@ impl MetadataIoAdmission {
     }
     fn poll_quiescence_with_owner(
         &self,
-        owner: Option<&WorkOwner>,
+        owner: Option<&StatementContext>,
         cx: &mut Context<'_>,
         observation: ProgressObservation,
-    ) -> Poll<Result<MetadataIoQuiescence, WorkError>> {
+    ) -> Poll<Result<MetadataIoQuiescence, StatementError>> {
         // Register before observing withdrawal/alias readiness so an actual
         // request exit reaches this current Source rather than an old poller.
         self.wake.register(cx.waker());
@@ -1289,7 +1309,7 @@ impl MetadataIoAdmission {
                 self.observe_body_return(cx);
                 return Poll::Pending;
             }
-            Err(BodyLoanError::Missing) => return Poll::Ready(Err(WorkError::Conflict)),
+            Err(BodyLoanError::Missing) => return Poll::Ready(Err(StatementError::Conflict)),
         };
         let body = original.body.as_mut().unwrap();
         // Foreign progress observations run before the receiving gate.
@@ -1304,7 +1324,7 @@ impl MetadataIoAdmission {
         }
         let mut retired = Vec::new();
         retired.try_reserve(body.cells.len()).map_err(|_| {
-            WorkError::Capacity("metadata retirement record allocation was refused")
+            StatementError::Capacity("metadata retirement record allocation was refused")
         })?;
         // The empty receiving frontier and these original dispositions form
         // one cut. A later phase can still register a new necessary request.
@@ -1312,7 +1332,7 @@ impl MetadataIoAdmission {
             let Some(mut cell) = loan(&original.original) else {
                 drop(requests);
                 drop(retired);
-                return Poll::Ready(Err(WorkError::Conflict));
+                return Poll::Ready(Err(StatementError::Conflict));
             };
             retired.push(std::mem::take(cell.body.as_mut().unwrap()));
         }
@@ -1341,7 +1361,7 @@ impl MetadataIoAdmission {
         }
         let mut requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
         if requests.withdrawing {
-            return Err(error(&WorkError::Released));
+            return Err(error(&StatementError::Released));
         }
         let source = if requests.pending.is_empty() {
             self.loan_body()
@@ -1377,7 +1397,7 @@ impl MetadataIoAdmission {
         original_governor_tests::pause_borrowed_request();
         let body = source.body.as_mut().unwrap();
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Err(error(&WorkError::Released));
+            return Err(error(&StatementError::Released));
         }
         if !self.settlement.load(AtomicOrdering::Acquire)
             && let Some(failure) = &body.failure
@@ -1436,7 +1456,7 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         let mut original = self.loan_body().ok_or_else(busy)?;
         let body = original.body.as_mut().expect("same original source loan");
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Err(error(&WorkError::Released));
+            return Err(error(&StatementError::Released));
         }
         // Configuration describes the real Connector source. It grants no I/O:
         // request/poll_admitted still install each exact selected dependency
@@ -1460,7 +1480,7 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
             return Poll::Ready(Err(error(failure)));
         }
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Poll::Ready(Err(error(&WorkError::Released)));
+            return Poll::Ready(Err(error(&StatementError::Released)));
         }
         if body.first_ready {
             Poll::Ready(Ok(()))
@@ -1497,12 +1517,12 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         let window = self
             .backing_budget
             .get()
-            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?;
-        let root = window.root_scope();
-        root.check().map_err(metadata_source_error)?;
+            .ok_or_else(|| metadata_source_error(StatementError::NotReady))?;
+        let root = &self.statement;
+        root.check().map_err(|e| metadata_source_error(e.into()))?;
         let bytes = window
             .track_payload_bytes(bytes)
-            .map_err(metadata_source_error)?;
+            .map_err(|e| metadata_source_error(e.into()))?;
         Ok(Box::new(MetadataBacking {
             bytes,
             root: root.clone(),
@@ -1516,9 +1536,9 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         let window = self
             .backing_budget
             .get()
-            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?;
+            .ok_or_else(|| metadata_source_error(StatementError::NotReady))?;
         Ok(ConnectorPayloadRetentionGuard::from_shared(Arc::new(
-            window.try_clone().map_err(metadata_source_error)?,
+            window.clone(),
         )))
     }
 }
@@ -1579,11 +1599,12 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut bootstrap = Ok(false);
         for _ in 0..256 {
-            bootstrap = source.poll_progress(&root.owner, &mut cx);
+            bootstrap = source.poll_progress(&root.statement, &mut cx);
             if bootstrap != Ok(false) {
                 break;
             }
@@ -1604,7 +1625,7 @@ mod original_governor_tests {
                 request_source.request(SharedDependency::LocalHost)
             });
             let observed = if observe_loan.recv().is_ok() {
-                let business = source.poll_progress(&root.owner, &mut cx);
+                let business = source.poll_progress(&root.statement, &mut cx);
                 let exit_progress = source.poll_actual_progress_continuing(&mut cx);
                 let exit_pending = source
                     .poll_actual_quiescent_continuing(&mut cx)
@@ -1653,10 +1674,11 @@ mod original_governor_tests {
         }
         let healthy = source.health_failure().is_none() && source.failure().is_none();
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        let drained = control.shutdown().is_ok();
+
+        root.statement.settle();
+        control.admission.close();
+        let drained = control.results.snapshot().held_positions == [0; 4]
+            && control.admission.snapshot().admitted_queries == 0;
 
         let no_terminal_failure = match quiescence {
             Poll::Ready(Ok(closure)) => closure.into_ordinary_failure().is_none(),
@@ -1707,7 +1729,7 @@ mod original_governor_tests {
         use novarocks_connector_api::connector::ConnectorRequestContext;
         use novarocks_resource_api::stop::StopSource;
         let (control, root) = original_governor();
-        let scope = root.owner.scope();
+        let scope = root.statement.clone();
         let bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
         let profile = ConnectorMetadataMaintenanceIoProfile::try_new(
             NonZeroUsize::new(1).unwrap(),
@@ -1733,7 +1755,7 @@ mod original_governor_tests {
 
         let mut ready = false;
         for _ in 0..256 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -1741,7 +1763,7 @@ mod original_governor_tests {
         assert!(ready);
         assert!(matches!(
             source.check_existing_metadata_obligation(&scope),
-            Err(WorkError::NotReady)
+            Err(StatementError::NotReady)
         ));
         let borrowed = source.try_loan_body().ok().unwrap();
         let notified = Arc::new(OriginalWake(AtomicUsize::new(0)));
@@ -1773,9 +1795,9 @@ mod original_governor_tests {
             source.check_existing_metadata_obligation(&scope).is_ok(),
             "the original journal fact was not lost during the loan"
         );
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::ServerShutdown);
-        control.close_admission();
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::ServerShutdown);
+        control.admission.close();
         assert!(
             source.root_capacity().is_err(),
             "retention does not grant new business"
@@ -1798,21 +1820,12 @@ mod original_governor_tests {
         drop(retained);
         drop(context);
         drop(scope);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        let failure = control
-            .shutdown()
-            .expect_err("the last actual payload pin remains");
-        let (error, control) = failure.into_parts();
-        assert_eq!(
-            error,
-            novarocks_workload_control::WorkloadShutdownError::NotDrained
-        );
+
+        root.statement.settle();
+        assert_eq!(control.admission.snapshot().admitted_queries, 0);
+        assert!(final_alias.try_clone().is_ok());
         drop(final_alias);
-        assert!(
-            control.shutdown().is_ok(),
-            "the last original pin actually retired"
-        );
+        control.assert_idle();
     }
 
     #[test]
@@ -1826,7 +1839,7 @@ mod original_governor_tests {
         )
         .unwrap();
         let source = MetadataIoAdmission::new(
-            root.owner.scope(),
+            root.statement.clone(),
             profile,
             std::mem::size_of::<Body>() as u64,
         )
@@ -1842,18 +1855,21 @@ mod original_governor_tests {
         );
         assert!(source.withdraw_unstarted_in().unwrap().is_some());
         assert!(matches!(
-            source.poll_progress(&root.owner, &mut cx),
-            Err(WorkError::Released)
+            source.poll_progress(&root.statement, &mut cx),
+            Err(StatementError::Released)
         ));
-        assert!(matches!(source.root_capacity(), Err(WorkError::Released)));
+        assert!(matches!(
+            source.root_capacity(),
+            Err(StatementError::Released)
+        ));
         assert!(source.request(SharedDependency::LocalHost).is_err());
         assert!(source.request_owned(NonZeroU64::new(1).unwrap()).is_err());
         assert!(source.health_failure().is_none());
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -1867,17 +1883,18 @@ mod original_governor_tests {
         );
         let mut dependencies = vec![connector.clone()];
         // This input is the connector-declared route, not one inferred by MIO
-        // from a WorkScope or vocabulary. SQLite's actual declaration has its
+        // from a StatementContext or vocabulary. SQLite's actual declaration has its
         // own factory/instance test; this component exercises Source capture.
         let store_facts = vec![SharedDependency::LocalHost];
         extend_original_dependencies(&mut dependencies, &store_facts);
         extend_original_dependencies(&mut dependencies, &store_facts);
         assert_eq!(dependencies.len(), 2);
-        let source = MetadataIoAdmission::for_original_source(&root.owner, dependencies).unwrap();
+        let source =
+            MetadataIoAdmission::for_original_source(&root.statement, dependencies).unwrap();
         let mut ready = false;
         for _ in 0..256 {
             ready = source
-                .poll_progress(&root.owner, &mut Context::from_waker(Waker::noop()))
+                .poll_progress(&root.statement, &mut Context::from_waker(Waker::noop()))
                 .unwrap();
             if ready {
                 break;
@@ -1892,12 +1909,12 @@ mod original_governor_tests {
             assert!(full.contains(&SharedDependency::LocalHost));
             assert_eq!(full.len(), 2);
         }
-        assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         drop(source);
-        root.business.release();
-        root.owner.complete();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -1922,15 +1939,16 @@ mod original_governor_tests {
         assert!(dependencies.contains(&catalog));
         assert!(dependencies.contains(&other));
         let retained =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
-                &root.owner,
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
+                &root.statement,
             )
             .unwrap();
-        let source = MetadataIoAdmission::for_original_source(&root.owner, dependencies).unwrap();
+        let source =
+            MetadataIoAdmission::for_original_source(&root.statement, dependencies).unwrap();
         let mut ready = false;
         for _ in 0..256 {
             ready = source
-                .poll_progress(&root.owner, &mut Context::from_waker(Waker::noop()))
+                .poll_progress(&root.statement, &mut Context::from_waker(Waker::noop()))
                 .unwrap();
             if ready {
                 break;
@@ -1956,12 +1974,12 @@ mod original_governor_tests {
             assert_eq!(full.len(), 3);
         }
         assert_original_healthy(&source);
-        assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         drop((positive, retained, source));
-        root.business.release();
-        root.owner.complete();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -1972,14 +1990,14 @@ mod original_governor_tests {
         use novarocks_resource_api::stop::StopSource;
         let (control, root) = original_governor();
         let source = MetadataIoAdmission::for_original_source(
-            &root.owner,
+            &root.statement,
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
         let mut ready = false;
         for _ in 0..256 {
             ready = source
-                .poll_progress(&root.owner, &mut Context::from_waker(Waker::noop()))
+                .poll_progress(&root.statement, &mut Context::from_waker(Waker::noop()))
                 .unwrap();
             if ready {
                 break;
@@ -1997,7 +2015,7 @@ mod original_governor_tests {
         .with_io_admission(source.clone());
         assert!(matches!(
             source.check_existing_metadata_obligation(binding.scope()),
-            Err(WorkError::NotReady)
+            Err(StatementError::NotReady)
         ));
         source.publication_obligation_started();
         let ordinary =
@@ -2005,9 +2023,9 @@ mod original_governor_tests {
         let obligation_stop = StopSource::new();
         let obligation =
             context.for_existing_obligation(context.deadline(), obligation_stop.view());
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::ServerShutdown);
-        control.close_admission();
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::ServerShutdown);
+        control.admission.close();
         assert!(ordinary.check_active().is_err());
         assert!(
             source.root_capacity().is_err(),
@@ -2027,9 +2045,9 @@ mod original_governor_tests {
         drop(ordinary);
         drop(binding);
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.assert_idle();
     }
 
     #[test]
@@ -2042,17 +2060,18 @@ mod original_governor_tests {
             .unwrap(),
         );
         let source =
-            MetadataIoAdmission::for_original_source(&root.owner, vec![selected.clone()]).unwrap();
-        assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+            MetadataIoAdmission::for_original_source(&root.statement, vec![selected.clone()])
+                .unwrap();
+        assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         let original =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
-                &root.owner,
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
+                &root.statement,
             )
             .unwrap();
         let mut ready = false;
         for _ in 0..256 {
             ready = source
-                .poll_progress(&root.owner, &mut Context::from_waker(Waker::noop()))
+                .poll_progress(&root.statement, &mut Context::from_waker(Waker::noop()))
                 .unwrap();
             if ready {
                 break;
@@ -2085,15 +2104,14 @@ mod original_governor_tests {
                     .contains(&SharedDependency::LocalHost)
             );
         }
-        assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         drop(data);
         drop(held);
         drop(captured);
         drop(original);
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        assert_eq!(control.snapshot().root_responsibilities, 0);
+
+        root.statement.settle();
     }
 
     #[test]
@@ -2102,7 +2120,7 @@ mod original_governor_tests {
         use novarocks_resource_api::stop::StopSource;
         use std::time::{Duration, Instant};
 
-        let (control, root) = original_governor();
+        let (_control, root) = original_governor();
         let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
         let profile = ConnectorMetadataMaintenanceIoProfile::try_new(
             NonZeroUsize::new(2).unwrap(),
@@ -2111,7 +2129,8 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let stopped = StopSource::new();
         let new_context = || {
             ConnectorRequestContext::try_new(
@@ -2131,7 +2150,7 @@ mod original_governor_tests {
                 if let Poll::Ready(result) = pending.as_mut().poll(&mut cx) {
                     return result;
                 }
-                source.poll_progress(&root.owner, &mut cx).unwrap();
+                source.poll_progress(&root.statement, &mut cx).unwrap();
             }
             panic!("original metadata reservation did not settle");
         };
@@ -2172,11 +2191,10 @@ mod original_governor_tests {
         reserve(&mut new_work, 1536).unwrap();
         check_live(&mut reserve, 128 + 1536);
         drop(new_work);
-        assert!(source.poll_quiescent(&root.owner, &mut cx).is_ready());
+        assert!(source.poll_quiescent(&root.statement, &mut cx).is_ready());
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        assert_eq!(control.snapshot().root_responsibilities, 0);
+
+        root.statement.settle();
     }
 
     #[test]
@@ -2190,11 +2208,12 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..256 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -2215,7 +2234,7 @@ mod original_governor_tests {
             assert_eq!(original.window_alias().retained_payload_bytes(), 64);
             let mut permit = None;
             for _ in 0..256 {
-                source.poll_progress(&root.owner, &mut cx).unwrap();
+                source.poll_progress(&root.statement, &mut cx).unwrap();
                 if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
                     permit = Some(result.unwrap());
                     break;
@@ -2234,22 +2253,22 @@ mod original_governor_tests {
             drop(actual);
             assert_eq!(original.window_alias().retained_payload_bytes(), 64);
             drop((request, permit));
-            assert!(source.poll_quiescent(&root.owner, &mut cx).is_ready());
+            assert!(source.poll_quiescent(&root.statement, &mut cx).is_ready());
         }
         assert_original_healthy(&source);
         drop(held);
         assert_eq!(original.window_alias().retained_payload_bytes(), 0);
         drop((original, source));
-        root.business.release();
-        root.owner.complete();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
     fn bootstrap_root_payload_and_connector_domains_are_proved_before_ready() {
         let (control, root) = original_governor();
-        let scope = root.owner.scope();
+        let scope = root.statement.clone();
         let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
         let route = SharedDependency::Network(
             novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
@@ -2266,10 +2285,13 @@ mod original_governor_tests {
         .unwrap();
         let source = MetadataIoAdmission::new(scope.clone(), profile, source_bytes).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(matches!(source.root_capacity(), Err(WorkError::NotReady)));
+        assert!(matches!(
+            source.root_capacity(),
+            Err(StatementError::NotReady)
+        ));
         let mut ready = false;
         for _ in 0..256 {
-            if source.poll_progress(&root.owner, &mut cx).unwrap() {
+            if source.poll_progress(&root.statement, &mut cx).unwrap() {
                 ready = true;
                 break;
             }
@@ -2285,7 +2307,7 @@ mod original_governor_tests {
         }
         let mut exited = false;
         for _ in 0..256 {
-            match source.poll_quiescent(&root.owner, &mut cx) {
+            match source.poll_quiescent(&root.statement, &mut cx) {
                 Poll::Ready(result) => {
                     result.unwrap();
                     exited = true;
@@ -2296,10 +2318,10 @@ mod original_governor_tests {
         }
         assert!(exited);
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -2313,11 +2335,12 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..256 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -2346,7 +2369,7 @@ mod original_governor_tests {
         );
         let mut permit = None;
         for _ in 0..256 {
-            source.poll_progress(&root.owner, &mut cx).unwrap();
+            source.poll_progress(&root.statement, &mut cx).unwrap();
             match request.as_mut().poll(&mut cx) {
                 Poll::Pending => {}
                 Poll::Ready(Ok(actual)) => {
@@ -2365,7 +2388,7 @@ mod original_governor_tests {
         drop((permit, request));
         let mut exited = false;
         for _ in 0..256 {
-            match source.poll_quiescent(&root.owner, &mut cx) {
+            match source.poll_quiescent(&root.statement, &mut cx) {
                 Poll::Ready(r) => {
                     r.unwrap();
                     exited = true;
@@ -2376,10 +2399,10 @@ mod original_governor_tests {
         }
         assert!(exited);
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -2393,11 +2416,12 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..256 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -2410,7 +2434,7 @@ mod original_governor_tests {
                 .admitted(),
         );
         assert!(request.as_mut().poll(&mut cx).is_pending());
-        source.poll_progress(&root.owner, &mut cx).unwrap();
+        source.poll_progress(&root.statement, &mut cx).unwrap();
         let permit = match request.as_mut().poll(&mut cx) {
             Poll::Ready(Ok(permit)) => permit,
             _ => panic!("the already positive original payload covers this peak"),
@@ -2444,7 +2468,7 @@ mod original_governor_tests {
             );
             let mut positive = false;
             for _ in 0..256 {
-                source.poll_progress(&root.owner, &mut cx).unwrap();
+                source.poll_progress(&root.statement, &mut cx).unwrap();
                 match extension.as_mut().poll(&mut cx) {
                     Poll::Pending => {}
                     Poll::Ready(Ok(())) => {
@@ -2470,7 +2494,7 @@ mod original_governor_tests {
         drop((permit, request));
         let mut exited = false;
         for _ in 0..256 {
-            match source.poll_quiescent(&root.owner, &mut cx) {
+            match source.poll_quiescent(&root.statement, &mut cx) {
                 Poll::Ready(result) => {
                     result.unwrap();
                     exited = true;
@@ -2481,10 +2505,10 @@ mod original_governor_tests {
         }
         assert!(exited);
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -2520,11 +2544,12 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..256 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -2538,7 +2563,7 @@ mod original_governor_tests {
         );
         let mut permit = None;
         for _ in 0..256 {
-            source.poll_progress(&root.owner, &mut cx).unwrap();
+            source.poll_progress(&root.statement, &mut cx).unwrap();
             if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
                 permit = Some(result.unwrap());
                 break;
@@ -2565,11 +2590,11 @@ mod original_governor_tests {
                 .unwrap()
                 .admitted(),
         );
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::Requested);
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::Requested);
         let mut refusal = None;
         for _ in 0..256 {
-            source.poll_progress(&root.owner, &mut cx).unwrap();
+            source.poll_progress(&root.statement, &mut cx).unwrap();
             match refused.as_mut().poll(&mut cx) {
                 Poll::Ready(Err(error)) => {
                     refusal = Some(error);
@@ -2584,7 +2609,10 @@ mod original_governor_tests {
             ConnectorErrorKind::Cancelled
         ));
         drop(refused);
-        assert!(matches!(source.failure(), Some(WorkError::Cancelled(_))));
+        assert!(matches!(
+            source.failure(),
+            Some(StatementError::Cancelled(_))
+        ));
         assert!(source.health_failure().is_none());
         assert!(
             source
@@ -2612,7 +2640,7 @@ mod original_governor_tests {
         };
         assert!(matches!(
             observed.into_ordinary_failure(),
-            Some(WorkError::Cancelled(_))
+            Some(StatementError::Cancelled(_))
         ));
         assert!(
             source.failure().is_some(),
@@ -2621,7 +2649,7 @@ mod original_governor_tests {
         assert!(source.health_failure().is_none());
         assert!(
             matches!(
-                source.poll_quiescent(&root.owner, &mut cx),
+                source.poll_quiescent(&root.statement, &mut cx),
                 Poll::Ready(Err(_))
             ),
             "legacy callers keep their original business-error contract"
@@ -2635,37 +2663,34 @@ mod original_governor_tests {
         ));
         drop(borrowed);
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        assert!(
-            control.shutdown().is_ok(),
-            "same WC really drains; ordinary refusal is not fake running"
-        );
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
     fn cancellation_before_first_poll_refuses_bootstrap_and_allows_withdrawal() {
         let (control, root) = original_governor();
-        let source = MetadataIoAdmission::for_original_source(&root.owner, vec![]).unwrap();
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::Requested);
+        let source = MetadataIoAdmission::for_original_source(&root.statement, vec![]).unwrap();
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::Requested);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(
-            source.poll_progress(&root.owner, &mut cx),
-            Err(WorkError::Cancelled(_))
+            source.poll_progress(&root.statement, &mut cx),
+            Err(StatementError::Cancelled(_))
         ));
         let exit = source.withdraw_unstarted_in().unwrap().unwrap();
         assert!(matches!(
             exit.into_ordinary_failure(),
-            Some(WorkError::Cancelled(_))
+            Some(StatementError::Cancelled(_))
         ));
         assert!(source.backing_budget.get().is_none());
         drop(source);
-        root.business.release();
-        root.owner.complete();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
@@ -2708,7 +2733,8 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
@@ -2726,7 +2752,7 @@ mod original_governor_tests {
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..256 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -2762,7 +2788,7 @@ mod original_governor_tests {
             if settled.is_some() {
                 break;
             }
-            source.poll_progress(&root.owner, &mut cx).unwrap();
+            source.poll_progress(&root.statement, &mut cx).unwrap();
             if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
                 settled = Some(result);
             }
@@ -2793,12 +2819,12 @@ mod original_governor_tests {
                     == 1
         };
         let held_permit_prevents_exit =
-            permit.is_some() && source.poll_quiescent(&root.owner, &mut cx).is_pending();
+            permit.is_some() && source.poll_quiescent(&root.statement, &mut cx).is_pending();
         let positive_permit = permit.is_some();
         drop((permit, request, context));
         let mut exited = false;
         for _ in 0..256 {
-            match source.poll_quiescent(&root.owner, &mut cx) {
+            match source.poll_quiescent(&root.statement, &mut cx) {
                 Poll::Ready(result) => {
                     result.unwrap();
                     exited = true;
@@ -2809,10 +2835,11 @@ mod original_governor_tests {
         }
         let healthy = source.health_failure().is_none() && source.failure().is_none();
         drop(source);
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
-        control.close_admission();
-        let drained = control.shutdown().is_ok();
+
+        root.statement.settle();
+        control.admission.close();
+        let drained = control.results.snapshot().held_positions == [0; 4]
+            && control.admission.snapshot().admitted_queries == 0;
 
         assert!(
             exited && drained,
@@ -2849,7 +2876,8 @@ mod original_governor_tests {
             vec![SharedDependency::LocalHost],
         )
         .unwrap();
-        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let source =
+            MetadataIoAdmission::new(root.statement.clone(), profile, source_bytes).unwrap();
         let wake = Arc::new(OriginalWake::default());
         let waker = Waker::from(Arc::clone(&wake));
         let mut cx = Context::from_waker(&waker);
@@ -2857,7 +2885,7 @@ mod original_governor_tests {
         // No prebound control or injected payload/grant: progress drives the
         // same Source's actual bootstrap, initial payload and first action.
         for _ in 0..256 {
-            first_ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            first_ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             assert_original_healthy(&source);
             if first_ready {
                 break;
@@ -2879,7 +2907,7 @@ mod original_governor_tests {
             })
             .collect();
         let mut permits: Vec<Option<ConnectorIoPermit>> = (0..8).map(|_| None).collect();
-        source.poll_progress(&root.owner, &mut cx).unwrap();
+        source.poll_progress(&root.statement, &mut cx).unwrap();
         assert_original_healthy(&source);
         {
             let original = source.original.lock().unwrap();
@@ -2890,10 +2918,10 @@ mod original_governor_tests {
         // No driver step or external event occurs here. After registration
         // settles, observing old Waiting replies/Full slots must not wake the
         // same Source forever. In particular Waiting reply polls are pure.
-        source.poll_progress(&root.owner, &mut cx).unwrap();
-        source.poll_progress(&root.owner, &mut cx).unwrap();
+        source.poll_progress(&root.statement, &mut cx).unwrap();
+        source.poll_progress(&root.statement, &mut cx).unwrap();
         let quiet = wake.0.load(Ordering::SeqCst);
-        source.poll_progress(&root.owner, &mut cx).unwrap();
+        source.poll_progress(&root.statement, &mut cx).unwrap();
         assert_eq!(
             wake.0.load(Ordering::SeqCst),
             quiet,
@@ -2904,7 +2932,7 @@ mod original_governor_tests {
         for _ in 0..256 {
             // Only this one original driver proves/grants/reaps. The Source
             // keeps receiving every cell while original requests remain Pending.
-            source.poll_progress(&root.owner, &mut cx).unwrap();
+            source.poll_progress(&root.statement, &mut cx).unwrap();
             assert_original_healthy(&source);
             for index in 0..waiting.len() {
                 let Some(future) = waiting[index].as_mut() else {
@@ -2941,20 +2969,23 @@ mod original_governor_tests {
             );
         }
         assert!(matches!(
-            source.poll_quiescent(&root.owner, &mut cx),
+            source.poll_quiescent(&root.statement, &mut cx),
             Poll::Pending
         ));
         let retained = permits[0].as_ref().unwrap().retain();
         drop(permits);
         drop(waiting);
         assert!(
-            matches!(source.poll_quiescent(&root.owner, &mut cx), Poll::Pending),
+            matches!(
+                source.poll_quiescent(&root.statement, &mut cx),
+                Poll::Pending
+            ),
             "the original retained request alias still prevents true exit"
         );
         drop(retained);
         let mut exited = false;
         for _ in 0..256 {
-            match source.poll_quiescent(&root.owner, &mut cx) {
+            match source.poll_quiescent(&root.statement, &mut cx) {
                 Poll::Ready(result) => {
                     result.unwrap();
                     exited = true;
@@ -2965,12 +2996,9 @@ mod original_governor_tests {
         }
         assert!(exited, "actual original request aliases must all exit");
         drop(source);
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
-        control.close_admission();
-        assert!(
-            control.shutdown().is_ok(),
-            "same unique WC owner must really drain; no ledger reset or fake exit"
-        );
+        root.statement.settle();
+
+        control.admission.close();
+        control.assert_idle();
     }
 }

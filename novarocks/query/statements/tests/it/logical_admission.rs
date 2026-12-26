@@ -27,6 +27,8 @@ use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, FragmentSink, OutputPort, PipelineDopDomain, PlanBuilder,
     PlanVersionId, ResultPort, StagePlacementPolicy,
 };
+use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
+use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
@@ -50,12 +52,9 @@ use novarocks_query::{
         FrozenEstimateUnknownReason, FrozenExecutionDescription, OutputContract,
     },
 };
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 use novarocks_result_types::FrozenRootOutput;
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_workload_control::{
-    CancellationReason, ResultWindowClass, RootWork, WorkCancellationRequester, WorkClass,
-    WorkRequest, WorkloadConfig, WorkloadControl,
-};
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex, Weak},
@@ -72,7 +71,7 @@ struct Executions(Mutex<Table>);
 #[derive(Default)]
 struct Table {
     closed: bool,
-    cancels: Vec<WorkCancellationRequester>,
+    cancels: Vec<StatementContext>,
     tasks: Vec<JoinHandle<LogicalExit>>,
 }
 impl Executions {
@@ -83,7 +82,7 @@ impl Executions {
             std::mem::take(&mut table.cancels)
         };
         for cancel in cancels {
-            let _ = cancel.request(CancellationReason::ServerShutdown);
+            let _ = cancel.cancel(CancellationReason::ServerShutdown);
         }
     }
     async fn join(&self) {
@@ -294,7 +293,7 @@ fn description(internal: bool) -> FrozenExecutionDescription {
 }
 
 struct Service {
-    control: WorkloadControl,
+    control: StatementService,
     _dispatcher: DispatchExecutorOwner,
     supervisor: LogicalExecutionSupervisor,
     client: QueryExecutionClient,
@@ -306,9 +305,8 @@ impl Service {
         Self::with_backend(namespace, Backend::default())
     }
     fn with_backend(namespace: u64, backend: Backend) -> Self {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
         let dispatcher = DispatchExecutorOwner::new();
         let backend = Arc::new(backend);
         let (supervisor, client) = LogicalExecutionSupervisor::new(
@@ -324,7 +322,7 @@ impl Service {
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
             ),
         );
-        control.mark_ready().unwrap();
+        control.admission.open();
         Self {
             control,
             _dispatcher: dispatcher,
@@ -334,10 +332,8 @@ impl Service {
             backend,
         }
     }
-    fn root(&self) -> RootWork {
-        self.control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap()
+    fn root(&self) -> AdmittedQuery {
+        self.control.test_query()
     }
     fn request(&self, port: impl AttemptPreparationPort) -> QueryExecutionRequest {
         self.bind(description(false), port)
@@ -361,14 +357,11 @@ impl Service {
             .shutdown_until(Instant::now() + WAIT)
             .await
             .unwrap();
-        assert_eq!(self.control.snapshot().root_responsibilities, 0);
+
         drop(self.client);
         drop(self.supervisor);
-        self.control.close_admission();
-        self.control
-            .shutdown()
-            .map(drop)
-            .unwrap_or_else(|failure| panic!("workload did not drain: {}", failure.into_parts().0));
+        self.control.admission.close();
+        self.control.assert_idle();
     }
 }
 
@@ -393,21 +386,19 @@ async fn released(material: &Weak<()>) {
 async fn cancellation_answers_an_accepted_start_before_its_placement_returns() {
     let service = Service::new(0x60);
     let root = service.root();
-    let scope = root.owner.scope();
-    let requester = root.owner.cancellation_requester();
+    let scope = root.statement.clone();
+    let requester = root.statement.clone();
     let (port, entered, material) = Held::new();
-    let start = service.client.start(service.request(port), root.owner);
+    let start = service.client.start(service.request(port), root.statement);
     tokio::time::timeout(WAIT, entered.notified())
         .await
         .unwrap();
-    assert_ne!(service.control.snapshot().root_responsibilities, 0);
-    requester
-        .request(CancellationReason::DeadlineExceeded)
-        .unwrap();
+    assert_ne!(service.control.admission.snapshot().admitted_queries, 0);
+    requester.cancel(CancellationReason::DeadlineExceeded);
     let error = refused(start).await;
     assert_eq!(error.kind(), QueryExecutionErrorKind::DeadlineExceeded);
-    root.business.release();
-    scope.wait_released().await;
+
+    scope.settle();
     released(&material).await;
     service.finish().await;
 }
@@ -415,16 +406,15 @@ async fn cancellation_answers_an_accepted_start_before_its_placement_returns() {
 #[tokio::test]
 async fn a_deadline_stops_an_execution_without_a_writer() {
     let service = Service::new(0x61);
-    let root = service
+    let scope = service
         .control
-        .try_begin_root(WorkRequest {
-            class: WorkClass::Query,
-            deadline: Some((Instant::now() + Duration::from_millis(25)).into()),
-        })
-        .unwrap();
-    let scope = root.owner.scope();
+        .statement(Some((Instant::now() + Duration::from_millis(25)).into()));
+    scope.submit(None).unwrap().await.unwrap();
+    let root = novarocks_query::test_support::AdmittedQuery {
+        statement: scope.clone(),
+    };
     let (port, entered, material) = Held::new();
-    let start = service.client.start(service.request(port), root.owner);
+    let start = service.client.start(service.request(port), root.statement);
     tokio::time::timeout(WAIT, entered.notified())
         .await
         .unwrap();
@@ -439,11 +429,11 @@ async fn a_deadline_stops_an_execution_without_a_writer() {
     );
     assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
     assert_eq!(
-        scope.cancellation().unwrap().reason(),
+        scope.cancellation().reason(),
         Some(CancellationReason::DeadlineExceeded)
     );
-    root.business.release();
-    scope.wait_released().await;
+
+    scope.settle();
     released(&material).await;
     service.finish().await;
 }
@@ -452,11 +442,9 @@ async fn a_deadline_stops_an_execution_without_a_writer() {
 async fn admitted_capacity_reaches_placement_and_survives_a_failed_start() {
     let service = Service::new(0x62);
     let root = service.root();
-    let scope = root.owner.scope();
-    let capacity = scope.result_capacity().unwrap();
-    let window = capacity
-        .try_acquire(&scope, ResultWindowClass::Internal)
-        .unwrap();
+    let scope = root.statement.clone();
+    let capacity = service.control.results.clone();
+    let window = scope.results().internal();
     let original = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
     let activity = original.begin_result_activity().unwrap();
     let captured = Arc::new(Mutex::new(None));
@@ -464,14 +452,14 @@ async fn admitted_capacity_reaches_placement_and_survives_a_failed_start() {
         .request(CaptureCapacity(captured.clone()))
         .with_result_capacity(original.clone())
         .unwrap();
-    refused(service.client.start(request, root.owner)).await;
+    refused(service.client.start(request, root.statement)).await;
     let observed = captured.lock().unwrap().take().unwrap();
     assert!(
         observed
             .window_alias()
             .shares_capacity_with(&original.window_alias())
     );
-    assert!(observed.window_alias().is_for_scope(&scope));
+    assert!(observed.window_alias().belongs_to(scope.results()));
     // An activity of the original binding stays visible through the one the
     // placement saw.
     let mut exited = Box::pin(observed.result_activities_exited());
@@ -482,8 +470,8 @@ async fn admitted_capacity_reaches_placement_and_survives_a_failed_start() {
     assert_eq!(capacity.snapshot().held_positions[2], 1);
     drop(observed);
     assert_eq!(capacity.snapshot().held_positions[2], 0);
-    root.business.release();
-    scope.wait_released().await;
+
+    scope.settle();
     service.finish().await;
 }
 
@@ -493,35 +481,33 @@ async fn foreign_runtime_capacity_is_rejected_before_the_backend_opens() {
     let foreign = Service::new(0x64);
     let root = service.root();
     let foreign_root = foreign.root();
-    let scope = root.owner.scope();
-    let foreign_scope = foreign_root.owner.scope();
+    let scope = root.statement.clone();
+    let foreign_scope = foreign_root.statement.clone();
     assert_eq!(
         scope.id(),
         foreign_scope.id(),
         "runtime identity must also be checked"
     );
-    let capacity = foreign_scope.result_capacity().unwrap();
-    let window = capacity
-        .try_acquire(&foreign_scope, ResultWindowClass::Internal)
-        .unwrap();
+    let capacity = foreign_scope.observation().results;
+    let window = foreign_scope.results().internal();
     let original =
         QueryResultCapacityBinding::try_new(&foreign_scope, window.retain_alias()).unwrap();
     let request = service
         .request(Unreachable)
         .with_result_capacity(original.clone())
         .unwrap();
-    let error = refused(service.client.start(request, root.owner)).await;
+    let error = refused(service.client.start(request, root.statement)).await;
     assert_eq!(error.kind(), QueryExecutionErrorKind::InvalidRequest);
     assert!(service.opened().is_empty());
     service.executions.join().await;
     assert_eq!(capacity.snapshot().held_positions[2], 1);
     drop((original, window));
     assert_eq!(capacity.snapshot().held_positions[2], 0);
-    root.business.release();
-    foreign_root.owner.complete();
-    foreign_root.business.release();
-    scope.wait_released().await;
-    foreign_scope.wait_released().await;
+
+    foreign_root.statement.settle();
+
+    scope.settle();
+    foreign_scope.settle();
     service.finish().await;
     foreign.finish().await;
 }
@@ -536,19 +522,20 @@ async fn a_reserved_identity_reaches_the_backend_unchanged() {
         },
     );
     let root = service.root();
-    let scope = root.owner.scope();
+    let scope = root.statement.clone();
     let reserved = service.client.reserve_identity().unwrap();
     let expected = reserved.execution();
-    let start = service
-        .client
-        .start_reserved(service.request(Unreachable), root.owner, reserved);
+    let start =
+        service
+            .client
+            .start_reserved(service.request(Unreachable), root.statement, reserved);
     assert_eq!(
         refused(start).await.kind(),
         QueryExecutionErrorKind::Rejected
     );
     assert_eq!(service.opened(), [expected]);
-    root.business.release();
-    scope.wait_released().await;
+
+    scope.settle();
     service.finish().await;
 }
 
@@ -558,17 +545,18 @@ async fn a_foreign_reservation_is_refused_before_backend_side_effects() {
     let donor = Service::new(0x66);
     let reserved = donor.client.reserve_identity().unwrap();
     let root = service.root();
-    let scope = root.owner.scope();
-    let start = service
-        .client
-        .start_reserved(service.request(Unreachable), root.owner, reserved);
+    let scope = root.statement.clone();
+    let start =
+        service
+            .client
+            .start_reserved(service.request(Unreachable), root.statement, reserved);
     assert_eq!(
         refused(start).await.kind(),
         QueryExecutionErrorKind::InvalidRequest
     );
     assert!(service.opened().is_empty());
-    root.business.release();
-    scope.wait_released().await;
+
+    scope.settle();
     service.finish().await;
     donor.finish().await;
 }
@@ -598,13 +586,13 @@ async fn a_mismatched_internal_registration_is_refused_before_the_backend_opens(
         matches!(wrong_boundary, Err(ref error) if error.kind() == QueryExecutionErrorKind::InvalidRequest)
     );
     let root = service.root();
-    let scope = root.owner.scope();
+    let scope = root.statement.clone();
     let missing = service.bind(description(true), Unreachable);
-    let error = refused(service.client.start(missing, root.owner)).await;
+    let error = refused(service.client.start(missing, root.statement)).await;
     assert_eq!(error.kind(), QueryExecutionErrorKind::InvalidRequest);
     assert!(service.opened().is_empty());
-    root.business.release();
-    scope.wait_released().await;
+
+    scope.settle();
     service.finish().await;
 }
 
@@ -614,24 +602,24 @@ async fn stopping_acceptance_cancels_accepted_starts_and_returns_new_ones_unchan
     let mut accepted = Vec::new();
     for _ in 0..2 {
         let root = service.root();
-        let scope = root.owner.scope();
+        let scope = root.statement.clone();
         let (port, entered, material) = Held::new();
-        let start = service.client.start(service.request(port), root.owner);
+        let start = service.client.start(service.request(port), root.statement);
         tokio::time::timeout(WAIT, entered.notified())
             .await
             .expect("one held placement does not delay the other");
-        accepted.push((start, scope, material, root.business));
+        accepted.push((start, scope, material));
     }
     let late = service.root();
-    let late_scope = late.owner.scope();
+    let late_scope = late.statement.clone();
     service.executions.stop();
-    for (start, scope, material, business) in accepted {
+    for (start, scope, material) in accepted {
         assert_eq!(
             refused(start).await.kind(),
             QueryExecutionErrorKind::Cancelled
         );
-        business.release();
-        scope.wait_released().await;
+
+        scope.settle();
         released(&material).await;
     }
 
@@ -642,7 +630,7 @@ async fn stopping_acceptance_cancels_accepted_starts_and_returns_new_ones_unchan
             .prepare_observed_start(service.request(port), None)
             .unwrap_or_else(|(error, _, _)| panic!("start input: {error}")),
     );
-    let mut owner = Some(late.owner);
+    let mut owner = Some(late.statement);
     let (mut ready, mut exit) = (None, None);
     let error = service
         .client
@@ -651,30 +639,29 @@ async fn stopping_acceptance_cancels_accepted_starts_and_returns_new_ones_unchan
     assert_eq!(error.kind(), QueryExecutionErrorKind::Rejected);
     assert!(input.is_some() && owner.is_some() && ready.is_none() && exit.is_none());
     assert_eq!(material.strong_count(), 1);
-    assert_eq!(late_scope.cancellation().unwrap().reason(), None);
+    assert_eq!(late_scope.cancellation().reason(), None);
 
     // The one-step entry settles the refused work itself, also when that
     // work was cancelled first.
     let owner = owner.take().unwrap();
     owner.cancel(CancellationReason::Requested);
-    owner.complete_after_terminal_cancel_settled();
+    drop(owner);
     drop(input);
-    late.business.release();
-    late_scope.wait_released().await;
+
+    late_scope.settle();
     for cancelled in [false, true] {
         let root = service.root();
-        let scope = root.owner.scope();
-        let cancellation = scope.cancellation().unwrap();
+        let scope = root.statement.clone();
+        let cancellation = scope.cancellation();
         if cancelled {
-            root.owner
-                .cancellation_requester()
-                .request(CancellationReason::DeadlineExceeded)
-                .unwrap();
+            root.statement
+                .clone()
+                .cancel(CancellationReason::DeadlineExceeded);
         }
         let error = refused(
             service
                 .client
-                .start(service.request(Unreachable), root.owner),
+                .start(service.request(Unreachable), root.statement),
         )
         .await;
         assert_eq!(error.kind(), QueryExecutionErrorKind::Rejected);
@@ -682,8 +669,8 @@ async fn stopping_acceptance_cancels_accepted_starts_and_returns_new_ones_unchan
             cancellation.reason(),
             cancelled.then_some(CancellationReason::DeadlineExceeded)
         );
-        root.business.release();
-        scope.wait_released().await;
+
+        scope.settle();
     }
     service.finish().await;
 }

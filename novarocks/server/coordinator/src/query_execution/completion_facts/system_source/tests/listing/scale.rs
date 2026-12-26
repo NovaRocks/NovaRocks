@@ -194,10 +194,10 @@ async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
         .unwrap();
     assert_eq!(names.len(), 1);
     assert_eq!(names.value(0).as_bytes(), input.as_bytes());
-    let held = fixture.control.result_handles().snapshot().current_bytes[1];
+    let held = fixture.control.results.clone().snapshot().current_bytes[1];
     assert!(held >= input.len() as u64);
     drop(snapshot);
-    assert!(fixture.control.result_handles().snapshot().current_bytes[1] < held);
+    assert!(fixture.control.results.clone().snapshot().current_bytes[1] < held);
     assert!(connector.calls().is_empty());
     drop(source);
     fixture.finish(false).await;

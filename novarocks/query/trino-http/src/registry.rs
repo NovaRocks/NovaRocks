@@ -46,7 +46,7 @@ use novarocks_query::{
     session_control::QueryControlService,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
+use novarocks_query_results::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     collections::HashMap,
     sync::{
@@ -1075,9 +1075,9 @@ fn cancel_locked(
     };
     if !control.request_unstarted_client_cancel(entry.registration(), reason.clone()) {
         let reason = if requested == Disposition::ClientCancel {
-            novarocks_workload_control::CancellationReason::ClientCancelRequested
+            novarocks_query_admission::CancellationReason::ClientCancelRequested
         } else {
-            novarocks_workload_control::CancellationReason::ClientDisconnected
+            novarocks_query_admission::CancellationReason::ClientDisconnected
         };
         control.interrupt_client_statement(entry.registration(), reason);
     }
@@ -1201,7 +1201,7 @@ fn settle_client_result(
 ) -> (Option<TrinoQueryError>, Disposition) {
     use novarocks_query::cancellation::StatementFailure;
     use novarocks_query::query_control::{ABANDONED_QUERY, USER_CANCELED};
-    use novarocks_workload_control::CancellationReason;
+    use novarocks_query_admission::CancellationReason;
 
     // Settlement freezes the winning cause and releases the live registration's
     // strong reference. Keep it through classification, including late delivery.
@@ -1340,8 +1340,9 @@ fn timed_envelope<'a>(
         .unwrap_or(now)
         .saturating_duration_since(entry.created);
     let state = if state == "RUNNING"
-        && admission.is_some_and(|a| a.queued_at().is_some() && a.dequeued_at().is_none())
-    {
+        && admission.is_some_and(|a| {
+            a.admission.queued_at().is_some() && a.admission.dequeued_at().is_none()
+        }) {
         "QUEUED"
     } else {
         state

@@ -19,8 +19,11 @@ use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use novarocks_workload_control::DeadlineExpiryHandle;
-use tokio::runtime::Handle;
+use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor, JobScope};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_resource_api::stop::{StopSource, StopToken};
+use std::task::Waker;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::{JoinError, JoinHandle};
 /// A bounded error marker. The original JoinError stays in its supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,14 +32,36 @@ pub(super) struct CoordinatorWorkloadProgressFailed;
 pub(super) struct CoordinatorWorkloadDeadlineSupervisor {
     worker: Option<JoinHandle<()>>,
     worker_failure: Option<JoinError>,
-    stop: Option<tokio::sync::watch::Sender<bool>>,
+    stop: Option<StopSource>,
     shutdown_requested: bool,
     unexpected_exit: bool,
     shutdown_complete: bool,
 }
 impl CoordinatorWorkloadDeadlineSupervisor {
-    pub(super) fn start(runtime: &Handle, deadlines: DeadlineExpiryHandle) -> Self {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
+    pub(super) fn channel() -> (
+        impl Fn(Waker) + Send + Sync + 'static,
+        UnboundedReceiver<Waker>,
+    ) {
+        let (sender, receiver) = unbounded_channel();
+        (
+            move |wake| {
+                if let Err(refused) = sender.send(wake) {
+                    // Only a producer handed off beyond role shutdown can arrive
+                    // here. It retains responsibility for its own notification.
+                    deliver(refused.0);
+                }
+            },
+            receiver,
+        )
+    }
+
+    pub(super) fn start(
+        runtime: &CoordinationExecutor,
+        deadlines: StatementService,
+        notifications: UnboundedReceiver<Waker>,
+    ) -> Self {
+        let stop = StopSource::new();
+        let stopped = stop.view();
         let mut owner = Self {
             worker: None,
             worker_failure: None,
@@ -45,7 +70,12 @@ impl CoordinatorWorkloadDeadlineSupervisor {
             unexpected_exit: false,
             shutdown_complete: false,
         };
-        owner.worker = Some(runtime.spawn(run_original_progress(deadlines, stopped)));
+        owner.worker = Some(runtime.spawn_supervisor(run_original_progress(
+            deadlines,
+            stopped,
+            runtime.jobs().clone(),
+            notifications,
+        )));
         owner
     }
 
@@ -97,11 +127,9 @@ impl CoordinatorWorkloadDeadlineSupervisor {
         Poll::Ready(result)
     }
 
-    /// Call only after the SAME aggregate proved its WC actually drained.
+    /// Stop only after producers have exited or been handed off.
     /// Canceling this await keeps the original join in Self.
-    pub(super) async fn shutdown_after_workload_drained(
-        &mut self,
-    ) -> Result<(), CoordinatorWorkloadProgressFailed> {
+    pub(super) async fn shutdown(&mut self) -> Result<(), CoordinatorWorkloadProgressFailed> {
         if self.worker_failure.is_some() || self.unexpected_exit {
             return Err(CoordinatorWorkloadProgressFailed);
         }
@@ -117,7 +145,7 @@ impl CoordinatorWorkloadDeadlineSupervisor {
         self.stop
             .as_ref()
             .expect("original stop owner")
-            .send_replace(true);
+            .request_stop();
         // poll_exit only takes the original handle after actual join. A
         // canceled borrowed await cannot mark shutdown complete or take it.
         poll_fn(|cx| self.poll_exit(cx)).await?;
@@ -129,7 +157,7 @@ impl CoordinatorWorkloadDeadlineSupervisor {
         self.stop
             .as_ref()
             .expect("original stop owner")
-            .send_replace(true);
+            .request_stop();
         if let Some(worker) = &self.worker {
             worker.abort();
         }
@@ -149,31 +177,57 @@ impl Drop for CoordinatorWorkloadDeadlineSupervisor {
     }
 }
 
+fn deliver(wake: Waker) {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wake.wake())) {
+        tracing::error!("Statement notification callback panicked");
+        drop(panic);
+    }
+}
+
 async fn run_original_progress(
-    deadlines: DeadlineExpiryHandle,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
+    deadlines: StatementService,
+    stopped: StopToken,
+    executor: JobExecutor,
+    mut notifications: UnboundedReceiver<Waker>,
 ) {
+    let mut jobs: JobScope<(), ()> = JobScope::new(|_| {
+        novarocks_process_stop::stop(
+            novarocks_process_stop::Category::SharedCorruption,
+            "statement_notifications",
+            "lost the statement notification supervisor",
+        )
+    });
+    let clock = deadlines.run_deadlines(stopped);
+    tokio::pin!(clock);
     loop {
-        if *stopped.borrow() {
-            return;
-        }
-        deadlines.expire_deadlines();
-        // Capture the revision before reading the frontier, so installing an
-        // earlier deadline cannot be missed between inspection and sleep.
-        let marker = deadlines.progress_revision();
-        let next = deadlines.next_deadline();
         tokio::select! {
-            changed = stopped.changed() => {
-                if changed.is_err() || *stopped.borrow() { return; }
-            }
-            _ = deadlines.wait_state_change(marker) => {}
-            _ = async {
-                if let Some(when) = next {
-                    tokio::time::sleep_until(when).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {}
+            _ = &mut clock => break,
+            Some(waker) = notifications.recv() => dispatch(&mut jobs,&executor,waker),
+            Some(((),result)) = jobs.next(), if !jobs.is_empty() => observe(result),
         }
     }
+    notifications.close();
+    while let Some(waker) = notifications.recv().await {
+        dispatch(&mut jobs, &executor, waker);
+    }
+    while let Some(((), result)) = jobs.next().await {
+        observe(result);
+    }
+}
+
+fn observe(result: Result<(), JoinError>) {
+    if let Err(error) = result {
+        tracing::error!(%error, "Statement notification job did not return");
+    }
+}
+
+fn dispatch(jobs: &mut JobScope<(), ()>, executor: &JobExecutor, wake: Waker) {
+    // Every registration supplies one already admitted notification. The
+    // runtime's blocking pool queues it when no worker is immediately free.
+    // This scope stays open until the receiver has been drained. A callback
+    // must never run on the deadline driver, even during shutdown.
+    assert!(
+        jobs.spawn_blocking(executor, (), move || deliver(wake))
+            .is_ok()
+    );
 }

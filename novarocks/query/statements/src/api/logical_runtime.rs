@@ -17,6 +17,7 @@
 
 //! Query application contracts for an installed logical execution.
 
+use crate::cancellation::deadlines::StatementContext;
 pub use crate::coordination::LogicalRegistryCommit;
 use crate::coordination::executor::ConsumerObservationPort;
 use crate::coordination::executor::LogicalExecutors;
@@ -29,7 +30,6 @@ use novarocks_logical_execution::{
     input::{InternalRequest, LogicalInput, RegistryClose, RelayRequest},
     start::{LogicalStart, StartRefusal},
 };
-use novarocks_workload_control::WorkCancellationRequester;
 use std::{
     future::Future,
     pin::Pin,
@@ -188,7 +188,7 @@ pub trait InstalledLogicalExecution: Send + Sync {
 /// One accepted execution. Its task runs until the execution has ended.
 pub struct AcceptedExecution {
     /// Shutdown uses this until the writer is installed.
-    pub cancel: WorkCancellationRequester,
+    pub cancel: StatementContext,
     pub task: BoxFuture<'static, LogicalExit>,
 }
 

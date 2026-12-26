@@ -19,12 +19,13 @@
 //!
 //! SQL publishes immutable typed needs and consumes exact fact batches. This
 //! module owns the asynchronous application loop around that pure protocol,
-//! statement cancellation, the admitted `WorkScope`, and publication of the
+//! statement cancellation, the admitted `StatementContext`, and publication of the
 //! validated immutable plan candidate. Connector handles, DTOs, task
 //! placement, encoders, and runtime objects remain outside this boundary.
 
 use std::{fmt, sync::Arc, time::Instant};
 
+use crate::cancellation::deadlines::{CancellationView, StatementContext};
 use async_trait::async_trait;
 use novarocks_physical_plan::{
     ConstantReferenceError, PhysicalPlan, PlanConstructionError, validate_plan_observed,
@@ -34,7 +35,6 @@ use novarocks_sql::compiler::{
     SqlDisplayAnnotation, SqlDisplayIntent, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch,
     render_completed_plan, render_completed_plan_tree_with_display,
 };
-use novarocks_workload_control::{CancellationView, WorkScope};
 
 use super::runtime_access::{
     CompletedPlanWithAccess, FinalPlanAccessError, FrozenReadAccess, ReadAccessSink,
@@ -357,7 +357,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
     pub async fn complete(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
@@ -377,7 +377,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
     pub async fn bind(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<AuthorizedCompletion> {
@@ -385,10 +385,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         if let Err(error) = scope.check() {
             return Ok(Err(governance_error(error)));
         }
-        let cancellation = match scope.cancellation() {
-            Ok(cancellation) => cancellation,
-            Err(error) => return Ok(Err(governance_error(error))),
-        };
+        let cancellation = scope.cancellation();
         let mut progress = match cpu.start(request).await? {
             Ok(progress) => progress,
             Err(error) => return Ok(Err(error)),
@@ -435,7 +432,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         &self,
         authorized: AuthorizedCompletion,
         workers: novarocks_sql::compiler::OptimizerWorkerCount,
-        scope: &WorkScope,
+        scope: &StatementContext,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
@@ -458,14 +455,11 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         &self,
         mut progress: SqlCompileProgress,
         control: novarocks_sql::compiler::SqlCompileControl,
-        scope: &WorkScope,
+        scope: &StatementContext,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
-        let cancellation = match scope.cancellation() {
-            Ok(cancellation) => cancellation,
-            Err(error) => return Ok(Err(governance_error(error))),
-        };
+        let cancellation = scope.cancellation();
         loop {
             if let Err(error) = scope.check() {
                 return Ok(Err(governance_error(error)));
@@ -576,7 +570,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
     pub(crate) async fn complete_for_test(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
     ) -> Result<CompletedPlanWithAccess<A>, FinalPlanCompletionFailure<A>> {
         let taken = ReadAccessSink::new();
         let candidate = self
@@ -718,7 +712,7 @@ fn access_error(error: FinalPlanAccessError) -> FinalPlanCompletionError {
     }
 }
 
-fn governance_error(error: novarocks_workload_control::WorkError) -> FinalPlanCompletionError {
+fn governance_error(error: crate::statement_error::StatementError) -> FinalPlanCompletionError {
     FinalPlanCompletionError::Source {
         source: novarocks_execution_types::failure::SharedFailureCause::from_static_detail(
             error,

@@ -27,12 +27,13 @@ use crate::query_execution::{
     internal_result_cpu::InternalResultCpuOwner, maintenance::io_admission::MetadataIoAdmission,
 };
 use crate::wake::StatusIntakeWake;
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     cancellation::QueryCancellationView,
     cpu::CoordinatorCpuExecutorConfig,
     view::{QueryViewService, ViewService},
 };
-use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+use novarocks_query_admission::AdmissionConfig;
 use std::{
     future::Future,
     num::NonZeroUsize,
@@ -62,12 +63,14 @@ async fn with_gate(
         &'a ConnectorRequestContext,
     ) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
-    let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: 8,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
+    let mut control = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: 8,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
 
     let mut cpu = InternalResultCpuOwner::try_new(
         CoordinatorCpuExecutorConfig::new(
@@ -77,15 +80,12 @@ async fn with_gate(
         &mut control,
     )
     .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .root_admission()
-        .try_begin_root(WorkRequest::new(WorkClass::Management))
-        .unwrap();
-    let scope = root.owner.scope();
-    let admission = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let admission = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
     component_watchdog(std::future::poll_fn(|cx| {
-        if admission.poll_progress(&root.owner, cx).unwrap() {
+        if admission.poll_progress(&root.statement, cx).unwrap() {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -109,7 +109,7 @@ async fn with_gate(
             cpu: cpu.runtime(),
             scope: scope.clone(),
             window: window.clone(),
-            cancellation: QueryCancellationView::governed(scope.cancellation().unwrap(), None),
+            cancellation: QueryCancellationView::governed(scope.cancellation(), None),
             runtime: tokio::runtime::Handle::current(),
             wake: Arc::new(Wake),
         },
@@ -130,8 +130,8 @@ async fn with_gate(
     drop(capacity);
     drop(admission);
     drop(scope);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(control);
     cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
         .await

@@ -21,8 +21,9 @@
 use crate::api::logical_runtime::{
     LogicalFactSource, LogicalFuture, LogicalHostFact, LogicalSourceClosed,
 };
+use crate::cancellation::deadlines::CancellationView;
 use novarocks_logical_execution::cancel::LogicalCancellationReason;
-use novarocks_workload_control::{CancellationReason, CancellationView};
+use novarocks_query_admission::CancellationReason;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
@@ -89,7 +90,7 @@ pub(super) fn project_reason(reason: CancellationReason) -> LogicalCancellationR
             LogicalCancellationReason::CoordinatorDrainDeadlineExceeded
         }
         R::ServerShutdown => LogicalCancellationReason::ServerShutdown,
-        R::OwnerDropped => LogicalCancellationReason::OwnerDropped,
+        R::StatementAbandoned => LogicalCancellationReason::OwnerDropped,
         R::Requested => LogicalCancellationReason::Requested,
         R::ClientCancelRequested => LogicalCancellationReason::ClientCancelRequested,
         R::ClientDisconnected => LogicalCancellationReason::ClientDisconnected,

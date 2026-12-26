@@ -10,6 +10,7 @@ use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, DiscoveryColumnProjection, DiscoveryTableColumnsUnavailable,
 };
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     sql::{
         catalog::SessionCatalogService,
@@ -21,12 +22,12 @@ use novarocks_query::{
     },
     system_tables::SystemTableLookup,
 };
+use novarocks_query_results::ResultPayloadBytes;
 use novarocks_scalar_types::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
 use novarocks_sql::system_table::{
     StatementSystemRelation, SystemTableBinding, SystemTableColumn, SystemTableDeclaration,
 };
 use novarocks_sql_parser::{Span, ast};
-use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 
 pub(crate) struct ShowInput {
     pub(crate) action: TrinoShowAction,
@@ -653,7 +654,7 @@ struct ShowRowsBuilder {
 }
 
 fn overflow() -> CoordinatorQueryCompilerError {
-    show_connector_error(work_error(WorkError::ArithmeticOverflow))
+    show_connector_error(work_error(StatementError::ArithmeticOverflow))
 }
 
 impl ShowRowsBuilder {
@@ -668,11 +669,14 @@ impl ShowRowsBuilder {
             .capacity
             .try_window_alias()
             .and_then(|window| {
-                window.track_payload_bytes(
-                    u64::try_from(layout.size()).map_err(|_| WorkError::ArithmeticOverflow)?,
-                )
+                window
+                    .track_payload_bytes(
+                        u64::try_from(layout.size())
+                            .map_err(|_| StatementError::ArithmeticOverflow)?,
+                    )
+                    .map_err(StatementError::from)
             })
-            .map_err(|error| show_connector_error(work_error(error)))?;
+            .map_err(|error| show_connector_error(work_error(error.into())))?;
         Ok(Self {
             kind,
             rows: Vec::with_capacity(count),
@@ -704,7 +708,7 @@ impl ShowRowsBuilder {
     fn reserve_text(&mut self, bytes: usize) -> Result<(), CoordinatorQueryCompilerError> {
         self.bytes
             .try_grow(u64::try_from(bytes).map_err(|_| overflow())?)
-            .map_err(|error| show_connector_error(work_error(error)))
+            .map_err(|error| show_connector_error(work_error(error.into())))
     }
 
     fn text_row(&mut self, values: &[&str]) -> Result<(), CoordinatorQueryCompilerError> {

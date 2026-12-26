@@ -25,7 +25,7 @@ use novarocks_query::{
         QueryControlPort, SessionIdentity, SessionToken,
     },
 };
-use novarocks_workload_control::CancellationReason;
+use novarocks_query_admission::CancellationReason;
 use std::sync::Arc;
 
 fn register(control: &QueryApplicationControl, principal: &str) -> SessionToken {
@@ -45,13 +45,7 @@ async fn final_error_competes_with_cancellation_and_preserves_its_original_clock
     let session = register(&control, "root");
     for cancel_first in [false, true] {
         let owner = service
-            .begin_queued_governed_query_statement(
-                session,
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
             .await
             .unwrap();
         let decision = owner.decision().clone();
@@ -100,7 +94,7 @@ async fn sealed_statement_accepts_only_real_delivery_failure() {
     let mut owner = service
         .begin_queued_governed_query_statement(
             session,
-            &workload.root_admission(),
+            &workload.clone(),
             Some(tokio::time::Instant::now() + std::time::Duration::from_millis(5)),
             None,
             None,
@@ -134,13 +128,7 @@ async fn freeze_retains_original_operation_evidence_and_rejects_late_handoffs() 
     let (control, service, workload) = governed_control();
     let session = register(&control, "root");
     let mut owner = service
-        .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
         .await
         .unwrap();
     let decision = owner.decision().clone();
@@ -237,13 +225,7 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
     let (control, service, workload) = governed_control();
     let session = register(&control, "root");
     let mut statement = service
-        .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
         .await
         .unwrap();
     let original = statement.decision().clone();
@@ -257,13 +239,7 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
     assert_eq!(service.cut_statement(&original, None).unwrap().first, first);
     assert!(service.cut_statement(&original, None).is_none());
     let next = service
-        .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
         .await
         .unwrap();
     assert_ne!(next.token(), original.token());
@@ -271,9 +247,9 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
     statement.restore_execution_owner(loan);
     assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
     assert!(next.decision().first().is_none());
-    assert_eq!(workload.snapshot().admitted_queries, 1);
+    assert_eq!(workload.admission.snapshot().admitted_queries, 1);
     next.finish();
-    assert_eq!(workload.snapshot().admitted_queries, 0);
+    assert_eq!(workload.admission.snapshot().admitted_queries, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -312,11 +288,11 @@ async fn final_business_error_prevents_a_management_receipt_before_execution_exi
         .unwrap();
     assert!(receipt.is_none());
     assert!(service.client_query_cancellation(&registration).is_none());
-    assert_eq!(workload.snapshot().admitted_queries, 1);
+    assert_eq!(workload.admission.snapshot().admitted_queries, 1);
     decision.due().await;
     let cut = service.cut_statement(&decision, None).unwrap();
-    assert_eq!(workload.snapshot().admitted_queries, 0);
-    original.complete();
+    assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+    drop(original);
     assert_eq!(decision.first(), Some(cut.first));
     assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
 }
@@ -329,7 +305,7 @@ async fn statement_supervision_wakes_the_original_token_at_the_bound_deadline() 
     let owner = service
         .begin_queued_governed_query_statement(
             session,
-            &workload.root_admission(),
+            &workload.clone(),
             Some(deadline),
             Some(5000),
             None,

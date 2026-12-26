@@ -82,7 +82,7 @@ struct State {
     local_close: LocalClosePhase,
     receipt: Option<Result<(), QueryExecutionError>>,
     domain_failure: Option<InternalDomainFailure>,
-    cpu_admission_failure: Option<novarocks_workload_control::WorkError>,
+    cpu_admission_failure: Option<novarocks_query::statement_error::StatementError>,
 }
 
 /// This object belongs to the registered consumer/statement holder, outside
@@ -106,9 +106,7 @@ impl DomainCpuCustody {
         runtime: CoordinatorDataRuntime,
         cancellation: QueryCancellationView,
     ) -> Result<Arc<Self>, QueryExecutionError> {
-        if binding.is_root_backed_internal()
-            && binding.window_alias().is_for_scope(binding.root_scope())
-        {
+        if binding.window_alias().is_preparation() {
             return Err(domain_error(
                 "internal CPU work requires a live execution stage",
             ));
@@ -603,8 +601,8 @@ mod tests {
         custody.join_closed().await.unwrap();
         drop(custody);
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -718,8 +716,8 @@ mod tests {
         binding.result_activities_exited().await;
         drop(custody);
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -877,8 +875,8 @@ mod tests {
         assert!(dropped.load(Ordering::Acquire));
         drop(custody);
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -895,24 +893,27 @@ pub(crate) mod root_action_tests {
     use super::*;
     use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
     use crate::query_execution::statistics::StatisticsRootResultDecoder;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
-    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
     use std::{
         future::Future,
         num::NonZeroU64,
         task::Waker,
         time::{Duration, Instant},
     };
-    pub(crate) fn root_control(cpu_owner: &mut InternalResultCpuOwner) -> WorkloadControl {
+    pub(crate) fn root_control(cpu_owner: &mut InternalResultCpuOwner) -> StatementService {
         let count = 8;
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: count,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: count,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
         cpu_owner.bind_for_test_before_ready(&mut control).unwrap();
-        control.mark_ready().unwrap();
+        control.admission.open();
         control
     }
     async fn within_timeout<F: Future>(future: F) -> F::Output {
@@ -974,14 +975,11 @@ pub(crate) mod root_action_tests {
         let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let control = root_control(&mut cpu_owner);
         let cpu = cpu_owner.runtime();
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let root_scope = work.owner.scope();
-        let stage = root_scope.child_inherited().unwrap();
-        let stage_scope = stage.scope();
-        let binding =
-            QueryResultCapacityBinding::from_internal_computation(&root_scope, &stage).unwrap();
+        let work = control.test_query();
+        let root_scope = work.statement.clone();
+        let stage = root_scope.clone();
+        let stage_scope = stage.clone();
+        let binding = QueryResultCapacityBinding::internal(&root_scope).unwrap();
         let cancellation = QueryCancellationSource::new();
         let custody = DomainCpuCustody::try_new(
             InternalDomainState::Statistics(StatisticsRootResultDecoder::for_test_with_capacity(
@@ -1281,7 +1279,7 @@ pub(crate) mod root_action_tests {
             // the old Root payload remain live. No receipt is forged.
             stage_scope.check().unwrap();
             root_scope.check().unwrap();
-            assert!(binding.window_alias().is_for_root_scope(&root_scope));
+            assert!(binding.window_alias().belongs_to(root_scope.results()));
             drop(
                 binding
                     .window_alias()
@@ -1323,9 +1321,9 @@ pub(crate) mod root_action_tests {
         }
         drop(custody);
         drop(binding);
-        stage.complete();
-        work.owner.complete();
-        work.business.release();
+        drop(stage);
+        work.statement.settle();
+
         cpu_owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

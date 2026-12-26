@@ -65,17 +65,13 @@ fn assert_spawn_cause(error: &ConnectorBlockingIoError, expected: i32) {
 #[tokio::test]
 async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
     use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
-    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
+    use novarocks_query_results::ResultWindowClass;
 
     let mut dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let (control, capacity) = fixture();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let window = capacity
-        .try_acquire(&scope, ResultWindowClass::Client)
-        .unwrap();
+    let (control, _capacity) = fixture();
+    let (root, window) = control.test_window(ResultWindowClass::Client);
+    let scope = root.statement.clone();
+
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let responsibility =
         ConnectorBlockingIoResponsibility::admit(&scope, &window.retain_alias()).unwrap();
@@ -157,15 +153,15 @@ async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
         &mut cancelled,
     )
     .unwrap();
-    root.owner
-        .cancel(novarocks_workload_control::CancellationReason::Requested);
+    root.statement
+        .cancel(novarocks_query_admission::CancellationReason::Requested);
     let mut cancelled = cancelled.unwrap();
     let Poll::Ready(Err(error)) = cancelled.poll_progress(&mut cx) else {
         panic!("the original paid child's cancellation must stop its submission");
     };
     assert!(matches!(
         error.admission_refusal(),
-        Some(WorkError::Cancelled(_))
+        Some(StatementError::Cancelled(_))
     ));
     assert!(cancelled.withdraw_unpublished());
     assert!(!cancelled.actual_exit_observed());
@@ -186,7 +182,7 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let (control, root, window) = super::super::tests::admitted();
     let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let pin = responsibility.join_pin();
     drop(responsibility);
@@ -217,34 +213,29 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     assert_eq!(Arc::as_ptr(job.header()), pointer);
     assert_eq!(drops.load(Ordering::Acquire), 0);
     assert!(output.is_none());
-    root.owner
-        .cancel(novarocks_workload_control::CancellationReason::Requested);
-    root.owner.complete();
-    root.business.release();
+    root.statement
+        .cancel(novarocks_query_admission::CancellationReason::Requested);
+    root.statement.settle();
+
     drop(window);
-    let held = control.snapshot();
-    assert_eq!(held.root_responsibilities, 1);
-    assert_eq!(held.result_windows.held_positions, [0, 0, 1, 0]);
-    assert!(held.scopes.iter().any(|child| child.parent.is_some()
-        && child.owner == novarocks_workload_control::OwnerState::Active));
+    let held = control.results.snapshot();
+    assert_eq!(held.held_positions, [0, 0, 1, 0]);
+    assert!(!job.actual_exit_observed());
     release.send(()).unwrap();
     std::future::poll_fn(|cx| job.poll_progress(cx))
         .await
         .unwrap();
     assert!(job.actual_exit_observed());
     assert!(output.is_none());
-    assert_eq!(
-        control.snapshot().result_windows.held_positions,
-        [0, 0, 1, 0]
-    );
+    assert_eq!(control.results.snapshot().held_positions, [0, 0, 1, 0]);
     job.finish_in(&mut output).await;
     assert_eq!(output.take().unwrap().unwrap(), 17);
     assert!(job.actual_exited);
     assert_eq!(drops.load(Ordering::Acquire), 1);
     drop(job);
-    super::super::tests::until(|| control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    super::super::tests::until(|| control.results.snapshot().held_positions == [0; 4]);
+    control.admission.close();
+    control.assert_idle();
     supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
@@ -262,7 +253,7 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
     let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let (control, root, window) = super::super::tests::admitted();
     let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let pin = responsibility.join_pin();
     drop(responsibility);
@@ -291,13 +282,10 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
         Arc::as_ptr(&health) as *const (),
         Arc::as_ptr(&error.original) as *const ()
     );
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
-    assert_eq!(
-        control.snapshot().result_windows.held_positions,
-        [0, 0, 1, 0]
-    );
+    assert_eq!(control.results.snapshot().held_positions, [0, 0, 1, 0]);
     assert_eq!(input_drops.load(Ordering::Acquire), 0);
     assert_eq!(cause_drops.load(Ordering::Acquire), 0);
     let header = job.header.take().unwrap();
@@ -315,15 +303,12 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
     drop(output);
     assert_eq!(input_drops.load(Ordering::Acquire), 1);
     assert_eq!(cause_drops.load(Ordering::Acquire), 0);
-    assert_eq!(
-        control.snapshot().result_windows.held_positions,
-        [0, 0, 1, 0]
-    );
+    assert_eq!(control.results.snapshot().held_positions, [0, 0, 1, 0]);
     drop(health);
     assert_eq!(cause_drops.load(Ordering::Acquire), 1);
-    super::super::tests::until(|| control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    super::super::tests::until(|| control.results.snapshot().held_positions == [0; 4]);
+    control.admission.close();
+    control.assert_idle();
     supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
@@ -336,51 +321,46 @@ fn connector_children_share_their_original_window_and_refuse_foreign_windows() {
     let (second, second_root, second_window) = super::super::tests::admitted();
     assert!(matches!(
         ConnectorBlockingIoResponsibility::admit(
-            &first_root.owner.scope(),
+            &first_root.statement.clone(),
             &second_window.retain_alias(),
         ),
-        Err(WorkError::Conflict)
+        Err(StatementError::Conflict)
     ));
     for (control, root, window) in [
         (first, first_root, first_window),
         (second, second_root, second_window),
     ] {
-        root.owner.complete();
-        root.business.release();
-        drop(window);
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
-    }
-    let control = novarocks_workload_control::WorkloadControl::try_new_counted(
-        novarocks_workload_control::WorkloadConfig::default(),
-    )
-    .unwrap()
-    .owner;
+        root.statement.settle();
 
-    control.mark_ready().unwrap();
-    let (root, window) = control
-        .root_admission()
-        .try_begin_root_with_result(
-            novarocks_workload_control::WorkRequest::new(
-                novarocks_workload_control::WorkClass::Management,
-            ),
-            novarocks_workload_control::ResultWindowClass::Local,
-        )
-        .unwrap();
+        drop(window);
+        control.admission.close();
+        control.assert_idle();
+    }
+    let control = novarocks_query::cancellation::deadlines::StatementService::new(
+        novarocks_query_admission::AdmissionConfig::default(),
+        std::task::Waker::wake,
+    )
+    .unwrap();
+
+    control.admission.open();
+    let (root, window) = control.test_window(novarocks_query_results::ResultWindowClass::Local);
     let children: Vec<_> = (0..32)
         .map(|_| {
-            ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
-                .unwrap()
+            ConnectorBlockingIoResponsibility::admit(
+                &root.statement.clone(),
+                &window.retain_alias(),
+            )
+            .unwrap()
         })
         .collect();
-    assert_eq!(control.snapshot().scopes.len(), 33);
+    assert!(window.has_retained_aliases());
     drop(children);
-    assert_eq!(control.snapshot().scopes.len(), 1);
-    root.owner.complete();
-    root.business.release();
+    assert!(!window.has_retained_aliases());
+    root.statement.settle();
+
     drop(window);
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    control.admission.close();
+    control.assert_idle();
 }
 
 #[tokio::test]

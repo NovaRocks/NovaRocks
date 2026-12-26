@@ -107,7 +107,7 @@ pub(super) fn prepare_metadata_action(
             format!("maintenance result custody refused: {error:?}"),
         )
     })?;
-    if !origin.is_for_scope(command_context.scope()) {
+    if !origin.belongs_to(command_context.scope().results()) {
         return Err(CommandError::new(
             CommandErrorKind::Conflict,
             "maintenance contexts belong to different original scopes",
@@ -128,7 +128,7 @@ struct MetadataMaintenanceAction {
     output: Option<crate::table_maintenance::result::StepOutput>,
     family: novarocks_result_types::ClientPresentationFamily,
     call: MaintenanceCommandCall,
-    origin: novarocks_workload_control::ResultWindowAlias,
+    origin: novarocks_query_results::ResultWindowAlias,
     started: bool,
     result: Option<
         Result<MaintenanceStatementResult, novarocks_table_maintenance::runtime::TerminalError>,
@@ -140,7 +140,7 @@ impl MetadataMaintenanceAction {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(internal_error(
                 "maintenance action has a foreign original owner",
             )));

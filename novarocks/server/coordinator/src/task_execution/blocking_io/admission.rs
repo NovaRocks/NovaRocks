@@ -15,33 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A scan or metadata operation creates its child only when it starts.
+//! Retain the original input until the operation is accepted or withdrawn.
 use super::ConnectorBlockingIoResponsibility;
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_results::ResultWindowAlias;
 
 pub(crate) struct ConnectorBlockingIoAdmission {
-    parent: WorkScope,
+    statement: StatementContext,
     window: Option<ResultWindowAlias>,
 }
 
 impl ConnectorBlockingIoResponsibility {
     pub(crate) fn request(
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: &ResultWindowAlias,
-    ) -> Result<ConnectorBlockingIoAdmission, WorkError> {
-        if !window.is_for_scope(scope) {
-            return Err(WorkError::Conflict);
+    ) -> Result<ConnectorBlockingIoAdmission, StatementError> {
+        if !window.belongs_to(scope.results()) {
+            return Err(StatementError::Conflict);
         }
         Ok(ConnectorBlockingIoAdmission {
-            parent: scope.clone(),
-            window: Some(window.try_clone()?),
+            statement: scope.clone(),
+            window: Some(window.clone()),
         })
     }
 }
 
 impl ConnectorBlockingIoAdmission {
-    pub(crate) fn take(&mut self) -> Result<ConnectorBlockingIoResponsibility, WorkError> {
-        let window = self.window.take().ok_or(WorkError::Released)?;
-        ConnectorBlockingIoResponsibility::admit(&self.parent, &window)
+    pub(crate) fn take(&mut self) -> Result<ConnectorBlockingIoResponsibility, StatementError> {
+        let window = self.window.take().ok_or(StatementError::Released)?;
+        ConnectorBlockingIoResponsibility::admit(&self.statement, &window)
     }
 }

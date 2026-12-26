@@ -52,7 +52,7 @@ pub enum QueryCancellationReason {
     },
     /// One planning segment reached the statement's planning limit.
     PlanningTimeExceeded {
-        limit: novarocks_workload_control::PlanningTimeLimit,
+        limit: novarocks_query_admission::PlanningTimeLimit,
     },
     /// The bounded FE-local drain deadline expired before the attempt
     /// completed. This remains distinct from an ordinary statement deadline.
@@ -129,14 +129,14 @@ pub struct QueryCancellationView {
 enum QueryCancellationViewInner {
     Legacy(Arc<QueryCancellationState>),
     Governed {
-        view: novarocks_workload_control::CancellationView,
+        view: crate::cancellation::deadlines::CancellationView,
         timeout_ms: Option<u64>,
     },
 }
 
 impl QueryCancellationView {
     pub fn governed(
-        view: novarocks_workload_control::CancellationView,
+        view: crate::cancellation::deadlines::CancellationView,
         timeout_ms: Option<u64>,
     ) -> Self {
         Self {
@@ -184,15 +184,13 @@ impl QueryCancellationView {
     #[cfg(test)]
     pub(crate) fn governed_timeout_for_scope(
         &self,
-        scope: &novarocks_workload_control::WorkScope,
-    ) -> Result<Option<u64>, novarocks_workload_control::WorkError> {
+        scope: &crate::cancellation::deadlines::StatementContext,
+    ) -> Result<Option<u64>, crate::statement_error::StatementError> {
         match &self.inner {
-            QueryCancellationViewInner::Governed { view, timeout_ms }
-                if view.is_for_scope(scope) =>
-            {
+            QueryCancellationViewInner::Governed { view, timeout_ms } if view.belongs_to(scope) => {
                 Ok(governed_timeout_ms(view, *timeout_ms))
             }
-            _ => Err(novarocks_workload_control::WorkError::Conflict),
+            _ => Err(crate::statement_error::StatementError::Conflict),
         }
     }
 
@@ -260,7 +258,7 @@ impl QueryCancellationView {
 }
 
 pub(crate) fn governed_timeout_ms(
-    view: &novarocks_workload_control::CancellationView,
+    view: &crate::cancellation::deadlines::CancellationView,
     fixed_timeout_ms: Option<u64>,
 ) -> Option<u64> {
     view.configured_timeout()
@@ -269,51 +267,51 @@ pub(crate) fn governed_timeout_ms(
 }
 
 fn governed_reason(
-    reason: novarocks_workload_control::CancellationReason,
+    reason: novarocks_query_admission::CancellationReason,
     timeout_ms: Option<u64>,
 ) -> QueryCancellationReason {
     match reason {
-        novarocks_workload_control::CancellationReason::ClusterMemory(reason) => {
+        novarocks_query_admission::CancellationReason::ClusterMemory(reason) => {
             QueryCancellationReason::ClusterMemory(reason)
         }
-        novarocks_workload_control::CancellationReason::ExplicitKill { requester_session } => {
+        novarocks_query_admission::CancellationReason::ExplicitKill { requester_session } => {
             QueryCancellationReason::ExplicitKill {
                 requester_session: crate::session_control::ClientSessionKey::new(requester_session)
                     .expect("registered requester session is nonzero"),
             }
         }
-        novarocks_workload_control::CancellationReason::ExplicitKillConnection {
+        novarocks_query_admission::CancellationReason::ExplicitKillConnection {
             requester_session,
         } => QueryCancellationReason::ExplicitKillConnection {
             requester_session: crate::session_control::ClientSessionKey::new(requester_session)
                 .expect("registered requester session is nonzero"),
         },
-        novarocks_workload_control::CancellationReason::ClientCancelRequested => {
+        novarocks_query_admission::CancellationReason::ClientCancelRequested => {
             QueryCancellationReason::ClientCancelRequested
         }
-        novarocks_workload_control::CancellationReason::ClientDisconnected => {
+        novarocks_query_admission::CancellationReason::ClientDisconnected => {
             QueryCancellationReason::ClientDisconnected
         }
-        novarocks_workload_control::CancellationReason::DeadlineExceeded => {
+        novarocks_query_admission::CancellationReason::DeadlineExceeded => {
             QueryCancellationReason::DeadlineExceeded {
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
         }
-        novarocks_workload_control::CancellationReason::PlanningTimeExceeded { limit } => {
+        novarocks_query_admission::CancellationReason::PlanningTimeExceeded { limit } => {
             QueryCancellationReason::PlanningTimeExceeded { limit }
         }
-        novarocks_workload_control::CancellationReason::CoordinatorDrainDeadlineExceeded => {
+        novarocks_query_admission::CancellationReason::CoordinatorDrainDeadlineExceeded => {
             QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
         }
-        novarocks_workload_control::CancellationReason::ServerShutdown => {
+        novarocks_query_admission::CancellationReason::ServerShutdown => {
             QueryCancellationReason::ServerShutdown
         }
-        novarocks_workload_control::CancellationReason::Requested => {
+        novarocks_query_admission::CancellationReason::Requested => {
             QueryCancellationReason::ExecutionCancellationRequested
         }
-        novarocks_workload_control::CancellationReason::OwnerDropped => {
+        novarocks_query_admission::CancellationReason::StatementAbandoned => {
             QueryCancellationReason::ExecutionOwnerDropped
         }
     }

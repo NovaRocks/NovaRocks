@@ -46,7 +46,7 @@ pub use diagnostic::DiagnosticServer;
 pub use listeners::test_http;
 pub use listeners::{PrimaryHttpConfig, PrimaryHttpServers};
 mod transport;
-pub use transport::mark_result_poll;
+pub use transport::{InterruptConnection, mark_result_poll};
 
 pub use metrics::ManagementWork;
 pub use metrics::encode_metrics_json;

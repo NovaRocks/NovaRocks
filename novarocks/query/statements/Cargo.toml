@@ -37,7 +37,6 @@ novarocks-process-stop.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
-novarocks-workload-control.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

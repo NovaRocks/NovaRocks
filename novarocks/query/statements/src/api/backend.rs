@@ -33,10 +33,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::cancellation::deadlines::CancellationView;
+use crate::cancellation::deadlines::StatementId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::QueryExecutionId;
-pub use novarocks_workload_control::CancellationView;
-use novarocks_workload_control::WorkId;
 
 use super::{CatalogPlacementFacts, ExecutionSchedulingFacts};
 use super::{QueryExecutionError, QueryExecutionErrorKind, StatementBackendHealthFailure};
@@ -509,7 +509,7 @@ impl std::error::Error for BackendExecutionContractError {}
 struct LogicalBackendTicket {
     initial_execution: QueryExecutionId,
     description: Arc<FrozenExecutionDescription>,
-    work_id: WorkId,
+    work_id: StatementId,
     cancellation: CancellationView,
 }
 
@@ -564,7 +564,7 @@ impl LogicalBackendOpenRequest {
         self.ticket.description.as_ref()
     }
 
-    pub fn work_id(&self) -> WorkId {
+    pub fn work_id(&self) -> StatementId {
         self.ticket.work_id
     }
 
@@ -610,7 +610,7 @@ impl LogicalBackendOpenRequest {
     pub(crate) fn issue(
         initial_execution: QueryExecutionId,
         description: Arc<FrozenExecutionDescription>,
-        work_id: WorkId,
+        work_id: StatementId,
         cancellation: CancellationView,
         seed: BackendLogicalExecutionSeed,
     ) -> (Self, LogicalBackendOpenAcceptance) {
@@ -930,7 +930,7 @@ impl AttemptPreparationRequest {
         self.logical_ticket.description.plan_identity() == template_plan
     }
 
-    pub fn work_id(&self) -> WorkId {
+    pub fn work_id(&self) -> StatementId {
         self.logical_ticket.work_id
     }
 
@@ -1346,19 +1346,18 @@ mod tests {
     use crate::api::{
         FragmentSchedulingFacts, PlanScanIdentity, QueryExecutionKind, ScanSchedulingFacts,
     };
+    use crate::cancellation::deadlines::{StatementContext, StatementService};
     use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
     use crate::preparation::{
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         OutputContract,
     };
+    use crate::test_support::AdmittedQuery;
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_coordination_types::ExecutionEffect;
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    use novarocks_workload_control::{
-        ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig,
-        WorkloadControl,
-    };
+    use novarocks_query_admission::AdmissionConfig;
 
     #[derive(Debug)]
     struct Dormant {
@@ -1447,41 +1446,31 @@ mod tests {
     }
 
     struct Governance {
-        _control: WorkloadControl,
-        root: Option<RootWork>,
+        _control: StatementService,
+        root: Option<AdmittedQuery>,
     }
 
     impl Governance {
         fn new() -> Self {
-            let control = WorkloadControl::try_new(
-                WorkloadConfig::default(),
-                ResourceConfig {
-                    total_bytes: 1024,
-                    control_bytes: 128,
-                    per_scope_bytes: 896,
-                },
-            )
-            .unwrap();
-            control.mark_ready().unwrap();
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
+            let control =
+                StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+            control.admission.open();
+            let root = control.test_query();
             Self {
                 _control: control,
                 root: Some(root),
             }
         }
 
-        fn scope(&self) -> WorkScope {
-            self.root.as_ref().unwrap().owner.scope()
+        fn scope(&self) -> StatementContext {
+            self.root.as_ref().unwrap().statement.clone()
         }
     }
 
     impl Drop for Governance {
         fn drop(&mut self) {
             let root = self.root.take().unwrap();
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
         }
     }
 
@@ -1499,7 +1488,7 @@ mod tests {
             execution,
             Arc::clone(&description),
             scope.id(),
-            scope.cancellation().unwrap(),
+            scope.cancellation(),
             seed_for_description(description.as_ref(), NoopPreparationPort),
         );
         (governance, request, acceptance)
@@ -1519,7 +1508,7 @@ mod tests {
             execution,
             Arc::clone(&description),
             scope.id(),
-            scope.cancellation().unwrap(),
+            scope.cancellation(),
             seed_for_description(description.as_ref(), NoopPreparationPort),
         );
         (governance, request, acceptance)
@@ -1568,7 +1557,7 @@ mod tests {
             execution,
             description,
             scope.id(),
-            scope.cancellation().unwrap(),
+            scope.cancellation(),
             seed,
         );
         (governance, request, acceptance)
@@ -1834,22 +1823,19 @@ mod tests {
     }
 
     #[test]
-    fn prepare_binding_retains_the_original_funded_owner() {
-        use novarocks_workload_control::{AllocationCharge, LocalResourceAuthority, ResourceClass};
-
-        struct FundedDormant {
+    fn prepare_binding_retains_the_original_owner_payload() {
+        struct RetainedDormant {
             backend: WorkerProcessId,
             _data: Arc<Vec<u8>>,
-            _charge: AllocationCharge,
         }
-        impl fmt::Debug for FundedDormant {
+        impl fmt::Debug for RetainedDormant {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct("FundedDormant")
+                f.debug_struct("RetainedDormant")
                     .field("backend", &self.backend)
                     .finish_non_exhaustive()
             }
         }
-        impl DormantAttemptOwner for FundedDormant {
+        impl DormantAttemptOwner for RetainedDormant {
             fn bind_schedule(
                 &mut self,
                 _: &AttemptSchedule,
@@ -1874,20 +1860,13 @@ mod tests {
                 Box::pin(async { Ok(()) })
             }
         }
-        fn funded(
-            backend: WorkerProcessId,
-            resources: &LocalResourceAuthority,
-            scope: &WorkScope,
-        ) -> (FundedDormant, std::sync::Weak<Vec<u8>>) {
-            let mut reservation = resources.reserve(scope, 64, ResourceClass::Data).unwrap();
-            let charge = reservation.charge(64).unwrap();
+        fn retained(backend: WorkerProcessId) -> (RetainedDormant, std::sync::Weak<Vec<u8>>) {
             let data = Arc::new(vec![0x5a; 64]);
             let weak = Arc::downgrade(&data);
             (
-                FundedDormant {
+                RetainedDormant {
                     backend,
                     _data: data,
-                    _charge: charge,
                 },
                 weak,
             )
@@ -1895,22 +1874,17 @@ mod tests {
 
         let alternate = WorkerProcessId::try_from_bytes(process_bytes(3)).unwrap();
         let exact = execution(1, 1);
-        let (governance, open, acceptance) = issue(exact);
-        let scope = governance.scope();
-        let resources = governance._control.resources().unwrap();
+        let (_governance, open, acceptance) = issue(exact);
         let session = acceptance.accept(bind_original(open).unwrap()).unwrap();
         let (request, accepted) = session.issue_attempt(exact).unwrap();
-        let (owner, data) = funded(alternate, &resources, &scope);
+        let (owner, data) = retained(alternate);
         let prepared = request.bind(scheduling_over(&[]), owner).unwrap();
-        assert_eq!(resources.snapshot().data_used_bytes, 64);
         assert_eq!(data.upgrade().unwrap().as_slice(), &[0x5a; 64]);
         let prepared = accepted.accept(prepared).unwrap();
         assert_eq!(prepared.eligible_backends.as_ref(), &[alternate]);
-        assert_eq!(resources.snapshot().data_used_bytes, 64);
         assert!(data.upgrade().is_some());
         drop(prepared);
         assert!(data.upgrade().is_none());
-        assert_eq!(resources.snapshot().data_used_bytes, 0);
     }
 
     /// Scheduling facts naming exactly these scans, with one fragment per
@@ -2106,7 +2080,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_a_convergence_future_retains_the_owner_for_retry() {
         let governance = Governance::new();
-        let cancellation = governance.scope().cancellation().unwrap();
+        let cancellation = governance.scope().cancellation();
         let mut owner = RetryableBorrowedConvergence { polls: 0 };
         let mut first = owner.converge(cancellation.clone());
 

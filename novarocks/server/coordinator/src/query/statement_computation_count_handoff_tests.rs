@@ -39,7 +39,6 @@ mod count_handoff_tests {
         },
         session_error::QueryServiceError,
     };
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::NonZeroUsize,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -82,7 +81,10 @@ mod count_handoff_tests {
     #[derive(Debug)]
     struct HeldOriginalPreparation(Arc<PreparationGate>);
     impl AttemptPreparationPort for HeldOriginalPreparation {
-        fn prepare_in(&mut self, _: &mut AttemptPreparationWork) -> Result<(), AttemptPreparationError> {
+        fn prepare_in(
+            &mut self,
+            _: &mut AttemptPreparationWork,
+        ) -> Result<(), AttemptPreparationError> {
             let gate = Arc::clone(&self.0);
             let _frame = OriginalPreparationFrame(Arc::clone(&gate));
             gate.entered.store(true, Ordering::SeqCst);
@@ -158,7 +160,7 @@ mod count_handoff_tests {
         .expect("the original supervisor must poll its Preparation");
     }
     fn helper_for_original(
-        scope: WorkScope,
+        scope: StatementContext,
         original: OriginalComputationStart,
     ) -> StatementComputation<OriginalCpuAssembly> {
         StatementComputation {
@@ -204,11 +206,8 @@ mod count_handoff_tests {
         let mut replies = Vec::new();
         let mut gates = Vec::new();
         for _ in 0..2 {
-            let root = owner
-                .control()
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
-            let scope = root.owner.scope();
+            let root = owner.control().test_query();
+            let scope = root.statement.clone();
             let gate = Arc::new(PreparationGate::default());
             release_on_exit.0.push(Arc::clone(&gate));
             let mut input = Some(
@@ -216,7 +215,7 @@ mod count_handoff_tests {
                     .prepare_observed_start(original_request(Arc::clone(&gate)), None)
                     .unwrap_or_else(|(error, _, _)| panic!("original preparation: {error}")),
             );
-            let mut work = Some(root.owner);
+            let mut work = Some(root.statement);
             let mut original = OriginalComputationStart::default();
             client
                 .start_observed_in(
@@ -228,7 +227,7 @@ mod count_handoff_tests {
                 .unwrap();
             wait_entered(&gate).await;
             replies.push(original.ready.take().unwrap());
-            businesses.push(root.business);
+            businesses.push(scope.clone());
             gates.push(gate);
             helpers.push(helper_for_original(scope, original));
         }
@@ -362,7 +361,7 @@ mod count_handoff_tests {
             && gate.frame_dropped.load(Ordering::SeqCst)));
         drop((helpers, target, second_target, no_session_residual));
         for business in businesses {
-            business.release();
+            business.settle();
         }
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))

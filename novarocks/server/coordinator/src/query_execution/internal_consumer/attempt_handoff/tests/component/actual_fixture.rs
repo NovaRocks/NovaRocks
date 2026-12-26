@@ -30,15 +30,13 @@ use crate::query_execution::internal_consumer::profile::{
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
+use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{ComputationReadyToken, ExecutionOutputObligation},
     coordination::LogicalExecutionSupervisor,
 };
-use novarocks_workload_control::{
-    BusinessPermit, ResultCapacityHandle, ResultWindowClass, ResultWindowGrant, WorkClass,
-    WorkRequest, WorkScope, WorkloadControl,
-};
+use novarocks_query_results::{QueryResults, ResultWindowGrant};
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
     task::Poll,
@@ -64,11 +62,11 @@ struct HandoffCase {
     logical: Option<ActualLogicalCase>,
     process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
-    workload: Option<WorkloadControl>,
+    workload: Option<StatementService>,
     supervisor: Option<LogicalExecutionSupervisor>,
-    scope: WorkScope,
-    business: Option<BusinessPermit>,
-    capacity: ResultCapacityHandle,
+    scope: StatementContext,
+
+    capacity: QueryResults,
     window: Option<ResultWindowGrant>,
     output: Option<ProfileComputationOutput>,
     receiving: Option<ExecutionOutputObligation>,
@@ -104,13 +102,9 @@ impl HandoffCase {
             None,
             Duration::from_secs(5),
         );
-        let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
-        let window = capacity
-            .try_acquire(&scope, ResultWindowClass::Internal)
-            .unwrap();
+        let root = workload.test_query();
+        let scope = root.statement.clone();
+        let window = scope.results().internal();
         let (description, plan) = count_description();
         let mut pair = Some(pair);
         let (consumer, offers, output) =
@@ -127,7 +121,7 @@ impl HandoffCase {
                 client,
             },
             OriginalRecipeOperands {
-                owner: root.owner,
+                owner: root.statement,
                 binding: QueryResultCapacityBinding::try_new(&scope, window.retain_alias())
                     .unwrap(),
                 description,
@@ -159,7 +153,7 @@ impl HandoffCase {
             workload: Some(workload),
             supervisor: Some(supervisor),
             scope,
-            business: Some(root.business),
+
             capacity,
             window: Some(window),
             output: Some(output),
@@ -462,16 +456,10 @@ impl HandoffCase {
         drop(supervisor);
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
-        self.business.take().unwrap().release();
-        tokio::time::timeout(wait, self.scope.wait_released())
-            .await
-            .unwrap();
-        self.workload.as_ref().unwrap().close_admission();
-        if let Err(failure) = self.workload.take().unwrap().shutdown() {
-            let (error, owner) = failure.into_parts();
-            self.workload = Some(owner);
-            panic!("same handoff Control did not drain: {error:?}");
-        }
+
+        self.scope.settle();
+        self.workload.as_ref().unwrap().admission.close();
+        self.workload.take().unwrap().assert_idle();
         self.data
             .drain_original_apply_until(Instant::now() + wait)
             .await

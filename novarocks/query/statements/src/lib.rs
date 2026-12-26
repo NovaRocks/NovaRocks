@@ -64,6 +64,7 @@ pub mod request_session;
 
 /// Query-session errors before protocol-specific encoding.
 pub mod session_error;
+pub mod statement_error;
 
 /// Session-local deadline and terminal-error interpretation.
 pub mod session_outcome;

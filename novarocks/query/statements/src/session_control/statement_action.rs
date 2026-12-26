@@ -547,7 +547,7 @@ struct StatementActionState {
     owner: Option<GovernedQueryStatementOwner>,
     action: Option<Box<dyn GovernedStatementAction>>,
     residual: Option<Box<dyn GovernedStatementResidual>>,
-    residual_work: Option<WorkOwner>,
+    residual_work: Option<StatementContext>,
     retirement_complete: bool,
     delivered: bool,
     cancellation: Option<GovernedStatementCancellation>,
@@ -650,7 +650,7 @@ impl StatementActionSource {
     fn abandon(&self) {
         self.abandoned.store(true, Ordering::Release);
         if let Err(primary) = catch_unwind(AssertUnwindSafe(|| {
-            self.request_cancel(CancellationReason::OwnerDropped);
+            self.request_cancel(CancellationReason::StatementAbandoned);
             self.notify_root();
         })) {
             self.record_failure(primary);
@@ -770,7 +770,7 @@ impl StatementActionSource {
             .cancellation
             .clone();
         if let Some(cancellation) = cancellation {
-            let _ = cancellation.requester().request(reason);
+            let _ = cancellation.requester().cancel(reason);
         }
     }
     pub(crate) fn stop(&self) {
@@ -803,7 +803,7 @@ impl StatementActionSource {
                 .unwrap_or_else(|p| p.into_inner())
                 .delivered
         {
-            self.request_cancel(CancellationReason::OwnerDropped);
+            self.request_cancel(CancellationReason::StatementAbandoned);
         }
         let Some(mut loan) = StatementPollLoan::take(Arc::clone(self)) else {
             self.poll_retirement();
@@ -928,7 +928,7 @@ impl StatementActionSource {
                         self.record_cause(StatementActionFailureCause::LocalHealth(
                             crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                                 "statement residual has no original execution owner",
-                                Arc::new(WorkError::Conflict),
+                                Arc::new(StatementError::Conflict),
                             ),
                         ));
                         drop(loan);
@@ -1009,8 +1009,8 @@ impl StatementActionSource {
                 self.waiter.wake();
             }
             Ok(Poll::Ready(Ok(()))) => {
-                // Restore original Work before foreign Drop. Failed destruction
-                // retains its actual root, and the poisoned residual is not repolled.
+                // Keep the original statement while dropping a foreign residual.
+                // A poisoned residual must never be polled again.
                 let residual = loan.residual.take();
                 drop(loan);
                 if let Err(primary) = catch_unwind(AssertUnwindSafe(|| drop(residual))) {
@@ -1026,21 +1026,11 @@ impl StatementActionSource {
                     .unwrap_or_else(|p| p.into_inner())
                     .residual_work
                     .take();
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    work.expect("accepted residual retains one original root")
-                        .complete_after_terminal_cancel_settled();
-                }));
-                match outcome {
-                    Ok(()) => {
-                        self.state
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .retirement_complete = true
-                    }
-                    Err(primary) => self.record_retirement_cause(
-                        StatementActionFailureCause::Panic(Mutex::new(primary)),
-                    ),
-                }
+                drop(work);
+                self.state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .retirement_complete = true;
                 self.waiter.wake();
             }
         }
@@ -1175,7 +1165,7 @@ struct StatementPollLoan {
     action: Option<Box<dyn GovernedStatementAction>>,
     owner: Option<GovernedQueryStatementOwner>,
     residual: Option<Box<dyn GovernedStatementResidual>>,
-    residual_work: Option<WorkOwner>,
+    residual_work: Option<StatementContext>,
 }
 impl StatementPollLoan {
     fn take(source: Arc<StatementActionSource>) -> Option<Self> {

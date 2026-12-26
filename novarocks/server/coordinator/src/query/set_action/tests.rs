@@ -22,16 +22,16 @@ use super::super::{
 use super::*;
 use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::sql::session::registry::{
     SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyValue,
 };
 use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
 use novarocks_query::statement_kind::StatementKind;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_sql::compiler::SqlCancellationObservation;
-use novarocks_workload_control::{
-    ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-};
 use std::sync::{
     Condvar, RwLock,
     atomic::{AtomicBool, Ordering},
@@ -103,8 +103,8 @@ impl Drop for ReleaseGate {
 struct Fixture {
     executors: OriginalExecutorsFixture,
     cpu: Arc<CoordinatorPlanningCpuSource>,
-    workload: WorkloadControl,
-    root: RootWork,
+    workload: StatementService,
+    root: AdmittedQuery,
     window: ResultWindowAlias,
     registry: Arc<SessionPropertyRegistry>,
     live: SessionSqlState,
@@ -116,18 +116,11 @@ impl Fixture {
                 tokio::runtime::Handle::current(),
             );
         let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        workload.mark_ready().unwrap();
-        let (root, window) = workload
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        workload.admission.open();
+        let (root, window) = workload.test_window(ResultWindowClass::Local);
         let window = window.retain_alias();
         let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
         let mut live = SessionSqlState::default();
@@ -182,7 +175,7 @@ impl Fixture {
             registry: Arc::clone(&self.registry),
             interpreter: Arc::new(interpreter),
             control,
-            scope: self.root.owner.scope(),
+            scope: self.root.statement.clone(),
             window: self.window.clone(),
             catalog: Arc::new(RwLock::new(
                 novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
@@ -210,9 +203,7 @@ impl Fixture {
             "output/source backing really dropped independently of CPU exit"
         );
         drop(self.window);
-        self.root.owner.complete();
-        self.root.business.release();
-        assert_eq!(self.workload.snapshot().root_responsibilities, 0);
+        self.root.statement.settle();
     }
 }
 fn poll_context() -> Context<'static> {
@@ -351,7 +342,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
             else {
                 panic!("original Root resource refusal remains in the compile-control port");
             };
-            assert!(source.downcast_ref::<WorkError>().is_some());
+            assert!(source.downcast_ref::<StatementError>().is_some());
             assert_eq!(source.failure_fact().class(), FailureClass::Resource);
         } else {
             assert_eq!(
@@ -746,9 +737,11 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
     let observations = Arc::new(NamespaceCatalog::default());
     let resolver: SessionCatalogService = observations.clone();
     let fixture = Fixture::new();
-    let capacity =
-        QueryResultCapacityBinding::try_new(&fixture.root.owner.scope(), fixture.window.clone())
-            .unwrap();
+    let capacity = QueryResultCapacityBinding::try_new(
+        &fixture.root.statement.clone(),
+        fixture.window.clone(),
+    )
+    .unwrap();
     let stop = StopSource::new();
     for (source, current, expected, calls) in [
         (
@@ -950,7 +943,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let Fixture {
         mut executors,
         cpu,
-        workload,
+        workload: _,
         root,
         window,
         ..
@@ -963,7 +956,5 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     executors.shutdown().await;
     assert_eq!(window.retained_payload_bytes(), 0);
     drop(window);
-    root.owner.complete();
-    root.business.release();
-    assert_eq!(workload.snapshot().root_responsibilities, 0);
+    root.statement.settle();
 }

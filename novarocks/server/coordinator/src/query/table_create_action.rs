@@ -33,7 +33,7 @@ use crate::query_execution::{
     planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
     table_exists_source::TableExistsSource,
 };
-use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -56,7 +56,6 @@ use novarocks_sql::{
 use novarocks_sql_parser::ast::{
     AstVec, ObjectName as ParsedObjectName, StatementProperty, StatementSaveMode, TrinoCreateTable,
 };
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -205,7 +204,7 @@ impl GovernedStatementResidual for Tail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }
@@ -216,7 +215,7 @@ impl GovernedStatementResidual for Tail {
         std::task::ready!(closed);
         match self.residual.as_mut() {
             Some(residual) => residual.poll_retirement(cx),
-            None => Poll::Ready(Ok(ResidualDisposition::Retired)),
+            None => Poll::Ready(Ok(())),
         }
     }
 }
@@ -547,7 +546,7 @@ impl GovernedStatementAction for Action {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "table preparation residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         let tail = self.tail.as_mut().expect("same original table residual");

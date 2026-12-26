@@ -43,14 +43,14 @@ impl LogicalExecutionBackendPort for OriginalOpenPanicPort {
 async fn cancelled_unpolled_start_answers_and_reports_its_exit_separately() {
     let (control, root) = governance();
     let mut control = {
-        let retirement = root.owner.retirement_observer().unwrap();
+        let statement = root.statement.clone();
         let executions = Arc::new(TestExecutions::default());
         let (_shutdown, mut registry, client) =
             unpolled_test_driver(&control, Arc::new(BindingBackendPort));
         let mut start = StartSlots::new(
             &client,
             completion_request_in(&executions, UnreachablePreparationPort),
-            root.owner,
+            root.statement,
         );
         start.accept(&client).unwrap();
         assert!(start.input.is_none() && start.owner.is_none());
@@ -83,20 +83,14 @@ async fn cancelled_unpolled_start_answers_and_reports_its_exit_separately() {
             receipt.view().actor_phase(),
             crate::api::LogicalActorExitPhase::Unreserved
         );
-        root.business.release();
+
         executions.join().await;
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
         drop(receipt);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !retirement.is_reclaimed().unwrap() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        statement.settle();
         control
     };
     control.finish().await;
@@ -117,7 +111,7 @@ async fn observed_real_open_panic_survives_cancelled_wait_and_registry_retiremen
         let mut start = StartSlots::new(
             &client,
             completion_request_in(&executions, UnreachablePreparationPort),
-            root.owner,
+            root.statement,
         );
         start.accept(&client).unwrap();
         let mut observer = start.exit.take().unwrap();
@@ -140,7 +134,7 @@ async fn observed_real_open_panic_survives_cancelled_wait_and_registry_retiremen
             "Session return is not fabricated from no actor"
         );
         drop(observer);
-        root.business.release();
+
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
@@ -245,7 +239,7 @@ async fn cancelled_supervisor_preserves_join_failure_and_refuses_unstarted_work(
         let mut start = StartSlots::new(
             &client,
             completion_request(UnreachablePreparationPort),
-            second.owner,
+            second.statement,
         );
         let refused = start.accept(&client).is_err();
         let sources_preserved = start.input.is_some()
@@ -254,12 +248,8 @@ async fn cancelled_supervisor_preserves_join_failure_and_refuses_unstarted_work(
             && start.exit.is_none();
         assert!(client.reserve_identity().is_err());
         drop(start.input.take());
-        start
-            .owner
-            .take()
-            .unwrap()
-            .complete_after_terminal_cancel_settled();
-        second.business.release();
+        start.owner.take().unwrap().settle();
+
         supervisor.abandon_for_process_exit();
         drop(client);
         let mut control = control;
@@ -275,9 +265,9 @@ async fn cancelled_supervisor_preserves_join_failure_and_refuses_unstarted_work(
 async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() {
     let (control, root) = governance();
     let mut control = {
-        let scope = root.owner.scope();
-        let retirement = root.owner.retirement_observer().unwrap();
-        let requester = root.owner.cancellation_requester();
+        let scope = root.statement.clone();
+
+        let requester = root.statement.clone();
         let entered = Arc::new(tokio::sync::Notify::new());
         let drops = Arc::new(AtomicU64::new(0));
         let (mut supervisor, client) = test_supervisor(
@@ -296,7 +286,7 @@ async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() 
                 },
                 entered: Arc::clone(&entered),
             }),
-            root.owner,
+            root.statement,
         );
         start.accept(&client).unwrap();
         tokio::time::timeout(Duration::from_secs(2), entered.notified())
@@ -305,7 +295,7 @@ async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() 
         let mut observer = start.exit.take().unwrap();
         assert!(futures::poll!(std::future::poll_fn(|cx| observer.poll_exit(cx))).is_pending());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        requester.request(CancellationReason::Requested).unwrap();
+        requester.cancel(CancellationReason::Requested);
         assert!(start.ready.take().unwrap().await.is_err());
         let receipt = tokio::time::timeout(
             Duration::from_secs(2),
@@ -338,20 +328,14 @@ async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() 
         })
         .await
         .expect("the returned job dropped its original port");
-        assert!(
-            !retirement.is_reclaimed().unwrap(),
-            "original receipt footer is still live"
-        );
-        root.business.release();
+        assert!(scope.place().is_granted());
         supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
         drop(receipt);
         drop(observer);
-        tokio::time::timeout(Duration::from_secs(2), scope.wait_released())
-            .await
-            .unwrap();
+        scope.settle();
         control
     };
     control.finish().await;

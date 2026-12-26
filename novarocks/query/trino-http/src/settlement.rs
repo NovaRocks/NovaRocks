@@ -41,7 +41,7 @@ pub(crate) struct Settlement {
     pub(crate) session: Option<std::sync::Arc<dyn novarocks_query::session::QuerySession>>,
 }
 impl SettlementOwner {
-    pub(crate) fn replay_usage(&self) -> Option<novarocks_workload_control::ResultReplayUsage> {
+    pub(crate) fn replay_usage(&self) -> Option<novarocks_query_results::ResultReplayUsage> {
         let window = match self {
             Self::Streaming(owner) => owner.result_window_alias().ok(),
             Self::Governed(owner) => owner.result_window_alias().ok(),

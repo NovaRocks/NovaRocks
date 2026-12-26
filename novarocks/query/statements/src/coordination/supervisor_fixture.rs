@@ -19,56 +19,30 @@
 // explicit neutral test policy, never a complete production profile.
 
 struct TestGovernance {
-    control: Option<WorkloadControl>,
+    control: Option<StatementService>,
     progress: Option<TestProgressOwner>,
     dispatcher: crate::cpu::DispatchExecutorOwner,
     finished: bool,
 }
 impl std::ops::Deref for TestGovernance {
-    type Target = WorkloadControl;
+    type Target = StatementService;
     fn deref(&self) -> &Self::Target {
         self.control.as_ref().expect("original test authority")
     }
 }
 impl TestGovernance {
-    fn begin_root(&self) -> RootWork {
-        self.try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap()
+    fn begin_root(&self) -> AdmittedQuery {
+        self.test_query()
     }
 
     async fn finish(&mut self) {
         // Caller returns this owner from an inner test block: every ordinary
         // local View/Bytes/window/source alias has already actually dropped.
-        self.close_admission();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let revision = self.progress_revision();
-            let progress = tokio::time::timeout_at(deadline, self.wait_progress(revision))
-                .await
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "original test authority did not actually drain: {error}; {:?}",
-                        self.observation().snapshot()
-                    )
-                });
-            if matches!(
-                progress,
-                novarocks_workload_control::WorkloadProgress::Drained(_)
-            ) {
-                break;
-            }
-        }
+        self.admission.close();
+        self.wait_until_idle().await;
         self.progress.as_mut().unwrap().finish().await;
         drop(self.progress.take());
-        let owner = self.control.take().unwrap();
-        match owner.shutdown() {
-            Ok(_) => {}
-            Err(failure) => {
-                let (error, owner) = failure.into_parts();
-                self.control = Some(owner);
-                panic!("original fixed test authority refused shutdown: {error}");
-            }
-        }
+        self.control.take().unwrap().assert_idle();
         self.finished = true;
     }
 }
@@ -83,20 +57,16 @@ impl Drop for TestGovernance {
 }
 
 fn governance_empty() -> TestGovernance {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig {
+    let control = StatementService::new(
+        AdmissionConfig {
             query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
+            ..AdmissionConfig::default()
         },
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: (1 << 20) - (1 << 12),
-        },
+        std::task::Waker::wake,
     )
     .unwrap();
-    control.mark_ready().unwrap();
-    let progress = TestProgressOwner::start(control.deadline_expiry_handle());
+    control.admission.open();
+    let progress = TestProgressOwner::start(control.clone());
     TestGovernance {
         control: Some(control),
         progress: Some(progress),
@@ -104,7 +74,7 @@ fn governance_empty() -> TestGovernance {
         finished: false,
     }
 }
-fn governance() -> (TestGovernance, RootWork) {
+fn governance() -> (TestGovernance, AdmittedQuery) {
     let control = governance_empty();
     let root = control.begin_root();
     (control, root)
@@ -135,7 +105,7 @@ struct TestProgressOwner {
     joined: bool,
 }
 impl TestProgressOwner {
-    fn start(deadlines: novarocks_workload_control::DeadlineExpiryHandle) -> Self {
+    fn start(deadlines: StatementService) -> Self {
         let (stop, mut stopped) = watch::channel(false);
         let mut owner = Self {
             stop: Some(stop),
@@ -148,23 +118,10 @@ impl TestProgressOwner {
             reason = "This fixture retains the supervisor service JoinHandle and observes its actual shutdown or join failure."
         )]
         let join = Handle::current().spawn(async move {
-            loop {
-                if *stopped.borrow() {
-                    return;
-                }
-                deadlines.expire_deadlines();
-                let revision = deadlines.progress_revision();
-                let next = deadlines.next_deadline();
-                tokio::select! {
-                    _ = stopped.changed() => {},
-                    _ = deadlines.wait_state_change(revision) => {},
-                    _ = async {
-                        match next {
-                            Some(when) => tokio::time::sleep_until(when).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {},
-                }
+            let stop = novarocks_resource_api::stop::StopSource::new();
+            tokio::select! {
+                _ = deadlines.run_deadlines(stop.view()) => panic!("deadline service returned before stop"),
+                _ = stopped.changed() => (),
             }
         });
         owner.join = Some(join);

@@ -310,13 +310,13 @@ impl LogicalExecutionCore {
             Ok(CleanupPoll::Issued(cleanup)) => {
                 let activation = attempt.activation;
                 let body = match cleanup.intent {
-                    CleanupIntent::ResolveObligation => {
-                        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation {
+                    CleanupIntent::SettleRemoteTracking => {
+                        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking {
                             activation,
                         })
                     }
-                    CleanupIntent::EndRemoteTracking => {
-                        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking {
+                    CleanupIntent::EndRemoteTrackingUnknown => {
+                        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown {
                             activation,
                         })
                     }
@@ -367,49 +367,20 @@ impl LogicalExecutionCore {
             ));
         }
     }
+    fn publication_finished(&self) -> bool {
+        let stream = self.start.policy.output == LogicalOutputMode::ResultStream;
+        (!stream
+            || (self.output_exposed
+                && (self.state.conclusion() != Some(LogicalConclusion::Succeeded)
+                    || self.end_settled)))
+            && !self.ready.as_ref().is_some_and(|r| {
+                r.accepted().is_some()
+                    && r.convergence() != crate::ready::PublicationState::Published
+            })
+    }
+
     fn drive_final(&mut self) {
-        if self.state.conclusion().is_none()
-            || self.closing_pass
-            || !self.attempt.cleanup_complete()
-            || !self.actions.is_empty()
-            || !self.outbox.is_empty()
-        {
-            return;
-        }
-        if self.start.policy.output == LogicalOutputMode::ResultStream {
-            if !self.output_exposed {
-                return;
-            }
-            if self.state.conclusion() == Some(LogicalConclusion::Succeeded) && !self.end_settled {
-                return;
-            }
-        }
-        if self.ready.as_ref().is_some_and(|r| {
-            r.accepted().is_some() && r.convergence() != crate::ready::PublicationState::Published
-        }) {
-            return;
-        }
-        if !self.preparation_retired {
-            return;
-        }
-        if !self.stage_releasing {
-            self.stage_releasing = true;
-            self.queue(LogicalEffectBody::Governance(
-                GovernanceEffect::ReleaseExecutionStage,
-            ));
-            return;
-        }
-        if !self.stage_released {
-            return;
-        }
-        if !self.owner_completing {
-            self.owner_completing = true;
-            self.queue(LogicalEffectBody::Governance(
-                GovernanceEffect::CompleteWorkOwner,
-            ));
-            return;
-        }
-        if !self.owner_completed {
+        if self.closing_pass || !self.outbox.is_empty() || !self.protocol_join_ready() {
             return;
         }
         if self.close.is_some() && self.ingress_closed && !self.retirable {
@@ -421,8 +392,7 @@ impl LogicalExecutionCore {
         self.state.conclusion().is_some()
             && self.attempt.cleanup_complete()
             && self.preparation_retired
-            && self.stage_released
-            && self.owner_completed
+            && self.publication_finished()
             && self.actions.is_empty()
             && self.outbox.iter().all(|effect| {
                 matches!(
@@ -479,7 +449,9 @@ impl LogicalExecutionCore {
             return Err(InvariantViolation::State);
         }
         if self.retirable
-            && (!self.owner_completed || !self.attempt.cleanup_complete() || !self.ingress_closed)
+            && (!self.preparation_retired
+                || !self.attempt.cleanup_complete()
+                || !self.ingress_closed)
         {
             return Err(InvariantViolation::PrematureRetirement);
         }

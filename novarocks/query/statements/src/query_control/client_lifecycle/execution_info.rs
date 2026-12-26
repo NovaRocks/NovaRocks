@@ -29,7 +29,7 @@ use novarocks_execution_types::{
     FinalTaskInfo, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskState, TaskStatus,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId};
-use novarocks_workload_control::ResultPayloadBytes;
+use novarocks_query_results::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

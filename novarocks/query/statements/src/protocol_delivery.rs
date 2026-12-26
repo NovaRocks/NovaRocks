@@ -22,7 +22,8 @@ use crate::execution_error::ExecutionFailurePresentation;
 
 use crate::api::{
     ExecutionOutput, ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult,
-    QueryExecutionError, QueryResult, QueryResultStream, ResultFailureView,
+    QueryExecutionError, QueryResult, QueryResultStream, ResultDelivery, ResultFailureView,
+    SchemaDelivery,
 };
 use crate::cancellation::QueryCancellationView;
 use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
@@ -31,8 +32,8 @@ use crate::session_control::{
     GovernedStatementVisibilitySealOutcome, StatementCommandCompletion, StatementToken,
 };
 use crate::session_error::QueryServiceError;
+use crate::statement_error::StatementError;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::WorkError;
 
 /// Shared move-only owner for any governed query result presented to a client.
 #[must_use = "the governed protocol owner must be settled by its protocol adapter"]
@@ -68,23 +69,23 @@ impl GovernedProtocolOwner {
 
     pub fn result_window_alias(
         &self,
-    ) -> Result<novarocks_workload_control::ResultWindowAlias, WorkError> {
+    ) -> Result<novarocks_query_results::ResultWindowAlias, StatementError> {
         self.statement
             .as_ref()
             .expect("original protocol owner")
             .result_window_alias()
-            .ok_or(WorkError::Conflict)
+            .ok_or(StatementError::Conflict)
     }
 
     /// Match a read-only observer to this original statement's workload owner.
     /// No scope, grant, or new observer escapes the protocol owner.
     pub fn is_observed_by(
         &self,
-        observer: &novarocks_workload_control::WorkloadObservationHandle,
+        observer: &crate::cancellation::deadlines::StatementService,
     ) -> bool {
         self.statement
             .as_ref()
-            .is_some_and(|statement| observer.observes_scope(statement.scope()))
+            .is_some_and(|statement| statement.scope().place().belongs_to(&observer.admission))
     }
 
     pub fn cancellation(&self) -> QueryCancellationView {
@@ -102,16 +103,16 @@ impl GovernedProtocolOwner {
             .seal_success_visibility()
     }
 
-    pub fn accept_cancel_delivery_cut(&mut self) -> Result<bool, WorkError> {
+    pub fn accept_cancel_delivery_cut(&mut self) -> Result<bool, StatementError> {
         self.statement
             .as_mut()
-            .ok_or(WorkError::Released)?
+            .ok_or(StatementError::Released)?
             .accept_cancel_delivery_cut()
     }
-    pub fn accept_failed_delivery_cut(&mut self) -> Result<bool, WorkError> {
+    pub fn accept_failed_delivery_cut(&mut self) -> Result<bool, StatementError> {
         self.statement
             .as_mut()
-            .ok_or(WorkError::Released)?
+            .ok_or(StatementError::Released)?
             .accept_failed_delivery_cut()
     }
 
@@ -136,16 +137,16 @@ impl GovernedProtocolOwner {
     }
 
     pub fn client_cancel_requested(&mut self) -> GovernedStatementFinishOutcome {
-        self.fail_with_reason(novarocks_workload_control::CancellationReason::ClientCancelRequested)
+        self.fail_with_reason(novarocks_query_admission::CancellationReason::ClientCancelRequested)
     }
 
     pub fn client_disconnected(&mut self) -> GovernedStatementFinishOutcome {
-        self.fail_with_reason(novarocks_workload_control::CancellationReason::ClientDisconnected)
+        self.fail_with_reason(novarocks_query_admission::CancellationReason::ClientDisconnected)
     }
 
     fn fail_with_reason(
         &mut self,
-        reason: novarocks_workload_control::CancellationReason,
+        reason: novarocks_query_admission::CancellationReason,
     ) -> GovernedStatementFinishOutcome {
         self.settled = true;
         self.statement
@@ -189,9 +190,7 @@ impl QuerySessionOutput {
     ) -> Option<crate::api::StatementExternalEffectDisposition> {
         match self {
             Self::GovernedQuery(result) => result.protocol.external_effect_disposition(),
-            Self::StreamingQuery(result) => {
-                result.settlement.protocol.external_effect_disposition()
-            }
+            Self::StreamingQuery(result) => result.protocol.external_effect_disposition(),
             Self::GovernedCompletion(result) => result.protocol.external_effect_disposition(),
             Self::GovernedError(result) => crate::api::StatementExternalEffectDisposition::combine(
                 result.protocol.external_effect_disposition(),
@@ -208,7 +207,7 @@ impl QuerySessionOutput {
     ) {
         let protocol = match self {
             Self::GovernedQuery(result) => &mut result.protocol,
-            Self::StreamingQuery(result) => &mut result.settlement.protocol,
+            Self::StreamingQuery(result) => &mut result.protocol,
             Self::GovernedCompletion(result) => &mut result.protocol,
             Self::GovernedError(result) => &mut result.protocol,
             Self::Local(_, original) => {
@@ -399,38 +398,20 @@ impl GovernedErrorStatementResult {
     }
 }
 
-/// An unsplit result protects both the transport and its unfinished settlement.
-#[must_use = "the protocol must take over the stream and its settlement"]
+/// Query Application row stream retained by a protocol adapter.
+///
+/// The owner holds the logical execution control handle and statement permit
+/// through the final protocol outcome. Dropping it cancels the execution and
+/// lets the logical actor settle undelivered stream items.
+#[must_use = "the streaming statement must be completed or explicitly failed by its protocol owner"]
 pub struct StreamingStatementResult {
-    settlement: StreamSettlement,
-    stream: QueryResultStream,
-}
-
-/// Only the settlement side may seal, interrupt or finish the original statement.
-/// Dropping an unfinished settlement interrupts execution even after the split.
-#[must_use = "the protocol must settle the original statement"]
-pub struct StreamSettlement {
     execution: ExecutionOutputObligation,
+    stream: QueryResultStream,
     protocol: GovernedProtocolOwner,
     settled: bool,
 }
 
 impl StreamingStatementResult {
-    fn new(
-        execution: ExecutionOutputObligation,
-        statement: GovernedQueryStatementOwner,
-        stream: QueryResultStream,
-    ) -> Self {
-        Self {
-            settlement: StreamSettlement {
-                execution,
-                protocol: GovernedProtocolOwner::new(statement),
-                settled: false,
-            },
-            stream,
-        }
-    }
-
     pub(crate) fn from_verified_execution(
         mut execution: ExecutionOutputObligation,
         statement: GovernedQueryStatementOwner,
@@ -438,7 +419,12 @@ impl StreamingStatementResult {
         let Some(ExecutionOutput::Rows(stream)) = execution.take_output() else {
             unreachable!("same verified original output");
         };
-        Self::new(execution, statement, stream)
+        Self {
+            execution,
+            stream,
+            protocol: GovernedProtocolOwner::new(statement),
+            settled: false,
+        }
     }
 
     pub fn try_from_execution(
@@ -468,31 +454,46 @@ impl StreamingStatementResult {
                 ));
             }
         };
-        Ok(Self::new(execution, statement, stream))
-    }
-
-    pub fn failure_view(&self) -> Option<ResultFailureView> {
-        self.stream.failure_view()
-    }
-
-    pub fn into_parts(self) -> (QueryResultStream, StreamSettlement) {
-        (self.stream, self.settlement)
-    }
-}
-
-impl StreamSettlement {
-    pub fn decision(&self) -> &std::sync::Arc<crate::cancellation::StatementDecision> {
-        self.protocol
-            .statement
-            .as_ref()
-            .expect("unconsumed stream settlement")
-            .decision()
+        Ok(Self {
+            execution,
+            stream,
+            protocol: GovernedProtocolOwner::new(statement),
+            settled: false,
+        })
     }
 
     pub fn external_effect_disposition(
         &self,
     ) -> Option<crate::api::StatementExternalEffectDisposition> {
         self.protocol.external_effect_disposition()
+    }
+
+    /// Project the protocol owner's exact identity; observation grants no control.
+    pub fn statement_token(&self) -> Option<StatementToken> {
+        self.protocol.statement_token()
+    }
+
+    pub fn is_observed_by(
+        &self,
+        observer: &crate::cancellation::deadlines::StatementService,
+    ) -> bool {
+        self.protocol.is_observed_by(observer)
+    }
+
+    pub fn begin_schema(&mut self) -> Option<SchemaDelivery> {
+        self.stream.begin_schema()
+    }
+
+    pub async fn next_delivery(&mut self) -> Result<Option<ResultDelivery>, QueryExecutionError> {
+        self.stream.next().await
+    }
+
+    pub fn failure_view(&self) -> Option<ResultFailureView> {
+        self.stream.failure_view()
+    }
+
+    pub fn request_cancel(&self) -> Result<(), QueryExecutionError> {
+        self.execution.request_cancel()
     }
 
     pub fn cancellation(&self) -> QueryCancellationView {
@@ -505,7 +506,7 @@ impl StreamSettlement {
 
     pub fn result_window_alias(
         &self,
-    ) -> Result<novarocks_workload_control::ResultWindowAlias, WorkError> {
+    ) -> Result<novarocks_query_results::ResultWindowAlias, StatementError> {
         self.protocol.result_window_alias()
     }
 
@@ -542,7 +543,7 @@ impl StreamSettlement {
     }
 }
 
-impl Drop for StreamSettlement {
+impl Drop for StreamingStatementResult {
     fn drop(&mut self) {
         if !self.settled {
             let _ = self.execution.request_cancel();
@@ -551,4 +552,140 @@ impl Drop for StreamSettlement {
 }
 
 #[cfg(test)]
-mod tests;
+mod execution_handoff_tests {
+    use super::*;
+    use crate::cancellation::deadlines::StatementService;
+    use crate::query_control::QueryApplicationControl;
+    use crate::session_control::{QueryControlService, SessionIdentity};
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn explicit_client_cancel_preserves_sealed_success_and_specific_unsealed_cause() {
+        for sealed in [false, true] {
+            let application = Arc::new(QueryApplicationControl::default());
+            let service = QueryControlService::new(application);
+            let session = service
+                .register_session(SessionIdentity::client_statement(
+                    service.mint_client_query_id(),
+                    crate::identity::StatementIdentity::declared("root").unwrap(),
+                ))
+                .unwrap();
+            let workload =
+                StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+            workload.admission.open();
+            let mut statement = service
+                .begin_queued_governed_query_statement(
+                    session.token(),
+                    &workload.clone(),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let owner = statement.take_execution_owner().unwrap();
+            let scope = statement.scope().clone();
+            // Keep the original read-only facts before settlement releases Work.
+            let cancellation = scope.cancellation();
+            drop(owner);
+            let mut protocol = GovernedProtocolOwner::new(statement);
+            if sealed {
+                assert_eq!(
+                    protocol.seal_success_visibility(),
+                    GovernedStatementVisibilitySealOutcome::Sealed
+                );
+            }
+            let outcome = protocol.client_cancel_requested();
+            assert_eq!(
+                outcome,
+                if sealed {
+                    GovernedStatementFinishOutcome::ProtocolFailed
+                } else {
+                    GovernedStatementFinishOutcome::Cancelled(
+                        CancellationReason::ClientCancelRequested,
+                    )
+                }
+            );
+            assert_eq!(
+                cancellation.reason(),
+                if sealed {
+                    None
+                } else {
+                    Some(CancellationReason::ClientCancelRequested)
+                }
+            );
+            drop(cancellation);
+            scope.settle();
+            assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn real_output_handoff_guards_preserve_cancel_and_original_work_exit() {
+        for already_transferred in [false, true] {
+            let application = Arc::new(QueryApplicationControl::default());
+            let service = QueryControlService::new(application);
+            let session = service
+                .register_session(SessionIdentity::client_statement(
+                    service.mint_client_query_id(),
+                    crate::identity::StatementIdentity::declared("root").unwrap(),
+                ))
+                .unwrap();
+            let workload =
+                StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+            workload.admission.open();
+            let mut statement = service
+                .begin_queued_governed_query_statement(
+                    session.token(),
+                    &workload.clone(),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let scope = statement.scope().clone();
+            let owner = statement.take_execution_owner().unwrap();
+            let mut execution =
+                ExecutionOutputObligation::new(owner.clone(), ExecutionOutput::Completion);
+            if already_transferred {
+                assert!(matches!(
+                    execution.take_output(),
+                    Some(ExecutionOutput::Completion)
+                ));
+            }
+            let error = match StreamingStatementResult::try_from_execution(execution, statement) {
+                Err(error) => error,
+                Ok(_) => panic!("Rows handoff cannot accept this output shape"),
+            };
+            let input = error
+                .execution_failure()
+                .expect("the guard supplies its own result contract fact");
+            assert_eq!(
+                input.fact(),
+                QueryFailureReason::ResultProtocol.failure_fact()
+            );
+            assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
+            assert_eq!(
+                input.user_error().phase(),
+                novarocks_user_error::ErrorPhase::Execution
+            );
+            assert_eq!(input.user_error().location(), None);
+            assert_eq!(
+                error.message(),
+                if already_transferred {
+                    "read execution output was already transferred"
+                } else {
+                    "read execution returned completion-only output"
+                }
+            );
+            assert_eq!(
+                scope.cancellation().reason(),
+                Some(CancellationReason::Requested)
+            );
+            drop(owner);
+            scope.settle();
+        }
+    }
+}

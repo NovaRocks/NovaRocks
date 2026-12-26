@@ -37,6 +37,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -55,7 +56,6 @@ use novarocks_query::{
 };
 use novarocks_sql::{compiler::SqlCompileControl, semantic::CatalogSqlCommand};
 use novarocks_sql_parser::{Span, ast::TrinoCreateSchema};
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -84,8 +84,8 @@ impl SchemaPropertyInput {
         let window = command
             .result_window_alias()
             .ok_or_else(|| internal_error("schema property CPU has no original command window"))?;
-        if !context.window.is_for_scope(&context.scope)
-            || !context.window.is_for_scope(command.scope())
+        if !context.window.belongs_to(context.scope.results())
+            || !context.window.belongs_to(command.scope().results())
             || !context.window.shares_capacity_with(&window)
         {
             return Err(internal_error(
@@ -170,7 +170,7 @@ pub(super) fn prepare(
         .execution()
         .result_capacity()
         .ok_or_else(|| internal_error("schema property preparation has no original Root"))?;
-    if !window.is_for_scope(capacity.root_scope())
+    if !window.belongs_to(capacity.root_scope().results())
         || !window.shares_capacity_with(&capacity.window_alias())
     {
         return Err(internal_error(
@@ -280,7 +280,7 @@ impl GovernedStatementAction for Action {
                 self.in_foreign.then(|| {
                     StatementBackendHealthFailure::actual_exit_unproven(
                         "schema property preparation exit is unproven",
-                        Arc::new(WorkError::Conflict),
+                        Arc::new(StatementError::Conflict),
                     )
                 })
             })

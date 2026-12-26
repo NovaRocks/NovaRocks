@@ -37,7 +37,7 @@ fn no_stop_or_abort(f: &Fixture, activation: AttemptActivationIdentity) {
 }
 fn no_resolve_or_finish(f: &Fixture, activation: AttemptActivationIdentity) {
     assert!(!f.effects.iter().any(|e| matches!(e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a, .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { activation: a, .. })
         | LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
 }
 fn positive(f: &mut Fixture, activation: AttemptActivationIdentity) {
@@ -48,7 +48,7 @@ fn positive(f: &mut Fixture, activation: AttemptActivationIdentity) {
     assert!(attempt(f, activation).remote_tracking_ended);
     assert!(!attempt(f, activation).cleanup_complete);
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { activation: a, .. })
+        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown { activation: a, .. })
         | LogicalEffectBody::Backend(BackendEffect::AbandonResources { activation: a }) if a == activation)));
     if f.core.facts().supervision_failure().is_none() {
         assert_eq!(
@@ -76,10 +76,10 @@ fn finish_positive(
         attempt(f, activation).cleanup_path,
         Some(CleanupPath::ResolveThenFinish)
     );
-    let resolve = f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a,  }) if *a == activation));
+    let resolve = f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { activation: a,  }) if *a == activation));
     f.result(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved { activation }),
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled { activation }),
     );
     assert!(!f.effects.iter().any(|e| matches!(e.body, LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(resolve.action);
@@ -170,7 +170,7 @@ fn required_governance_failure_is_scope_fatal_and_cannot_fake_exit() {
         AttemptTerminal::Completed,
     ));
     positive(&mut f, a);
-    let resolve = f.take(|body| matches!(body, LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation, .. }) if *activation == a));
+    let resolve = f.take(|body| matches!(body, LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { activation, .. }) if *activation == a));
     let raw = QueryExecutionError::from_execution(ExecutionFailureInput::new(
         QueryFailureReason::PreparationProtocol.failure_fact(),
         SafeDetail::truncating("original required obligation settlement failed"),

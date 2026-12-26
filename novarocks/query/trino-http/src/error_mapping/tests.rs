@@ -563,7 +563,7 @@ fn cancellations_preserve_the_original_requester_category() {
         (DeadlineExceeded { timeout_ms: 10 }, "EXCEEDED_TIME_LIMIT"),
         (
             PlanningTimeExceeded {
-                limit: novarocks_workload_control::PlanningTimeLimit::new(
+                limit: novarocks_query_admission::PlanningTimeLimit::new(
                     std::time::Duration::from_millis(1),
                     "1.00ms",
                 ),
@@ -2564,10 +2564,11 @@ fn non_positive_priority_uses_only_the_public_queue_message() {
 #[test]
 fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
     use novarocks_query::session_control::GovernedQueryStatementBeginError;
-    use novarocks_workload_control::{ResourceGroup, WorkError};
+    use novarocks_query::statement_error::StatementError;
+    use novarocks_query_admission::ResourceGroup;
     let error = novarocks_query::session_outcome::governed_statement_begin_error(
-        GovernedQueryStatementBeginError::Admission(WorkError::QueryQueueFull(
-            ResourceGroup::Global,
+        GovernedQueryStatementBeginError::Admission(StatementError::Admission(
+            novarocks_query_admission::AdmissionError::QueryQueueFull(ResourceGroup::Global),
         )),
     );
     let wire = query_error(TrinoErrorSource::Service {

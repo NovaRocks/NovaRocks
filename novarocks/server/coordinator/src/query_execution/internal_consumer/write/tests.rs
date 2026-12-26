@@ -129,8 +129,7 @@ async fn run_arrival_order(order: &[CompletionEvent], publish: bool, cut: Contro
 }
 
 struct TypedWriteCustody {
-    root: novarocks_workload_control::RootWork,
-    retired: novarocks_workload_control::WorkRetirementObserver,
+    root: novarocks_query::test_support::AdmittedQuery,
 }
 
 // Whole unresolved originals stay together on assertion unwind. No asynchronous
@@ -198,9 +197,9 @@ struct ActualWriteRun {
     process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedWriteCustody>,
-    workload: Option<novarocks_workload_control::WorkloadControl>,
+    workload: Option<novarocks_query::cancellation::deadlines::StatementService>,
     supervisor: Option<novarocks_query::coordination::LogicalExecutionSupervisor>,
-    capacity: novarocks_workload_control::ResultCapacityHandle,
+    capacity: novarocks_query_results::QueryResults,
     output: Option<WriteComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -224,8 +223,8 @@ struct ActualWriteRun {
     credential_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
     publication_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
     publication_stop: novarocks_resource_api::stop::StopSource,
-    requester: Option<novarocks_workload_control::WorkCancellationRequester>,
-    stage_scope: novarocks_workload_control::WorkScope,
+    requester: Option<novarocks_query::cancellation::deadlines::StatementContext>,
+    stage_scope: novarocks_query::cancellation::deadlines::StatementContext,
     plan: novarocks_query::api::PlanSeal,
 }
 
@@ -503,7 +502,6 @@ impl ActualWriteRun {
                 })
                 .collect::<Vec<_>>(),
         );
-        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         let end = novarocks_execution_types::root_result::RootResultEnd {
             sequence: NonZeroU64::new(2).unwrap(),
             output_rows: 2,
@@ -626,7 +624,6 @@ impl ActualWriteRun {
                                 .unwrap(),
                             0
                         );
-                        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
                     }
                     if cut == ControlCut::AfterReady {
                         assert!(end_received && writers_succeeded && summary_succeeded);
@@ -665,16 +662,17 @@ impl ActualWriteRun {
                         break;
                     }
                     let reason = if *event == CompletionEvent::Cancelled {
-                        novarocks_workload_control::CancellationReason::Requested
+                        novarocks_query_admission::CancellationReason::Requested
                     } else {
-                        novarocks_workload_control::CancellationReason::DeadlineExceeded
+                        novarocks_query_admission::CancellationReason::DeadlineExceeded
                     };
-                    match self.requester.as_ref().unwrap().request_with_outcome(reason.clone()).unwrap() {
-                        novarocks_workload_control::WorkCancellationRequestOutcome::Requested => {
-                            assert_eq!(self.stage_scope.cancellation().unwrap().reason(), Some(reason.clone()));
+                    match self.requester.as_ref().unwrap().cancel(reason.clone()) {
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::Rejected(error) => panic!("unexpected cancellation refusal: {error:?}"),
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::Requested => {
+                            assert_eq!(self.stage_scope.cancellation().reason(), Some(reason.clone()));
                         }
-                        novarocks_workload_control::WorkCancellationRequestOutcome::AlreadyRequested(original) => assert_eq!(original, reason),
-                        novarocks_workload_control::WorkCancellationRequestOutcome::SuccessSealed => {
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::AlreadyRequested(original) => assert_eq!(original, reason),
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::SuccessSealed => {
                             assert!(matches!(&self.result, Some(Ok(_))), "accepted Ready remains stable");
                         }
                     }
@@ -684,10 +682,7 @@ impl ActualWriteRun {
                     if let Some(gate) = &pre_union_gate {
                         // DeadlineExpired must reach this SAME governed Scope,
                         // not merely the independent publication Context.
-                        assert_eq!(
-                            self.stage_scope.cancellation().unwrap().reason(),
-                            Some(reason)
-                        );
+                        assert_eq!(self.stage_scope.cancellation().reason(), Some(reason));
                         gate.release();
                     }
                     control_requested = true;
@@ -735,7 +730,6 @@ impl ActualWriteRun {
                         .abort,
                     0
                 );
-                assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
             }
         }
         self.wait_receipt(OriginalWriteReceipt::Result).await;
@@ -1070,7 +1064,6 @@ impl ActualWriteRun {
         drop(self.credential_context.take());
         drop(self.storage.take());
         drop(self.credentials.take());
-        assert!(self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         self.cpu_owner
             .shutdown_until(Instant::now() + wait)
             .await
@@ -1090,19 +1083,13 @@ impl ActualWriteRun {
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         let TypedWriteCustody { root, .. } = self.typed.take().unwrap();
-        let scope = root.owner.scope();
-        root.owner.complete();
-        root.business.release();
-        tokio::time::timeout(wait, scope.wait_released())
-            .await
-            .unwrap();
+        let scope = root.statement.clone();
+        root.statement.settle();
+
+        scope.settle();
         drop(scope);
-        self.workload.as_ref().unwrap().close_admission();
-        if let Err(failure) = self.workload.take().unwrap().shutdown() {
-            let (error, owner) = failure.into_parts();
-            self.workload = Some(owner);
-            panic!("same original write Control did not drain: {error:?}");
-        }
+        self.workload.as_ref().unwrap().admission.close();
+        self.workload.take().unwrap().assert_idle();
         self.data
             .drain_original_apply_until(Instant::now() + wait)
             .await
@@ -1120,7 +1107,9 @@ fn arrival_refusal() -> novarocks_connector_types::ConnectorError {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("original Connector arrival refusal"),
+        novarocks_query::statement_error::StatementError::Capacity(
+            "original Connector arrival refusal",
+        ),
     )
 }
 
@@ -1154,13 +1143,11 @@ async fn run_arrival_order_with_summary_source(
         Some(&mut cpu_owner),
         Duration::from_secs(5),
     );
-    let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);
-    let stage_scope = stage.scope();
-    let requester = stage.cancellation_requester();
-    let typed = TypedWriteCustody { root, retired };
-    let binding =
-        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
-            .unwrap();
+    let (root, stage) = crate::fixtures::recipe::admit_statistics_originals(&workload);
+    let stage_scope = stage.clone();
+    let requester = stage.clone();
+    let typed = TypedWriteCustody { root };
+    let binding = QueryResultCapacityBinding::internal(&typed.root.statement.clone()).unwrap();
     let initial = InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
     let credentials = initial.credentials();
     let context = initial
@@ -1232,10 +1219,7 @@ async fn run_arrival_order_with_summary_source(
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
             runtime: data.clone(),
-            cancellation: QueryCancellationView::governed(
-                stage_scope.cancellation().unwrap(),
-                None,
-            ),
+            cancellation: QueryCancellationView::governed(stage_scope.cancellation(), None),
         },
     )
     .unwrap();

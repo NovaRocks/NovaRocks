@@ -83,7 +83,7 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
 #[test]
 fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey};
-    use novarocks_workload_control::ResultWindowClass;
+    use novarocks_query_results::ResultWindowClass;
 
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
@@ -92,17 +92,15 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     }));
     let registration = fixture.post(None);
     let session = fixture.session(&registration);
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    workload.mark_ready().unwrap();
+    workload.admission.open();
     let statement = fixture
         .service
         .begin_governed_statement_with_result(
             session.token(),
-            &workload.root_admission(),
-            WorkClass::Management,
+            &workload.clone(),
             None,
             None,
             None,
@@ -301,21 +299,19 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
 fn closing_operator_details_concludes_only_tasks_without_a_result() {
     use StatementDetailMissingReason as Missing;
     use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey};
-    use novarocks_workload_control::ResultWindowClass;
+    use novarocks_query_results::ResultWindowClass;
 
     let fixture = Fixture::new(None);
     let registration = fixture.post(None);
     let session = fixture.session(&registration);
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    workload.mark_ready().unwrap();
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    workload.admission.open();
     let statement = fixture
         .service
         .begin_governed_statement_with_result(
             session.token(),
-            &workload.root_admission(),
-            WorkClass::Management,
+            &workload.clone(),
             None,
             None,
             None,

@@ -22,6 +22,7 @@ use super::ExecutorStep;
 use crate::api::{
     BackendRowsAttemptRuntime, LogicalFuture, QueryExecutionError, QueryExecutionErrorKind,
 };
+use crate::cancellation::deadlines::CancellationView;
 #[cfg(test)]
 use crate::coordination::schedule::build_attempt_schedule;
 use crate::coordination::{
@@ -39,7 +40,6 @@ use novarocks_logical_execution::{
     effect::BackendEffect,
     input::{BackendFact, FailureReport},
 };
-use novarocks_workload_control::CancellationView;
 use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},

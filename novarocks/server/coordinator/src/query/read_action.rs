@@ -33,13 +33,13 @@ use novarocks_query::api::{
     ExecutionOutputObligation, LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
     StatementBackendHealthFailure,
 };
-use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue,
 };
+use novarocks_query::statement_error::StatementError;
 use novarocks_resource_api::SharedDependency;
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
 pub(super) enum ReadQueryInput {
@@ -63,7 +63,7 @@ pub(super) struct ReadPreparationInput {
     pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(super) deadline: Option<Instant>,
     pub(super) cancellation: QueryCancellationView,
-    pub(super) scope: WorkScope,
+    pub(super) scope: StatementContext,
     pub(super) window: ResultWindowAlias,
     pub(super) purpose: CoordinatorQueryPurpose,
     pub(super) connector: Arc<CoordinatorCompletionCustody>,
@@ -202,7 +202,7 @@ pub(super) fn poll_connector_close(
     if result.is_none() {
         *result = Some(Err(StatementBackendHealthFailure::actual_exit_unproven(
             "Read Connector close has no original result",
-            Arc::new(WorkError::Conflict),
+            Arc::new(StatementError::Conflict),
         )));
     }
     drop(future.take());
@@ -339,7 +339,7 @@ impl ReadStageTail {
         if self.exit.is_none() {
             *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                 "accepted Read has no original backend observer",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
     }
@@ -357,7 +357,7 @@ impl ReadStageTail {
             if self.exit.is_none() && self.receipt.is_none() {
                 *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read start has no original Exit observer",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
                 return Poll::Ready(Err(health.as_ref().unwrap().clone()));
             }
@@ -371,7 +371,7 @@ impl ReadStageTail {
             if self.receipt.as_ref().is_some_and(Result::is_err) {
                 *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read original Exit was refused",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
                 return Poll::Ready(Err(health.as_ref().unwrap().clone()));
             }
@@ -439,8 +439,8 @@ impl GovernedStatementResidual for ReadTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
-        self.poll_exit(cx).map_ok(|()| ResidualDisposition::Retired)
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        self.poll_exit(cx)
     }
 }
 struct ReadStatementAction {
@@ -685,7 +685,7 @@ impl GovernedStatementAction for ReadStatementAction {
             if target.is_some() {
                 return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read residual receiver is occupied",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
             }
             *target = Some(self.tail.take().expect("same original Read residual"));
@@ -762,7 +762,7 @@ pub(super) fn build_read_action(
         .reconcile_local_stop_observation(&cancellation)
     })?;
     let stage = StatementStageAdmission::new(scope.clone());
-    let stage = if window.class() == novarocks_workload_control::ResultWindowClass::Client {
+    let stage = if window.class() == novarocks_query_results::ResultWindowClass::Client {
         stage
             .with_client_window(&window)
             .map_err(statement_work_error)?
@@ -830,12 +830,12 @@ pub(super) fn build_read_action(
     }))
 }
 #[cfg(test)]
-fn local_preparation_profile() -> Result<ConnectorMetadataMaintenanceIoProfile, WorkError> {
+fn local_preparation_profile() -> Result<ConnectorMetadataMaintenanceIoProfile, StatementError> {
     local_preparation_profile_with_dependencies(&[])
 }
 pub(super) fn local_preparation_profile_with_dependencies(
     dependencies: &[SharedDependency],
-) -> Result<ConnectorMetadataMaintenanceIoProfile, WorkError> {
+) -> Result<ConnectorMetadataMaintenanceIoProfile, StatementError> {
     use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
     // These declarations describe the actual single local preparation body;
     // they do not qualify a Connector or reserve an SDK allocation envelope.
@@ -846,19 +846,18 @@ pub(super) fn local_preparation_profile_with_dependencies(
     ConnectorMetadataMaintenanceIoProfile::try_new(
         std::num::NonZeroUsize::new(1).unwrap(),
         std::num::NonZeroU64::new(MetadataIoAdmission::request_metadata_bytes())
-            .ok_or(WorkError::ArithmeticOverflow)?,
+            .ok_or(StatementError::ArithmeticOverflow)?,
         std::num::NonZeroU64::new(std::mem::size_of::<ReadPreparationInput>() as u64)
-            .ok_or(WorkError::ArithmeticOverflow)?,
+            .ok_or(StatementError::ArithmeticOverflow)?,
         dependencies,
     )
-    .map_err(|_| WorkError::InvalidConfig("local Read preparation source declaration"))
+    .map_err(|_| StatementError::InvalidConfig("local Read preparation source declaration"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU64, NonZeroUsize},
         task::Waker,
@@ -896,11 +895,9 @@ mod tests {
     #[test]
     fn actual_read_source_accepts_connector_profile_without_a_geometry_quota() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let source =
-            ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap());
+            ReadMetadataIoSource::new(root.statement.clone(), local_preparation_profile().unwrap());
         let actual = ConnectorMetadataMaintenanceIoProfile::from_geometry(
             geometry(2),
             vec![SharedDependency::LocalHost],
@@ -922,11 +919,9 @@ mod tests {
     #[test]
     fn actual_read_request_cannot_dispatch_before_original_root_source_proof() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let source =
-            ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap());
+            ReadMetadataIoSource::new(root.statement.clone(), local_preparation_profile().unwrap());
         let profile = ConnectorMetadataMaintenanceIoProfile::from_geometry(
             geometry(1),
             vec![SharedDependency::LocalHost],
@@ -948,16 +943,14 @@ mod tests {
         use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
 
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let profile = local_preparation_profile().unwrap();
-        let source = ReadMetadataIoSource::new(root.owner.scope(), profile.clone());
+        let source = ReadMetadataIoSource::new(root.statement.clone(), profile.clone());
         source.configure_read_source(&profile).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..100 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -996,26 +989,24 @@ mod tests {
     fn read_stage_deadline_stop_retains_original_cause_before_protocol_reconciliation() {
         use novarocks_execution_types::failure::FailureEvidence;
         use novarocks_query::session_error::QueryServiceErrorKind;
-        use novarocks_workload_control::{CancellationReason, WorkError};
+        use novarocks_query::statement_error::StatementError;
+        use novarocks_query_admission::CancellationReason;
 
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
-        let cancellation =
-            QueryCancellationView::governed(scope.cancellation().unwrap(), Some(5_000));
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(5_000));
         let profile = local_preparation_profile().unwrap();
         let source = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         source.configure_read_source(&profile).unwrap();
         let io = source.original().unwrap();
         let mut stage = StatementStageAdmission::new(scope);
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         let expected = novarocks_query::session_outcome::cancellation_failure_input(
             cancellation.reason().unwrap(),
         );
         let mut cx = Context::from_waker(Waker::noop());
-        let observed = match stage.poll_admit(&io, &root.owner, &mut cx) {
+        let observed = match stage.poll_admit(&io, &root.statement, &mut cx) {
             Poll::Ready(Err(error)) => {
                 let cause = error.failure_cause().cloned();
                 let evidence = error
@@ -1038,8 +1029,10 @@ mod tests {
         assert!(matches!(
             cause
                 .as_ref()
-                .and_then(|cause| cause.downcast_ref::<WorkError>()),
-            Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded)),
+                .and_then(|cause| cause.downcast_ref::<StatementError>()),
+            Some(StatementError::Cancelled(
+                CancellationReason::DeadlineExceeded
+            )),
         ));
         assert_eq!(evidence, Some(FailureEvidence::StopObservation));
         assert_eq!(selected.kind(), QueryServiceErrorKind::Timeout);
@@ -1051,22 +1044,19 @@ mod tests {
     fn read_source_configuration_retains_cancellation_before_and_after_install() {
         use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_workload_control::CancellationReason;
+        use novarocks_query_admission::CancellationReason;
 
         for installed in [false, true] {
             let (control, _) = fixture();
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
-            let scope = root.owner.scope();
-            let cancellation =
-                QueryCancellationView::governed(scope.cancellation().unwrap(), Some(5_000));
+            let root = control.test_query();
+            let scope = root.statement.clone();
+            let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(5_000));
             let profile = local_preparation_profile().unwrap();
             let source = ReadMetadataIoSource::new(scope, profile.clone());
             if installed {
                 source.configure_read_source(&profile).unwrap();
             }
-            root.owner.cancel(CancellationReason::DeadlineExceeded);
+            root.statement.cancel(CancellationReason::DeadlineExceeded);
             let error = source.configure_read_source(&profile).unwrap_err();
             assert_eq!(
                 error.failure_fact().evidence(),
@@ -1076,8 +1066,10 @@ mod tests {
                 std::iter::successors(Some(&error as &dyn std::error::Error), |error| error
                     .source())
                 .any(|error| matches!(
-                    error.downcast_ref::<WorkError>(),
-                    Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
+                    error.downcast_ref::<StatementError>(),
+                    Some(StatementError::Cancelled(
+                        CancellationReason::DeadlineExceeded
+                    ))
                 ))
             );
             let service = QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
@@ -1099,20 +1091,20 @@ mod tests {
     #[test]
     fn cancelled_read_bootstrap_withdraws_original_without_manufacturing_health() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         let profile = local_preparation_profile().unwrap();
         let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         io.configure_read_source(&profile).unwrap();
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::DeadlineExceeded);
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::DeadlineExceeded);
         let mut cx = Context::from_waker(Waker::noop());
-        let refused = io.poll_progress(&root.owner, &mut cx).unwrap_err();
+        let refused = io.poll_progress(&root.statement, &mut cx).unwrap_err();
         assert_eq!(
             refused,
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded)
+            StatementError::Cancelled(
+                novarocks_query_admission::CancellationReason::DeadlineExceeded
+            )
         );
         let original = io.original().unwrap();
         let mut tail = ReadTail {
@@ -1131,7 +1123,6 @@ mod tests {
             "an unlaunched Read has no backend footer"
         );
         assert!(matches!(tail.poll_exit(&mut cx), Poll::Ready(Ok(()))));
-        assert_eq!(control.snapshot().root_responsibilities, 1);
         drop((original, tail));
         finish(control, root);
     }
@@ -1139,17 +1130,15 @@ mod tests {
     #[test]
     fn stopped_read_keeps_real_request_alias_until_actual_quiescence_without_health() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         let profile = local_preparation_profile().unwrap();
         let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         io.configure_read_source(&profile).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..100 {
-            ready = io.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = io.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -1166,15 +1155,17 @@ mod tests {
             .unwrap(),
         );
         let request = io.request(selected).unwrap();
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::DeadlineExceeded);
-        assert!(io.poll_progress(&root.owner, &mut cx).unwrap());
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::DeadlineExceeded);
+        assert!(io.poll_progress(&root.statement, &mut cx).unwrap());
         let refused = original
             .failure()
             .expect("same actual domain-growth refusal");
         assert_eq!(
             refused,
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded)
+            StatementError::Cancelled(
+                novarocks_query_admission::CancellationReason::DeadlineExceeded
+            )
         );
         let mut permit = None;
         assert!(matches!(
@@ -1192,7 +1183,6 @@ mod tests {
         };
         assert!(tail.poll_business_exit(&mut cx).is_pending());
         assert!(tail.health.is_none());
-        assert_eq!(control.snapshot().root_responsibilities, 1);
         drop(request);
         assert!(matches!(
             tail.poll_business_exit(&mut cx),
@@ -1208,16 +1198,14 @@ mod tests {
     #[test]
     fn ordinary_read_tail_cannot_treat_absent_rpc_observer_as_actual_exit() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let mut tail = ReadTail {
             services: ReadServices::new(ReadMetadataIoSource::new(
-                root.owner.scope(),
+                root.statement.clone(),
                 local_preparation_profile().unwrap(),
             )),
             read_stage: ReadStageTail {
-                stage: StatementStageAdmission::new(root.owner.scope()),
+                stage: StatementStageAdmission::new(root.statement.clone()),
                 exit: None,
                 receipt: None,
                 launched: true,

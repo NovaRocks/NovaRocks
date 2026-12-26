@@ -27,7 +27,7 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     let register = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
         )
     });
     f.send(LogicalInput::Cancelled(
@@ -35,7 +35,7 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     ));
     f.ack(
         register.action,
-        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
             activation: activation(1),
         }),
     );
@@ -72,12 +72,12 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     let resolve = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
         )
     });
     f.ack(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled {
             activation: activation(1),
         }),
     );
@@ -127,7 +127,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         let ending = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown { .. })
             )
         });
         if exit_first {
@@ -135,7 +135,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         }
         f.result(
             ending.action,
-            ActionResult::Governance(GovernanceFact::RemoteTrackingEnded {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingEndedUnknown {
                 activation: activation(1),
             }),
         );
@@ -176,7 +176,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
-                | LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+                | LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
         )));
         assert!(
             !f.core.facts().protocol_join_ready(),

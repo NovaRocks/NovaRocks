@@ -30,6 +30,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures::future::poll_fn;
 use hyper::body::Body as HttpBody;
 use novarocks_execution_types::failure::FailureProjection;
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     api::StatementExternalEffectDisposition,
     cancellation::QueryCancellationReason,
@@ -42,8 +43,9 @@ use novarocks_query::{
     session_control::{QueryControlService, SessionIdentity},
     session_effects::SessionEffects,
 };
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowClass;
 use novarocks_result_types::BorrowedPayloadSpan;
-use novarocks_workload_control::{ResultWindowClass, WorkError, WorkloadConfig, WorkloadControl};
 use serde_json::Value;
 use std::{
     num::NonZeroU32,
@@ -136,15 +138,6 @@ async fn draining_rejects_registered_and_new_submissions_without_creating_work()
     assert!(json(&page)["stats"].get("rootStage").is_none());
     assert!(json(&page).get("nextUri").is_none());
     assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
-    assert_eq!(
-        fixture
-            .state
-            .host
-            .observation()
-            .snapshot()
-            .root_responsibilities,
-        0
-    );
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
     fixture.registry.finalize().await;
 }
@@ -237,7 +230,7 @@ async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refuse
             .control
             .begin_queued_governed_query_statement_with_result(
                 lease.token(),
-                &fixture.state.host.root_admission(),
+                &fixture.state.host,
                 None,
                 None,
                 None,
@@ -333,15 +326,6 @@ async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statem
     assert_eq!(history.state, ClientQueryState::Failed);
     assert_eq!(history.error, Some(ABANDONED_QUERY));
     assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
-    assert_eq!(
-        fixture
-            .state
-            .host
-            .observation()
-            .snapshot()
-            .root_responsibilities,
-        0
-    );
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
     fixture.registry.finalize().await;
 }
@@ -464,8 +448,9 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
             let captured = fixture.captured();
             let (expected_reason, expected_name, expected_code, expected_message) = if shutdown {
                 assert_eq!(
-                    fixture.state.host.cancel_active_roots(
-                        novarocks_workload_control::CancellationReason::ServerShutdown
+                    fixture.state.host.cancel_at(
+                        novarocks_query_admission::CancellationReason::ServerShutdown,
+                        tokio::time::Instant::now()
                     ),
                     1
                 );
@@ -493,20 +478,7 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
             );
             let join = begin_late_command(&fixture, &entry, command).await;
             // Cancellation does not prove the original executor has exited.
-            assert_eq!(
-                fixture
-                    .state
-                    .host
-                    .observation()
-                    .snapshot()
-                    .root_responsibilities,
-                1
-            );
-            assert_eq!(fixture.state.host.observation().snapshot().businesses, 0);
-            assert_eq!(
-                fixture.state.host.observation().snapshot().admitted_queries,
-                1
-            );
+            assert_eq!(fixture.state.host.admission.snapshot().admitted_queries, 1);
             assert_eq!(
                 fixture.state.capacity.snapshot().held_positions,
                 [0, 1, 0, 0]
@@ -569,7 +541,7 @@ async fn publish_complete_prefix_before_a_split_row_and_resume_after_actual_repl
             .control
             .begin_queued_governed_query_statement_with_result(
                 lease.token(),
-                &fixture.state.host.root_admission(),
+                &fixture.state.host,
                 None,
                 None,
                 None,
@@ -724,19 +696,10 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
         .as_ref()
         .expect("data retains its original author");
     assert_eq!(window.class(), ResultWindowClass::Internal);
-    assert!(window.is_root_backed_internal());
+    assert!(window.is_preparation());
     fixture.outcome(&entry).await;
     fixture.assert_decided();
-    assert_eq!(fixture.captured().scope.check(), Err(WorkError::Released));
-    assert_eq!(
-        fixture
-            .state
-            .host
-            .observation()
-            .snapshot()
-            .root_responsibilities,
-        1
-    );
+    assert!(!fixture.captured().scope.place().is_granted());
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
     assert_eq!(fixture.state.completed.load(Ordering::Acquire), 1);
     let token = next(&data);
@@ -754,11 +717,9 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
 
 #[tokio::test]
 async fn internal_root_tracks_source_and_published_rows_separately() {
-    let host = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    let capacity = host.result_handles();
-    host.mark_ready().unwrap();
+    let host = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = host.results.clone();
+    host.admission.open();
     let control = QueryControlService::new(Arc::new(QueryApplicationControl::new(
         novarocks_cluster_types::testkit::coordinator_process_id(),
     )));
@@ -771,7 +732,7 @@ async fn internal_root_tracks_source_and_published_rows_separately() {
     let mut owner = control
         .begin_queued_governed_query_statement_with_result(
             lease.token(),
-            &host.root_admission(),
+            &host.clone(),
             None,
             None,
             None,
@@ -781,7 +742,7 @@ async fn internal_root_tracks_source_and_published_rows_separately() {
         .await
         .unwrap();
     let window = owner.result_window_alias().unwrap();
-    assert!(window.is_root_backed_internal());
+    assert!(window.is_preparation());
     let source = window.track_payload_bytes(17).unwrap();
     let mut pipeline = PagePipeline::new(window, Arc::new(Notify::new()));
     assert_eq!(capacity.snapshot().retained_bytes, 17);
@@ -806,7 +767,6 @@ async fn internal_root_tracks_source_and_published_rows_separately() {
     ));
     owner.finish();
     drop(lease);
-    assert_eq!(host.observation().snapshot().root_responsibilities, 0);
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
 }
 
@@ -899,7 +859,7 @@ async fn call_output_refines_from_the_original_carrier_without_losing_result_row
 #[test]
 fn cancel_and_abandon_receipts_keep_original_effect_without_count_or_cause_inference() {
     use novarocks_query::session_control::GovernedStatementFinishOutcome as Finish;
-    use novarocks_workload_control::CancellationReason;
+    use novarocks_query_admission::CancellationReason;
     for (requested, reason, actual, expected) in [
         (
             Disposition::ClientCancel,
@@ -1003,18 +963,12 @@ async fn delivery_deadline_releases_original_permit_and_replays_before_late_driv
         "{wire}"
     );
     assert!(decision.is_frozen());
-    let snapshot = fixture.state.host.observation().snapshot();
+    let snapshot = fixture.state.host.admission.snapshot();
     assert_eq!(snapshot.admitted_queries, 0);
-    assert_eq!(snapshot.root_responsibilities, 1);
     let replay = get(&fixture.registry, &entry, 0).await;
     assert!(Arc::ptr_eq(&terminal, &replay));
     release.wait().await;
-    fixture
-        .state
-        .host
-        .observation()
-        .wait_until_no_root_responsibilities()
-        .await;
+    fixture.wait_for_terminal_drop().await;
     assert!(Arc::ptr_eq(
         &terminal,
         &get(&fixture.registry, &entry, 0).await
@@ -1077,18 +1031,11 @@ async fn caught_post_handoff_panic_keeps_original_error_effect_and_actual_resour
     assert!(wire.get("columns").is_none());
     assert!(wire.get("data").is_none());
     assert!(wire.get("nextUri").is_none());
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        fixture
-            .state
-            .host
-            .observation()
-            .wait_until_no_root_responsibilities(),
-    )
-    .await
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fixture.wait_for_terminal_drop())
+        .await
+        .unwrap();
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
-    assert_eq!(original.scope.check(), Err(WorkError::Released));
+    assert!(!original.scope.place().is_granted());
     // The existing unwind path drops the terminal; it does not invent a
     // successful completion or run another settlement owner.
     assert_eq!(fixture.state.completed.load(Ordering::Acquire), 0);
@@ -1169,15 +1116,6 @@ async fn header_property_catalog_admission_preserves_ready_absent_unavailable_an
             );
         }
         fixture.registry.finalize().await;
-        assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            0
-        );
         assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
     }
 }
@@ -1432,12 +1370,12 @@ async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
         entered.wait().await;
         pending.push(get);
     }
-    let host = fixture.state.host.observation();
-    assert_eq!(host.snapshot().admitted_queries, 2);
+    let host = fixture.state.host.clone();
+    assert_eq!(host.admission.snapshot().admitted_queries, 2);
     let cut = tokio::time::Instant::now();
     fixture.registry.finalize_at(cut).await;
     assert_eq!(tokio::time::Instant::now(), cut);
-    assert_eq!(host.snapshot().admitted_queries, 0);
+    assert_eq!(host.admission.snapshot().admitted_queries, 0);
     let work = std::mem::take(&mut *observer.0.lock().unwrap());
     assert_eq!(work.len(), 2);
     assert_ne!(work[0].0.query_id, work[1].0.query_id);
@@ -1451,7 +1389,7 @@ async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
     for job in pending {
         job.await.unwrap();
     }
-    host.wait_until_no_root_responsibilities().await;
+    assert_eq!(fixture.state.terminal_drops.load(Ordering::Acquire), 2);
 }
 
 // Pause time at the registry boundary to observe the outstanding reader before unmount.
@@ -1494,12 +1432,7 @@ async fn drain_returns_the_original_error_to_a_long_poll_before_unmounting() {
         "{wire}"
     );
     release.wait().await;
-    fixture
-        .state
-        .host
-        .observation()
-        .wait_until_no_root_responsibilities()
-        .await;
+    fixture.wait_for_terminal_drop().await;
     fixture.registry.finalize().await;
 }
 

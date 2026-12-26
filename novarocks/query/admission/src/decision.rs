@@ -49,6 +49,7 @@ impl std::fmt::Display for PlanningTimeLimit {
 pub enum CancellationReason {
     ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Requested,
+    StatementAbandoned,
     ExplicitKill {
         requester_session: u64,
     },

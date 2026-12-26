@@ -23,77 +23,27 @@ use super::dependency_artifact_storage::{
 use novarocks_plan_codec::physical_binding_v2::{
     BindingCodecError, BindingProjectionFacts, EncodedFunctionBindings,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
-use novarocks_workload_control::{
-    AllocationCharge, LocalResourceAuthority, Reservation, ResourceClass, WorkError, WorkScope,
-};
 use prost::Message;
-/// One reservation on the actual existing authority; no new account or policy.
 pub(crate) struct BindingProjectionStock {
-    authority: LocalResourceAuthority,
-    scope: WorkScope,
-    reservation: Option<Reservation>,
+    scope: StatementContext,
+    limit: usize,
 }
 impl BindingProjectionStock {
-    pub(crate) fn admit(&mut self, facts: &BindingProjectionFacts) -> Result<(), WorkError> {
-        let bytes = u64::try_from(facts.request_bytes_upper_bound)
-            .map_err(|_| WorkError::ArithmeticOverflow)?;
-        match self.reservation.as_mut() {
-            Some(current) if bytes > current.remaining_bytes() => {
-                current.grow(bytes - current.remaining_bytes())
-            }
-            Some(_) => Ok(()),
-            None if bytes > 0 => {
-                self.reservation = Some(self.authority.reserve(
-                    &self.scope,
-                    bytes,
-                    ResourceClass::Data,
-                )?);
-                Ok(())
-            }
-            None => Ok(()),
-        }
+    pub(crate) fn admit(&mut self, facts: &BindingProjectionFacts) -> Result<(), StatementError> {
+        self.scope.check()?;
+        self.limit = self.limit.max(facts.request_bytes_upper_bound);
+        Ok(())
     }
-    fn charge(&mut self, bytes: usize) -> Result<Option<AllocationCharge>, BindingRecordError> {
-        if bytes == 0 {
-            return Ok(None);
-        }
-        let bytes = u64::try_from(bytes).map_err(|_| BindingRecordError::UnrepresentableBacking)?;
-        let granted = self
-            .reservation
-            .as_ref()
-            .map_or(0, Reservation::remaining_bytes);
-        // Never request late stock for an allocation that has already happened.
-        if bytes > granted {
-            return Err(BindingRecordError::BackingExceedsGrant {
-                actual: bytes,
-                granted,
-            });
-        }
-        self.reservation
-            .as_mut()
-            .expect("nonzero checked grant")
-            .charge(bytes)
-            .map(Some)
-            .map_err(BindingRecordError::Work)
-    }
-}
-struct ChargedBindings<'loan, 'source> {
-    value: Option<EncodedFunctionBindings<'loan, 'source>>,
-    _charge: Option<AllocationCharge>,
-}
-impl Drop for ChargedBindings<'_, '_> {
-    fn drop(&mut self) {
-        drop(self.value.take());
-    } // Backing is destroyed before _charge.
 }
 #[derive(Debug)]
 pub(crate) enum BindingRecordError {
     Codec(BindingCodecError),
-    Work(WorkError),
+    Work(StatementError),
     Storage(CaptureRecordError<prost::EncodeError>),
     BackingExceedsGrant { actual: u64, granted: u64 },
-    UnrepresentableBacking,
     ForeignStock,
     Closed,
 }
@@ -115,11 +65,9 @@ impl OriginalBindingRecordWriter {
         }
     }
     pub(crate) fn projection_stock(&self) -> BindingProjectionStock {
-        let (authority, scope) = self.artifact.resource_loan();
         BindingProjectionStock {
-            authority: authority.clone(),
-            scope: scope.clone(),
-            reservation: None,
+            scope: self.artifact.statement().clone(),
+            limit: 0,
         }
     }
     pub(crate) fn write_bindings(
@@ -147,28 +95,30 @@ impl OriginalBindingRecordWriter {
         occurrence: u64,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), BindingRecordError> {
-        let (authority, scope) = self.artifact.resource_loan();
-        // Check the original authority without requesting capacity.
-        // Also require the original storage WorkId, rather than matching SQL/token text.
-        authority
-            .validate_scope_authority(&stock.scope)
-            .map_err(BindingRecordError::Work)?;
-        if scope.id() != stock.scope.id() {
+        if !self.artifact.statement().same_statement(&stock.scope) {
             return Err(BindingRecordError::ForeignStock);
         }
         let bytes = bindings
             .owned_backing_bytes_observed(work)
             .map_err(BindingRecordError::Codec)?;
-        let charge = stock.charge(bytes)?;
-        let owned = ChargedBindings {
-            value: Some(bindings),
-            _charge: charge,
-        };
-        for row in owned.value.as_ref().expect("live owned DTO").as_wire() {
+        if bytes > stock.limit {
+            return Err(BindingRecordError::BackingExceedsGrant {
+                actual: bytes as u64,
+                granted: stock.limit as u64,
+            });
+        }
+        let receipt = stock
+            .scope
+            .results()
+            .preparation()
+            .track_payload_bytes(bytes as u64)
+            .map_err(|e| BindingRecordError::Work(e.into()))?;
+        let owned = (bindings, receipt);
+        for row in owned.0.as_wire() {
             work.flush()?;
             let length = row.encoded_len();
             work.flush()?;
-            // Existing storage admits and charges the exact output backing before
+            // Existing storage retains the exact output backing before
             // this ONE original Prost encoder runs. No intermediate Vec/serializer.
             self.artifact
                 .write_record(tag, occurrence, length, |mut bytes: &mut [u8]| {

@@ -22,6 +22,7 @@ use super::*;
 use novarocks_query::cpu::{
     DispatchExecutor, ElasticExecutor, ElasticPreparedJob, ExecutorJobReceipt,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 trait OriginalCall<T>: Send {
@@ -114,14 +115,9 @@ struct DispatchSource {
 }
 
 impl DispatchSource {
-    fn check(&self) -> Result<(), WorkError> {
+    fn check(&self) -> Result<(), StatementError> {
         let parent = &self.backing.0;
-        let child = parent.owner.as_ref().ok_or(WorkError::Released)?;
-        let window = parent._window.as_ref().ok_or(WorkError::Released)?;
-        if !window.is_for_scope(&child.scope()) {
-            return Err(WorkError::Conflict);
-        }
-        child.scope().check()
+        parent.statement.check()
     }
 }
 
@@ -142,9 +138,9 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         input: &mut Option<I>,
         apply: fn(&mut I) -> Option<T>,
         destination: &mut Option<Self>,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         if input.is_none() || destination.is_some() {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         let source = DispatchSource {
             backing: responsibility.retain_backing(),
@@ -201,7 +197,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                     .header()
                     .pins
                     .iter()
-                    .map(|pin| ConnectorBlockingIoBacking(Arc::clone(&pin.cell)))
+                    .map(|pin| ConnectorBlockingIoBacking(Arc::clone(&pin.0)))
                     .collect(),
             }),
         }
@@ -253,7 +249,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                             &header,
                             &mut self.receipt,
                         )
-                        .map_err(|_| OriginalFailureCause::Admission(WorkError::Conflict))?,
+                        .map_err(|_| OriginalFailureCause::Admission(StatementError::Conflict))?,
                 );
                 if let Some(source) = &self.direct_source {
                     source.check().map_err(OriginalFailureCause::Admission)?;
@@ -302,9 +298,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             }
             Poll::Ready(Ok(())) => {
                 self.actual_exited = true;
-                for pin in &self.header().pins {
-                    pin.joined.store(true, Ordering::Release);
-                }
+
                 match &self.failure {
                     Some(error) => Poll::Ready(Err(error.clone())),
                     None => Poll::Ready(Ok(())),
@@ -375,9 +369,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             .take()
             .expect("unpublished call still has its original input");
         drop(call);
-        for pin in &header.pins {
-            pin.joined.store(true, Ordering::Release);
-        }
+
         self.withdrawn = true;
         true
     }

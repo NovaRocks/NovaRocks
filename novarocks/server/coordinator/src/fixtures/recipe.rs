@@ -55,6 +55,7 @@ use novarocks_proto::{
     catalog::CatalogSet,
     novarocks::{QueryOptions, RuntimeFilterContribution},
 };
+use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
 use novarocks_query::{
     api::{
         ActivatedAttempt, AttemptActivationFuture, AttemptConvergenceFuture,
@@ -63,9 +64,9 @@ use novarocks_query::{
     },
     coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier},
 };
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_workload_control::{CancellationView, ResultWindowAlias, WorkScope};
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -679,7 +680,7 @@ pub(crate) struct RecipeDormant {
     pub(crate) clock: Arc<ManualClock>,
     pub(crate) descriptor: WorkerProcessDescriptor,
     pub(crate) eligible: [WorkerProcessId; 1],
-    pub(crate) scope: WorkScope,
+    pub(crate) scope: StatementContext,
     pub(crate) window: ResultWindowAlias,
     pub(crate) logical: Arc<LogicalAttemptBindingCell>,
     pub(crate) handoff: Option<AttemptHandoffProducer>,
@@ -810,27 +811,13 @@ impl DormantAttemptOwner for RecipeDormant {
                 })
                 .collect();
             let mut plans = SubmissionTaskPlans::index_manifest(submissions, &manifest).unwrap();
-            let binding = self
-                .logical
-                .writer_binding()
-                .expect("installed before activation");
             let mut original_inputs =
                 ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
                     .unwrap();
-            let prices = original_inputs
-                .graph
-                .price_creations(
-                    binding
-                        .slot
-                        .request
-                        .wait_caps
-                        .for_kind(novarocks_execution_types::OperationKind::CreateTask),
-                )
-                .unwrap();
             // SAME graph identities reach both FrozenAttemptPlan and the
             // existing ProtocolFacts::for_graph author before any publication.
             self.root.bind_write_protocol_roles(&mut original_inputs);
-            let mut prepared = original_inputs.prepare_publications(prices).unwrap();
+            let mut prepared = original_inputs.prepare_publications().unwrap();
             #[cfg(novarocks_dev_controls)]
             let credentials = if self.original_credentials.is_none()
                 && self
@@ -982,6 +969,10 @@ impl DormantAttemptOwner for RecipeDormant {
                 assert!(target.is_none(), "the same original graph is captured once");
                 *target = Some(snapshot);
             }
+            let binding = self
+                .logical
+                .writer_binding()
+                .expect("installed before activation");
             *self.observation.root_port.lock().unwrap() = Some(root_port.clone());
             *self.observation.root.lock().unwrap() = Some(actual.root());
             *self.observation.node_executions.lock().unwrap() = actual.node_executions().to_vec();
@@ -1273,10 +1264,10 @@ pub(crate) struct PreparedOriginalRecipeProcess {
     pub(crate) fixture: CoordinatorFixture,
     pub(crate) process: Arc<Process>,
     pub(crate) clock: Arc<ManualClock>,
-    pub(crate) workload: novarocks_workload_control::WorkloadControl,
+    pub(crate) workload: novarocks_query::cancellation::deadlines::StatementService,
     pub(crate) supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
     pub(crate) client: novarocks_query::api::QueryExecutionClient,
-    pub(crate) capacity: novarocks_workload_control::ResultCapacityHandle,
+    pub(crate) capacity: novarocks_query_results::QueryResults,
     pub(crate) descriptor: WorkerProcessDescriptor,
 }
 pub(crate) fn prepare_original_recipe_process(
@@ -1365,8 +1356,9 @@ fn prepare_original_recipe_process_inner(
     policy: OriginalRecipeProcessPolicy,
 ) -> PreparedOriginalRecipeProcess {
     use crate::query_execution::backend_execution_adapter::CoordinatorLogicalExecutionBackendPort;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::coordination::LogicalExecutionSupervisor;
-    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
     let OriginalRecipeProcessPolicy {
         supervisor: config,
         namespace,
@@ -1390,13 +1382,15 @@ fn prepare_original_recipe_process_inner(
         running: Default::default(),
     });
     let fixture = CoordinatorFixture::new(process.clone());
-    let mut workload = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: count,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    let capacity = workload.result_handles();
+    let mut workload = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: count,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
+    let capacity = workload.results.clone();
     let (supervisor, client) = LogicalExecutionSupervisor::with_clock(
         NonZeroUsize::new(7).unwrap(),
         handle.clone(),
@@ -1410,7 +1404,7 @@ fn prepare_original_recipe_process_inner(
     if let Some(cpu) = cpu {
         cpu.bind_for_test_before_ready(&mut workload).unwrap();
     }
-    workload.mark_ready().unwrap();
+    workload.admission.open();
     PreparedOriginalRecipeProcess {
         fixture,
         process,
@@ -1446,7 +1440,7 @@ pub(crate) struct OriginalRecipeContext<'a> {
 /// Concrete caller-owned operands. In a statistics case the consumer/output
 /// retain the original decoded CPU/P1 grant; this helper never substitutes it.
 pub(crate) struct OriginalRecipeOperands<O> {
-    pub(crate) owner: novarocks_workload_control::WorkOwner,
+    pub(crate) owner: novarocks_query::cancellation::deadlines::StatementContext,
     pub(crate) binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) description: novarocks_query::preparation::FrozenExecutionDescription,
     pub(crate) plan: PlanSeal,
@@ -1521,8 +1515,7 @@ pub(crate) fn install_original_recipe_with_initial<O>(
 }
 
 struct RecipeInput<O> {
-    statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
-    owner: novarocks_workload_control::WorkOwner,
+    owner: novarocks_query::cancellation::deadlines::StatementContext,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     description: novarocks_query::preparation::FrozenExecutionDescription,
     plan: PlanSeal,
@@ -1546,7 +1539,6 @@ impl<O> From<OriginalRecipeOperands<O>> for RecipeInput<O> {
             output,
         } = input;
         Self {
-            statement: None,
             owner,
             binding,
             description,
@@ -1559,16 +1551,14 @@ impl<O> From<OriginalRecipeOperands<O>> for RecipeInput<O> {
 }
 
 pub(crate) fn install_client_recipe(
-    statement: Option<crate::query_execution::logical_execution::OriginalComputationStart>,
     context: OriginalRecipeContext<'_>,
-    owner: novarocks_workload_control::WorkOwner,
+    owner: novarocks_query::cancellation::deadlines::StatementContext,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> ActualLogicalCase {
     let (description, plan) = empty_description(true);
     install_original_recipe_parts(
         context,
         RecipeInput {
-            statement,
             owner,
             binding,
             description,
@@ -1605,7 +1595,6 @@ fn install_original_recipe_parts<O>(
         client,
     } = context;
     let RecipeInput {
-        statement,
         owner,
         binding: result_binding,
         description,
@@ -1615,7 +1604,7 @@ fn install_original_recipe_parts<O>(
         output,
     } = originals.into();
     assert!(description.matches_plan_seal(plan));
-    let scope = owner.scope();
+    let scope = owner.clone();
     let window = result_binding.window_alias();
     let reserved = reserved.unwrap_or_else(|| client.reserve_identity().unwrap());
     let execution = reserved.execution();
@@ -1645,8 +1634,8 @@ fn install_original_recipe_parts<O>(
         observation: probe.clone(),
         split: None,
     });
-    let scope = owner.scope();
-    let cancellation = scope.cancellation().unwrap();
+    let scope = owner.clone();
+    let cancellation = scope.cancellation();
     let mut slot = Some(owner);
     let control = novarocks_query::session_control::GovernedActionContext::new(
         &scope,
@@ -1661,10 +1650,6 @@ fn install_original_recipe_parts<O>(
         .with_memory_control(control)
         .with_result_capacity(result_binding)
         .unwrap();
-    let request = match statement {
-        Some(statement) => statement.bind_fixture_request(request),
-        None => request,
-    };
     let request = match internal {
         Some((consumer, _)) => request.with_internal_consumer(consumer).unwrap(),
         None => request,
@@ -1693,13 +1678,13 @@ pub(crate) struct ObservedLogicalRequest {
     pub(crate) client: novarocks_query::api::QueryExecutionClient,
     pub(crate) request: novarocks_query::api::QueryExecutionRequest,
     pub(crate) reserved: novarocks_query::api::ReservedExecutionIdentity,
-    pub(crate) owner: novarocks_workload_control::WorkOwner,
+    pub(crate) owner: novarocks_query::cancellation::deadlines::StatementContext,
     pub(crate) probe: Arc<RecipeObservation>,
     pub(crate) binding: Arc<LogicalAttemptBindingCell>,
 }
 pub(crate) struct ActualLogicalCase {
     pub(crate) input: Option<novarocks_query::coordination::OriginalLogicalStartInput>,
-    pub(crate) owner: Option<novarocks_workload_control::WorkOwner>,
+    pub(crate) owner: Option<novarocks_query::cancellation::deadlines::StatementContext>,
     pub(crate) ready: Option<novarocks_query::api::QueryExecutionFuture>,
     pub(crate) exit: Option<novarocks_query::coordination::LogicalExecutionExitObserver>,
     pub(crate) probe: Arc<RecipeObservation>,

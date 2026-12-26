@@ -102,6 +102,12 @@ impl QueryResults {
 #[derive(Clone)]
 pub struct ResultObservation(Arc<Counts>);
 
+impl std::fmt::Debug for ResultObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.snapshot().fmt(f)
+    }
+}
+
 impl ResultObservation {
     pub fn snapshot(&self) -> ResultCapacitySnapshot {
         self.0.snapshot()
@@ -145,6 +151,12 @@ impl StatementResults {
             return Err(ResultError::Conflict);
         }
         Ok(self.grant(class, position, None))
+    }
+
+    /// A maintenance statement can produce Local output after its Internal work.
+    pub fn local(&self) -> ResultWindowGrant {
+        let class = ResultWindowClass::Local;
+        self.grant(class, self.counts.windows[class.index()].acquire(), None)
     }
 
     pub fn internal(&self) -> ResultWindowGrant {

@@ -20,8 +20,8 @@
 //! Design: ADR-0390 (docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)
 
 use super::QueryCancellationView;
+use novarocks_query_admission::AdmissionError;
 use novarocks_sql::compiler::SqlCompileError;
-use novarocks_workload_control::WorkError;
 
 impl QueryCancellationView {
     /// Run one planning segment of the original statement under its limit.
@@ -43,11 +43,11 @@ impl QueryCancellationView {
         else {
             return planning.await;
         };
-        if let Err(error) = statement.begin_planning(limit.clone()) {
+        if let Err(error) = statement.set_planning(Some(limit.clone())) {
             return Err(stopped(planning_error(error)));
         }
         let result = planning.await;
-        match (result, statement.finish_planning()) {
+        match (result, statement.set_planning(None)) {
             (Ok(_), Err(error)) => Err(stopped(planning_error(error))),
             (result, _) => result,
         }
@@ -55,9 +55,9 @@ impl QueryCancellationView {
 }
 
 /// The statement decision keeps the typed reason, so planning only has to stop.
-fn planning_error(error: WorkError) -> SqlCompileError {
+fn planning_error(error: AdmissionError) -> SqlCompileError {
     match error {
-        WorkError::Cancelled(_) | WorkError::Released => SqlCompileError::Cancelled,
+        AdmissionError::Cancelled(_) => SqlCompileError::Cancelled,
         error => SqlCompileError::InvalidRequest(format!("Planning cannot be timed: {error}")),
     }
 }

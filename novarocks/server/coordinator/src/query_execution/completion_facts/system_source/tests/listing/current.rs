@@ -74,9 +74,12 @@ async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         assert_eq!(connector.events(), ["async-capture"]);
         drop(borrowed);
-        fixture.root.owner.cancel(CancellationReason::ExplicitKill {
-            requester_session: 31,
-        });
+        fixture
+            .root
+            .statement
+            .cancel(CancellationReason::ExplicitKill {
+                requester_session: 31,
+            });
         for _ in 0..2 {
             let mut close = Box::pin(source.close());
             assert!(futures::poll!(close.as_mut()).is_pending());
@@ -113,9 +116,12 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
         assert_eq!(tail.calls(), 1);
         assert_eq!(tail.source_drops(), 0);
         drop(borrowed);
-        fixture.root.owner.cancel(CancellationReason::ExplicitKill {
-            requester_session: 37,
-        });
+        fixture
+            .root
+            .statement
+            .cancel(CancellationReason::ExplicitKill {
+                requester_session: 37,
+            });
         for _ in 0..2 {
             let mut close = Box::pin(source.close());
             assert!(futures::poll!(close.as_mut()).is_pending());
@@ -128,8 +134,8 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
         assert_eq!(
             fixture
                 .control
+                .results
                 .snapshot()
-                .result_windows
                 .held_positions
                 .iter()
                 .sum::<usize>(),

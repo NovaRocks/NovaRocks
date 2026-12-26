@@ -152,7 +152,6 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
     use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
     use novarocks_coordination_types::MonotonicClock;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     let probe = Arc::new(FinalInfoProbe::default());
     let (release, gate) = tokio::sync::oneshot::channel();
     let transport: Arc<dyn TaskResultTransport> = Arc::new(HeldOriginalFinalInfo {
@@ -174,14 +173,10 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
         capacity,
         descriptor,
     } = prepare_original_recipe_process_with_budgets(&data, descriptor, None, remote_budget);
-    let root_work = workload
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root_work.owner.scope();
-    let business = root_work.business;
-    let window = capacity
-        .try_acquire(&scope, ResultWindowClass::Internal)
-        .unwrap();
+    let root_work = workload.test_query();
+    let scope = root_work.statement.clone();
+
+    let window = scope.results().internal();
     let (description, plan) = count_description();
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
     let (mut logical, mut output) = install_original_recipe_with_diagnostics(
@@ -194,7 +189,7 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
             client,
         },
         OriginalRecipeOperands {
-            owner: root_work.owner,
+            owner: root_work.statement,
             binding: QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap(),
             description,
             plan,
@@ -406,13 +401,11 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
     drop(supervisor);
     fixture.finish().await;
     drop(fixture);
-    business.release();
-    tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
-        .await
-        .unwrap();
+
+    scope.settle();
     drop(scope);
-    workload.close_admission();
-    assert!(workload.shutdown().is_ok());
+    workload.admission.close();
+    workload.assert_idle();
     data.drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
@@ -432,16 +425,16 @@ struct IndependentProfileSource {
     fixture: crate::fixtures::CoordinatorFixture,
     process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
-    workload: novarocks_workload_control::WorkloadControl,
+    workload: novarocks_query::cancellation::deadlines::StatementService,
     supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
-    capacity: novarocks_workload_control::ResultCapacityHandle,
+    capacity: novarocks_query_results::QueryResults,
     logical: crate::fixtures::recipe::ActualLogicalCase,
     installed: Arc<crate::task_execution::activation::ActivationSlot>,
     output: crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
     consumer: Arc<dyn InternalComputationConsumer>,
-    scope: novarocks_workload_control::WorkScope,
-    business: novarocks_workload_control::BusinessPermit,
-    window: novarocks_workload_control::ResultWindowGrant,
+    scope: novarocks_query::cancellation::deadlines::StatementContext,
+
+    window: novarocks_query_results::ResultWindowGrant,
     root: TaskIdentity,
     expected: Vec<TaskIdentity>,
 }
@@ -457,7 +450,6 @@ impl IndependentProfileSource {
         };
         use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
         use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-        use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
@@ -477,13 +469,9 @@ impl IndependentProfileSource {
             namespace,
             Duration::from_secs(5),
         );
-        let original = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = original.owner.scope();
-        let window = capacity
-            .try_acquire(&scope, ResultWindowClass::Internal)
-            .unwrap();
+        let original = workload.test_query();
+        let scope = original.statement.clone();
+        let window = scope.results().internal();
         let (description, plan) = count_description();
         let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
         let (logical, output) = install_original_recipe(
@@ -496,7 +484,7 @@ impl IndependentProfileSource {
                 client,
             },
             OriginalRecipeOperands {
-                owner: original.owner,
+                owner: original.statement,
                 binding: QueryResultCapacityBinding::try_new(&scope, window.retain_alias())
                     .unwrap(),
                 description,
@@ -535,7 +523,7 @@ impl IndependentProfileSource {
             output,
             consumer,
             scope,
-            business: original.business,
+
             window,
             root,
             expected,
@@ -604,15 +592,11 @@ impl IndependentProfileSource {
         drop(self.supervisor);
         self.fixture.finish().await;
         drop(self.fixture);
-        self.business.release();
-        watchdog(
-            "same independent WC Scope really released",
-            self.scope.wait_released(),
-        )
-        .await;
+
+        self.scope.settle();
         drop(self.scope);
-        self.workload.close_admission();
-        assert!(self.workload.shutdown().is_ok());
+        self.workload.admission.close();
+        self.workload.assert_idle();
         self.data
             .drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))
             .await

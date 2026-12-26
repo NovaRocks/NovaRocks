@@ -804,7 +804,7 @@ fn append_type(
     output.push(producer, &text)
 }
 
-type PreparedResult = (QueryResult, novarocks_workload_control::ResultPayloadBytes);
+type PreparedResult = (QueryResult, novarocks_query_results::ResultPayloadBytes);
 
 fn input_result(
     producer: &LocalResultProducer,
@@ -829,7 +829,9 @@ fn input_result(
     for (ordinal, parameter) in parameters.iter().enumerate() {
         producer.check()?;
         let position = i32::try_from(ordinal).map_err(|_| {
-            statement_work_error(novarocks_workload_control::WorkError::ArithmeticOverflow)
+            statement_work_error(
+                novarocks_query::statement_error::StatementError::ArithmeticOverflow,
+            )
         })?;
         positions.extend(producer, &[position])?;
         append_type(
@@ -1036,45 +1038,32 @@ fn local_result(columns: Vec<ResultField>, arrays: Vec<ArrayRef>) -> Result<Quer
 mod tests {
     use super::*;
     use arrow::array::Array;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
 
     fn with_producer<T>(run: impl FnOnce(&LocalResultProducer) -> T) -> T {
         with_local_window(|producer, _| run(producer))
     }
 
     fn with_local_window<T>(
-        run: impl FnOnce(&LocalResultProducer, &novarocks_workload_control::ResultWindowAlias) -> T,
+        run: impl FnOnce(&LocalResultProducer, &novarocks_query_results::ResultWindowAlias) -> T,
     ) -> T {
-        let host = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
+        let host =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        host.mark_ready().unwrap();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        host.admission.open();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let window = window.retain_alias();
         let producer = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.clone(),
             ClientPresentationFamily::TrinoJson(Default::default()),
         )
         .unwrap();
         let output = run(&producer, &window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         output
     }
 

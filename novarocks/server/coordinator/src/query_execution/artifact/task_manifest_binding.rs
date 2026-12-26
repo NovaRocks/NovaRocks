@@ -1814,17 +1814,16 @@ mod tests {
 
         use arrow::datatypes::DataType;
         use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId, ValueType};
+        use novarocks_query::cancellation::deadlines::StatementService;
         use novarocks_query::preparation::{
             FinalPlanCompletionDriver, ReadAccessSink, SqlCompletionFactSource,
         };
+        use novarocks_query_admission::AdmissionConfig;
         use novarocks_result_types::FrozenRootOutput;
         use novarocks_sql::compiler::{
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch,
             SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-        };
-        use novarocks_workload_control::{
-            ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
         };
 
         struct NoFacts;
@@ -1866,20 +1865,11 @@ mod tests {
             },
             DEFAULT_COMPLETION_LIMITS,
         );
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .expect("workload control");
-        workload.mark_ready().expect("workload control ready");
-        let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("query root");
-        let scope = root.owner.scope();
+        let workload = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("workload control");
+        workload.admission.open();
+        let root = workload.test_query();
+        let scope = root.statement.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -26,11 +26,11 @@ use crate::catalog_application::statement::external_listing_tests::{
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-use novarocks_workload_control::{
-    CancellationReason, ResultWindowClass, ResultWindowGrant, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+use novarocks_query_results::{ResultWindowClass, ResultWindowGrant};
 use std::{
     num::NonZeroUsize,
     time::{Duration, Instant},
@@ -40,8 +40,8 @@ struct Fixture {
     source: Option<Arc<CoordinatorSystemTableFacts>>,
     cpu: InternalResultCpuOwner,
     physical: crate::task_execution::blocking_io::tests::OriginalExecutorsFixture,
-    control: WorkloadControl,
-    root: RootWork,
+    control: StatementService,
+    root: AdmittedQuery,
     window: Option<ResultWindowGrant>,
 }
 impl Fixture {
@@ -80,12 +80,14 @@ impl Fixture {
         root_deadline: Option<Instant>,
     ) -> Self {
         let catalog = pin.binding().descriptor().catalog_name.as_str().to_owned();
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -101,23 +103,15 @@ impl Fixture {
         blocking
             .install_connector_creator_cpu(cpu.runtime())
             .unwrap();
-        control.mark_ready().unwrap();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest {
-                    class: WorkClass::Management,
-                    deadline: root_deadline.map(Into::into),
-                },
-                class,
-            )
-            .unwrap();
-        let scope = root.owner.scope();
-        let io = crate::query_execution::maintenance::io_admission::MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        control.admission.open();
+        let (root, window) = control.test_admit(Some(class), root_deadline.map(Into::into));
+        let window = window.unwrap_or_else(|| root.statement.results().internal());
+        let scope = root.statement.clone();
+        let io = crate::query_execution::maintenance::io_admission::MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
             std::future::poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
+                if io.poll_progress(&root.statement, cx).unwrap() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -127,8 +121,7 @@ impl Fixture {
         .await
         .unwrap();
         let context = crate::connector::test_request_context().with_io_admission(io.clone());
-        let cancellation =
-            QueryCancellationView::governed(scope.cancellation().unwrap(), Some(1000));
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(1000));
         let compile = novarocks_sql::compiler::SqlCompileControl::new(
             Some(Instant::now() + compile_duration),
             crate::query_execution::planning::sql_cancellation_observation(cancellation.clone()),
@@ -189,16 +182,16 @@ impl Fixture {
         self.retire_source().await;
         drop(self.window.take());
         assert_eq!(
-            self.control.snapshot().result_windows.held_positions,
+            self.control.results.snapshot().held_positions,
             [0; 4],
             "all original aliases retired after actual close"
         );
         if cancelled {
-            self.root.owner.complete_after_terminal_cancel_settled();
+            self.root.statement.settle();
         } else {
-            self.root.owner.complete();
+            self.root.statement.settle();
         }
-        self.root.business.release();
+
         self.cpu
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
@@ -263,9 +256,12 @@ async fn cancelled_listing_borrow_and_close_retain_the_original_raw_outcome() {
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         assert_eq!(connector.calls(), ["views-start"]);
         drop(borrowed);
-        fixture.root.owner.cancel(CancellationReason::ExplicitKill {
-            requester_session: 23,
-        });
+        fixture
+            .root
+            .statement
+            .cancel(CancellationReason::ExplicitKill {
+                requester_session: 23,
+            });
         let mut close = Box::pin(source.close());
         assert!(
             futures::poll!(close.as_mut()).is_pending(),
@@ -293,7 +289,7 @@ async fn same_poll_root_stop_does_not_reclassify_the_raw_listing_error() {
     let gate = Arc::new(tokio::sync::Notify::new());
     connector.hold_views(gate.clone());
     let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
-    connector.stop_inside_view_poll(fixture.root.owner.cancellation_requester());
+    connector.stop_inside_view_poll(fixture.root.statement.clone());
     let source = fixture.source();
     let mut borrowed =
         Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
@@ -308,10 +304,9 @@ async fn same_poll_root_stop_does_not_reclassify_the_raw_listing_error() {
     assert!(
         fixture
             .root
-            .owner
-            .scope()
+            .statement
+            .clone()
             .cancellation()
-            .unwrap()
             .reason()
             .is_some()
     );
@@ -366,16 +361,19 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     assert_eq!(
         fixture
             .control
+            .results
             .snapshot()
-            .result_windows
             .held_positions
             .iter()
             .sum::<usize>(),
         1
     );
-    fixture.root.owner.cancel(CancellationReason::ExplicitKill {
-        requester_session: 29,
-    });
+    fixture
+        .root
+        .statement
+        .cancel(CancellationReason::ExplicitKill {
+            requester_session: 29,
+        });
     let mut close = Box::pin(source.close());
     assert!(futures::poll!(close.as_mut()).is_pending());
     drop(close);
@@ -423,16 +421,15 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
         drop(borrowed);
         let deadline = fixture
             .root
-            .owner
-            .scope()
+            .statement
+            .clone()
             .cancellation()
-            .unwrap()
             .deadline()
             .unwrap();
         tokio::time::sleep_until(deadline).await;
-        assert!(fixture.root.owner.scope().check().is_err());
+        assert!(fixture.root.statement.clone().check().is_err());
         assert!(matches!(
-            fixture.root.owner.scope().cancellation().unwrap().reason(),
+            fixture.root.statement.clone().cancellation().reason(),
             Some(CancellationReason::DeadlineExceeded)
         ));
         let mut close = Box::pin(source.close());
@@ -473,7 +470,7 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
             if late_root {
                 fixture
                     .root
-                    .owner
+                    .statement
                     .cancel(CancellationReason::DeadlineExceeded);
             }
             assert_original_error(source.receive().await, kind, &connector);

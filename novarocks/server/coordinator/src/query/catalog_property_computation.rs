@@ -48,39 +48,27 @@ pub(crate) use tests::prepare_catalog_for_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::sql::session::SessionSqlState;
+    use novarocks_query::test_support::AdmittedQuery;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowAlias;
     use novarocks_sql::compiler::SqlCompileControl;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowAlias, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
-    };
     use std::sync::RwLock;
 
     struct Fixture {
-        root: RootWork,
+        root: AdmittedQuery,
         window: ResultWindowAlias,
-        _control: WorkloadControl,
+        _control: StatementService,
     }
     impl Fixture {
         fn new() -> Self {
-            let control = WorkloadControl::try_new(
-                WorkloadConfig::default(),
-                ResourceConfig {
-                    total_bytes: 1 << 20,
-                    control_bytes: 1024,
-                    per_scope_bytes: (1 << 20) - 1024,
-                },
-            )
-            .unwrap();
+            let control =
+                StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-            control.mark_ready().unwrap();
-            let (root, grant) = control
-                .root_admission()
-                .try_begin_root_with_result(
-                    WorkRequest::new(WorkClass::Management),
-                    novarocks_workload_control::ResultWindowClass::Local,
-                )
-                .unwrap();
+            control.admission.open();
+            let (root, grant) =
+                control.test_window(novarocks_query_results::ResultWindowClass::Local);
             Self {
                 root,
                 window: grant.retain_alias(),
@@ -114,7 +102,7 @@ mod tests {
                     sql_semantics: frozen.sql_semantics().clone(),
                     interpreter: Arc::new(interpreter),
                     control: SqlCompileControl::unbounded(),
-                    scope: self.root.owner.scope(),
+                    scope: self.root.statement.clone(),
                     window: self.window.clone(),
                     catalog: Arc::new(RwLock::new(
                         novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
@@ -127,8 +115,7 @@ mod tests {
         fn close(self) {
             assert_eq!(self.window.retained_payload_bytes(), 0);
             drop(self.window);
-            self.root.owner.complete();
-            self.root.business.release();
+            self.root.statement.settle();
         }
     }
 

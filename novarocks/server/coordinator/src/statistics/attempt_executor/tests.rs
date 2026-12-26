@@ -565,7 +565,7 @@ fn preparation_cpu_and_domain_failures_keep_the_original_selected_input() {
     use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
     use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     let input = ExecutionFailureInput::new(
-        WorkError::Capacity("original statistics capacity").failure_fact(),
+        StatementError::Capacity("original statistics capacity").failure_fact(),
         novarocks_execution_types::SafeDetail::truncating("original selected statistics failure"),
         ExecutionFailureSite::Backend {
             process: novarocks_cluster_types::testkit::worker_process_id(),
@@ -579,8 +579,8 @@ fn preparation_cpu_and_domain_failures_keep_the_original_selected_input() {
         assert_eq!(projected.execution_failure(), Some(&input));
     }
     let cause = novarocks_scalar_types::CompileControlError::Source(
-        novarocks_failure_types::SharedFailureCause::new(WorkError::Cancelled(
-            novarocks_workload_control::CancellationReason::Requested,
+        novarocks_failure_types::SharedFailureCause::new(StatementError::Cancelled(
+            novarocks_query_admission::CancellationReason::Requested,
         )),
     );
     let original = DistributedQueryError::from_encode(
@@ -608,9 +608,9 @@ fn preparation_cpu_and_domain_failures_keep_the_original_selected_input() {
 fn workload_stops_keep_the_original_cause_and_descriptor() {
     use novarocks_failure_types::FailureProjection;
     for work in [
-        WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
-        WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded),
-        WorkError::Capacity("test resource"),
+        StatementError::Cancelled(novarocks_query_admission::CancellationReason::Requested),
+        StatementError::Cancelled(novarocks_query_admission::CancellationReason::DeadlineExceeded),
+        StatementError::Capacity("test resource"),
     ] {
         let failure = CoordinatorStatisticsAttemptExecutor::scope_error(work.clone());
         let original = failure.failure();
@@ -618,7 +618,7 @@ fn workload_stops_keep_the_original_cause_and_descriptor() {
         let novarocks_scalar_types::CompileControlError::Source(cause) = &control else {
             panic!("original scope source")
         };
-        assert_eq!(cause.downcast_ref::<WorkError>(), Some(&work));
+        assert_eq!(cause.downcast_ref::<StatementError>(), Some(&work));
         let error = StatisticsApplicationError::from_statistics_attempt(
             novarocks_connector_types::testkit::lake_publication_id(),
             &super::super::application::StatisticsTableTarget {

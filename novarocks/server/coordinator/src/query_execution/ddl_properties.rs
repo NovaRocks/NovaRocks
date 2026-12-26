@@ -21,10 +21,12 @@
 
 use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
 use novarocks_functions::{ConstantValidation, ConstantValue};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort},
 };
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,
@@ -36,7 +38,6 @@ use novarocks_sql::{
     sql_mode::SqlSemanticSettings,
 };
 use novarocks_sql_parser::ast::Expr;
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::Arc;
 
 pub(crate) struct DdlPropertyConstantEvaluator<'a> {
@@ -47,7 +48,7 @@ pub(crate) struct DdlPropertyConstantEvaluator<'a> {
     pub(crate) constant_policy: ConstantValidation,
     pub(crate) control: &'a SqlCompileControl,
     pub(crate) interpreter: &'a super::required_constant_eval::RequiredConstantInterpreter,
-    pub(crate) scope: &'a WorkScope,
+    pub(crate) scope: &'a StatementContext,
     pub(crate) window: &'a ResultWindowAlias,
 }
 

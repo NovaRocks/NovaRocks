@@ -21,11 +21,11 @@ use super::*;
 use crate::query::property_cpu_context::PropertyCpuContext;
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_sql::compiler::SqlCancellationObservation;
-use novarocks_workload_control::{
-    ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-};
 use std::future::Future;
 use std::sync::{
     Condvar, Mutex, RwLock,
@@ -88,8 +88,8 @@ impl Drop for ReleaseGate {
 struct Fixture {
     executors: OriginalExecutorsFixture,
     cpu: Arc<CoordinatorPlanningCpuSource>,
-    workload: WorkloadControl,
-    root: RootWork,
+    workload: StatementService,
+    root: AdmittedQuery,
     window: ResultWindowAlias,
 }
 impl Fixture {
@@ -99,18 +99,11 @@ impl Fixture {
                 tokio::runtime::Handle::current(),
             );
         let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        workload.mark_ready().unwrap();
-        let (root, window) = workload
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        workload.admission.open();
+        let (root, window) = workload.test_window(ResultWindowClass::Local);
         Self {
             executors,
             cpu,
@@ -138,7 +131,7 @@ impl Fixture {
                 sql_semantics: frozen.sql_semantics().clone(),
                 interpreter: Arc::new(interpreter),
                 control,
-                scope: self.root.owner.scope(),
+                scope: self.root.statement.clone(),
                 window: self.window.clone(),
                 catalog: Arc::new(RwLock::new(
                     novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
@@ -158,9 +151,7 @@ impl Fixture {
         self.executors.shutdown().await;
         assert_eq!(self.window.retained_payload_bytes(), 0);
         drop(self.window);
-        self.root.owner.complete();
-        self.root.business.release();
-        assert_eq!(self.workload.snapshot().root_responsibilities, 0);
+        self.root.statement.settle();
     }
 }
 fn poll_context() -> Context<'static> {

@@ -18,6 +18,7 @@
 //! Observe a real governed statement backed by its own result window.
 
 use novarocks_execution_types::TaskIdentity;
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::query_control::StatementExecutionSnapshot;
 use novarocks_query::query_control::{
     ClientQueryConclusion, ClientQueryStart, ClientQueryTime, QueryApplicationControl,
@@ -26,16 +27,17 @@ use novarocks_query::query_control::{
 use novarocks_query::session_control::{
     GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkloadConfig, WorkloadControl};
+use novarocks_query_admission::AdmissionConfig;
 use std::sync::Arc;
 
 pub(in crate::task_execution) fn with_statement(
     task: TaskIdentity,
     apply: impl FnOnce(&StatementExecutionWriter),
 ) -> StatementExecutionSnapshot {
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    workload.owner.mark_ready().unwrap();
+    workload.admission.open();
     let control = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
     let time = ClientQueryTime::now();
     let registration = control
@@ -59,22 +61,20 @@ pub(in crate::task_execution) fn with_statement(
             claim,
         )
         .unwrap();
-    let mut statement =
-        futures::FutureExt::now_or_never(control.begin_queued_governed_query_statement(
-            session.token(),
-            &workload.root_admission,
-            None,
-            None,
-            None,
-        ))
-        .expect("available statement slot")
-        .unwrap();
+    let mut statement = futures::FutureExt::now_or_never(
+        control.begin_queued_governed_query_statement(session.token(), &workload, None, None, None),
+    )
+    .expect("available statement slot")
+    .unwrap();
     let writer = control
         .statement_execution_writer(statement.token())
         .unwrap();
-    let root_window =
-        ResultWindowAlias::from_root_owner(statement.execution_owner_slot().as_ref().unwrap())
-            .unwrap();
+    let root_window = statement
+        .execution_owner_slot()
+        .as_ref()
+        .unwrap()
+        .results()
+        .preparation();
     let stage = task.stage_id();
     let charge = root_window
         .track_payload_bytes(

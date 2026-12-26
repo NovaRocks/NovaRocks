@@ -26,8 +26,8 @@ use novarocks_coordination_types::ExecutionEffect;
 #[tokio::test]
 async fn streamed_cut_retains_original_producer_after_preparation_exits() {
     let (control, work, stage, binding) = owned_consumer_computation();
-    let scope = work.owner.scope();
-    let cancellation = scope.cancellation().unwrap();
+    let scope = work.statement.clone();
+    let cancellation = scope.cancellation();
     let plan = crate::completed_plan_fixture::completed_noop_plan([65; 16]);
     let description = Arc::new(
         FrozenExecutionDescription::for_completed_plan(
@@ -106,8 +106,8 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    stage.complete();
-    work.business.release();
-    work.owner.complete();
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
+    drop(stage);
+
+    work.statement.settle();
+    assert_eq!(control.results.snapshot().held_positions[2], 0);
 }

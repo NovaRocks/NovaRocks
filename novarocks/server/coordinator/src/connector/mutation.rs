@@ -1546,7 +1546,7 @@ mod tests {
         use novarocks_query::api::StatementExternalEffectDisposition as D;
         let connector = ConnectorError::from_domain(
             novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("original publication"),
+            novarocks_query::statement_error::StatementError::Capacity("original publication"),
         );
         let original = std::error::Error::source(&connector)
             .unwrap()

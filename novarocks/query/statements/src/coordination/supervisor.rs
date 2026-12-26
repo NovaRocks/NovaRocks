@@ -34,11 +34,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use crate::cancellation::deadlines::StatementContext;
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution_types::{
     AttemptId, LocalQuerySequence, QueryExecutionId, QueryIdAttribution, QueryProcessNamespace,
 };
-use novarocks_workload_control::{CancellationReason, WorkError, WorkOwner};
+use novarocks_query_admission::CancellationReason;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -425,7 +426,7 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
     fn start_observed_in(
         &self,
         input: &mut Option<OriginalLogicalStartInput>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         ready: &mut Option<QueryExecutionFuture>,
         exit: &mut Option<LogicalExecutionExitObserver>,
     ) -> Result<(), QueryExecutionError> {
@@ -459,7 +460,7 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
                 "original work owner is absent",
             )
         })?;
-        let cancellation = work.scope().cancellation().map_err(work_error)?;
+        let cancellation = work.cancellation();
         let execution = self.query_ids.identity(original.reserved.as_ref())?;
         let (accepted, materials) = oneshot::channel();
         original
@@ -467,7 +468,7 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
             .accept(
                 execution,
                 AcceptedExecution {
-                    cancel: work.cancellation_requester(),
+                    cancel: work.clone(),
                     task: Box::pin(super::execution_task::run(materials)),
                 },
             )
@@ -515,14 +516,13 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
     fn start(
         &self,
         request: QueryExecutionRequest,
-        owner: WorkOwner,
+        owner: StatementContext,
         reserved: Option<ReservedExecutionIdentity>,
     ) -> QueryExecutionFuture {
         let mut source = match self.prepare_observed_start(request, reserved) {
             Ok(source) => Some(source),
             Err((error, request, _reserved)) => {
                 drop(request);
-                owner.complete_after_terminal_cancel_settled();
                 return Box::pin(async move { Err(error) });
             }
         };
@@ -531,9 +531,6 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         let mut exit = None;
         if let Err(error) = self.start_observed_in(&mut source, &mut owner, &mut ready, &mut exit) {
             drop(source);
-            if let Some(owner) = owner {
-                owner.complete_after_terminal_cancel_settled();
-            }
             return Box::pin(async move { Err(error) });
         }
         let ready = ready.unwrap();
@@ -759,17 +756,6 @@ fn acceptance_error(refusal: LogicalInstallRefusal) -> QueryExecutionError {
     }
 }
 
-pub(super) fn work_error(error: WorkError) -> QueryExecutionError {
-    if let WorkError::Cancelled(CancellationReason::ClusterMemory(reason)) = error {
-        return QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(reason));
-    }
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        error.failure_fact(),
-        SafeDetail::truncating("query workload control refused the operation"),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::execution_task::{
@@ -786,6 +772,7 @@ mod tests {
         QueryExecutionClient, QueryExecutionError, QueryExecutionErrorKind, QueryExecutionRequest,
         StatementBackendHealthFailure,
     };
+    use crate::cancellation::deadlines::{StatementContext, StatementService};
     use crate::coordination::original_exit::OriginalLogicalExit;
     use crate::coordination::{
         LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeRegistryError,
@@ -798,13 +785,11 @@ mod tests {
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         FrozenExecutionDescription, OutputContract,
     };
+    use crate::test_support::AdmittedQuery;
     use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryProcessNamespace};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    use novarocks_workload_control::{
-        CancellationReason, ResourceConfig, RootWork, WorkClass, WorkError, WorkOwner, WorkRequest,
-        WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
     use std::{
         num::NonZeroUsize,
         panic::{AssertUnwindSafe, catch_unwind},

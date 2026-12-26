@@ -29,7 +29,7 @@ use novarocks_query::{
     query_control::{ClientQueryRegistration, ClientQueryText},
     session_effects::SessionEffects,
 };
-use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
+use novarocks_query_results::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -42,7 +42,7 @@ pub(crate) struct QueryResultsResponse {
     pub(crate) status: StatusCode,
     // A response body may outlive acknowledgement and must retain the original window.
     pub(crate) _window: Option<ResultWindowAlias>,
-    pub(crate) wire: Option<novarocks_workload_control::ResponseBytes>,
+    pub(crate) wire: Option<novarocks_query_results::ResponseBytes>,
 }
 #[derive(Default)]
 pub(crate) struct Production {

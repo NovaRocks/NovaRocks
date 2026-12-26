@@ -48,15 +48,9 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 enum DriverFailure {
-    Delivery(QueryServiceError),
     OriginalCancellation(QueryCancellationReason),
     Originating(TrinoQueryError),
     ProtocolCommand(Disposition),
-}
-impl From<QueryServiceError> for DriverFailure {
-    fn from(error: QueryServiceError) -> Self {
-        Self::Delivery(error)
-    }
 }
 impl From<TrinoQueryError> for DriverFailure {
     fn from(error: TrinoQueryError) -> Self {
@@ -108,69 +102,44 @@ fn cancel_error_with_effect(
     )
 }
 fn publish(entry: &QueryEntry, outcome: Outcome) {
-    commit_outcome(entry, outcome, None);
+    commit_outcome(entry, outcome, false);
 }
 
-fn commit_outcome(entry: &QueryEntry, outcome: Outcome, delivery: Option<QueryServiceError>) {
+fn commit_outcome(entry: &QueryEntry, outcome: Outcome, delivery_failed: bool) {
     let mut production = entry.production.lock().expect("query pipeline");
     if production.closed || production.outcome.is_some() {
         return;
     }
+    let failure = outcome
+        .error
+        .as_ref()
+        .filter(|_| delivery_failed)
+        .map(|error| error.message.clone());
     production.outcome = Some(outcome);
-    if let Some(error) = delivery
+    drop(production);
+    if let Some(message) = failure
         && let Some(decision) = entry.registration.as_ref().and_then(|r| r.decision())
     {
-        decision.protocol_fail_with(error, |_| drop(production));
-    } else {
-        drop(production);
+        // Retain the exact wire error in the original outcome. The application
+        // needs the time of failure even if it already sealed session effects.
+        decision.protocol_fail(novarocks_query::session_error::QueryServiceError::new(
+            novarocks_query::session_error::QueryServiceErrorKind::Internal,
+            message,
+        ));
     }
     entry.progress.notify_waiters();
 }
-
 pub(crate) fn publish_panic(entry: &QueryEntry) {
-    let error = internal_delivery("Trino query driver panicked");
-    if entry
-        .production
-        .lock()
-        .expect("query pipeline")
-        .stream
-        .is_some()
-    {
-        stream::report(entry, error);
-    } else {
-        commit_outcome(entry, failed(delivery_error(entry, &error)), Some(error));
-    }
-}
-
-fn internal_delivery(message: &str) -> QueryServiceError {
-    QueryServiceError::new(QueryServiceErrorKind::Internal, message)
-}
-
-fn exhausted(message: &str) -> QueryServiceError {
-    use novarocks_query::execution_error::{SqlExecutionErrorDescriptor, SqlExecutionErrorKind};
-    use novarocks_user_error::{RetryClass, UserError};
-    QueryServiceError::from_user_error(UserError::from_descriptor(
-        SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
-        message,
-        None,
-        RetryClass::Never,
-    ))
-}
-
-pub(super) fn delivery_error(entry: &QueryEntry, error: &QueryServiceError) -> TrinoQueryError {
-    let text = entry.original_text.lock().expect("original SQL");
-    query_error_for_entry(
+    commit_outcome(
         entry,
-        TrinoErrorSource::Service {
-            error,
-            sql: text.as_ref().map_or("", |text| text.as_str()),
-        },
-        entry.external_effect_disposition(),
-    )
+        failed(internal_with_effect(
+            entry.id.as_str(),
+            "Trino query driver panicked",
+            entry.external_effect_disposition(),
+        )),
+        true,
+    );
 }
-
-mod stream;
-
 fn command_outcome(query_id: &str, disposition: Disposition) -> Outcome {
     let mut outcome = failed(cancel_error(query_id, disposition));
     outcome.disposition = disposition;
@@ -237,7 +206,6 @@ pub(crate) async fn run(
         value,
         Arc::clone(&request.access.policy),
     )
-    .with_selection_inputs(request.take_selection_inputs())
     .with_client_query_claim(claim);
     let mut admission = session_request.admission().subscribe();
     let mut session = match sessions.open_statement_session(session_request) {
@@ -299,6 +267,14 @@ pub(crate) async fn run(
             return;
         }
     };
+    {
+        let mut production = entry.production.lock().expect("query pipeline");
+        if production.closed {
+            return;
+        }
+        production.delivering = true;
+    }
+    entry.requests.notify_one();
     let (output, terminal, effects, kind) = statement.into_parts_with_session();
     // Application failures already carry their original first cause.
     // Publishing such an outcome must not synthesize a scope cancellation.
@@ -310,6 +286,15 @@ pub(crate) async fn run(
     if let Some(fact) = *admission.borrow() {
         admit(&entry, fact);
     }
+    #[cfg(test)]
+    let delivery_panic = entry.delivery_panic.lock().unwrap().take();
+    #[cfg(test)]
+    if let Some((entered, release)) = delivery_panic {
+        entered.wait().await;
+        release.wait().await;
+        panic!("controlled post-transfer delivery panic");
+    }
+
     {
         let shape = match &output {
             QuerySessionOutput::GovernedCompletion(result) => Some(match result.completion() {
@@ -336,33 +321,70 @@ pub(crate) async fn run(
             }
         }
     }
-    if let QuerySessionOutput::StreamingQuery(result) = output {
-        let (reader, owner) = result.into_parts();
-        let settlement = Settlement {
-            owner: SettlementOwner::Streaming(Box::new(owner)),
-            terminal,
-            session: session.0.take(),
-        };
-        stream::deliver(&entry, reader, settlement, effects, &mut commands).await;
-        return;
-    }
-    {
-        let mut production = entry.production.lock().expect("query pipeline");
-        if production.closed {
-            return;
-        }
-        production.delivering = true;
-    }
-    entry.requests.notify_one();
-    #[cfg(test)]
-    delivery_gate(&entry).await;
-
     let internal = |id: &str, message: &str| internal_with_effect(id, message, external_effect);
     let error_for_entry =
         |source: TrinoErrorSource<'_>| query_error_for_entry(&entry, source, external_effect);
     let (owner, produced) = match output {
-        QuerySessionOutput::StreamingQuery(_) => {
-            unreachable!("stream ownership already transferred")
+        QuerySessionOutput::StreamingQuery(mut result) => {
+            let original_stop = result.cancellation();
+            let mut failure = result.failure_view();
+            let produced = async {
+                let schema = result.begin_schema().ok_or_else(|| internal(entry.id.as_str(), "stream has no original schema"))?;
+                tracing::info!(
+                    client_query_id = %entry.id,
+                    query_id = %schema.query_id(),
+                    "Trino statement logical query identity"
+                );
+                let render = schema.schema().client_render().ok_or_else(|| internal(entry.id.as_str(), "stream has no frozen client presentation"))?;
+                initialize(&entry, render, result.result_window_alias().map_err(|_| internal(entry.id.as_str(), "statement result window is absent"))?, external_effect)?;
+                schema.complete();
+                loop {
+                    if let Some(disposition) = *commands.borrow() { return Err(DriverFailure::ProtocolCommand(disposition)); }
+                    let delivery = tokio::select! {
+                        delivery = result.next_delivery() => delivery.map_err(|error| error_for_entry(TrinoErrorSource::Execution { error: &error, sql }))?,
+                        _ = commands.changed() => return Err(DriverFailure::ProtocolCommand((*commands.borrow()).unwrap_or(Disposition::Abandon))),
+                        reason = original_stop.cancelled() => return Err(DriverFailure::OriginalCancellation(reason)),
+                    };
+                    match delivery {
+                        Some(ResultDelivery::Segment(segment)) => {
+                            let rows = segment.client_rows().ok_or_else(|| internal(entry.id.as_str(), "stream is not a client-row carrier"))?;
+                            // Backpressure can suspend this delivery indefinitely. Keep
+                            // observing its original failure channel while it owns the segment.
+                            let write = async {
+                                for span in rows.payload_spans() {
+                                    append(&entry, span, &mut commands, &original_stop, external_effect).await?;
+                                }
+                                Ok::<(), DriverFailure>(())
+                            };
+                            if let Some(failure) = &mut failure {
+                                tokio::select! {
+                                    biased;
+                                    error = failure.wait() => return Err(error_for_entry(TrinoErrorSource::Execution { error: &error, sql }).into()),
+                                    result = write => result?,
+                                }
+                            } else {
+                                write.await?;
+                            }
+                            segment.complete();
+                        }
+                        Some(ResultDelivery::End(end)) => {
+                            let execution = end.execution_id();
+                            tracing::info!(
+                                client_query_id = %entry.id,
+                                query_id = %execution.query_id(),
+                                attempt_id = execution.attempt_id().get(),
+                                query_execution_id = ?execution,
+                                "Trino statement execution identity"
+                            );
+                            end.complete();
+                            break;
+                        }
+                        None => return Err(internal(entry.id.as_str(), "stream closed before its original End").into()),
+                    }
+                }
+                Ok(())
+            }.await;
+            (SettlementOwner::Streaming(result), produced)
         }
         QuerySessionOutput::GovernedQuery(result) => {
             let (local, owner) = result.into_parts();
@@ -413,13 +435,7 @@ pub(crate) async fn run(
         ),
     };
     let pending = *commands.borrow();
-    let mut delivery = None;
     let (error, disposition) = match produced {
-        Err(DriverFailure::Delivery(cause)) => {
-            let wire = delivery_error(&entry, &cause);
-            delivery = Some(cause);
-            (Some(wire), Disposition::Fail)
-        }
         Err(DriverFailure::ProtocolCommand(disposition)) => {
             finish_command(
                 &entry,
@@ -468,13 +484,8 @@ pub(crate) async fn run(
             }
         }
     };
-    if !application_failure
-        && matches!(disposition, Disposition::Fail)
-        && let Some(error) = &error
-        && delivery.is_none()
-    {
-        delivery = Some(internal_delivery(&error.message));
-    }
+    let delivery_failed =
+        !application_failure && error.is_some() && matches!(disposition, Disposition::Fail);
     commit_outcome(
         &entry,
         Outcome {
@@ -488,7 +499,7 @@ pub(crate) async fn run(
             disposition,
             effects,
         },
-        delivery,
+        delivery_failed,
     );
 }
 // A statement failure records its cause before waking cancellation
@@ -555,47 +566,36 @@ pub(crate) fn seal_outcome(entry: &QueryEntry, outcome: &mut Outcome) {
     outcome.disposition = disposition;
 }
 
-#[cfg(test)]
-async fn delivery_gate(entry: &QueryEntry) {
-    #[cfg(test)]
-    let delivery_panic = entry.delivery_panic.lock().unwrap().take();
-    #[cfg(test)]
-    if let Some((entered, release)) = delivery_panic {
-        entered.wait().await;
-        release.wait().await;
-        panic!("controlled post-transfer delivery panic");
-    }
-}
-
 fn initialize(
     entry: &QueryEntry,
     schema: &novarocks_result_types::ClientRenderSchema,
-    window: novarocks_workload_control::ResultWindowAlias,
-) -> Result<(), QueryServiceError> {
+    window: novarocks_query_results::ResultWindowAlias,
+    effect: Option<StatementExternalEffectDisposition>,
+) -> Result<(), TrinoQueryError> {
+    let internal = |id: &str, message: &str| internal_with_effect(id, message, effect);
+    let query_error_for_query = |id: &str, source: TrinoErrorSource<'_>| {
+        query_error_for_query_with_effect(id, source, effect)
+    };
+    let resource_error = |message: &str| {
+        query_error_for_query(entry.id.as_str(), TrinoErrorSource::RowTooLarge { message })
+    };
     // These are immutable protocol metadata. The frozen presentation bounds
     // the column graph and its encoded shape independently of the result window.
     let bound = columns_construction_backing_bound(schema).map_err(|error| {
         if error.is_backing_failure() {
-            exhausted("Column metadata backing overflows")
+            resource_error("Column metadata backing overflows")
         } else {
-            internal_delivery("result presentation is not a frozen Trino schema")
+            internal(
+                entry.id.as_str(),
+                "result presentation is not a frozen Trino schema",
+            )
         }
     })?;
-    #[cfg(test)]
-    let bound = if entry
-        .reader_test
-        .deny_columns
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        0
-    } else {
-        bound
-    };
     let projected = columns_with_backing_limit(schema, bound)
-        .map_err(|_| exhausted("Column metadata allocation failed"))?;
+        .map_err(|_| resource_error("Column metadata allocation failed"))?;
     let columns = Bytes::from(
         crate::json_bytes::exact_json_bytes(&projected, usize::MAX)
-            .map_err(|_| exhausted("Column metadata serialization failed"))?,
+            .map_err(|_| resource_error("Column metadata serialization failed"))?,
     );
     drop(projected);
     let pipeline = PagePipeline::new(window, Arc::clone(&entry.progress));
@@ -605,7 +605,8 @@ fn initialize(
         .as_ref()
         .is_some_and(|admitted| admitted != &columns)
     {
-        return Err(internal_delivery(
+        return Err(internal(
+            entry.id.as_str(),
             "prepared columns differ from their admitted static shape",
         ));
     }
@@ -623,7 +624,12 @@ async fn append(
     span: BorrowedPayloadSpan<'_>,
     commands: &mut watch::Receiver<Option<Disposition>>,
     original_stop: &QueryCancellationView,
+    effect: Option<StatementExternalEffectDisposition>,
 ) -> Result<(), DriverFailure> {
+    let internal = |id: &str, message: &str| internal_with_effect(id, message, effect);
+    let query_error_for_query = |id: &str, source: TrinoErrorSource<'_>| {
+        query_error_for_query_with_effect(id, source, effect)
+    };
     loop {
         if let Some(disposition) = *commands.borrow() {
             return Err(DriverFailure::ProtocolCommand(disposition));
@@ -644,23 +650,28 @@ async fn append(
             // Once a row starts, its complete storage is already admitted. A
             // running page containing only status cannot park its remaining spans.
             if pipe.can_append(retained) {
-                let appended = pipe.append(span);
-                drop(production);
-                match appended {
+                match pipe.append(span) {
                     Ok(AppendOutcome::Appended) => {
                         entry.progress.notify_waiters();
                         return Ok(());
                     }
                     Ok(AppendOutcome::PublishPrefix) => entry.progress.notify_waiters(),
                     Ok(AppendOutcome::WaitForPublished) => {}
-                    Err(PageAppendError::Capacity) => {
-                        return Err(exhausted("Trino row exceeds the encoded row limit").into());
-                    }
-                    Err(PageAppendError::Allocation) => {
-                        return Err(exhausted("Trino page allocation failed").into());
+                    Err(error @ (PageAppendError::Capacity | PageAppendError::Allocation)) => {
+                        return Err(query_error_for_query(
+                            entry.id.as_str(),
+                            TrinoErrorSource::RowTooLarge {
+                                message: if matches!(error, PageAppendError::Allocation) {
+                                    "Trino page allocation failed"
+                                } else {
+                                    "Trino row exceeds the encoded row limit"
+                                },
+                            },
+                        )
+                        .into());
                     }
                     Err(PageAppendError::Invalid(message)) => {
-                        return Err(internal_delivery(&message).into());
+                        return Err(internal(entry.id.as_str(), &message).into());
                     }
                 }
             }
@@ -825,7 +836,7 @@ async fn produce_local(
     let mut cursor = local.into_cursor();
     let window = cursor.retain_physical_guard();
     if empty {
-        return initialize(entry, cursor.client_render(), window).map_err(Into::into);
+        return initialize(entry, cursor.client_render(), window, effect).map_err(Into::into);
     }
     let scratch = RootProfileV1::EMIT_BYTES_PER_TURN;
     let _scratch_receipt = window.track_payload_bytes(scratch as u64).map_err(|_| {
@@ -843,7 +854,7 @@ async fn produce_local(
         .into());
     }
     bytes.resize(scratch, 0);
-    initialize(entry, cursor.client_render(), window)?;
+    initialize(entry, cursor.client_render(), window, effect)?;
     let mut frontier = ClientRowStreamCursor::new();
     let profile = ClientRowProfile::try_new(
         RootProfileV1::SEGMENT_BYTES,
@@ -865,7 +876,7 @@ async fn produce_local(
                 .validate_body(profile, &bytes[..turn.emitted_bytes])
                 .map_err(|_| internal(entry.id.as_str(), "local row framing is invalid"))?;
             for span in body.payload_spans() {
-                append(entry, span, commands, &original_stop).await?;
+                append(entry, span, commands, &original_stop, effect).await?;
             }
             frontier = body.after();
         }

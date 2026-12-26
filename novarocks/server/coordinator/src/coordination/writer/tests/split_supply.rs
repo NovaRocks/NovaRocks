@@ -50,7 +50,7 @@ async fn cancelling_during_a_fetch_joins_it_and_then_closes_the_source_once() {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let (control, root, window) = admitted();
     let work =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let fetch = Arc::new(HoldGate::default());
     let close = Arc::new(HoldGate::default());
@@ -77,14 +77,13 @@ async fn cancelling_during_a_fetch_joins_it_and_then_closes_the_source_once() {
     bench.until(|_| fetch.entered()).await;
 
     bench.cancel();
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
     for _ in 0..3 {
         bench.step();
     }
     assert_eq!(log.counts(), (1, 0, 0));
-    assert_eq!(control.snapshot().root_responsibilities, 1);
 
     fetch.release();
     bench.until(|_| close.entered()).await;
@@ -92,17 +91,15 @@ async fn cancelling_during_a_fetch_joins_it_and_then_closes_the_source_once() {
     // The fetch job closes its own source, so its scan has only that job.
     assert_eq!((bench.jobs.split.len(), bench.close_jobs(scan)), (1, 0));
     assert_eq!(log.counts(), (1, 1, 0));
-    let held = control.snapshot();
-    assert_eq!(held.root_responsibilities, 1);
-    assert_eq!(held.result_windows.held_positions, [0, 0, 1, 0]);
+    let held = control.results.snapshot();
+    assert_eq!(held.held_positions, [0, 0, 1, 0]);
 
     close.release();
     bench.until_closed().await;
     assert_eq!(log.counts(), (1, 1, 1));
     assert!(bench.published().unwrap().is_some());
     assert!(bench.sent.is_empty() && bench.causes.is_empty());
-    assert!(control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    control.admission.close();
+    control.assert_idle();
     bench.shutdown().await;
 }
