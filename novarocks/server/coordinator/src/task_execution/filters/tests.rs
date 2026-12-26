@@ -201,11 +201,13 @@ async fn reversed_reads_are_retained_by_original_request_and_close_discards_unus
     f.provide_for(other, request, 1, vec![exact()]);
     f.provide(1, vec![exact()]);
     assert_eq!(f.filters.ready.lock().unwrap().len(), 2);
-    let wrong = f.filters.admit(ADMIT, request, f.task, version, PAYLOAD);
+    let wrong = f
+        .filters
+        .admit(ADMIT, request, f.task, version, PAYLOAD, &[]);
     assert!(wrong.cause.is_some());
     assert!(
         f.filters
-            .admit(ADMIT, REQUEST, f.task, version, PAYLOAD)
+            .admit(ADMIT, REQUEST, f.task, version, PAYLOAD, &[])
             .cause
             .is_none()
     );
