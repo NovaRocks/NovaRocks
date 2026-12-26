@@ -65,7 +65,7 @@ pub(super) fn verify(
     let deadline = context.deadline();
     rf_execute(
         control,
-        format!("CREATE TABLE {detail} (id INT, flag VARCHAR(8))"),
+        format!("CREATE TABLE {detail} (id INT NOT NULL, flag VARCHAR(8))"),
         deadline,
     )?;
     rf_execute(
