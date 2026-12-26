@@ -3677,7 +3677,7 @@ mod tests {
         assert_eq!(reads.len(), 2);
         assert_eq!(
             reads[1].context.subject,
-            crate::compiler::CheckSubject::Owner(inner.owner)
+            crate::compiler::CheckSubject::Explicit(inner.owner)
         );
         assert!(reads[1].context.delegated);
     }

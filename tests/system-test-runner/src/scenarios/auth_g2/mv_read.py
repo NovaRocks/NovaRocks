@@ -16,10 +16,11 @@
 # under the License.
 
 """Read stored results directly and expand outdated definitions as their owners."""
+from contextlib import nullcontext
 from urllib.parse import quote
 
 from client import ALL, PROVIDE, check, table, wait_for
-from mvs import (append, at, catalog, ddl, grant, orders, owner_denied, refresh, rows, rules, seed,
+from mvs import (append, at, catalog, ddl, grant, orders, refresh, rows, rules, seed,
                  storage, unchanged)
 
 PRIVATE = "__novarocks_mv_(storage|state)_.*"
@@ -105,7 +106,7 @@ def outdated(p, c):
                 c.reject(read, "'etl'" if c.nova else "View owner", "late_orders")
 
 
-def chain(p, c, act, needs, *fixed, refreshing=False):
+def chain(p, act, needs, *fixed):
     """All listed rights suffice together. Removing any one is refused by name.
 
     A need is (object, user, delegated). A delegated check requires GRANT_SELECT,
@@ -123,14 +124,12 @@ def chain(p, c, act, needs, *fixed, refreshing=False):
         name, user, delegated = needs[missing]
         if delegated:
             act([name, f"View owner '{user}'"])
-        elif refreshing and c.nova:
-            act([name, owner_denied(user)])
         else:
             act([name])
 
 
 def nested(p, c):
-    seed(p, c, "nest")
+    seed(p, c, "nest", inline=True)
     dana, etl, carol = (c.as_user(user) for user in ("dana", "etl", "carol"))
     base = at(c, "nest_orders")
     etl.sql(f"CREATE VIEW {at(c, 'nest_v_etl')} AS SELECT id FROM {base}")
@@ -139,32 +138,36 @@ def nested(p, c):
         f"CREATE VIEW {at(c, 'nest_v_inv')} SECURITY INVOKER AS SELECT id FROM {base}")
     dana.sql(f"CREATE VIEW {at(c, 'nest_v_over')} AS SELECT id FROM {at(c, 'nest_rows')}")
     # Never refreshed, so every use of it expands its definition.
-    etl.sql(ddl(c, "nest_raw", f"SELECT id FROM {base}"))
-    orders_as = ("nest_orders", "etl", False)
+    etl.sql(ddl(c, "nest_raw", f"SELECT id FROM {base}", inline=True))
+    scheduler = c.as_user("scheduler")
     chains = [
-        ("nest_mv_plain", etl, "nest_orders", [orders_as]),
-        ("nest_mv_etl", etl, "nest_v_etl", [("nest_v_etl", "etl", False), orders_as]),
-        ("nest_mv_dana", etl, "nest_v_dana",
-         [("nest_v_dana", "etl", False), ("nest_orders", "dana", True)]),
-        ("nest_mv_inv", etl, "nest_v_inv", [("nest_v_inv", "etl", False), orders_as]),
-        ("nest_weekly", carol, "nest_rows", [("nest_rows", "carol", False)]),
-        ("nest_weekly_raw", carol, "nest_raw",
-         [("nest_raw", "carol", False), ("nest_orders", "etl", True)]),
+        ("nest_mv_plain", etl, "nest_orders", []),
+        ("nest_mv_etl", etl, "nest_v_etl", [("nest_orders", "etl", True)]),
+        ("nest_mv_dana", etl, "nest_v_dana", [("nest_orders", "dana", True)]),
+        ("nest_mv_inv", etl, "nest_v_inv", [("nest_orders", "scheduler", False)]),
+        ("nest_weekly", carol, "nest_rows", []),
+        ("nest_weekly_raw", carol, "nest_raw", [("nest_orders", "etl", True)]),
+        ("nest_mixed", carol, "nest_v_over", [("nest_rows", "dana", True)]),
     ]
     for name, owner, source, _ in chains:
         owner.sql(ddl(c, name, f"SELECT id FROM {at(c, source)}"))
-    for name, owner, _, needs in chains:
-        # Stock 484 checks a refresh as its caller, so there the owner runs it.
-        runner = c.as_user("scheduler") if c.nova else owner
 
+    def exercise(name, runner, needs):
         def run_refresh(objects):
             if objects is None:
                 runner.sql(refresh(c, name))
+                target = storage(p, name) if c.nova else name
+                c.as_user("admin").expect(f"SELECT id FROM {at(c, target)} ORDER BY id", [[1], [2]])
             else:
-                with unchanged(p):
+                with unchanged(p) if c.nova else nullcontext():
                     runner.reject(refresh(c, name), *objects)
 
-        chain(p, c, run_refresh, needs, grant(name, runner.user, ["UPDATE"]), refreshing=True)
+        chain(p, run_refresh, needs, grant(name, runner.user, ["UPDATE"]))
+
+    for name, _, source, inner in chains:
+        exercise(name, scheduler, [(source, scheduler.user, False), *inner])
+    for name, source in [("nest_mv_etl", "nest_v_etl"), ("nest_weekly_raw", "nest_raw")]:
+        exercise(name, etl, [(source, "etl", False), ("nest_orders", "etl", False)])
 
     for number, needs in [(None, []), (3, [("nest_orders", "etl", True)])]:
         if number:
@@ -178,7 +181,7 @@ def nested(p, c):
             else:
                 c.reject(sql, *objects)
 
-        chain(p, c, read, [("nest_v_over", "alice", False), ("nest_rows", "dana", True), *needs])
+        chain(p, read, [("nest_v_over", "alice", False), ("nest_rows", "dana", True), *needs])
 
 
 def columns(p, c):
@@ -249,7 +252,8 @@ def private_tables(p, c):
     reads.append(f'SELECT count(*) FROM {catalog(c)}.{p.schema}."{served}$files"')
     read = f"SELECT * FROM {at(c, 'raw_totals')} ORDER BY region"
     expected = [["east", 1, 10], ["west", 1, 20]]
-    broad = [grant("raw_totals", "scheduler", ["UPDATE"]), grant(".*", "alice|etl")]
+    broad = [grant("raw_totals", "scheduler", ["UPDATE"]), grant("raw_orders", "scheduler"),
+             grant(".*", "alice|etl")]
     hidden = [table(PRIVATE, user="admin", rights=["SELECT", "OWNERSHIP"], schema=".*"),
               table(PRIVATE, user=".*", rights=[], schema=".*")]
     rules(p, *hidden, *broad)

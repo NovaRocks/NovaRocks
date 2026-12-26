@@ -136,8 +136,7 @@ impl PinnedScan {
     pub(crate) async fn select(self, pruning: ScanPruning) -> Result<SelectedScan, ConnectorError> {
         let context = Arc::clone(&self.context);
         until_interrupted(&context, self.select_manifests(pruning))
-            .await
-            .and_then(|selected| selected)
+            .await?
             .map_err(ReadFailure::into_connector)
     }
 
@@ -347,26 +346,25 @@ impl ManifestReader {
                     self.descriptor(position),
                     self.inputs.governed.as_deref(),
                 ),
-            ) => encoded
-                .and_then(|encoded| encoded)
+            ) => encoded?
                 .map_err(ReadFailure::into_connector)?,
         };
-        on_blocking_thread(move || {
-            let _custody = custody;
-            let manifest =
-                encoded.decode(&self.inputs.table, &self.descriptor(position).manifest_path)?;
-            let (records, original) = self.inputs.records::<DataFile>(
-                self.descriptor(position),
-                manifest,
-                Some(self.context.as_ref()),
-                None,
-            )?;
-            drop(original);
-            convert(&self, records)
-        })
-        .await
-        .map(Some)
-        .map_err(ReadFailure::into_connector)
+        custody
+            .convert(move || {
+                let manifest =
+                    encoded.decode(&self.inputs.table, &self.descriptor(position).manifest_path)?;
+                let (records, original) = self.inputs.records::<DataFile>(
+                    self.descriptor(position),
+                    manifest,
+                    Some(self.context.as_ref()),
+                    None,
+                )?;
+                drop(original);
+                convert(&self, records)
+            })
+            .await
+            .map(Some)
+            .map_err(ReadFailure::into_connector)
     }
 }
 

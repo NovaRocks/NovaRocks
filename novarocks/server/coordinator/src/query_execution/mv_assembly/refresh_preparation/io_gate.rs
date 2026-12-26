@@ -43,7 +43,6 @@ use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
 use novarocks_connector_types::{StatisticsEvidence, StatisticsMetricRequest};
 
 use super::captured_sources::CapturedRefreshSources;
-use super::definition_access::DefinitionAccess;
 /// Concrete inputs only. There is no callback or caller-supplied future.
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::staged_create::{
@@ -78,15 +77,9 @@ enum Request {
         groups: Arc<dyn novarocks_access_control::UserGroups>,
         stop: novarocks_resource_api::stop::StopToken,
     },
-    ResolveOwner {
-        owner: Arc<str>,
-        groups: Arc<dyn novarocks_access_control::UserGroups>,
-        stop: novarocks_resource_api::stop::StopToken,
-    },
     CheckAccess {
         records: Box<[novarocks_sql::compiler::AccessRecord]>,
         access: novarocks_access_control::StatementAccess,
-        refresh_owner: Option<Arc<str>>,
         stop: novarocks_resource_api::stop::StopToken,
     },
     PreparePartitionRemoval {
@@ -172,7 +165,6 @@ enum Response {
     AwaitWorkers(Result<NonZeroU32, WorkerWaitError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     CompleteViewOwners(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
-    ResolveOwner(Result<novarocks_access_control::AccessSubject, SqlCompileError>),
     CheckAccess(Result<(), SqlCompileError>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
     ObserveAggregateState(
@@ -323,7 +315,6 @@ activity:Option<MvActivityRegistration>,
         Mutex<Option<Result<novarocks_connector_api::connector::ConnectorViewPreparation, ConnectorError>>>,
     source_result: Mutex<Option<SourceReceiving>>,
     sources: Arc<CapturedRefreshSources>,
-    definition_access: Mutex<Option<DefinitionAccess>>,
     #[cfg(novarocks_dev_controls)]
     source_window_control: Option<SourceWindowControl>,
 }
@@ -343,12 +334,6 @@ impl Drop for Loan<'_> {
     }
 }
 impl MvRefreshPreparationIo {
-    pub(super) fn definition_access(&self) -> std::sync::MutexGuard<'_, Option<DefinitionAccess>> {
-        self.definition_access
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
     /// The original statement that this preparation belongs to.
     pub(crate) fn cancellation(&self) -> &novarocks_query::cancellation::QueryCancellationView {
         &self.services.cancellation
@@ -397,7 +382,6 @@ impl MvRefreshPreparationIo {
             view_result: Mutex::new(None),
             source_result: Mutex::new(None),
             sources: Arc::new(CapturedRefreshSources::default()),
-            definition_access: Mutex::new(None),
             #[cfg(novarocks_dev_controls)]
             source_window_control: None,
         }
@@ -619,35 +603,15 @@ impl MvRefreshPreparationIo {
                         .await
                         .map(|()| facts),
                     ),
-                    Request::ResolveOwner {
-                        owner,
-                        groups,
-                        stop,
-                    } => Response::ResolveOwner(
-                        crate::query_execution::completion_facts::wait_for_access(
-                            &stop,
-                            novarocks_sql_parser::SYNTHETIC,
-                            services.view_owners.resolve(groups.as_ref(), &owner),
-                        )
-                        .await,
-                    ),
                     Request::CheckAccess {
                         records,
                         access,
-                        refresh_owner,
                         stop,
                     } => {
-                        use crate::query_execution::completion_facts::{
-                            check_access_record, check_refresh_access_record,
-                        };
+                        use crate::query_execution::completion_facts::check_access_record;
                         let mut result = Ok(());
                         for record in &records {
-                            result = match &refresh_owner {
-                                Some(owner) => {
-                                    check_refresh_access_record(&stop, &access, record, owner).await
-                                }
-                                None => check_access_record(&stop, &access, record).await,
-                            };
+                            result = check_access_record(&stop, &access, record).await;
                             if result.is_err() {
                                 break;
                             }
@@ -1111,37 +1075,16 @@ impl MvRefreshPreparationIo {
         result
     }
 
-    pub(super) async fn resolve_owner(
-        &self,
-        owner: Arc<str>,
-        groups: Arc<dyn novarocks_access_control::UserGroups>,
-        stop: novarocks_resource_api::stop::StopToken,
-    ) -> Result<novarocks_access_control::AccessSubject, SqlCompileError> {
-        let Response::ResolveOwner(result) = self
-            .exchange(Request::ResolveOwner {
-                owner,
-                groups,
-                stop,
-            })
-            .await
-        else {
-            panic!("MV definition owner response changed kind")
-        };
-        result
-    }
-
     pub(super) async fn check_access(
         &self,
         records: Box<[novarocks_sql::compiler::AccessRecord]>,
         access: novarocks_access_control::StatementAccess,
-        refresh_owner: Option<Arc<str>>,
         stop: novarocks_resource_api::stop::StopToken,
     ) -> Result<(), SqlCompileError> {
         let Response::CheckAccess(result) = self
             .exchange(Request::CheckAccess {
                 records,
                 access,
-                refresh_owner,
                 stop,
             })
             .await

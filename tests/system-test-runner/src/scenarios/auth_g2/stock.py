@@ -110,6 +110,11 @@ local.location=/tmp/warehouse
 hive.metastore.catalog.dir=local:///iceberg-catalog
 iceberg.materialized-views.hide-storage-table=false
 """ + (rules if stage == "view-mv-catalog" else "") + "EOF\n"
+    if stage == "view-mv-ownership":
+        # Both catalogs read the same metastore with different security modes.
+        command += """cp catalog/mv.properties catalog/mv_system.properties
+echo iceberg.security=SYSTEM >>catalog/mv_system.properties
+"""
     if stage == "read-only":
         command += "cp /auth/readonly.properties access-control.properties\n"
     elif stage not in ("default", "connector", "catalog-only", "view-catalog",

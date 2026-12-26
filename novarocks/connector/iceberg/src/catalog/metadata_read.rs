@@ -15,30 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete catalog metadata for reclamation, without storage materialization.
+//! Complete catalog metadata for maintenance without new storage authority.
 
 use crate::iceberg::spec::TableMetadata;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::CatalogCommitBase;
-pub(crate) use crate::rest_protocol::endpoints::CatalogMetadataValidator;
-
-/// NotModified is useful only with the caller's retained complete baseline.
-/// Neither result supplies or renews storage credentials.
-#[derive(Debug)]
-pub(crate) enum CatalogMetadataLoad {
-    Complete {
-        base: Box<CatalogCommitBase>,
-        validator: Option<CatalogMetadataValidator>,
-    },
-    NotModified,
-}
 
 pub(crate) fn complete_metadata(
     metadata: TableMetadata,
     location: Option<&str>,
-    validator: Option<CatalogMetadataValidator>,
-) -> Result<CatalogMetadataLoad, ConnectorError> {
+) -> Result<CatalogCommitBase, ConnectorError> {
     let location = location
         .filter(|location| !location.is_empty())
         .ok_or_else(|| {
@@ -47,11 +34,8 @@ pub(crate) fn complete_metadata(
                 "Complete catalog metadata has no exact metadata location",
             )
         })?;
-    Ok(CatalogMetadataLoad::Complete {
-        base: Box::new(CatalogCommitBase {
-            metadata,
-            metadata_location: location.to_owned(),
-        }),
-        validator,
+    Ok(CatalogCommitBase {
+        metadata,
+        metadata_location: location.to_owned(),
     })
 }

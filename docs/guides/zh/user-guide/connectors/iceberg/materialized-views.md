@@ -64,8 +64,9 @@ SELECT order_key, region, amount FROM orders_projection ORDER BY order_key;
 CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存数据、标准 `refresh-state` 与私有发布记录。定义版本和源端点均未变化时，普通 REFRESH 返回 0 且不提交。源端点推进但结果净零时，REFRESH 仍发布新水位。
 
 成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。
-刷新用所有者的权限读取基表，发起刷新的用户只需要物化视图的刷新权。创建或替换的用户就是所有者。权限配置见[所有者和刷新权限](../../security/access.md#物化视图的所有者和刷新权限)。
-由外部按依赖顺序显式刷新。下游读取上游已有且可服务的发布。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
+创建或替换物化视图的用户成为所有者。刷新时先检查执行用户对目标的刷新权，再从该用户开始逐层检查源对象权限。定义直接引用基表时，刷新账号必须能读所用列。权限配置见[所有者和刷新权限](../../security/access.md#物化视图的所有者和刷新权限)。
+
+由外部按依赖顺序显式刷新。刷新下游时，即使基表已有新数据，仍可复用符合上游定义版本的可服务结果，此时权限检查止于上游的输出列。需要展开上游时，继续检查定义。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
 重启和升级参见[物化视图刷新、启动与升级](../../administration/mv-management-continuation.md)。
 
 ## 判断一次刷新做了什么
@@ -92,9 +93,11 @@ WHEN STALE FAIL
 AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 ```
 
-宽限从上次成功刷新的**开始时刻**算到当前语句的开始时刻。点名读取时，如果存在有效发布且定义版本一致，正宽限内直接读取上次结果，只检查读者的 MV SELECT 权限，不再分析定义或检查基表。即使基表刚删除了一列，也可能读到原来的值。若定义版本已改变，要先确认来源绑定和历史仍然适用，才能使用宽限。
+宽限从上次成功刷新的**开始时刻**算到当前语句的开始时刻。点名读取时，如果存在有效发布且定义版本一致，正宽限内直接读取上次结果，只检查读者对物化视图所选列的 `SELECT` 权限，不再分析定义或检查基表。即使基表刚删除了一列，也可能读到原来的值。若定义版本已改变，要先确认来源绑定和历史仍然适用，才能使用宽限。
 
-超过宽限且结果已过时，或没有可用发布时，`FAIL` 返回 `VIEW_IS_STALE`，`INLINE` 展开当前定义。使用文件规则时，展开还要检查所有者能否把基表数据提供给别人，因此可能返回 `PERMISSION_DENIED`。定义因缺表或缺列无法展开时，`INLINE` 返回 `INVALID_VIEW` 和具体原因。`REFRESH MATERIALIZED VIEW` 直接报告 `TABLE_NOT_FOUND`、`COLUMN_NOT_FOUND` 等原始错误，保留物化视图名和定义中的位置。固定输出不再匹配时，刷新仍返回 `VIEW_IS_STALE`。
+结果已过时且不能使用宽限，或没有可用发布时，`FAIL` 返回 `VIEW_IS_STALE`，`INLINE` 展开当前定义。使用文件规则时，展开定义按[视图规则](../../security/access.md#物化视图的所有者和刷新权限)逐层检查权限，因此可能返回 `PERMISSION_DENIED`。定义因缺表或缺列无法展开时，`INLINE` 返回 `INVALID_VIEW` 和具体原因。
+
+`REFRESH MATERIALIZED VIEW` 直接报告 `TABLE_NOT_FOUND`、`COLUMN_NOT_FOUND` 等原始错误，保留物化视图名和定义中的位置。固定输出不再匹配时，刷新仍返回 `VIEW_IS_STALE`。
 
 `system.metadata.materialized_views.freshness` 显示应用宽限前的状态。定义失效、来源绑定改变或历史断开时显示 `STALE`，暂时无法判断时显示 `UNKNOWN`。因此，点名读取仍返回上次结果时，系统表也可能显示 `STALE`。透明改写只允许版本相符且仅数据过时的候选使用宽限。
 

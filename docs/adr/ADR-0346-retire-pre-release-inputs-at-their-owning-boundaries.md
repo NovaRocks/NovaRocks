@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0407
+  - id: ADR-0409
     scope: "Only the outer stale classification for stored definition analysis errors on REFRESH."
-    link: "ADR-0407-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md"
+    link: "ADR-0409-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md"
   - id: ADR-0358
     scope: "Replace the four-domain document and v1 nominal binding slots. Keep retirement and direct read rules."
     link: "ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md"
