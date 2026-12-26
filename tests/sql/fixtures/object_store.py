@@ -18,8 +18,7 @@
 
 """Place, copy and look for exact S3 objects without going through NovaRocks.
 
-Credentials and the endpoint come from the environment that the SQL runner gives
-to a shell step.
+Use the published OSS helper on ECS and the runner's static S3 inputs on MinIO.
 """
 
 import argparse
@@ -27,15 +26,33 @@ import base64
 import datetime
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ElementTree
 
 XML = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+OSS = os.environ.get("NOVA_ENV_OBJECT_STORE_KIND") == "aliyun-oss"
+
+
+def oss(action, uri, *arguments):
+    """Keep role credentials and storage scope checks in the fixture SDK process."""
+    gateway = Path(__file__).resolve().parents[3] / "docker/iceberg-rest/oss_ops.py"
+    response = subprocess.run([
+        os.environ["NOVA_OSS_OPS_PYTHON"], gateway,
+        "--config", os.environ["NOVA_ENV_OBJECT_STORE_CONFIG"], "--timeout-seconds", "30",
+        action, "--uri", uri, *arguments,
+    ], stdout=subprocess.PIPE, check=False)
+    result = json.loads(response.stdout)
+    if response.returncode or not result["ok"]:
+        raise SystemExit(f"OSS fixture {action} failed: {result.get('error')}")
+    return result
 
 
 def call(method, uri, body=b"", query=(), headers=()):
@@ -76,16 +93,33 @@ def call(method, uri, body=b"", query=(), headers=()):
 
 
 def put(uri, body):
+    if OSS:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "payload"
+            path.write_bytes(body)
+            oss("put", uri, "--input", path)
+        return
     call("PUT", uri, body)
 
 
-def copy(source, destination):
+def copy_to_all(source, destinations):
+    if OSS:
+        # Download the original once for all copies of the same Parquet file.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "payload"
+            oss("get", source, "--output", path)
+            for uri in destinations:
+                oss("put", uri, "--input", path)
+        return
     origin = urlsplit(source)
-    call("PUT", destination, headers=[
-        ("x-amz-copy-source", quote(f"/{origin.netloc}{origin.path}", safe="/-_.~"))])
+    for destination in destinations:
+        call("PUT", destination, headers=[
+            ("x-amz-copy-source", quote(f"/{origin.netloc}{origin.path}", safe="/-_.~"))])
 
 
 def exists(uri):
+    if OSS:
+        return oss("stat", uri)["exists"]
     try:
         call("HEAD", uri)
     except HTTPError as error:
@@ -97,6 +131,8 @@ def exists(uri):
 
 def list_objects(prefix):
     """Return every object URI below a prefix."""
+    if OSS:
+        return [item["uri"] for item in oss("list", prefix)["objects"]]
     location = urlsplit(prefix)
     bucket, found, token = f"s3://{location.netloc}", [], None
     while True:
@@ -141,8 +177,7 @@ def main():
                 if len(objects) != 1:
                     raise SystemExit(f"expected one object below {source}, found {objects}")
                 source, = objects
-            for uri in args.uri:
-                copy(source, uri)
+            copy_to_all(source, args.uri)
         case "present" | "absent":
             wrong = [uri for uri in args.uri if exists(uri) != (args.action == "present")]
             if wrong:
