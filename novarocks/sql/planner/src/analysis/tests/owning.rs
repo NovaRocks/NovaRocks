@@ -195,6 +195,7 @@ fn wrap(slot: usize, child: TypedExpr) -> TypedExpr {
                 ),
             };
             ExprKind::WindowCall {
+                key_sources: Default::default(),
                 name: "owning".into(),
                 args: args.into(),
                 function_order_by: function_order_by.into(),

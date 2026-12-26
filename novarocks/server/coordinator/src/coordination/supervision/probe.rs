@@ -31,8 +31,10 @@ pub(crate) enum Fault {
     BeforeRelease,
     BeforeStatement,
     BeforeEnd,
-    /// The consumer already failed when End reaches it.
+    /// The result already failed when End reaches the consumer.
     EndRefused,
+    /// The consumer itself failed and cannot even publish the failure.
+    ConsumerFailedBeforeEnd,
     AfterEnd,
     EndJob,
     RootAckClaimed,
@@ -74,6 +76,9 @@ pub(crate) struct Probe {
     /// The split job may fail once the writer has seen the original Task run.
     pub(crate) split_panic: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) ack_joined: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
+    /// Hold the supervisor's report after an interruption at the End handoff.
+    pub(crate) after_end: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,
 }

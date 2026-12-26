@@ -253,6 +253,27 @@ pub(super) fn partition_affinity() -> ConnectorWriteLayoutPreference {
     }
 }
 
+pub(super) fn sorted_input(
+    child: PhysicalPlanNode,
+    analytic_partition_by: Vec<TypedExpr>,
+    items: Vec<SortItem>,
+) -> PhysicalPlanNode {
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            items,
+            analytic_partition_by,
+            output_columns: child.output_columns.clone(),
+            offset: None,
+            partition_limit: None,
+            topn_type: None,
+        }),
+        output_columns: child.output_columns.clone(),
+        children: vec![child],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    }
+}
+
 pub(super) fn sort_item(column: &OutputColumn, asc: bool, nulls_first: bool) -> SortItem {
     SortItem {
         expr: column_ref(column),

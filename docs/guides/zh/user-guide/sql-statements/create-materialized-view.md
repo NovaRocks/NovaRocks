@@ -31,7 +31,7 @@ CREATE [ OR REPLACE ] MATERIALIZED VIEW [ IF NOT EXISTS ] view_name
     [ COMMENT 'text' ] [ WITH (property = value [, ...]) ] AS query
 ```
 
-执行者须能读取定义中的对象，并成为物化视图的所有者。以后每次刷新都用所有者的权限读取基表，见[所有者和刷新权限](../security/access.md#物化视图的所有者和刷新权限)。`OR REPLACE` 会把所有者换成本次执行者。
+创建和 `OR REPLACE` 都从执行者开始检查定义中的对象。成功后，执行者成为所有者。以后每次刷新从发起该次刷新的用户开始检查，见[所有者和刷新权限](../security/access.md#物化视图的所有者和刷新权限)。
 
 OR REPLACE 与 IF NOT EXISTS 互斥。前者请求更换已有定义，后者在同名物化视图存在时跳过创建。它们都不能把普通表就地转成物化视图。GRACE PERIOD 指定允许的宽限间隔。超过宽限期时，INLINE 允许使用源查询，FAIL 要求报告过期。先确定源表、投影列与分区方式是否满足[定义约束](../connectors/iceberg/materialized-views.md)。显式列名便于以后定位类型变化。不要使用 [TABLE 查询体](table.md) 直接定义物化视图。定义成功后单独做首次刷新，再验证实际数据。
 

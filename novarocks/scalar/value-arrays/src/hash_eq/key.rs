@@ -22,10 +22,9 @@ use allocator_api2::alloc::{Allocator, Global};
 use allocator_api2::vec::Vec as AllocatedVec;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
-    FixedSizeBinaryArray, FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeBinaryArray, LargeListArray, ListArray, MapArray, StructArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray,
+    FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, LargeBinaryArray, MapArray, StructArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_scalar_types::{
@@ -46,6 +45,7 @@ use crate::{
 };
 
 mod canonical;
+pub(crate) mod order;
 mod probe;
 mod retained;
 pub use canonical::{KeyWriter, VariantLeafWriter};
@@ -929,11 +929,15 @@ impl<'a> Position<'a> {
                     Value::Map(MapValue {
                         position: self,
                         source: MapSource::Arrow(value),
-                        rows: child_range(value.value_offsets(), row, value.keys().len())?,
+                        rows: crate::access::child_range(
+                            value.value_offsets(),
+                            row,
+                            value.keys().len(),
+                        )?,
                     })
                 }
                 ValueKind::List(_) | ValueKind::FixedSizeList { .. } => {
-                    let (values, range) = list_values(array, row)?;
+                    let (values, range) = crate::list_values(array, row)?;
                     Value::Sequence(Sequence::List {
                         position: self,
                         array: values,
@@ -984,54 +988,6 @@ fn signed_value(array: &ArrayRef, row: usize) -> Result<i64, ValueError> {
         }
         DataType::Timestamp(TimeUnit::Nanosecond, _) => {
             downcast::<TimestampNanosecondArray>(array)?.value(row)
-        }
-        _ => return Err(invalid(ValueViolation::Carrier)),
-    })
-}
-
-fn child_range<T: Copy + TryInto<usize>>(
-    offsets: &[T],
-    row: usize,
-    len: usize,
-) -> Result<Range<usize>, ValueError> {
-    let start = offsets.get(row).and_then(|value| (*value).try_into().ok());
-    let end = offsets
-        .get(row + 1)
-        .and_then(|value| (*value).try_into().ok());
-    match (start, end) {
-        (Some(start), Some(end)) if start <= end && end <= len => Ok(start..end),
-        _ => Err(invalid(ValueViolation::Bounds)),
-    }
-}
-
-fn list_values(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, Range<usize>), ValueError> {
-    Ok(match array.data_type() {
-        DataType::List(_) => {
-            let value: &ListArray = downcast(array)?;
-            let values = value.values();
-            (
-                values,
-                child_range(value.value_offsets(), row, values.len())?,
-            )
-        }
-        DataType::LargeList(_) => {
-            let value: &LargeListArray = downcast(array)?;
-            let values = value.values();
-            (
-                values,
-                child_range(value.value_offsets(), row, values.len())?,
-            )
-        }
-        DataType::FixedSizeList(_, length) => {
-            let value: &FixedSizeListArray = downcast(array)?;
-            let values = value.values();
-            let length = usize::try_from(*length).map_err(|_| invalid(ValueViolation::Bounds))?;
-            let end = row
-                .checked_add(1)
-                .and_then(|row| row.checked_mul(length))
-                .filter(|&end| end <= values.len())
-                .ok_or(invalid(ValueViolation::Bounds))?;
-            (values, end - length..end)
         }
         _ => return Err(invalid(ValueViolation::Carrier)),
     })

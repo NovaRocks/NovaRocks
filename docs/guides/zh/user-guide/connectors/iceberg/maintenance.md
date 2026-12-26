@@ -203,6 +203,16 @@ ALTER TABLE orders EXECUTE expire_snapshots(retention_threshold => '14d', clean_
 - `gc.enabled=false` 时拒绝快照过期。快照过期提交确定成功后才回收只被过期快照引用的文件。
   文件回收失败记入日志和指标，已提交的快照过期仍然成功。提交结果未知时暂不回收。成功结果始终无行。
 
+### 过期后的文件回收
+
+确认提交后，原语句会继续核对当前快照、历史快照和统计文件的引用，再删除独占文件。第一次清理积压可能较久。可用 [`query_max_run_time`](../../configuration/session-usage.md#query_max_run_time) 限制整条语句的运行时间。取消或到期后停止派发新删除，已发出的请求仍可能生效。中途停止后不会自动续删。
+
+**错开回收和旧文件登记。** 例如，FE A 读完当前引用后认定文件 F 可删，FE B 随后用 [`add_files`](dml.md#登记已有-parquet-文件) 把 F 重新登记，A 仍可能删除 F。即使两个 FE 分别使用 `s3://bucket/F` 和 `s3a://bucket/F`，也可能访问同一对象。请在所有 FE 和外部写者之间安排互不重叠的操作时间。删除结果未知时，把要登记的数据写到新的唯一地址。
+
+若日志出现 `committed metadata maintenance retains incomplete cleanup`，按表和操作定位 `Iceberg expiration reclamation exited`，查看失败阶段、类别、批次及未处理数。一次批量删除可能只成功了一部分。先核实对象是否存在以及当前所有快照和统计是否仍在使用它，再决定如何处理。不要按失败数直接补删。
+
+有当前快照时，可用下方的 `remove_orphan_files` 处理表根内达到年龄条件且没有有效同名保护的残留。表根外、同名受保护或表已没有当前快照时，需要运维逐项核查。
+
 ## ✅ 回收孤儿文件（`remove_orphan_files`）
 
 ```sql

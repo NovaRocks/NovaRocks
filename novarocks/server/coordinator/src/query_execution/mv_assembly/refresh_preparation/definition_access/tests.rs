@@ -24,7 +24,6 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures::FutureExt;
 use novarocks_access_control::*;
 use novarocks_access_control_testkit::{Call, TestPolicy, TestUserGroups};
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
@@ -403,17 +402,26 @@ impl Access {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn refresh_and_explain_check_the_reads_as_the_owner_with_current_groups() {
+async fn refresh_and_explain_check_the_reads_as_the_caller_with_submitted_groups() {
+    assert_refresh_as_caller("mv_owner").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_blank_target_owner_does_not_change_the_caller() {
+    assert_refresh_as_caller(" ").await;
+}
+
+async fn assert_refresh_as_caller(owner: &str) {
     for explain in [false, true] {
         let access = Access::new();
-        let source = access.source(None, definer("mv_owner"));
+        let source = access.source(None, definer(owner));
         let mut statement = Statement::new().await;
         let original = if explain {
             statement.explain(&source)
         } else {
             statement.refresh(&source)
         };
-        // Both the group source and the policy suspend at least once.
+        // The access policy suspends even though no owner lookup is needed.
         let (entered, release) = access.policy.suspend(select("orders"));
         let (result, ()) = tokio::join!(statement.run(original), async {
             entered.await.unwrap();
@@ -423,18 +431,22 @@ async fn refresh_and_explain_check_the_reads_as_the_owner_with_current_groups() 
         match (explain, result) {
             (true, Ok(MvRefreshPreparationOutput::Explain(_))) => {}
             // This source cannot write, so a refresh stops when it first asks
-            // for its target. That happens only after the owner's reads pass.
+            // for its target. That happens only after the caller's reads pass.
             (false, Err(error)) if error.message().contains("no distributed write capability") => {}
             (_, Err(error)) => panic!("allowed reads must prepare (explain={explain}): {error:?}"),
             _ => panic!("the reader returned another statement's output"),
         }
-        assert_eq!(access.resolved(), ["mv_owner"], "one lookup per statement");
+        assert!(access.resolved().is_empty());
         let reads = reads(&access.policy);
         assert!(!reads.is_empty());
         for read in reads {
             assert_eq!(
                 read,
-                ("mv_owner".into(), vec!["finance".into()], select("orders"))
+                (
+                    "test-user".into(),
+                    vec!["test-group".into()],
+                    select("orders")
+                )
             );
         }
         statement.close().await;
@@ -442,10 +454,10 @@ async fn refresh_and_explain_check_the_reads_as_the_owner_with_current_groups() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_denied_owner_fails_the_statement_and_keeps_the_definition_valid() {
+async fn a_denied_caller_fails_the_statement_and_keeps_the_definition_valid() {
     for explain in [false, true] {
         let access = Access::new();
-        access.deny("mv_owner");
+        access.deny("test-user");
         let source = access.source(None, definer("mv_owner"));
         let mut statement = Statement::new().await;
         let original = if explain {
@@ -462,43 +474,36 @@ async fn a_denied_owner_fails_the_statement_and_keeps_the_definition_valid() {
         );
         assert_eq!(
             error.analyze_error().unwrap().message(),
-            "Access Denied: Materialized view owner 'mv_owner' does not have sufficient \
-             privileges: Cannot select from table orders"
+            "Access Denied: Cannot select from table orders"
+        );
+        assert_eq!(
+            error.analyze_error().unwrap().span(),
+            Some(novarocks_sql_parser::SYNTHETIC)
         );
         statement.close().await;
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_missing_or_blank_owner_is_refused_before_any_lookup() {
+async fn a_missing_target_owner_is_refused_before_any_lookup() {
     for explain in [false, true] {
-        for mode in [ViewExecutionMode::Invoker, definer(" ")] {
-            let access = Access::new();
-            let source = access.source(None, mode.clone());
-            let mut statement = Statement::new().await;
-            let original = if explain {
-                statement.explain(&source)
-            } else {
-                statement.refresh(&source)
-            };
-            let Err(error) = statement.run(original).await else {
-                panic!("{mode:?} has no principal to refresh with");
-            };
-            if mode == ViewExecutionMode::Invoker {
-                assert!(is_not_supported(&error), "{error:?}");
-                assert!(error.message().contains("does not have an owner"));
-            } else {
-                assert_eq!(
-                    error.analyze_error().unwrap().kind(),
-                    AnalyzeErrorKind::PermissionDenied
-                );
-                assert!(error.message().contains("has a blank owner"));
-            }
-            assert!(error.message().contains("SET AUTHORIZATION"));
-            assert!(access.resolved().is_empty());
-            assert!(reads(&access.policy).is_empty());
-            statement.close().await;
-        }
+        let access = Access::new();
+        let source = access.source(None, ViewExecutionMode::Invoker);
+        let mut statement = Statement::new().await;
+        let original = if explain {
+            statement.explain(&source)
+        } else {
+            statement.refresh(&source)
+        };
+        let Err(error) = statement.run(original).await else {
+            panic!("refresh requires the target owner attribute");
+        };
+        assert!(is_not_supported(&error), "{error:?}");
+        assert!(error.message().contains("does not have an owner"));
+        assert!(error.message().contains("SET AUTHORIZATION"));
+        assert!(access.resolved().is_empty());
+        assert!(reads(&access.policy).is_empty());
+        statement.close().await;
     }
 }
 
@@ -507,12 +512,12 @@ async fn an_unavailable_group_source_is_not_a_stale_definition() {
     for explain in [false, true] {
         let access = Access::new();
         access.groups.0.groups.lock().unwrap().insert(
-            "mv_owner".into(),
+            "view_owner".into(),
             Err(AccessError::SourceUnavailable(
                 "group source is down".into(),
             )),
         );
-        let source = access.source(None, definer("mv_owner"));
+        let source = access.source(Some(VIEW_QUERY), definer("mv_owner"));
         let mut statement = Statement::new().await;
         let original = if explain {
             statement.explain(&source)
@@ -537,7 +542,7 @@ async fn cancellation_ends_a_pending_owner_lookup() {
     let access = Access::new();
     let (started, entered) = tokio::sync::oneshot::channel();
     *access.groups.0.pending.lock().unwrap() = Some(started);
-    let source = access.source(None, definer("mv_owner"));
+    let source = access.source(Some(VIEW_QUERY), definer("mv_owner"));
     let mut statement = Statement::new().await;
     let original = statement.refresh(&source);
     let stop = statement.stop.clone();
@@ -668,38 +673,6 @@ async fn refresh_resolves_the_definer_of_a_referenced_view_through_the_gate() {
     // This stored binding predates the view reference, so the refresh itself
     // is refused later. The owner lookup of the nested view still suspends.
     assert!(statement.run(original).await.is_err());
-    assert_eq!(access.resolved(), ["mv_owner", "view_owner"]);
-    statement.close().await;
-}
-
-/// SET AUTHORIZATION keeps the version. A replaced definition has a new one.
-#[tokio::test(flavor = "current_thread")]
-async fn a_running_statement_keeps_the_owner_of_the_version_it_read() {
-    let access = Access::new();
-    let source = access.source(None, definer("mv_owner"));
-    let statement = Statement::new().await;
-    let ports = source.ports();
-    let gate = &statement.gate;
-    let owner = async |view: &novarocks_connector_types::ConnectorCurrentView| {
-        let mut lookup = std::pin::pin!(gate.definition_owner(&ports, view, &statement.context));
-        loop {
-            if let Some(owner) = lookup.as_mut().now_or_never() {
-                return owner.unwrap().user().to_string();
-            }
-            watchdog(std::future::poll_fn(|cx| gate.poll_io(cx))).await;
-        }
-    };
-    let mut view = source.public_view();
-    assert_eq!(owner(&view).await, "mv_owner");
-    view.metadata.as_mut().unwrap().execution_mode = definer("next_owner");
-    assert_eq!(owner(&view).await, "mv_owner");
-    assert_eq!(
-        gate.fixed_definition_owner().unwrap().user().as_ref(),
-        "mv_owner"
-    );
-    view.version.version_id += 1;
-    assert_eq!(owner(&view).await, "next_owner");
-    assert_eq!(access.resolved(), ["mv_owner", "next_owner"]);
-    drop(ports);
+    assert_eq!(access.resolved(), ["view_owner"]);
     statement.close().await;
 }

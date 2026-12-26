@@ -42,6 +42,9 @@ use super::maintenance_error::{filesystem_failure, invalid_metadata};
 use super::statistics::scoped_cpu::{IcebergMetadataCpuOriginal, run_connector_metadata};
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;
+use crate::catalog::object_deletion::{
+    DELETE_BATCH_SIZE, ObjectDeletion, delete_batch_size, original_storage_failure,
+};
 use crate::catalog_config::IcebergCatalogConfiguration;
 use crate::fs_io::{
     IcebergFsAccess, format_resolved_location, resolve_request_access_for_location,
@@ -50,8 +53,6 @@ use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{Manifest, ManifestList, TableMetadataRef};
 use crate::iceberg::table::Table;
 use crate::opendal::{Error as StorageError, Operator, raw::Timestamp};
-
-const DELETE_BATCH_SIZE: usize = 1000;
 
 /// The same Source exposes only original, observed deletion evidence. An
 /// unanswered request is conservative even if an earlier batch was confirmed.
@@ -493,18 +494,21 @@ impl OrphanScan<'_> {
         call: impl Future<Output = Result<(), StorageError>>,
     ) -> Result<(), ConnectorError> {
         let operation = self.deletions.operation(self.context)?;
-        self.admission
-            .run_wait_for_exit(self.context, async {
-                self.check_active()?;
-                let _io = self.binding.admit_non_http_io(&storage.full_root).await?;
-                self.check_active()?;
-                self.context.publication_obligation_started()?;
-                self.check_active()?;
-                operation.authorize()?;
+        ObjectDeletion {
+            context: self.context,
+            binding: self.binding,
+            admission: self.admission,
+        }
+        .send(
+            operation,
+            &storage.full_root,
+            || self.check_active(),
+            async {
                 self.deletions.begin();
-                // Preserve the receipt inside the original future, before its outer
-                // actual-exit wait can project a simultaneous stop or deadline.
-                call.await.map_err(|error| self.storage_error(error))?;
+                call.await.map_err(|error| self.storage_error(error))
+            },
+            |result| {
+                result?;
                 self.deletions.confirmed(files, bytes)?;
                 operation.observe(
                     Some(LakePublicationDisposition::KnownCommitted),
@@ -512,8 +516,9 @@ impl OrphanScan<'_> {
                     false,
                 );
                 Ok(())
-            })
-            .await
+            },
+        )
+        .await
     }
 
     fn check_active(&self) -> Result<(), ConnectorError> {
@@ -569,12 +574,10 @@ impl<'a> ScanStorage<'a> {
             ));
         }
         let recursive = access.handle().scheme() == FsScheme::ObjectStore;
-        let batch = recursive && capability.delete_max_size.is_some_and(|size| size > 1);
-        let batch_size = if batch {
-            DELETE_BATCH_SIZE.min(capability.delete_max_size.unwrap())
-        } else {
-            DELETE_BATCH_SIZE
-        };
+        let limit = delete_batch_size(&access);
+        let batch = limit > 1;
+        // Keep the scan's candidate buffer independent of single-file dispatch.
+        let batch_size = if batch { limit } else { DELETE_BATCH_SIZE };
         let root = access
             .single_relative_path()
             .map_err(|_| filesystem_error(table_name))?;
@@ -793,17 +796,6 @@ fn is_control_or_resource(error: &ConnectorError) -> bool {
         error.failure_fact().class(),
         FailureClass::Control | FailureClass::Resource
     )
-}
-
-fn original_storage_failure(error: &(dyn std::error::Error + 'static)) -> Option<ConnectorError> {
-    let mut source = Some(error);
-    while let Some(cause) = source {
-        if let Some(error) = cause.downcast_ref::<ConnectorError>() {
-            return Some(error.clone());
-        }
-        source = cause.source();
-    }
-    None
 }
 
 fn manifest_error(path: &str, error: crate::iceberg::Error) -> ConnectorError {

@@ -487,12 +487,12 @@ fn frame_bounds_preserve_typed_inputs_for_checked_runtime_evaluation() {
 }
 
 #[test]
-fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
+fn window_first_last_preserve_the_original_order_frame_and_selected_result() {
     let query = analyze("SELECT first_value(j) IGNORE NULLS OVER (ORDER BY v ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), last_value(nested) OVER (ORDER BY v DESC NULLS FIRST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), nested FROM source",
         &SourceCatalog { offset_nullable: false }, sql_catalog![Conversion, Window]).unwrap();
     for (index, expected_name, expected_asc, expected_nulls) in [
-        (0, "last_value", false, true),
-        (1, "first_value", true, false),
+        (0, "first_value", true, false),
+        (1, "last_value", false, true),
     ] {
         let expr = projection(&query, index);
         let ExprKind::WindowCall {
@@ -519,11 +519,11 @@ fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
         assert_eq!(frame.frame_type, WindowFrameType::Rows);
         assert_eq!(
             frame.start.shape(),
-            novarocks_scalar_types::WindowBound::UnboundedPreceding
+            novarocks_scalar_types::WindowBound::CurrentRow
         );
         assert_eq!(
             frame.end.shape(),
-            novarocks_scalar_types::WindowBound::CurrentRow
+            novarocks_scalar_types::WindowBound::UnboundedFollowing
         );
         let child = &args(expr)[0];
         if index == 0 {
@@ -1223,27 +1223,17 @@ fn named_windows_share_input_keys_but_each_call_has_its_own_frame() {
     let crate::analysis::QuerySortKey::Computed(sort) = &query.order_by[0].key else {
         panic!("computed window sort key")
     };
-    for (expr, units, start) in [
+    for (expr, start) in [
         (
             projection(&query, 0),
-            WindowFrameType::Rows,
-            novarocks_scalar_types::WindowBound::Preceding(()),
+            Some(novarocks_scalar_types::WindowBound::Preceding(())),
         ),
         (
             projection(&query, 1),
-            WindowFrameType::Rows,
-            novarocks_scalar_types::WindowBound::CurrentRow,
+            Some(novarocks_scalar_types::WindowBound::CurrentRow),
         ),
-        (
-            projection(&query, 2),
-            WindowFrameType::Range,
-            novarocks_scalar_types::WindowBound::UnboundedPreceding,
-        ),
-        (
-            sort,
-            WindowFrameType::Range,
-            novarocks_scalar_types::WindowBound::UnboundedPreceding,
-        ),
+        (projection(&query, 2), None),
+        (sort, None),
     ] {
         let ExprKind::WindowCall {
             partition_by,
@@ -1260,8 +1250,12 @@ fn named_windows_share_input_keys_but_each_call_has_its_own_frame() {
         assert_eq!(source_column(&order_by[0].expr).1, "off");
         assert_eq!(order_by[0].expr.value_type.data_type(), &DataType::Int32);
         assert!(!order_by[0].asc && !order_by[0].nulls_first);
+        let Some(start) = start else {
+            assert!(window_frame.is_none());
+            continue;
+        };
         let frame = window_frame.as_ref().unwrap();
-        assert_eq!(frame.frame_type, units);
+        assert_eq!(frame.frame_type, WindowFrameType::Rows);
         assert_eq!(frame.start.shape(), start);
         assert_eq!(
             frame.end.shape(),

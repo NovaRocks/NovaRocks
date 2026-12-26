@@ -81,6 +81,163 @@ impl KernelEvaluationControl for Control {
 fn ty(data_type: DataType, nullable: bool) -> FunctionValueType {
     FunctionValueType::from_legacy_declared_projection(data_type, nullable)
 }
+
+#[test]
+fn retained_order_requires_an_orderable_declaration_and_a_plain_aggregate_input() {
+    use novarocks_functions::aggregate_scalar::RetainedOrder;
+    let map = composite_map([[Some(1)], [Some(2)]], [10, 11]);
+    let nested = DataType::List(Arc::new(arrow_schema::Field::new(
+        "item",
+        map.data_type().clone(),
+        true,
+    )));
+    let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    // Dictionary encoding is a runtime fact. The installed declaration
+    // describes the decoded value that an aggregate receives.
+    let decoded = ty(dictionary, true);
+    assert_eq!(decoded.data_type(), &DataType::Utf8);
+    assert!(RetainedOrder::supports(&decoded, &mut || Ok::<_, ()>(())).unwrap());
+    for unsupported in [
+        ty(map.data_type().clone(), true),
+        ty(nested, true),
+        ty(
+            DataType::ListView(Arc::new(arrow_schema::Field::new(
+                "item",
+                DataType::Int32,
+                true,
+            ))),
+            true,
+        ),
+        FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Json,
+        )
+        .unwrap(),
+    ] {
+        assert!(!RetainedOrder::supports(&unsupported, &mut || Ok::<_, ()>(())).unwrap());
+    }
+}
+
+#[test]
+fn retained_order_matches_borrowed_order_for_nested_null_nan_and_signed_zero() {
+    let values: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([
+        None,
+        Some(vec![None]),
+        Some(vec![Some(f64::NAN)]),
+        Some(vec![Some(-0.0)]),
+        Some(vec![Some(0.0)]),
+    ]));
+    // Top-level NULL placement is independent of direction. A nested NULL
+    // sorts with unordered values and reverses with its containing list.
+    check_retained_order(
+        ty(values.data_type().clone(), true),
+        &values,
+        [
+            (true, true, [0, 1, 2, 3, 3]),
+            (true, false, [3, 2, 1, 0, 0]),
+            (false, true, [0, 3, 2, 1, 1]),
+            (false, false, [3, 0, 1, 2, 2]),
+        ],
+    );
+}
+
+#[test]
+fn retained_order_uses_the_declared_signedness_of_fixed_bytes() {
+    // The first and last bytes select different orders if reversed.
+    let values: ArrayRef = Arc::new(
+        FixedSizeBinaryArray::try_from_iter(
+            [i128::MIN, -1, 0, 1 << 100]
+                .into_iter()
+                .map(i128::to_be_bytes),
+        )
+        .unwrap(),
+    );
+    for (domain, ranks) in [
+        (ValueLogicalType::LargeInt, [0, 1, 2, 3]),
+        (ValueLogicalType::Uuid, [2, 3, 0, 1]),
+        (ValueLogicalType::Physical, [2, 3, 0, 1]),
+    ] {
+        let declaration =
+            FunctionValueType::try_with_logical_type(values.data_type().clone(), true, domain)
+                .unwrap();
+        check_retained_order(declaration, &values, [(true, true, ranks)]);
+    }
+    let short: ArrayRef = Arc::new(
+        FixedSizeBinaryArray::try_from_iter([[0xff, 0], [0, 1], [0, 0]].into_iter()).unwrap(),
+    );
+    check_retained_order(
+        ty(short.data_type().clone(), true),
+        &short,
+        [(true, false, [2, 1, 0])],
+    );
+}
+
+fn check_retained_order<const N: usize>(
+    declaration: FunctionValueType,
+    values: &ArrayRef,
+    cases: impl IntoIterator<Item = (bool, bool, [u8; N])>,
+) {
+    use novarocks_functions::{
+        aggregate_host_allocator::HostAggregateAllocator,
+        aggregate_scalar::{RetainedOrder, ScalarWork},
+        kernel_input::EvaluationCheckpoints,
+    };
+    use novarocks_value_arrays::{
+        hash_eq::KeyRows,
+        ordered::{Order, PreparedOrder},
+    };
+
+    assert_eq!(values.len(), N);
+    let allocator =
+        HostAggregateAllocator::try_new(Arc::new(UnaccountedAggregateStateAllocator)).unwrap();
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let prepared = PreparedOrder::new(&declaration, &mut |n| work.advance(n)).unwrap();
+    let borrowed = prepared
+        .bind(values, KeyRows::All, &mut |n| work.advance(n))
+        .unwrap();
+    for (ascending, nulls_first, ranks) in cases {
+        let order = Order {
+            descending: !ascending,
+            nulls_first,
+        };
+        let retained = RetainedOrder::new(&declaration, ascending, nulls_first);
+        let keys = (0..values.len())
+            .map(|row| {
+                retained
+                    .read(
+                        values,
+                        row,
+                        &allocator,
+                        &mut ScalarWork::new(Some(&mut work)),
+                    )
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for (i, left) in keys.iter().enumerate() {
+            for (j, right) in keys.iter().enumerate() {
+                let expected = ranks[i].cmp(&ranks[j]);
+                assert_eq!(
+                    retained
+                        .compare(left, right, &mut ScalarWork::new(Some(&mut work)))
+                        .unwrap(),
+                    expected,
+                    "{order:?} {i} {j}"
+                );
+                assert_eq!(
+                    borrowed
+                        .compare(i, &borrowed, j, order, &mut |n| work.advance(n))
+                        .unwrap(),
+                    expected,
+                    "{order:?} {i} {j}"
+                );
+            }
+        }
+    }
+    work.finish().unwrap();
+}
+
 fn recipe(left: &ArrayRef, right: &ArrayRef) -> PreparedComparisonRecipe {
     PreparedComparisonRecipe::try_new(
         ComparisonOperator::Eq,

@@ -38,6 +38,7 @@ pub mod codec;
 pub mod column_handle;
 pub mod delete_manager;
 pub(crate) mod exact_source_slice;
+pub(crate) mod manifest_split_source;
 pub mod merge;
 pub(crate) mod output;
 pub mod page_source;
@@ -101,6 +102,7 @@ pub use split::{
     IcebergDeleteFileParams, IcebergFileFormat, IcebergSplit, IcebergSplitParams,
     IcebergSplitWeightParameters, ParquetFileDecryptionData, iceberg_split_weight,
 };
+pub(crate) use split_enumerator::SplitCutter;
 pub use split_enumerator::{
     DEFAULT_TARGET_SPLIT_SIZE_BYTES, IcebergChangeWindowEndpoints,
     IcebergChangeWindowSplitEnumerator, IcebergDeleteFileFacts, IcebergPlannedDataFile,

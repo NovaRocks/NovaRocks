@@ -42,7 +42,7 @@ fn structural_wait_cycle_keeps_its_nominal_source_through_dml_lowering() {
 use super::{
     DmlChangeStreamRoute, DmlChangeStreamStatisticsTarget, DmlStatisticsSnapshot,
     DmlWritePlanInput, dml_change_stream_optimizer_settings, evidence_to_base_statistics,
-    optimizer_settings_stable_digest_material, plan_change_stream_writer_statistics,
+    plan_change_stream_writer_statistics,
 };
 use crate::compiler::SessionOptimizerSettings;
 use crate::optimizer::statistics::Confidence;
@@ -1621,27 +1621,6 @@ fn integer_bounds_are_not_silently_rounded_at_the_optimizer_boundary() {
 }
 
 #[test]
-fn optimizer_settings_digest_material_is_stable_across_rule_order_and_duplicates() {
-    let unordered = SessionOptimizerSettings {
-        disabled_rules: vec![
-            "RuleB".to_string(),
-            "RuleA".to_string(),
-            "RuleB".to_string(),
-        ],
-        ..Default::default()
-    };
-    let canonical = SessionOptimizerSettings {
-        disabled_rules: vec!["RuleA".to_string(), "RuleB".to_string()],
-        ..Default::default()
-    };
-
-    assert_eq!(
-        optimizer_settings_stable_digest_material(&unordered),
-        optimizer_settings_stable_digest_material(&canonical)
-    );
-}
-
-#[test]
 fn empty_statistics_snapshot_is_the_default_without_implying_zero_rows() {
     let _snapshot = DmlStatisticsSnapshot::default();
 }
@@ -2140,65 +2119,7 @@ fn ctas_definition_uses_original_names_and_ordinal_error_priority() {
         &arrow::datatypes::DataType::Int32
     );
     let lower = compile("SELECT id FROM (SELECT 1 AS id) t").unwrap();
-    assert_ne!(source.capture_fingerprint(), lower.capture_fingerprint());
-}
-
-#[test]
-fn ctas_capture_fingerprint_ignores_retired_legacy_mode() {
-    let installation = installation![Identity];
-
-    use crate::compiler::{
-        OptimizerWorkerCount, SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
-        SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
-        SqlStatementInput,
-    };
-    let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let catalog = SqlPlannerTableSnapshot::new(&catalog);
-    let statistics = DmlStatisticsSnapshot::empty();
-    let sources = ["32", "32,ALLOW_THROW_EXCEPTION"].map(|session_mode| {
-        let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
-            SqlStatementInput::parsed_query(crate::compiler::test_query("SELECT 1 AS x")),
-            SqlCompileIntent::Query,
-            SqlSessionContext {
-                sql_semantics: crate::sql_mode::SqlSemanticSettings::default()
-                    .with_sql_mode(crate::sql_mode::SqlMode::from_assignment(session_mode)),
-                current_catalog: None,
-                current_database: "default".into(),
-                optimizer_settings: SessionOptimizerSettings::default(),
-            },
-            SqlPlanningEnvironment::Distributed,
-            &catalog,
-            installation.metadata(),
-            installation.clone(),
-            None,
-            crate::constant::test_constant_policy(),
-            SqlCompileControl::unbounded(),
-        ))
-        .unwrap()
-        .into_pending()
-        .unwrap();
-        super::compile_ctas_source(SqlOptimizeRequest::new(
-            analyzed,
-            &statistics,
-            OptimizerWorkerCount::UNKNOWN,
-            SqlCompileControl::unbounded(),
-        ))
-        .unwrap()
-    });
-    assert_eq!(
-        format!("{:#?}", sources[0].optimized),
-        format!("{:#?}", sources[1].optimized)
-    );
-    assert_eq!(
-        sources[0].capture_fingerprint(),
-        sources[1].capture_fingerprint()
-    );
-    for source in &sources {
-        assert_eq!(
-            source.capture_fingerprint(),
-            source.clone().capture_fingerprint()
-        );
-    }
+    assert_eq!(lower.output_columns()[0].name, "id");
 }
 
 #[test]
@@ -2274,11 +2195,6 @@ fn m07_ctas_source_keeps_exact_producer_domains_until_target_admission() {
             source.has_private_output_domain(),
             expected == Domain::Percentile
         );
-        if expected != Domain::Plain {
-            let mut erased = source.clone();
-            erased.output_domains[0] = Domain::Plain;
-            assert_ne!(source.capture_fingerprint(), erased.capture_fingerprint());
-        }
     }
 }
 
@@ -2362,9 +2278,6 @@ fn m07_ctas_complete_private_declaration_survives_unmarked_multi_column_source()
                     novarocks_scalar_types::ValueLogicalType::Object
                     | novarocks_scalar_types::ValueLogicalType::Percentile))
         ));
-        let mut erased = source.clone();
-        erased.private_output_domain = false;
-        assert_ne!(source.capture_fingerprint(), erased.capture_fingerprint());
     }
 }
 #[test]

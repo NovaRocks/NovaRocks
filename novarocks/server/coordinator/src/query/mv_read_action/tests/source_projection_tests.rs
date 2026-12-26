@@ -399,11 +399,6 @@ impl SourceFixture {
             .load(Ordering::SeqCst)
     }
 
-    pub(crate) fn public_view(&self) -> ConnectorCurrentView {
-        self.original_public_view(&self.projection.public_view().identity)
-            .unwrap()
-    }
-
     fn ordinary_view(&self, requested: &ConnectorViewIdentity) -> Option<ConnectorCurrentView> {
         if self.access.is_none() || requested.view.as_ref() != "orders_view" {
             return None;

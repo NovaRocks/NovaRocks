@@ -24,7 +24,7 @@ use crate::{
     kernel_input::EvaluationCheckpoints,
     selected_copy::ExtendSegment,
 };
-use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::ValueTypeRef;
 use std::cmp::Ordering;
 
 pub fn scratch<T>(
@@ -44,30 +44,7 @@ pub fn is_orderable_type<E>(
     ty: &ValueTypeRef,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
-    observe()?;
-    match ty.kind() {
-        ValueKind::Map { .. }
-        | ValueKind::Nominal(
-            ValueLogicalType::Json
-            | ValueLogicalType::Variant
-            | ValueLogicalType::HyperLogLog
-            | ValueLogicalType::QDigestBigint
-            | ValueLogicalType::QDigestReal
-            | ValueLogicalType::QDigestDouble
-            | ValueLogicalType::TDigest
-            | ValueLogicalType::JsonPath,
-        ) => Ok(false),
-        ValueKind::List(item) => is_orderable_type(item, observe),
-        ValueKind::Struct(fields) => {
-            for field in fields {
-                if !is_orderable_type(field.value_type(), observe)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        _ => Ok(true),
-    }
+    novarocks_scalar_types::is_orderable_observed(ty, |_| observe())
 }
 
 pub fn append_segment(

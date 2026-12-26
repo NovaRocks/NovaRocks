@@ -6,3 +6,15 @@ id
 4
 2
 1
+
+-- query 5
+-- types	integer
+carried
+8
+9
+
+-- query 6
+-- types	integer	bigint
+x	r
+1	1
+NULL	2

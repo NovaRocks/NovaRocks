@@ -468,7 +468,11 @@ fn window_preserves_exact_function_order_and_frame() {
             }],
             output_columns: vec![input.clone(), result.clone()],
         }),
-        children: vec![values(vec![input], vec![vec![literal_int(9)]])],
+        children: vec![super::fixtures::sorted_input(
+            values(vec![input.clone()], vec![vec![literal_int(9)]]),
+            vec![],
+            vec![sort_item(&input, false, true)],
+        )],
         output_columns: vec![column(1, "k", DataType::Int64, false), result],
         stats: stats(),
         probe_runtime_filters: Vec::new(),

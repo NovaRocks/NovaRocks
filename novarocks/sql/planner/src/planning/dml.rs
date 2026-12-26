@@ -1045,28 +1045,6 @@ impl DmlCtasSourcePlan {
             })
             .collect()
     }
-
-    /// Versioned digest of the frozen in-memory optimizer artifact used to
-    /// bind CTAS source preparation to exactly one compilation.
-    pub fn capture_fingerprint(&self) -> [u8; 32] {
-        use sha2::{Digest, Sha256};
-
-        let material = format!(
-            "{:#?}\n{:#?}\n{}",
-            self.optimized,
-            (&self.output_domains, &self.output_names),
-            self.private_output_domain
-        );
-        let mut digest = Sha256::new();
-        for part in [
-            b"novarocks.ctas-optimized-capture.v2".as_slice(),
-            material.as_bytes(),
-        ] {
-            digest.update((part.len() as u64).to_be_bytes());
-            digest.update(part);
-        }
-        digest.finalize().into()
-    }
 }
 
 /// Compile one CTAS source into an opaque SQL artifact. The source must be
@@ -1347,14 +1325,6 @@ pub fn dml_change_stream_optimizer_settings() -> crate::optimizer::options::Sess
         enable_global_runtime_filter: Some(false),
         ..Default::default()
     }
-}
-
-/// Return deterministic SQL-owned optimizer settings material for a CTAS
-/// execution digest. The exact canonicalization remains private to SQL.
-pub fn optimizer_settings_stable_digest_material(
-    settings: &crate::compiler::SessionOptimizerSettings,
-) -> Vec<u8> {
-    settings.stable_digest_material()
 }
 
 /// Staged final change-stream contract and its typed writer destinations.

@@ -1010,8 +1010,11 @@ async fn make_delete_explain_preparation(
                 )));
             };
             let prepared = (|| {
-                let query = delete::absorption::predicate_query(&target, statement.selection)
-                    .map_err(internal_error)?;
+                let query = delete::absorption::predicate_query(
+                    &target,
+                    statement.selection.map(Arc::unwrap_or_clone),
+                )
+                .map_err(internal_error)?;
                 let overlay = delete::absorption::original_target_explain_overlay(
                     &target, &original, reference,
                 )

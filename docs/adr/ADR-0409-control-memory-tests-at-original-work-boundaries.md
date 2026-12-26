@@ -1,5 +1,5 @@
 ---
-id: ADR-0406
+id: ADR-0409
 title: "Control memory tests at original work boundaries"
 domain: [test-capabilities, memory-governance]
 status: active

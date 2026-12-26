@@ -224,9 +224,6 @@ impl ByPartition<'_> {
     }
 }
 impl PreparedWindowKernel for TrackedByWindow {
-    fn original_partition_regroup_eligible(&self) -> bool {
-        true
-    }
     fn has_complete_carrier_handoff(&self) -> bool {
         true
     }

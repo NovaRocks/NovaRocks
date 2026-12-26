@@ -198,13 +198,13 @@ async fn prepare_create_inner(
             &captured.catalog,
             &input.current_database,
             &canonical,
-            novarocks_sql::compiler::CheckSubject::Owner(owner.clone()),
+            novarocks_sql::compiler::CheckSubject::Explicit(owner.clone()),
             input.ports.function_catalog().as_ref(),
             input.ports.sealed_functions().clone(),
             input.ports.constant_policy(),
             control.clone(),
         )?;
-    io.check_definition_access(&input.ports, &analysis.access, None, &input.context)
+    io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;
     let persistence = analysis
         .refresh_input

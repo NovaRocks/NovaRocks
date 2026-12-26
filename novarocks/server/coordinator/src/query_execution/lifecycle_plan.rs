@@ -572,6 +572,7 @@ fn canonicalize_credential_leases(
 }
 
 impl QueryCredentialLeases {
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Self {
             storage: Arc::new(AttemptCredentialStorage {
@@ -1025,7 +1026,6 @@ pub struct QueryInitOptions {
     submission_options: QueryOptions,
     query_options: ProtocolQueryOptions,
     catalog_set: CatalogSet,
-    credential_leases: QueryCredentialLeases,
 }
 
 impl QueryInitOptions {
@@ -1067,7 +1067,6 @@ impl QueryInitOptions {
             submission_options: submission_options.runtime_options().clone(),
             query_options,
             catalog_set: CatalogSet::new([]).expect("the empty catalog set is valid"),
-            credential_leases: QueryCredentialLeases::empty(),
         })
     }
 
@@ -1098,26 +1097,6 @@ impl QueryInitOptions {
 
     pub fn catalog_set(&self) -> &CatalogSet {
         &self.catalog_set
-    }
-
-    /// Attaches exact FE-owned confidential material after planning has
-    /// collected every table-operation requirement. The material is consumed
-    /// once by Init materialization and never becomes part of the manifest.
-    pub(crate) fn with_credential_leases(mut self, leases: QueryCredentialLeases) -> Self {
-        self.credential_leases = leases;
-        self
-    }
-
-    pub(crate) fn credential_leases(&self) -> &QueryCredentialLeases {
-        &self.credential_leases
-    }
-
-    /// Takes the frozen credential table out of these options.
-    ///
-    /// Used once, after header creation has copied the material into wire form,
-    /// so the attempt keeps exactly one owner of the secrets rather than two.
-    pub(crate) fn take_credential_leases(&mut self) -> QueryCredentialLeases {
-        std::mem::replace(&mut self.credential_leases, QueryCredentialLeases::empty())
     }
 }
 

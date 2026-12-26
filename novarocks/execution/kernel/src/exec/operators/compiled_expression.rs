@@ -706,7 +706,7 @@ fn borrowed_project_root_value_type(
     }
 }
 
-fn project_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
+pub(super) fn direct_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
     let unit = program.unit(site.unit)?;
     let root = unit.root(site.root)?;
     if !matches!(
@@ -819,7 +819,7 @@ impl ProjectOperatorFactory {
                     .iter()
                     .zip(expr_slot_ids)
                     .map(|(expr, output)| {
-                        let source = project_input_ordinal(&program, *expr).and_then(|ordinal| {
+                        let source = direct_input_ordinal(&program, *expr).and_then(|ordinal| {
                             program
                                 .graph()
                                 .nodes()

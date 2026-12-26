@@ -57,7 +57,9 @@ fn qdigest_nine_builders_bind_to_one_parametric_merge_and_retain_order_channels(
         ] {
             let arity = args.len();
             let mut ordered = args.clone();
-            ordered.push(input(FunctionValueType::new(DataType::Utf8View, true)));
+            let order_types =
+                [DataType::Utf8View, DataType::Float64].map(|ty| FunctionValueType::new(ty, true));
+            ordered.extend(order_types.iter().cloned().map(input));
             for arguments in [&args, &ordered] {
                 let request = FunctionBindingRequest {
                     arguments,
@@ -73,6 +75,12 @@ fn qdigest_nine_builders_bind_to_one_parametric_merge_and_retain_order_channels(
                     FunctionResultType::Scalar(digest.clone())
                 );
                 assert_eq!(selected.aggregate.is_none(), arguments.len() > arity);
+                if arguments.len() > arity {
+                    assert_eq!(
+                        &selected.argument_types.as_ref()[arity..],
+                        &order_types.clone().map(FunctionArgumentType::Value),
+                    );
+                }
                 if name == "merge" {
                     merges.insert(selected.overload.clone());
                 } else {

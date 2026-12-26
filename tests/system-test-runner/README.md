@@ -300,6 +300,7 @@ has a new process identity and can serve future placements.
 | range/短查询 | `iceberg/multi-file-range-reads`、`iceberg/short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
 | 同connector排队进展 | `catalog/connector-read-queued-progress` | held真实Parquet读、同connector waiting，释放后两个查询正确并退出 |
 | planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-connector-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
+| Iceberg 边发现边读取 | `connector/iceberg-progressive-discovery` | 私有 REST/MinIO 与 S3 代理按住一份清单，核对 BE 已读完另一份清单的数据文件；另核对动态过滤不读被排除的清单、清单丢失后不提交、取消后被按住的读取退出 |
 | warm异质delete | `connector/iceberg-delete-warm-concurrent` | 私有 Spark 现场生成 typed Java corpus；核对固定旧/latest snapshot、私有 DELETE、有限并发及真实退出 |
 | cold delete | `connector/iceberg-delete-applicability` | 私有 Spark 现场生成 corpus/anomaly，核对独立 Java 行袋、适用性、原始 manifest 与实际退出。旧手工规模矩阵退役 |
 | manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查八张表的边界行袋 |
@@ -374,6 +375,16 @@ default suite. Select each exact name with a fresh `--artifact-root`:
   boundary, adds a tag pointing to an exact candidate snapshot externally,
   observes the original CAS conflict, and requires reprepare to retain that
   ref, snapshot, and manifest-list object. Exact source rows remain readable.
+  Manual expiration also checks all four data files from `$files` and five
+  manifest lists from REST metadata against MinIO. The tag keeps rows 1 and 2,
+  main keeps row 4, and the unreferenced file for row 3 disappears.
+  A second 1FE+3BE cluster then shares the same REST proxy and warehouse for
+  an untagged table. Its commit waits until the first FE finishes expiration
+  and the scenario verifies the objects. After release, both clusters must
+  read row 4 without a cleanup warning from either expiration. The scenario
+  records the held request's actual REST status and whether it committed or
+  encountered a conflict and reloaded the table in `expiry-peer-branch.json`.
+  Separate FE logs and object inventories are kept with the scenario evidence.
 - `catalog-publication/manifest-reprepare` freezes rewrite manifests, appends
   through a separate logical catalog, observes a real CAS conflict, then
   requires successful reprepare to preserve the append snapshot, its exact
@@ -448,4 +459,4 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 - `memory-inputs.json` 的 `budget_scope=declared_inputs` 只计声明的输入。排空报告的 `drain_budget.scope=observed_window` 限于同一次原等待。首个 Unit 在选中时的实际占用必须在竞争预算内，提交时还要核对原接收容量。单次结果不能证明所有分批方式或全机常驻开销，专项须另核静态上界。
 - 在 `memory-*.json` 中分别检查 `failure`、原观察与 `physical_coverage`。只有 `covered` 且执行、结果、退出和清理均成功才能计为专项通过。`not-covered` 表示联合条件未出现，空值不能证明覆盖。日常仲裁通过不能推出物理联合条件成立。
 
-设计与开销见 [ADR-0406](../../docs/adr/ADR-0406-control-memory-tests-at-original-work-boundaries.md)。
+设计与开销见 [ADR-0409](../../docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。

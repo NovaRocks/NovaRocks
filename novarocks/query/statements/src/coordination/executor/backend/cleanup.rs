@@ -462,6 +462,9 @@ mod recovery_tests {
             assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
             assert!(self.continued.lock().unwrap().replace(work).is_none());
         }
+        fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+            panic!("unexpected terminal inventory")
+        }
         fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
             assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
             self.retained.lock().unwrap().push(original);

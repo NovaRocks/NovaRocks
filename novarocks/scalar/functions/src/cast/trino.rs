@@ -1052,31 +1052,27 @@ fn convert_character(
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<String, ConversionFailure> {
     let limit = target.length().unwrap_or(u32::MAX) as usize;
-    let mut end = value.len();
-    let mut content_end = 0;
-    for (index, (byte, ch)) in value.char_indices().enumerate() {
+    let (stored, tail) = crate::character_value::character_prefix(
+        value,
+        limit,
+        matches!(target, TextKind::Char(_)),
+        || work.step(),
+    )?;
+    for ch in tail.chars() {
         work.step()?;
-        if index >= limit {
-            end = end.min(byte);
-            if !check_truncation {
-                break;
-            }
-            if ch != ' ' {
-                return Err(ConversionFailure::Truncation);
-            }
-        } else if ch != ' ' {
-            content_end = byte + ch.len_utf8();
+        if !check_truncation {
+            break;
         }
-    }
-    if matches!(target, TextKind::Char(_)) {
-        end = content_end;
+        if ch != ' ' {
+            return Err(ConversionFailure::Truncation);
+        }
     }
     let mut output = String::new();
     work.flush()?;
     output
-        .try_reserve_exact(end)
+        .try_reserve_exact(stored.len())
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    output.push_str(&value[..end]);
+    output.push_str(stored);
     work.flush()?;
     Ok(output)
 }
