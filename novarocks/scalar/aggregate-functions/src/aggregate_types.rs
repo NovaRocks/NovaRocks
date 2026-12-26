@@ -662,7 +662,16 @@ fn aggregate_type_recipes_core<'a>(
             (binary(), binary())
         }
         "merge_qdigest" if first == &DataType::Binary => (binary(), binary()),
-        "merge_hyperloglog" if argument_count == 1 && first == &DataType::Binary => {
+        "tdigest_agg"
+            if first == &DataType::Float64
+                && (argument_count == 1
+                    || (argument_count == 2 && arguments.data_type(1) == Some(first))) =>
+        {
+            (binary(), binary())
+        }
+        "merge_hyperloglog" | "merge_tdigest"
+            if argument_count == 1 && first == &DataType::Binary =>
+        {
             (binary(), binary())
         }
         "skewness" | "kurtosis" | "geometric_mean" | "regr_slope" | "regr_intercept" => {

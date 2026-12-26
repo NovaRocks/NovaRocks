@@ -51,13 +51,14 @@ fn hyperloglog_declaration_requires_its_nominal_type_and_binary_storage() {
 }
 
 #[test]
-fn qdigest_declaration_preserves_the_domain_on_shared_binary_storage() {
+fn qdigest_and_tdigest_preserve_the_domain_on_shared_binary_storage() {
     use RenderType as R;
     use ValueLogicalType as L;
     let declarations = [
         (R::QDigestBigint, L::QDigestBigint),
         (R::QDigestReal, L::QDigestReal),
         (R::QDigestDouble, L::QDigestDouble),
+        (R::TDigest, L::TDigest),
         (R::HyperLogLog, L::HyperLogLog),
         (R::Binary, L::Physical),
     ];

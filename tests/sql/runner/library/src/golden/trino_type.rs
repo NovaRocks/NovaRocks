@@ -283,7 +283,8 @@ impl Parser<'_> {
                 }
             }
             "unknown" | "boolean" | "tinyint" | "smallint" | "integer" | "bigint" | "real"
-            | "double" | "varbinary" | "HyperLogLog" | "uuid" | "date" | "json" | "variant" => {}
+            | "double" | "varbinary" | "HyperLogLog" | "tdigest" | "uuid" | "date" | "json"
+            | "variant" => {}
             _ => bail!("unsupported Trino type: {name}"),
         }
         signature.validate()?;

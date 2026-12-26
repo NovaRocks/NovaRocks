@@ -173,6 +173,7 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
         RenderType::QDigestBigint => K::QDigestBigint,
         RenderType::QDigestReal => K::QDigestReal,
         RenderType::QDigestDouble => K::QDigestDouble,
+        RenderType::TDigest => K::TDigest,
         RenderType::Uuid => K::Uuid,
         RenderType::Date => K::Date,
         RenderType::Temporal(temporal) => {
@@ -523,6 +524,7 @@ fn decode_type(
         K::QDigestBigint => RenderType::QDigestBigint,
         K::QDigestReal => RenderType::QDigestReal,
         K::QDigestDouble => RenderType::QDigestDouble,
+        K::TDigest => RenderType::TDigest,
         K::Uuid => RenderType::Uuid,
         K::Date => RenderType::Date,
         K::Temporal => RenderType::Temporal(
