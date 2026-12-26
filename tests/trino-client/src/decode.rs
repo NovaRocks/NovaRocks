@@ -63,7 +63,7 @@ fn decode(signature: &TypeSignature, raw: &RawValue) -> Result<TrinoValue, State
         | "interval day to second"
         | "json" => TrinoValue::Text(serde_json::from_str(raw.get())?),
         "uuid" => decode_uuid(serde_json::from_str(raw.get())?)?,
-        "varbinary" | "HyperLogLog" | "qdigest" | "tdigest" => {
+        "varbinary" | "HyperLogLog" | "qdigest" | "tdigest" | "SetDigest" => {
             let text: String = serde_json::from_str(raw.get())?;
             TrinoValue::Binary(
                 STANDARD

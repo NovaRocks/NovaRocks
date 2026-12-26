@@ -53,6 +53,7 @@ enum RenderTypeKind {
   Q_DIGEST_REAL = 28;
   Q_DIGEST_DOUBLE = 29;
   T_DIGEST = 30;
+  SET_DIGEST = 31;
 }
 enum RenderTimeUnit {
   RENDER_TIME_UNIT_UNSPECIFIED = 0;
