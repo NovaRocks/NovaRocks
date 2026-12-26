@@ -37,7 +37,7 @@ local `deploy render/plan/apply/check` 仅管理独立安全组和实例执行�
 
 ## Ubuntu 24.04 OSS 开发任务的工作盘
 
-新的冷任务和使用 `system-tools` 预制镜像的任务各自申请一块空白工作盘，随该 ECS 释放。工作盘容纳任务 checkout 和编译产物。省略 `--data-disk-size-gib` 时采用配置中固定数字模板的容量。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
+新部署见 `config.dev.example.json`。计算模板只带系统盘。控制端先记录原始 UUID 和创盘请求，再核对独立盘 ID，随后启动并挂载，要求 `DeleteWithInstance=false`。工作盘容纳固定 checkout、编译产物、依赖缓存和各轮证据。省略 `--data-disk-size-gib` 时采用 `work_disk.size_gib`。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
 
 ```bash
 cd tools/ci
@@ -46,7 +46,7 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
   --data-disk-size-gib 80
 ```
 
-需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。活动尝试若收到不同容量，请使用新的任务名，或先用 `dev-close --task "$task"` 释放原实例后再申请。旧版双盘镜像继续按原数据快照恢复。
+需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。改变独立盘容量需新任务。原机断线先 `dev-status --task "$task" --follow`，确认已释放后 `dev-resume --task "$task"` 按原盘接回现场。普通关闭在受管回归仍活动时返回占用，只有退出、清理和归档已核实才正常卸载。分别回查实例释放和原盘保留，保留盘继续计费。受管输入和凭据边界见[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#受管运行)。旧版双盘镜像继续按原数据快照恢复。
 
 ### 开发机 OSS 端点和权限
 

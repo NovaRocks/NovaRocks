@@ -31,6 +31,7 @@ import uuid
 
 from . import dev_cloud as cloud
 from . import dev_disk
+from . import dev_regression as regression
 from . import source_bundle
 from .config import positive
 from .dev_timing import Timeline, check_identity, receive
@@ -44,7 +45,8 @@ def add_commands(sub):
     run.add_argument('--task', required=True)
     run.add_argument('--source', required=True, type=Path)
     run.add_argument('--sha', required=True)
-    run.add_argument('--test', choices=('oss-smoke', 'rust'), default='oss-smoke')
+    run.add_argument('--test', choices=('oss-smoke', 'rust', 'regression'), default='oss-smoke')
+    run.add_argument('--run-input', type=Path, help='Public regression description, never credentials or commands')
     run.add_argument('--rust-filter', help='Exact nextest filter expression for a targeted Rust batch')
     run.add_argument('--request-id', help='Idempotency key for an intentional rerun of the same candidate')
     run.add_argument('--data-disk-size-gib', type=int, metavar='N',
@@ -66,7 +68,8 @@ def execute(config, args):
     args_root = {'evidence_root': args.evidence_root}
     if args.command == 'dev-run':
         value = run_dev(config, None, None, task=args.task, source=args.source, sha=args.sha, test=args.test,
-                        rust_filter=args.rust_filter, request_id=args.request_id, data_disk_size_gib=args.data_disk_size_gib,
+                        rust_filter=args.rust_filter, request_id=args.request_id, run_input=args.run_input,
+                        data_disk_size_gib=args.data_disk_size_gib,
                         requested_ns=args.requested_ns,
                         requested_utc=args.requested_utc, **args_root)
         return value, int(not value.get('passed'))
@@ -110,6 +113,12 @@ class Actions:
     def result(self, action):
         return cloud.optional(self.oss, self.base(action['slot']) + '/result.json')
 
+    @staticmethod
+    def check_proposal(actual, proposal):
+        if actual.get('kind') != 'round' or any(actual.get(k) != proposal.get(k) for k in
+                                                 ('key', 'sha', 'tree', 'test', 'rust_filter', 'input_sha256')):
+            raise ValueError('another round or close owns this slot; recover the active request')
+
     def submit_round(self, proposal):
         rows = list(self.rows())
         if rows and rows[-1]['kind'] == 'close':
@@ -124,19 +133,39 @@ class Actions:
                     raise ValueError('previous round has unconfirmed writer exit or cleanup; recover it before switching SHA')
             slot = len(rows) + 1
             actual = cloud.elect(self.oss, self.base(slot) + '/action.json', dict(proposal, slot=slot))
-        if actual.get('kind') != 'round' or any(actual.get(k) != proposal[k] for k in ('key', 'sha', 'tree', 'test', 'rust_filter')):
-            raise ValueError('another round or close owns this slot; recover the active request')
+        self.check_proposal(actual, proposal)
         return actual
 
-    def reserve_close(self):
+    def reserve_close(self, *, released=False):
         while True:
             rows = list(self.rows())
             if rows and rows[-1]['kind'] == 'close':
                 return rows
+            if not released and rows and rows[-1]['test'] == 'regression':
+                result = self.result(rows[-1])
+                if (not result or not result['writers_exited'] or result['archive'] not in ('verified', 'not_run')
+                        or result['cleanup'] not in ('passed', 'not_run')):
+                    return None
             slot = len(rows) + 1
             winner = cloud.elect(self.oss, self.base(slot) + '/action.json', {'kind': 'close', 'slot': slot})
             if winner['kind'] == 'close':
                 return [*rows, winner]
+
+
+def prior_result(config, oss, opening, proposal):
+    """An explicit request cannot run again on replacement compute."""
+    if not proposal['explicit_key'] or 'previous_attempt' not in opening:
+        return None
+    for number in range(opening['disk_owner'], opening['attempt']):
+        previous = Actions(config, oss, dict(opening, attempt=number))
+        for action in previous.rows():
+            if action.get('key') == proposal['key']:
+                previous.check_proposal(action, proposal)
+                result = previous.result(action)
+                if not result:
+                    raise ValueError('previous compute has an unresolved request; inspect its original evidence')
+                return result
+    return None
 
 
 def make_request(opening, action, identifier):
@@ -158,6 +187,10 @@ def make_request(opening, action, identifier):
     if 'disk_owner' in opening:
         request['checkout_layout'] = 'fixed'
     request['checkout'] = str(checkout_path(request, Path(request['round_dir'])))
+    if action['test'] == 'regression':
+        request.update(request_id=action['key'], input_sha256=action['input_sha256'], run_input=action['run_input'])
+        description = regression.check_request(request)
+        request['object_store']['root_prefix'] += f"rounds/{number}/{description['scope']}/"
     if opening.get('image_binding'):
         from .dev_image_binding import digest
         request['image_binding_sha256'] = digest(opening['image_binding'])
@@ -203,6 +236,8 @@ def terminal_end(status, request):
         raise ValueError('terminal result lacks a writer exit disposition')
     if any(end.get(k) not in ('passed', 'failed', 'unknown', 'not_run') for k in ('sql', 'cleanup')):
         raise ValueError('invalid terminal SQL or cleanup observation')
+    if request['test'] == 'regression':
+        regression.check_end(request, end)
     return end
 
 
@@ -217,7 +252,9 @@ def validate_archive(payload, request, end):
         for name, original in (('end.json', end), ('request.json', request)):
             if name not in names or json.load(archive.extractfile(name)) != original:
                 raise ValueError(f'archived {name} differs from the original round')
-        if end['exit_code'] == 0:
+        if request['test'] == 'regression':
+            regression.check_archive(archive, names, request, end)
+        elif end['exit_code'] == 0:
             required = {'platform.json', 'source-verified.json', 'fixture.json', 'events.jsonl', 'workload.log'}
             if request['test'] == 'oss-smoke':
                 required.update(('artifacts.json', 'server-build-info.json', 'runner-build-info.json', 'results.jsonl'))
@@ -264,12 +301,16 @@ def finish_round(oss, actions, action, request, end, guest, timeline, live):
         (timeline.directory / 'evidence.tar.gz').write_bytes(archive)
         evidence = {'key': archive_key, 'sha256': digest, 'bytes': len(archive)}
         oss.put(base + '/archive.json', cloud.encode(evidence), write_once=True)
+        native_ok = request['test'] != 'regression' or regression.check_end(request, end)
         sql_ok = end['sql'] == ('passed' if request['test'] == 'oss-smoke' else 'not_run')
         finished = {'schema': 1, **{k: request[k] for k in ('task', 'attempt', 'round', 'instance_id', 'image_id', 'sha',
                                                              'tree', 'test', 'object_store')},
-                    'state': 'terminal', 'passed': end['exit_code'] == 0 and sql_ok and end['cleanup'] == 'passed' and end['writers_exited'],
+                    'state': 'terminal', 'passed': end['exit_code'] == 0 and sql_ok and native_ok and end['cleanup'] == 'passed' and end['writers_exited'],
                     'archive': 'verified', 'evidence': evidence, 'sql': end['sql'], 'cleanup': end['cleanup'],
                     'writers_exited': end['writers_exited'], 'end': end, 'compute': 'retained'}
+        if request['test'] == 'regression':
+            finished.update(request_id=request['request_id'], input_sha256=request['input_sha256'],
+                            native=end.get('native'), round_dir=request['round_dir'])
         oss.put(base + '/result.json', cloud.encode(finished), write_once=True)
     timeline.mark('archive_verified')
     value = {**finished, 'timing': saved_timing(oss, base, timeline)}
@@ -326,16 +367,24 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
 
 
 def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filter=None, request_id=None, data_disk_size_gib=None,
-            qualify=False, evidence_root=None, requested_ns=None, requested_utc=None,
+            qualify=False, evidence_root=None, requested_ns=None, requested_utc=None, run_input=None,
             guest_factory=SSHGuest, now=cloud.utcnow, sleep=time.sleep, build_preparation=preparation_archive):
     cloud.task_root(config, task)
     if data_disk_size_gib is not None:
         positive(data_disk_size_gib, 'data disk size in GiB')
-    if test not in ('oss-smoke', 'rust') or (rust_filter is not None and
+    if test not in ('oss-smoke', 'rust', 'regression') or (rust_filter is not None and
             (test != 'rust' or not rust_filter.strip() or '\0' in rust_filter)):
         raise ValueError('invalid candidate test selection or Rust filter')
     if request_id is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', request_id):
         raise ValueError('invalid round request id')
+    extra = {}
+    if test == 'regression':
+        if not request_id or run_input is None or qualify or 'work_disk' not in config.data:
+            raise ValueError('regression requires --request-id, --run-input and independent development storage')
+        description = regression.load_input(run_input)
+        extra = dict(input_sha256=regression.digest(description), run_input=description)
+    elif run_input is not None:
+        raise ValueError('--run-input is only supported for regression')
     timeline = Timeline(evidence_parent(task, source, evidence_root), requested_ns, requested_utc)
     source = Path(source).resolve(strict=True)
     put_local(timeline.directory, 'invocation.json', {'command': 'dev-run', 'source': str(source), 'sha': sha,
@@ -343,12 +392,17 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
               'requested_data_disk_size_gib': data_disk_size_gib})
     source_dir = timeline.directory / 'source'
     manifest = source_bundle.create(source, source_dir, sha=sha)
+    if test == 'regression' and not any(m['path'] == 'tools/ci/ecs-regression.sh' and m['mode'] in ('100644', '100755')
+                                        for m in manifest['members']):
+        raise ValueError('candidate lacks a regular tools/ci/ecs-regression.sh')
     timeline.mark('bundle_prepared')
     if ecs is None and oss is None:
         from .sdk import adapters
         services = adapters(config)
         ecs, oss = services['ecs'], services['oss']
     opening = cloud.open_attempt(config, oss, task, qualify, now, ecs=ecs, data_disk_size_gib=data_disk_size_gib)
+    if test == 'regression' and ('disk_owner' not in opening or opening['template']['mode'] != 'prebaked'):
+        raise ValueError('regression requires a qualified system image on independent storage')
     if 'disk_owner' in opening:
         saved = cloud.optional(oss, cloud.attempt_root(config, opening) + '/instance.json')
         if saved and not cloud.exact(config, ecs, opening, saved['instance_id']):
@@ -356,10 +410,15 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
     actions = Actions(config, oss, opening)
     source_key = f"{actions.root}/sources/{manifest['bundle_sha256']}"
     key = request_id or hashlib.sha256(cloud.encode([sha, test, rust_filter])).hexdigest()
-    action = actions.submit_round({'kind': 'round', 'key': key, 'explicit_key': request_id is not None,
-                                   'sha': sha, 'tree': manifest['tree'], 'bundle_sha256': manifest['bundle_sha256'],
-                                   'source_key': source_key, 'test': test, 'rust_filter': rust_filter,
-                                   'observer': timeline.observer})
+    proposal = {'kind': 'round', 'key': key, 'explicit_key': request_id is not None,
+                'sha': sha, 'tree': manifest['tree'], 'bundle_sha256': manifest['bundle_sha256'],
+                'source_key': source_key, 'test': test, 'rust_filter': rust_filter,
+                'observer': timeline.observer, **extra}
+    original = prior_result(config, oss, opening, proposal)
+    if original is not None:
+        put_local(timeline.directory, 'result.json', original)
+        return original
+    action = actions.submit_round(proposal)
     put_local(timeline.directory, 'attempt.json', opening)
     put_local(timeline.directory, 'action.json', action)
     base = actions.base(action['slot'])
@@ -472,11 +531,18 @@ def recover_round(config, ecs, oss, opening, actions, action, instance, timeline
         if cancel and status['state'] in ('running', 'unknown', 'not_started'):
             status = guest.cancel(request)
             check_identity(status, request)
+        if action['test'] == 'regression' and status['state'] == 'cancelled_before_start':
+            return missing_result(actions, action, opening, identifier, 'not_started')
         if (end := terminal_end(status, request)) is not None:
             return finish_round(oss, actions, action, request, end, guest, timeline, False)
         if follow and status['state'] == 'running':
             return observe_round(oss, actions, action, request, guest, timeline, allow_start=False, now=now, sleep=sleep)
-        return {'task': opening['task'], 'attempt': opening['attempt'], 'round': action['slot'], 'sha': action['sha'],
+        details = {}
+        if action['test'] == 'regression':
+            from .instance.dev_privileged import unit_name
+            details = dict(request_id=action['key'], input_sha256=action['input_sha256'], round_dir=request['round_dir'],
+                           unit=unit_name(request), main_pid=status.get('unit', {}).get('MainPID'))
+        return {**details, 'task': opening['task'], 'attempt': opening['attempt'], 'round': action['slot'], 'sha': action['sha'],
                 'instance_id': identifier, 'state': status['state'], 'compute': 'retained', 'sql': 'unknown',
                 'archive': 'pending', 'cleanup': 'unknown', 'timing': timeline.report(False)}
 
@@ -613,8 +679,23 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
         raise ValueError('the active image builder can only be released by dev-image')
     timeline = Timeline(evidence_parent(task, Path.cwd(), evidence_root))
     actions = Actions(config, oss, opening)
-    rounds = actions.reserve_close()[:-1]
+    reserved = actions.reserve_close()
     identifier, instance = existing_instance(config, ecs, oss, opening, ownership_only=True)
+    if reserved is None:
+        active = list(actions.rows())[-1]
+        absent = identifier and not instance and (cloud.optional(oss, actions.root + '/seen.json')
+                                                  or now() >= parse_time(opening['auto_release']))
+        if active['kind'] == 'round' and instance and not actions.result(active):
+            observed = recover_round(config, ecs, oss, opening, actions, active, instance, timeline,
+                                     follow=cancel, cancel=cancel, guest_factory=guest_factory, now=now, sleep=sleep)
+        else:
+            observed = actions.result(active) if active['kind'] == 'round' else None
+        reserved = actions.reserve_close(released=bool(absent))
+        if reserved is None:
+            return {'task': task, 'attempt': opening['attempt'], 'instance_id': identifier,
+                    'compute': 'retained' if instance else 'unknown', 'state': 'busy',
+                    'round': observed, 'disk': dev_disk.disposition(config, ecs, oss, opening)}
+    rounds = reserved[:-1]
     allocation_observed = 'identified' if identifier else 'not_requested'
     if not identifier:
         allocation = cloud.elect(oss, actions.root + '/allocation.json',

@@ -18,9 +18,9 @@ plan 不指定运行环境。只有两种情况使用本 skill：获批 plan 在
 
 ## 开发机与任务
 
-一个子任务用一台 ECS。同一子任务的多个候选复用这台机、工作盘和 Cargo `target/`。默认在本地任务 worktree 编辑、评审、提交，远端按完整 SHA 验证。尚未推送的本地提交也可以验证。
+一个子任务独占一块工作盘，同时至多使用一台 ECS。多个候选复用工作盘和 Cargo `target/`。默认在本地任务 worktree 编辑、评审、提交，远端按完整 SHA 验证。尚未推送的本地提交也可以验证。
 
-- **需要新开发机**时，用下文的 `dev-run`。第一次调用会申请计费实例并运行所选测试。先确认本次任务已授权申请。新任务使用开发启动模板的当前默认版本，读取其配置后确定镜像、购买方式、工作盘和自动释放期限。已有任务沿用原申请记录。
+- **需要新开发机**时，用下文的 `dev-run`。第一次调用会申请计费实例并运行所选测试。先确认本次任务已授权申请。从授权部署配置读取模板 ID、数字版本、镜像资格、工作盘和自动释放期限。启用独立盘时先按[控制端说明](references/controller.md)核实无数据盘的计算模板。已有任务沿用原申请记录。
 - **用户已给出实例 ID** 时，先核对它是否属于已有托管任务。托管机按原任务名接回；手动申请的机器直接用 Workbench 登录。登录、传代码和编译诊断见[在已有 ECS 上开发](references/workbench.md)。
 - 只需完整 Rust 批次、并希望每批自动回收实例时，可以选仓库的 G16 `local-run`。多轮开发使用以下 `dev-*` 命令。指定的 Ubuntu 24.04 共享 MinIO 节点按 [Linux 开发环境](../../../../../tools/dev/README.md#ubuntu-2404-与本机-minio) 准备。
 
@@ -56,13 +56,14 @@ cloud validate-config
 | 完整 nextest 和 doctest（仅当加测点要求 Linux 完整批次），复用当前开发机 | `run_candidate --test rust` |
 | 一条真实 OSS 读写用例，1 FE + 3 BE | `run_candidate --test oss-smoke` |
 
-首次申请可在所选命令末尾加 `--data-disk-size-gib 80`，按任务估算空间；省略时取本次选中的模板容量。控制端冻结本次工作盘大小。两个测试入口都会先绑定任务的 OSS fixture。SQL 用例是 `iceberg-rest-object-store/object_store_read_write_delete`。其他 SQL/System 用例可用 Workbench 在同一实例上运行其原生入口。
+首次申请可在所选命令末尾加 `--data-disk-size-gib 80`，按任务估算空间；独立盘省略时取部署的 `work_disk.size_gib`，示例为 150 GiB。控制端冻结本次工作盘大小。两个测试入口都会先绑定任务的 OSS fixture。SQL 用例是 `iceberg-rest-object-store/object_store_read_write_delete`。其他 SQL/System 用例可用 Workbench 在同一实例上运行其原生入口。
 
 ## 在同一台机上迭代
 
 - 看结果时核对 `task`、`attempt`、`round`、实例 ID 和候选 SHA。上一轮 writer 已退出且清理完成后，在本地提交下一次修改，再运行相应的 `run_candidate`。运行期间登录排查可读日志，现场修改放在独立 worktree，带回本地提交后再验证。
 - 连接中断，先用 `cloud dev-status --task "$task" --evidence-root "$evidence" --follow` 找回原轮次。若原请求尚在交付且需恢复提交，沿用任务名、SHA、测试、filter 和原请求 ID。默认连续提交相同输入会取回同一轮；确需再跑一次时，加新的 `--request-id rerun-02`。
-- 遭抢占时，先取回机外已有证据，通过原任务收尾并确认实例已释放，再按需要启动下一次尝试。记录缺失的结果。前一次工作盘及其 `target/` 的去向以该盘的保留设置和实查结果为准。
+- 原机仍在时重连。原机确认释放后，对独立盘执行 `cloud dev-resume --task "$task" --evidence-root "$evidence"`。控制端按原 ID、同区和原 UUID 挂回，返回 HEAD、未提交状态和证据目录。核对未提交及未跟踪文件，先保存改动，再另交候选。恢复不执行测试。原轮缺项单列。历史申请按原记录核查盘的实际去向。
+- 回归入口使用 [受管运行](references/controller.md#受管运行)。提交前确认本轮云和身份授权。不要用另一个 Workbench 会话启动同一组写者。
 
 ## 取回结果并释放
 
@@ -76,4 +77,4 @@ cloud validate-config
 cloud dev-close --task "$task" --evidence-root "$evidence"
 ```
 
-任务完成后核对 `close.json` 或命令返回的 `compute=released` 和各轮归档状态。决定中止仍在运行的任务时使用 `dev-close --cancel`。若返回 `awaiting_writer_exit` 或 `archive_unconfirmed`，先查原任务再继续收尾。开发机释放后，机外归档和 OSS 中的数据各按其原任务前缀管理。
+任务完成后核对 `close.json` 或命令返回的 `compute=released` 和各轮归档状态。独立盘还要核对 `disk.state=retained`、原盘 ID 与保留属性，留盘继续计费。删盘需要用户逐 ID 确认。普通关闭返回 `busy` 时用原请求继续观察，待工作和清理完成后再关闭。决定中止仍在运行的任务时使用 `dev-close --cancel`。若返回 `awaiting_writer_exit` 或 `archive_unconfirmed`，先查原任务再继续收尾。开发机释放后，机外归档和 OSS 中的数据各按其原任务前缀管理。

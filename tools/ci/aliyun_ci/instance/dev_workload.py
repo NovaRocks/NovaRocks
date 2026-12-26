@@ -327,8 +327,31 @@ class Workload:
             raise ValueError(f'{name} was not built from the requested commit')
         return path
 
+    def execute_regression(self):
+        from .. import dev_regression as regression
+        description = regression.check_request(self.request)
+        entry = self.checkout / 'tools/ci/ecs-regression.sh'
+        if entry.resolve(strict=True) != entry or not entry.is_file():
+            raise ValueError('missing regular regression entry in verified checkout')
+        run_input = self.directory / 'run-input.json'
+        write_json(run_input, description)
+        write_json(self.directory / 'object-store.json', self.request['object_store'])
+        self.env['PATH'] = str(Path.home() / '.cargo/bin') + os.pathsep + self.env['PATH']
+        self.event('regression_start', mode=description['mode'], input_sha256=self.request['input_sha256'])
+        self.writers_exited, self.cleanup = False, 'unknown'
+        proc = self.command(['bash', 'tools/ci/ecs-regression.sh', '--run-input', run_input,
+                             '--round-dir', self.directory], cwd=self.checkout, check=False, with_docker=True)
+        self.script_exit = proc.returncode
+        native, cleanup = regression.read_receipts(self.directory)
+        self.native = native
+        self.cleanup_digest = regression.digest(cleanup)
+        self.writers_exited, self.cleanup = cleanup['writers_exited'], cleanup['cleanup']
+        return proc.returncode
+
     def execute(self):
         self.prepare_source()
+        if self.request['test'] == 'regression':
+            return self.execute_regression()
         self.prepare_fixture()
         test = self.checkout / 'tools/ci/dev-test.sh'
         if self.request['test'] == 'rust':
