@@ -1,11 +1,11 @@
 ---
-id: ADR-0406
+id: ADR-0407
 title: "Preserve SetDigest sampling and merge order"
 domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0309, ADR-0403, ADR-0405]
+related: [ADR-0309, ADR-0403, ADR-0406]
 date: 2026-12-26
 provenance:
   - "TRC-11-22, Trino 484 SetDigest aggregation, conversions and similarity"
