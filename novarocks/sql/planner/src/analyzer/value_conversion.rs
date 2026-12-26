@@ -21,6 +21,7 @@
 //! not infer identity from carriers or install execution implementations.
 
 use arrow::datatypes::DataType;
+use novarocks_functions::value_conversion::Conversion;
 #[cfg(test)]
 use novarocks_scalar_types::PureCompileControl;
 use novarocks_scalar_types::{FunctionValueType, preserves_value_domains_observed};
@@ -123,6 +124,24 @@ pub(super) fn cast_with_trino_mode(
             .with_nullable(safe || source.value_type.nullable())
             .map_err(|error| AnalyzeError::internal(error.to_string()))?;
         return convert_domain(finalizer, source, target, constant_policy, span, safe);
+    }
+    use novarocks_scalar_types::TrinoCastMode;
+    let safe = mode == TrinoCastMode::Try;
+    if matches!(mode, TrinoCastMode::Explicit | TrinoCastMode::Try)
+        && let Some(op) = Conversion::sketch(&source.value_type, &target, safe)
+    {
+        let target = target
+            .with_nullable(safe || source.value_type.nullable())
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+        return bind_domain_call(
+            finalizer,
+            source,
+            target,
+            constant_policy,
+            span,
+            Origin::ExplicitValueConversion,
+            Some(op),
+        );
     }
     if mode == novarocks_scalar_types::TrinoCastMode::Implicit
         && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
@@ -353,56 +372,17 @@ fn convert_domain(
             "a logical-domain conversion requires an exact admitted implementation",
         )
     })?;
-    let argument = function_argument(&source, constant_policy, control)
-        .map_err(AnalyzeError::function_binding)?;
-    let binding = if try_path {
-        use novarocks_functions::{
-            FunctionBindingRequest, authoring::ExactPattern, value_conversion::Conversion,
-        };
-        let pattern = ExactPattern::Conversion(Conversion::TryTextJsonPath);
-        finalizer.catalog.finish_scalar_binding(
-            &pattern
-                .function_id()
-                .map_err(AnalyzeError::function_binding)?,
-            &pattern.identity().map_err(AnalyzeError::function_binding)?,
-            FunctionBindingRequest {
-                arguments: std::slice::from_ref(&argument),
-                logical_argument_count: 1,
-                expected_result_type: Some(&intermediate),
-            },
-            control,
-        )
-    } else {
-        finalizer
-            .catalog
-            .resolve_value_conversion_binding(&argument, &intermediate, control)
-    }
-    .map_err(AnalyzeError::function_binding)?;
-    let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
-    else {
-        return Err(AnalyzeError::internal(
-            "value conversion owner must produce a scalar result",
-        ));
-    };
-    let value_type = result.clone();
-    let converted = TypedExpr {
-        value_type,
-        kind: ExprKind::FunctionCall {
-            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME.to_string(),
-            volatility: binding.semantics.volatility,
-            binding: finalizer.finish_with(
-                binding,
-                "CAST",
-                span,
-                Origin::ValueDomainConversion {
-                    final_target: target.clone(),
-                },
-                Some(intermediate),
-            )?,
-            args: (vec![source]).into(),
-            distinct: false,
+    let converted = bind_domain_call(
+        finalizer,
+        source,
+        intermediate,
+        constant_policy,
+        span,
+        Origin::ValueDomainConversion {
+            final_target: target.clone(),
         },
-    };
+        try_path.then_some(Conversion::TryTextJsonPath),
+    )?;
     if converted
         .value_type
         .exactly_equals_checked_observed(&target, || {
@@ -423,6 +403,58 @@ fn convert_domain(
             value_type: target,
         })
     }
+}
+
+fn bind_domain_call(
+    finalizer: &BindingFinalizer<'_>,
+    source: TypedExpr,
+    target: FunctionValueType,
+    constant_policy: novarocks_functions::ConstantValidation,
+    span: Span,
+    origin: Origin,
+    exact: Option<Conversion>,
+) -> Result<TypedExpr, AnalyzeError> {
+    let control = finalizer.control;
+    let argument = function_argument(&source, constant_policy, control)
+        .map_err(AnalyzeError::function_binding)?;
+    let binding = if let Some(op) = exact {
+        use novarocks_functions::{FunctionBindingRequest, authoring::ExactPattern};
+        let pattern = ExactPattern::Conversion(op);
+        finalizer.catalog.finish_scalar_binding(
+            &pattern
+                .function_id()
+                .map_err(AnalyzeError::function_binding)?,
+            &pattern.identity().map_err(AnalyzeError::function_binding)?,
+            FunctionBindingRequest {
+                arguments: std::slice::from_ref(&argument),
+                logical_argument_count: 1,
+                expected_result_type: Some(&target),
+            },
+            control,
+        )
+    } else {
+        finalizer
+            .catalog
+            .resolve_value_conversion_binding(&argument, &target, control)
+    }
+    .map_err(AnalyzeError::function_binding)?;
+    let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
+    else {
+        return Err(AnalyzeError::internal(
+            "value conversion owner must produce a scalar result",
+        ));
+    };
+    let value_type = result.clone();
+    Ok(TypedExpr {
+        value_type,
+        kind: ExprKind::FunctionCall {
+            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME.to_string(),
+            volatility: binding.semantics.volatility,
+            binding: finalizer.finish_with(binding, "CAST", span, origin, Some(target))?,
+            args: (vec![source]).into(),
+            distinct: false,
+        },
+    })
 }
 
 /// Checked materialized NULLs remain checked values; syntax NULLs retain their

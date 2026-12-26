@@ -16,9 +16,16 @@ pub struct ExchangeNormalCloseAccepted {
 /// Development-only hold of an original stream before the first offer.
 #[cfg(novarocks_dev_controls)]
 pub trait ExchangeSendTestHold: Send {
+    /// Captured under the original sender lock before any demand can be offered.
+    fn before_demand(
+        &self,
+        _head: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange,
+    ) {
+    }
+
     fn run(
         self: Box<Self>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: super::exchange_unit::ExchangeCallActivity,
         release: Box<dyn FnOnce(Result<(), novarocks_failure_types::FailureFact>) + Send>,
     );
@@ -69,7 +76,7 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
     fn deliver_unit(
         &self,
         frame: super::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: super::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDeliveryCallback,
     );
@@ -80,14 +87,10 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<super::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDemandCallback,
     );
-    /// Tell a contacted peer once that this stream stopped, so that it can
-    /// return the stream's window early. The call returns without waiting. The
-    /// transport bounds the attempt, never repeats it and only logs its result.
-    fn notify_sender_stopped(&self, destination: &RuntimeEndpoint, stream: ExchangeStreamIdentity);
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,
@@ -108,21 +111,50 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod test_support {
     use super::*;
+    use crate::exec::pipeline::binding::ExchangeBindings;
+    #[cfg(test)]
+    use crate::runtime::exchange::ExchangeEndpointInput;
+    use crate::runtime::exchange::{EXCHANGE_ROUTE_NOT_HELD, ExchangeKey, ExchangeReceiveEndpoint};
     use crate::runtime::execution_runtime::ExecutionRuntime;
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
+    use crate::runtime::task::instance::ExchangeInputAssignments;
     use crate::runtime::task::io::exchange_unit::*;
-    use crate::runtime::task::io::{
-        ExchangeReceiverKey, ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
-    };
     use novarocks_cluster_types::UniqueId;
-    use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
-    use novarocks_execution_types::{StageId, TaskId};
+    #[cfg(test)]
+    use novarocks_execution_types::ExchangeInputOrder;
+    use novarocks_execution_types::{
+        ExchangeDeliveryRequirement, ExchangeInbound, ExchangeSource, ExchangeTopology,
+        FragmentNodeId, StageId, TaskId, TaskIdentity, failure::FailureProjection,
+    };
+    use novarocks_failure_types::FailureFact;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    /// Stands in for the node executions that hold a Worker's inputs.
+    #[derive(Default)]
+    struct Inputs(Mutex<HashMap<ExchangeKey, Arc<ExchangeReceiveEndpoint>>>);
+    impl Inputs {
+        fn hold(&self, endpoint: &Arc<ExchangeReceiveEndpoint>) {
+            let mut inputs = self.0.lock().unwrap();
+            let previous = inputs.insert(endpoint.key(), Arc::clone(endpoint));
+            assert!(previous.is_none(), "one endpoint per Task input");
+        }
+        fn find(
+            &self,
+            stream: ExchangeStreamIdentity,
+        ) -> Result<Arc<ExchangeReceiveEndpoint>, FailureFact> {
+            let key = ExchangeKey {
+                task: stream.destination(),
+                node_id: stream.destination_node().get(),
+            };
+            let inputs = self.0.lock().unwrap();
+            inputs.get(&key).cloned().ok_or(EXCHANGE_ROUTE_NOT_HELD)
+        }
+    }
+
     pub(crate) struct Fixture {
         pub(crate) runtime: Arc<ExecutionRuntime>,
-        pub(crate) port: Arc<dyn ExchangeReceiverPort>,
+        inputs: Arc<Inputs>,
         pub(crate) transport: Arc<UnitLoopback>,
         base: TaskIdentity,
         states: Mutex<HashMap<UniqueId, Arc<RuntimeState>>>,
@@ -133,15 +165,14 @@ pub(crate) mod test_support {
             Self::with_runtime(crate::runtime::execution_runtime::test_execution_runtime())
         }
         pub(crate) fn with_runtime(runtime: Arc<ExecutionRuntime>) -> Arc<Self> {
-            let port: Arc<dyn ExchangeReceiverPort> =
-                Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime.clone()));
-            let transport = UnitLoopback::new(port.clone());
+            let inputs = Arc::new(Inputs::default());
+            let transport = UnitLoopback::new(&runtime, inputs.clone());
             let base = crate::runtime::task_control::test_support::Owner::new()
                 .view(novarocks_execution_types::TaskFailurePhase::Execution)
                 .identity();
             Arc::new(Self {
                 runtime,
-                port,
+                inputs,
                 transport,
                 base,
                 states: Mutex::new(HashMap::new()),
@@ -176,6 +207,7 @@ pub(crate) mod test_support {
         pub(crate) fn task(&self, instance: UniqueId) -> TaskIdentity {
             self.state(instance).error_state().task_identity().unwrap()
         }
+        #[cfg(test)]
         pub(crate) fn instance(&self, task: TaskIdentity) -> UniqueId {
             *self
                 .states
@@ -196,6 +228,7 @@ pub(crate) mod test_support {
                 crate::runtime::layout_probe::LayoutProbe::new("unit construction"), state.error_state().clone(),
             ).unwrap()
         }
+        #[cfg(test)]
         pub(crate) fn stream(
             &self,
             source: UniqueId,
@@ -210,29 +243,132 @@ pub(crate) mod test_support {
             )
             .unwrap()
         }
-        pub(crate) fn bind(&self, key: ExchangeReceiverKey, sources: &[UniqueId]) {
-            let streams = sources
-                .iter()
-                .enumerate()
-                .map(|(ordinal, source)| {
-                    self.stream(
-                        *source,
-                        self.instance(key.task),
-                        key.node_id,
-                        u32::try_from(ordinal).unwrap(),
-                    )
-                })
+        /// One input's frozen roster, with its senders in ordinal order.
+        fn inbound(
+            &self,
+            node: i32,
+            delivery: ExchangeDeliveryRequirement,
+            sources: &[UniqueId],
+        ) -> ExchangeInbound {
+            let sources = (0..)
+                .zip(sources)
+                .map(|(ordinal, source)| ExchangeSource::new(self.task(*source), ordinal))
                 .collect();
-            self.port
-                .bind_unit_receiver(
-                    key,
-                    streams,
-                    self.state(self.instance(key.task)).error_state().clone(),
-                    novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                        as u64,
-                    None,
+            ExchangeInbound::try_new(FragmentNodeId::new(node), sources, delivery).unwrap()
+        }
+        /// The assignments of a Task that has exactly these inputs.
+        pub(crate) fn assignments(
+            &self,
+            inputs: &[(i32, ExchangeDeliveryRequirement, &[UniqueId])],
+        ) -> ExchangeInputAssignments {
+            let inbound = inputs
+                .iter()
+                .map(|(node, delivery, sources)| self.inbound(*node, *delivery, sources))
+                .collect();
+            let topology = ExchangeTopology::try_new(Vec::new(), inbound).unwrap();
+            ExchangeInputAssignments::new(topology.inbound_index().clone())
+        }
+        pub(crate) fn try_receivers(
+            &self,
+            program: &novarocks_local_program::LocalProgram,
+            instance: UniqueId,
+            assignments: &ExchangeInputAssignments,
+            creation: &Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        ) -> Result<
+            Vec<Arc<ExchangeReceiveEndpoint>>,
+            crate::exec::pipeline::operator::ConstructionFailure,
+        > {
+            crate::runtime::task::exchange::build_compiled_exchange_endpoints(
+                program,
+                Some(self.task(instance)),
+                assignments,
+                Some(&self.runtime),
+                creation,
+                self.state(instance).error_state().clone(),
+                None,
+                #[cfg(novarocks_dev_controls)]
+                None,
+            )
+        }
+        /// Build the program's receivers and let the loopback reach them.
+        /// `sources` names the senders of one source fragment.
+        pub(crate) fn receivers(
+            &self,
+            program: &novarocks_local_program::LocalProgram,
+            instance: UniqueId,
+            sources: impl Fn(&novarocks_local_program::CompiledExchangeInput) -> Vec<UniqueId>,
+        ) -> ExchangeBindings {
+            let inputs = program
+                .exchange_inputs()
+                .values()
+                .map(|input| {
+                    let node = i32::try_from(input.receiver_node).unwrap();
+                    (node, input.delivery, sources(input))
+                })
+                .collect::<Vec<_>>();
+            let inputs = inputs
+                .iter()
+                .map(|(node, delivery, sources)| (*node, *delivery, sources.as_slice()))
+                .collect::<Vec<_>>();
+            let endpoints = self
+                .try_receivers(
+                    program,
+                    instance,
+                    &self.assignments(&inputs),
+                    &self.creation(instance),
                 )
-                .unwrap();
+                .expect("compiled receivers");
+            let mut bindings = ExchangeBindings::default();
+            for endpoint in endpoints {
+                self.inputs.hold(&endpoint);
+                bindings.insert(endpoint.key().node_id, endpoint);
+            }
+            bindings
+        }
+        /// One receiver whose wire and local columns are both `layout`.
+        #[cfg(test)]
+        pub(crate) fn receiver(
+            &self,
+            key: ExchangeKey,
+            sources: &[UniqueId],
+            order: ExchangeInputOrder,
+            layout: &novarocks_local_program::StaticLayout,
+        ) -> Arc<ExchangeReceiveEndpoint> {
+            self.receiver_with(key, sources, layout, |input| input.order = order)
+        }
+        #[cfg(test)]
+        pub(crate) fn receiver_with(
+            &self,
+            key: ExchangeKey,
+            sources: &[UniqueId],
+            layout: &novarocks_local_program::StaticLayout,
+            configure: impl FnOnce(&mut ExchangeEndpointInput),
+        ) -> Arc<ExchangeReceiveEndpoint> {
+            let instance = self.instance(key.task);
+            let creation = self.creation(instance);
+            let schema = creation.create_compiled_chunk_schema(layout).unwrap();
+            let roster = [(
+                key.node_id,
+                ExchangeDeliveryRequirement::DemandDriven,
+                sources,
+            )];
+            let mut input = ExchangeEndpointInput {
+                key,
+                inbound: self.assignments(&roster).inbound().clone(),
+                order: ExchangeInputOrder::Unordered,
+                wire_schema: schema.clone(),
+                local_schema: schema,
+                creation_factory: creation,
+                control: self.state(instance).error_state().clone(),
+                memory: None,
+                #[cfg(novarocks_dev_controls)]
+                observer: None,
+            };
+            configure(&mut input);
+            let factory = self.runtime.exchange_endpoint_factory();
+            let endpoint = factory.create(input).unwrap();
+            self.inputs.hold(&endpoint);
+            endpoint
         }
         pub(crate) fn destination(
             &self,
@@ -326,7 +462,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) struct UnitLoopback {
-        port: Arc<dyn ExchangeReceiverPort>,
+        inputs: Arc<Inputs>,
         watches: Arc<Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>>,
     }
     struct Listener(Arc<Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>>);
@@ -339,17 +475,13 @@ pub(crate) mod test_support {
         }
     }
     impl UnitLoopback {
-        pub(crate) fn new(port: Arc<dyn ExchangeReceiverPort>) -> Arc<Self> {
+        fn new(runtime: &ExecutionRuntime, inputs: Arc<Inputs>) -> Arc<Self> {
             let watches = Arc::new(Mutex::new(HashMap::new()));
-            port.set_unit_state_listener(Arc::new(Listener(watches.clone())))
+            runtime
+                .exchange_endpoint_factory()
+                .set_listener(Arc::new(Listener(watches.clone())))
                 .unwrap();
-            Arc::new(Self { port, watches })
-        }
-        fn key(stream: ExchangeStreamIdentity) -> ExchangeReceiverKey {
-            ExchangeReceiverKey {
-                task: stream.destination(),
-                node_id: stream.destination_node().get(),
-            }
+            Arc::new(Self { inputs, watches })
         }
     }
     impl ExchangeFrameTransmitter for UnitLoopback {
@@ -362,13 +494,18 @@ pub(crate) mod test_support {
         fn deliver_unit(
             &self,
             frame: ExchangeUnitFrame,
-            _stop: tokio_util::sync::CancellationToken,
+            _stop: novarocks_resource_api::stop::StopToken,
             activity: ExchangeCallActivity,
             done: ExchangeDeliveryCallback,
         ) {
             let result = self
-                .port
-                .receive_unit(Self::key(frame.receiver.stream), frame.receiver);
+                .inputs
+                .find(frame.receiver.stream)
+                .and_then(|endpoint| {
+                    endpoint
+                        .deliver(frame.receiver)
+                        .map_err(|refusal| refusal.failure_fact())
+                });
             done(match result {
                 Ok(receipt) => ExchangeCallOutcome::Observed(receipt),
                 Err(failure) => ExchangeCallOutcome::Refused(failure),
@@ -379,19 +516,21 @@ pub(crate) mod test_support {
             &self,
             _destination: RuntimeEndpoint,
             entries: Vec<ExchangeDemandEntry>,
-            _stop: tokio_util::sync::CancellationToken,
+            _stop: novarocks_resource_api::stop::StopToken,
             activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
             done: ExchangeDemandCallback,
         ) {
             let results = entries
                 .into_iter()
                 .map(|entry| {
-                    (
-                        entry.stream,
-                        self.port
-                            .register_unit_demand(Self::key(entry.stream), entry)
-                            .map(|observation| observation.facts),
-                    )
+                    let stream = entry.stream;
+                    let facts = self.inputs.find(stream).and_then(|endpoint| {
+                        endpoint
+                            .register(entry)
+                            .map(|observation| observation.facts)
+                            .map_err(|refusal| refusal.failure_fact())
+                    });
+                    (stream, facts)
                 })
                 .collect();
             done(ExchangeDemandCallOutcome::Observed(
@@ -400,15 +539,6 @@ pub(crate) mod test_support {
             ));
             drop(activity);
         }
-        fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
-            let _ = self.port.register_unit_demand(
-                Self::key(stream),
-                ExchangeDemandEntry {
-                    stream,
-                    operation: ExchangeDemandOperation::StopSender,
-                },
-            );
-        }
         fn watch_unit_facts(
             &self,
             _destination: RuntimeEndpoint,
@@ -416,16 +546,17 @@ pub(crate) mod test_support {
             wake: ExchangeGrantWake,
         ) -> Result<(), novarocks_failure_types::FailureFact> {
             self.watches.lock().unwrap().insert(stream, wake.clone());
-            let observations = self.port.unit_sender_states(
-                stream.source().task().worker_process_id(),
-                None,
-                usize::MAX,
-            )?;
-            if let Some(observation) = observations
-                .into_iter()
-                .find(|observation| observation.stream == stream)
-            {
-                wake(ExchangeGrantNotice::Facts(observation.facts));
+            let mut current = None;
+            if let Ok(endpoint) = self.inputs.find(stream) {
+                let source = stream.source().task().worker_process_id();
+                endpoint.visit_open_streams(source, None, |observation| {
+                    if observation.stream == stream {
+                        current = Some(observation.facts);
+                    }
+                });
+            }
+            if let Some(facts) = current {
+                wake(ExchangeGrantNotice::Facts(facts));
             }
             Ok(())
         }
@@ -469,7 +600,7 @@ pub(crate) mod test_support {
         fn deliver_unit(
             &self,
             _: ExchangeUnitFrame,
-            _: tokio_util::sync::CancellationToken,
+            _: novarocks_resource_api::stop::StopToken,
             _: ExchangeCallActivity,
             _: ExchangeDeliveryCallback,
         ) {
@@ -479,14 +610,11 @@ pub(crate) mod test_support {
             &self,
             _: RuntimeEndpoint,
             _: Vec<ExchangeDemandEntry>,
-            _: tokio_util::sync::CancellationToken,
+            _: novarocks_resource_api::stop::StopToken,
             _: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
             _: ExchangeDemandCallback,
         ) {
             panic!("result-only fixture attempted demand registration")
-        }
-        fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {
-            panic!("result-only fixture attempted a stop notice")
         }
         fn watch_unit_facts(
             &self,
@@ -514,52 +642,30 @@ pub(crate) fn discard_exchange_transmitter() -> std::sync::Arc<dyn ExchangeFrame
 }
 
 #[cfg(test)]
-pub(crate) fn in_process_test_exchange_receiver_port()
--> std::sync::Arc<dyn super::ExchangeReceiverPort> {
-    std::sync::Arc::new(super::ExecutionRuntimeExchangeReceiverPort::new(
-        crate::runtime::execution_runtime::test_execution_runtime(),
-    ))
-}
-
-#[cfg(test)]
 mod tests {
     use super::test_support::Fixture;
+    use crate::runtime::exchange::ExchangeKey;
     use crate::runtime::task::io::exchange_unit::ExchangeDemandEntry;
-    use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::ExchangeInputOrder;
 
     #[test]
     fn eos_uses_exact_source_identity_when_legacy_sender_fields_collide() {
         let fixture = Fixture::new();
-        let port = &fixture.port;
-        let key = ExchangeReceiverKey {
+        let key = ExchangeKey {
             task: fixture.task(UniqueId::new(50, 60)),
             node_id: 70,
         };
         let sources = [UniqueId::new(1, 1), UniqueId::new(2, 2)];
-        let factory = fixture.creation(UniqueId::new(50, 60));
         let layout = crate::exec::chunk::typed_fixture::layout(
             std::sync::Arc::new(arrow::datatypes::Schema::empty()),
             &[],
             &[],
         );
-        port.register({
-            let expected_chunk_schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-            ExchangeReceiverRegistration {
-                key,
-                expected_senders: 2,
-                wire_chunk_schema: expected_chunk_schema.clone(),
-                expected_chunk_schema,
-                column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-                creation_factory: factory.clone(),
-            }
-        })
-        .unwrap();
-        fixture.bind(key, &sources);
+        let endpoint = fixture.receiver(key, &sources, ExchangeInputOrder::Unordered, &layout);
         for (ordinal, source) in sources.into_iter().enumerate() {
-            port.register_unit_demand(
-                key,
-                ExchangeDemandEntry::test_end(
+            endpoint
+                .register(ExchangeDemandEntry::test_end(
                     fixture.stream(
                         source,
                         UniqueId::new(50, 60),
@@ -568,14 +674,9 @@ mod tests {
                     ),
                     1,
                     0,
-                ),
-            )
-            .unwrap();
+                ))
+                .unwrap();
         }
-        let snapshot = port.snapshot(key).unwrap();
-        assert_eq!(snapshot.finished_senders, 2);
-        port.remove(key);
-        assert!(port.snapshot(key).is_none());
-        drop(factory);
+        assert_eq!(endpoint.snapshot().finished_senders, 2);
     }
 }

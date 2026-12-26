@@ -293,7 +293,6 @@ pub struct QueryMeta {
     /// Declarative NovaRocks-only syntax label. It is consumed only by the
     /// extension-manifest listing path and never changes execution behavior.
     pub nova_extension: Option<String>,
-    pub query_stats_contract: Option<crate::query_stats_contract::QueryStatsContract>,
     pub statement_stats: Vec<crate::statement_stats_directive::StatementStatsDirective>,
     pub statement_detail: Vec<crate::statement_detail_directive::StatementDetailDirective>,
     pub result_contains: Vec<String>,
@@ -313,6 +312,9 @@ pub struct QueryMeta {
     pub explain_contains: Vec<String>,
     pub explain_not_contains: Vec<String>,
     pub normalize_explain_timing: bool,
+    /// Compare the sizes and costs of plan estimates instead of the
+    /// placeholders that stand for them by default.
+    pub exact_explain_estimates: bool,
     pub tags: Vec<String>,
     pub skip_result_check: bool,
     /// A teardown step, run even after an earlier step failed.

@@ -277,6 +277,21 @@ pub trait KernelEvaluationControl: Send + Sync {
     }
     fn checkpoint(&self, work_units: u32) -> Result<(), KernelFailure>;
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure>;
+    /// Read the execution host's monotonic clock in whole seconds. Serialized
+    /// time-decaying data uses the host clock's origin, independent of SQL time.
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        Err(invalid(
+            "the kernel host does not expose its monotonic clock",
+        ))
+    }
+    /// Pause only the selected search before its ordinary checkpoint. The
+    /// returned flag is observation identity, never a control refusal.
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, _offset: usize) -> bool {
+        false
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, _offset: usize, _pending: u32) {}
     /// Report a source boundary reached by an actual regexp search.
     fn regexp_search_progress(&self, _offset: usize) -> Result<(), KernelFailure> {
         Ok(())
@@ -301,10 +316,10 @@ impl<'a> KernelControlObservation<'a> {
             refusal: Mutex::new(None),
         }
     }
-    fn observe(
+    fn observe<T>(
         &self,
-        operation: impl FnOnce() -> Result<(), KernelFailure>,
-    ) -> Result<(), KernelFailure> {
+        operation: impl FnOnce() -> Result<T, KernelFailure>,
+    ) -> Result<T, KernelFailure> {
         let mut refusal = self.refusal.lock().unwrap();
         if let Some(error) = refusal.as_ref() {
             return Err(error.clone());
@@ -337,6 +352,17 @@ impl KernelEvaluationControl for KernelControlObservation<'_> {
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure> {
         self.observe(|| self.original.wait(duration))
     }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.observe(|| self.original.monotonic_host_seconds())
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+        self.original.before_regexp_search_flush(offset)
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+        self.original.regexp_search_flush_refused(offset, pending);
+    }
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         self.observe(|| self.original.regexp_search_progress(offset))
     }
@@ -366,6 +392,29 @@ impl novarocks_failure_types::OuterFailureProjection for InvalidParameter {}
 
 pub fn invalid_function_argument(message: &'static str) -> KernelFailure {
     KernelFailure::from_domain(InvalidParameter(message))
+}
+
+#[derive(Debug)]
+struct InvalidHyperLogLog(String);
+
+impl std::fmt::Display for InvalidHyperLogLog {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+impl std::error::Error for InvalidHyperLogLog {}
+impl novarocks_failure_types::FailureProjection for InvalidHyperLogLog {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        novarocks_failure_types::FailureFact::new(
+            novarocks_failure_types::FailureClass::Data,
+            novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG,
+        )
+    }
+}
+impl novarocks_failure_types::OuterFailureProjection for InvalidHyperLogLog {}
+
+pub fn invalid_hyperloglog(message: impl Into<String>) -> KernelFailure {
+    KernelFailure::from_domain(InvalidHyperLogLog(message.into()))
 }
 
 pub fn invalid(message: &str) -> KernelFailure {
@@ -444,6 +493,59 @@ pub(crate) mod test_contract {
     pub fn exact(error: &KernelFailure, expected: EvaluationContractError) {
         assert_eq!(evaluation(error), Some(&expected));
         assert_eq!(error.failure_fact(), expected.failure_fact());
+    }
+}
+
+#[cfg(test)]
+mod host_clock_tests {
+    use super::*;
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn compile_control_has_no_execution_clock() {
+        struct Compiler;
+        impl PureCompileControl for Compiler {
+            fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+                Ok(())
+            }
+        }
+        let control = CompileKernelControl::new(&Compiler, CompilePhase::FunctionSpecialization);
+        assert!(matches!(
+            control.monotonic_host_seconds(),
+            Err(KernelFailure::InvalidProgram(_))
+        ));
+    }
+
+    #[test]
+    fn nested_clock_reads_forward_each_tick_and_keep_the_first_refusal() {
+        struct Clock(AtomicUsize);
+        impl KernelEvaluationControl for Clock {
+            fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+                Ok(())
+            }
+            fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+                unreachable!()
+            }
+            fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+                match self.0.fetch_add(1, Ordering::Relaxed) {
+                    0 => Ok(140),
+                    1 => Ok(141),
+                    2 => Err(KernelFailure::Cancelled),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let clock = Clock(AtomicUsize::new(0));
+        let observed = KernelControlObservation::new(&clock);
+        assert_eq!(observed.monotonic_host_seconds(), Ok(140));
+        assert_eq!(observed.monotonic_host_seconds(), Ok(141));
+        assert_eq!(
+            observed.monotonic_host_seconds(),
+            Err(KernelFailure::Cancelled)
+        );
+        assert_eq!(observed.checkpoint(0), Err(KernelFailure::Cancelled));
+        assert_eq!(observed.finish(Ok(())), Err(KernelFailure::Cancelled));
     }
 }
 

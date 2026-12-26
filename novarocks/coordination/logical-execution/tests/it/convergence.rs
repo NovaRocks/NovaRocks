@@ -272,7 +272,6 @@ fn resources_and_attempt_local_exit_remain_independent_until_retirement() {
     f.port(AttemptToLogicalBody::ConvergenceProgress {
         local_exited: true,
         closure: None,
-        lifecycle_runtime_filters: None,
     });
     assert!(!f.core.facts().attempt().cleanup_complete);
     f.exit(resources.action);
@@ -465,7 +464,6 @@ fn cancellation_stops_an_issued_relay_before_local_exit() {
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
     )));
-    f.acknowledge_original_read_close(activation(1));
     f.all_closed();
     assert!(f.effects.iter().any(|e| matches!(
         e.body,

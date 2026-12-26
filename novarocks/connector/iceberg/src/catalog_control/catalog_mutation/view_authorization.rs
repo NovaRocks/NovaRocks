@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Prepare a UUID-bound owner transfer for an ordinary Iceberg view.
+//! Prepare a UUID-bound owner transfer for an Iceberg view.
 
 use std::collections::HashMap;
 
@@ -49,24 +49,35 @@ pub(super) fn prepare(
             "Iceberg view UUID changed before SET AUTHORIZATION",
         )));
     }
-    let ViewExecutionMode::Definer { owner: previous } = execution_mode(current) else {
+    let ViewExecutionMode::Definer { .. } = execution_mode(current) else {
         return Err(PreparationFailure(ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Unsupported,
             "Cannot set authorization for a SECURITY INVOKER view",
         )));
     };
-    if previous.as_ref() == owner {
-        return Ok(None);
+    Ok(owner_update(ident, current, owner))
+}
+
+/// Update the owner property alone, or nothing when `owner` already holds the
+/// view.
+pub(super) fn owner_update(
+    ident: TableIdent,
+    current: &ViewMetadata,
+    owner: &str,
+) -> Option<CommitViewRequest> {
+    if matches!(execution_mode(current), ViewExecutionMode::Definer { owner: previous } if previous.as_ref() == owner)
+    {
+        return None;
     }
     // A property-only update has no operation marker. A later matching
     // owner cannot attribute a lost response to this statement.
-    Ok(Some(CommitViewRequest::patch(
+    Some(CommitViewRequest::patch(
         ident,
         current.uuid(),
         vec![ViewUpdateWire::SetProperties {
             updates: HashMap::from([(RUN_AS_OWNER.to_owned(), owner.to_owned())]),
         }],
-    )))
+    ))
 }
 
 #[cfg(test)]

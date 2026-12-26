@@ -204,7 +204,8 @@ SQL client
   受理时登记，依次放置、安装和运行写者。放置与全部绑定是 `DispatchExecutor` 上的一个同步作业，共用一份 Worker 快照，
   见 [ADR-0392](docs/adr/ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md)。
   内层写者独占两个纯核心，外层监督保管同一份状态和作业。写者失效后，外层只为这一段执行收尾。
-  `task_execution/` 实现发送、订阅、关闭等动作，语句侧 `coordination/executor/` 执行消费和治理等动作。
+  `task_execution/` 实现发送、订阅、关闭等动作，其中 `diagnostics/collector.rs` 是每段执行独立的收集作业，
+  按核心交出的事实读取最终统计，写入查询详情和 EXPLAIN ANALYZE 快照，见 [ADR-0401](docs/adr/ADR-0401-collect-final-statistics-in-one-job-per-execution.md)。语句侧 `coordination/executor/` 执行消费和治理等动作。
   两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
@@ -253,6 +254,7 @@ SQL client
   `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。上游是否还被需要只看边上的关闭记录，先于失联裁决和发送计时，
   见 [ADR-0389](docs/adr/ADR-0389-derive-upstream-demand-from-edge-closures.md)。每次发送逐项回报一次，停发后仍收取在途回报。
   `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0379](docs/adr/ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。
+  `novarocks/coordination/types/src/retry.rs` 是状态订阅与 Root 读取共用的错误窗口。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
@@ -292,6 +294,10 @@ SQL client
   经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
   同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
   见 [ADR-0369](docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)。
+  物化视图的刷新分析入口是 `query_execution/mv_assembly/refresh_preparation/pure_reader.rs`
+  的 `capture_visible_refresh_analysis`。每轮分析从执行用户及其提交时的组开始逐层检查，
+  见 [ADR-0407](docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)。
+  存储结果可用时的查询只检查读者，见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
@@ -361,8 +367,10 @@ SQL client
   见 [ADR-0335](docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md).
 
 - `novarocks/query/statements/src/cancellation/decision.rs` 保存原代次的首因、期限和外部效果。
-  `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记和来源。
-  `novarocks/server/coordinator/src/query/command_task.rs` 从开始就独立运行一次命令。
+  `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记、代次和来源。
+  `novarocks/server/coordinator/src/query/command_task.rs` 由角色监督一次命令，调用者只等待结果。
+  命令及正常残余按来源独立推进，排空检查全部登记，最后移除时通知等待者。
+  清理截止按当前阶段复核，终局仍有清单时单独保管。见 [ADR-0406](docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
   `cancellation/planning.rs::within_planning_limit` 为每段规划计时，新增规划流程要从原语句的取消视图进入。
@@ -417,7 +425,9 @@ SQL client
 
 - `novarocks/query/trino-http/src/**`
   Trino HTTP：`server.rs` 组合监听与 drain，`driver.rs` 投影原语句结果，
-  `registry.rs` 保管不可变页、重放与结算，`body.rs` 保管实际响应写出，
+  `registry.rs` 从取行到不可变页发布连续持锁，按原语句首因结算。流和 StreamSettlement
+  分开交接，`registry/observer.rs` 在条目过期后继续监督读者退出。见 ADR-0406。
+  `body.rs` 保管实际响应写出，
   `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；CountOnly 保留结束行数，
   InternalFacts 保留统计、写入提交和删除核验各自的格式。物理结果端口逐列核对结果域与逻辑类型。见 ADR-0203、ADR-0217、ADR-0325。
 
@@ -451,7 +461,8 @@ SQL client
 - `idl/novarocks/{service.proto,execution_shared.proto,physical_package_v2.proto}`
   `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
-  `novarocks/server/coordinator/src/query_execution/split_assignment/round.rs` 按源关好再交末批。
+  `novarocks/server/coordinator/src/coordination/writer/splits.rs` 持有分配状态，每个源同时最多一个作业。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0399](docs/adr/ADR-0399-let-the-execution-writer-own-split-assignment.md)。
   同目录 `scheduler.rs` 按未取走的权重选址，各目标独立投递与封口，见 [ADR-0390](docs/adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
   `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。
@@ -471,7 +482,7 @@ SQL client
   等一个完整副本还是全部生产 Task。片段包只带本地端点和编号。Worker 核对原 Task 的实际部署，见
   [ADR-0371](docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md) 和
   [ADR-0391](docs/adr/ADR-0391-derive-runtime-filter-completion-from-join-distribution.md)。
-  每条广播成员通道只选一个本地生产 Task 向 FE 反馈。Worker 按通道保留，FE 按原 Task 整份读取和确认，见 [ADR-0396](docs/adr/ADR-0396-deliver-runtime-filter-feedback-by-original-task.md)。
+  每条广播成员通道只选一个本地生产 Task 向 FE 反馈。Worker 按通道保留，FE 按原 Task 整份读取和确认，见 [ADR-0410](docs/adr/ADR-0410-deliver-runtime-filter-feedback-by-original-task.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
 
@@ -516,6 +527,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `aggregate-functions/src/registration.rs` 和 `mv-functions/src/aggregate.rs` 分别登记聚合与
   隐藏维护调用。函数依赖经原目录解析，优化与维护消费原绑定的聚合语义。
   共享状态操作见 `functions/src/aggregate_values/`。重载键只按原字节传递，见 ADR-0322、ADR-0285。
+
+- `novarocks/scalar/value-arrays/src/hash_eq/key/order.rs` 负责排序键的类型化比较和编码。
+  SQL 省略 NULL 位置时取 LAST。窗口分区前缀内部仍用 ASC NULLS FIRST。
+  `novarocks/sql/planner/src/planner/logical/build/window.rs` 先投影再归组，优化器在交换后核对完整前缀。
+  `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
+  见 [ADR-0406](docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)。
 
 - `novarocks/scalar/functions/src/authoring/exact.rs` 用 `ExactPattern` 登记语法和转换用途。
   `temporal-functions` 提供时钟、AT 与日历重载，`conversion-functions` 贡献隐藏转换，
@@ -720,23 +737,26 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
   Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
   `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
-  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
+  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认，暂时的读取失败由
+  `relay/read_errors.rs` 在错误窗口内重取同一段。End 放进客户端队列后才记成功，见 [ADR-0396](docs/adr/ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md)。
   见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
   [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 
-- `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
-  接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
-  消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。无序输入逐项核对领取与实际移交；
-  位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。严格 EOF 等待每个实际交付。
-  失败封闭仍沿 Worker 准确路由与 Task 首因。见
-  [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
+- `novarocks/execution/kernel/src/runtime/exchange/endpoint.rs` 与 `runtime/exchange_slots.rs`
+  一个 Task 的每个输入节点有一个接收端点，保存准确 roster、累计信用、队列和关闭状态。
+  端点只有开放、正常关闭和失败停止三种状态，由自己的锁裁决。`endpoint/factory.rs` 一次造好端点，
+  `novarocks/worker/src/coordination/endpoints.rs` 由节点写者登记、封闭和移除，见
+  [ADR-0397](docs/adr/ADR-0397-own-exchange-receive-endpoints-by-node-execution.md)。
+  每个 Unit 具有独立对齐 backing，消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。
+  无序输入逐项核对领取与实际移交。位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。
+  严格 EOF 等待每个实际交付，见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
 - `novarocks/execution/kernel/src/runtime/task/io/**`
   `exchange_edge.rs` 拥有 Installed/正常撤回门。逐流发送方以累计信用选完整 Unit 批次；
   `exchange_retained_payload.rs` 按原分配身份计量整个 Task 的待接管留存。原 Bytes 别名仍保管
   Work，直到实际退出。独立 End 经 Register，非空末批可附同一 End。
-  `ExchangeStreamSender::stop` 丢弃未接管的数据，最多通知对端一次，只等本机调用结束，见 ADR-0387。
-  `exchange_receiver.rs` 是应用接收 port，另有 `result.rs` 与 `commit.rs`。
+  `ExchangeStreamSender::stop` 丢弃未接管的数据，不通知对端，只等本机调用结束，见 ADR-0387 和 ADR-0397。
+  另有 `result.rs` 与 `commit.rs`。
 
 - `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`
   Source operator for an exchange node: decodes retained wire Units under
@@ -744,7 +764,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   publishes the exact per-stream handoff and the source verifies End.
 
 - `novarocks/rpc/worker/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
-  三项 RPC 方法的线路投影与传输，准确路由由 Worker `with_claimed_stream` 准入。
+  三项 RPC 方法的线路投影与传输，经 Worker 的 `ExchangeEndpoints` 找到节点执行持有的端点，由端点回答。
+  每对进程一条授信订阅，只随连接重建，流的增减只改发送方的关注表。
   Register 和 Subscribe 建立使用控制位，Deliver 使用数据位。订阅响应仍按实际 stream 寿命结算。
 
 - `novarocks/server/worker/src/worker_metrics.rs`
@@ -918,17 +939,20 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 3. 活动 Exchange 数据路径仅有 `DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`。
    入口对不可用方法统一返回 `unimplemented`。当前 IDL 中旧双向 `Exchange` 占位由 CPA-10 清理，
    已删除的消息字段继续预留编号和名称。
-   adapter 经 Worker 准确 claim 后接原接收 port：先拿唯一资格再运行原 decoder，重复只读累计事实；
-   解码失败即使原 RPC 应答未知也交原 Task owner。退休不提前回收仍在解码的 slot。
+   adapter 找到端点后交给它裁决。端点在锁外复制，再次取锁提交，重复投递只读累计事实。
+   解码在消费 driver 上进行，失败即使原 RPC 应答未知也交原 Task owner。
 4. The exchange source operator
    (`novarocks/execution/kernel/src/exec/operators/exchange_source.rs`) waits for every
    sender and authors Consumed only after the actual input consumes its final
    EOS; early withdrawal remains Withdrawn. MustDrain inputs cannot use ordinary
-   demand withdrawal to authorize success or normal retirement. Pre-success
-   validation, settled conclusion and the retirement re-read remain distinct.
-5. On cancellation, `exchange::cancel_task` / `cancel_exchange_key` clear
-   exchange keys and wake blocked waiters. A stopped sender waits only for its
-   own local calls. A lost peer cannot keep the Task running (ADR-0387).
+   demand withdrawal to authorize success. The Task checks them once, before it
+   succeeds.
+5. The execution job closes its Task's endpoints, and a node abort stops all of
+   them. A close wakes blocked waiters and never waits for a copy in progress.
+   A closed endpoint keeps only the final facts of each stream and answers
+   replays until its node execution leaves. A stopped sender sends no notice
+   and waits only for its own local calls. A lost peer cannot keep the Task
+   running (ADR-0387, ADR-0397).
 
 ### 5.3 Distributed Task Execution Path
 
@@ -939,8 +963,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 1. `novarocks/query/statements/src/coordination/execution_task.rs` 是每段执行从受理到结束的任务。
    它先放置，再由 FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 构造写者并运行。
-   写者在注册表提交后启动逻辑核心。激活作业在数据运行时构造 attempt 核心和发送材料，
-   将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 后通知写者。
+   写者在注册表提交后启动逻辑核心。激活作业在数据运行时保管访问权与安装责任。
+   `query_execution/backend_execution_adapter/activation_cpu.rs` 在 DispatchExecutor 上准备激活材料并逐 Task 计长。
+   原作业复核停止后安装反馈，将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 再通知写者。
+   写入准备、视图展开、规划和编码的 CPU 入口见 `query_execution/dml/planning_cpu.rs` 和
+   `query_execution/completion_facts/planning_cpu.rs`。沿用原规划期限，见 ADR-0406。
    `query_execution/backend_execution_adapter.rs` 按原 Backend 快照冻结 Task 图。
    `novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
    ({QueryExecutionId, StageId, TaskId, WorkerProcessId}) per placement and a
@@ -960,6 +987,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    `novarocks/coordination/attempt/src/observation/retry.rs` 按节点计算连续失败时长。
    只有当前代首次追平或书签序号推进才能重置失败记录。
    写者按输出次序就地执行短动作，等待和慢析构交给登记在 `JobScope` 中的作业。
+   `coordination/writer/split_turn.rs` 在同一步把进展和结论交给 Split 分配，再为可推进的源各起一个作业。
+   Split 由发送作业在连接就绪后编码，写者只按量好的长度截取。
    停止业务时撤回未开始的业务发送，关闭操作有独立的作业作用域。失效时从消费端的交付记录
    判断末页是否已交出、Internal Ready 是否已被接受。交付后不重发。语句仍按首因和成功封定结算。
    Frontend Action 编排准备、领域发布和必要的最终确认。稳定 Source 在启动前接过原 Root 责任和访问能力。
@@ -998,12 +1027,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    每个节点执行一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
    Task 控制记录、观察事实、修订号索引与待发变更由 Worker 进程预留覆盖。执行数据和输出缓冲沿原归属记账。
    见 [ADR-0373](docs/adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
-5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。attempt 核心独自判断各节点是否关闭。
+5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。失败和取消时立即发出，不等结果读取停下。
+   正常收尾要求中继已交出 End，且 Root 已成功结束。attempt 核心独自判断各节点是否关闭。
    创建头就绪只回传 `HeadersReady`，远端跟踪结束回传 `AllClosed` 或 `TrackingEnded`。逐节点结果交宿主统计和诊断。
    `task_execution/closing/record.rs` 按交入时间核对回执，严格早于有效期限才可确认。
    Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
-   关闭已确认且计数齐备时，有需求的运行时过滤器信息按节点执行共用一次
-   `GetFinalNodeExecutionInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
+   关闭已确认且计数齐备时，核心把节点交为可读，收集作业用 `GetFinalNodeExecutionInfo` 短读有需求的运行时过滤器信息。
+   到清理期限，核心对每段执行都放弃未到的计数并关闭观察。
+   详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) 和 ADR-0401。
 6. 客户端沿准确 continuation URI 的 DELETE 请求取消，Query Application 按原语句裁决。
    对可能已建立而尚未选定关闭操作的节点，attempt 核心选择 `AbortNodeExecution`，由宿主经
    `ApplyTaskControlOperations` 发送。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
@@ -1045,6 +1076,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。
   Execution 的 `runtime/query_memory.rs` 通过 `OperatorMemoryContext` 按需创建实例子上下文，
   测量行只保留 `MemoryTrackingObservation`。
+  开发态压力测试由 `novarocks/observation/dev-controls/src/memory.rs` 声明动作，
+  FE 的 `cluster_memory/manager/probes.rs` 控制新读，Worker 的 `memory_test_control.rs`
+  在原输入位置等待。池等待、通道进展与物理回收分别验证，见
+  [ADR-0409](docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。
 
 - `TaskIdentity` / `NodeExecutionRef`:
   `novarocks/execution/types/src/identity.rs`
@@ -1087,7 +1122,9 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md) and ADR-0110.
 - FE 的 `query.remote-task.max-error-duration` 默认 60 秒。业务操作从首次可发、节点清理从选定关闭、
-  状态订阅从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃订阅。
+  状态订阅和 Root 读取从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃。
+  Root 读取收到任何正常回复就重新计时。
+  它也决定 EXPLAIN ANALYZE 从计算就绪起最多等多久最终统计。
   见[内部连接与文件描述符](docs/guides/zh/user-guide/administration/resources.md#内部连接与文件描述符)。
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
   各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/zh/user-guide/administration/resources.md#本地终止期限)
@@ -1107,6 +1144,12 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   这些属性经 catalog properties 与 FE 写会话冻结。参见 [角色本地 Catalog 配置](docs/guides/zh/user-guide/configuration/catalogs.md)和 [Iceberg 会话属性](docs/guides/zh/user-guide/configuration/session.md#iceberg)。
   `iceberg.add-files-procedure.enabled` 接受字符串 `true` 或 `false`，默认 `false`。
   [ADD FILES](docs/guides/zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
+
+- Iceberg 清单读取的并发由 `iceberg.planning-threads`（规划统计）和 `iceberg.split-manager-threads`（扫描取分片与快照过期后的文件回收）限制，
+  同一 catalog 代次的语句共用，0 表示逐份读取。作业在 `novarocks/connector/iceberg/src/read_snapshot/manifest_jobs.rs`，
+  见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
+  普通扫描由 `novarocks/connector/iceberg/src/typed_read/manifest_split_source.rs` 在取批时读清单，读完删除清单后边读边交，
+  见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新输入和指定文件集合仍在打开时读完。
 
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。
@@ -1406,6 +1449,7 @@ wire、持久格式或公共契约按已知领域扩大，真正无法界定的 
 声明范围外的回归发现由联合全量承担。已获批计划的明确必跑项仍须执行。
 
 按[测试流程与结果判读](docs/guides/zh/developer-guide/testing/workflow.md)区分开发、PR 工程检查、手动默认和手动全量。
+默认 SQL 与 System 成员不使用 Spark，依赖 Spark 的成员只能显式运行，见 [ADR-0404](docs/adr/ADR-0404-keep-the-default-regression-free-of-spark.md)。
 PR 运行工程检查、静态文档检查，以及从 Rust 声明重建参考资料的比对，见 [ADR-0384](docs/adr/ADR-0384-rebuild-generated-references-on-pull-requests.md)。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
 手动 `tools/ci/local-full-ci.sh --scope default` 或 `--scope full` 可加 `--collect-all`，遇到准备、身份或清理问题仍须停止。
 从手动运行目录的 `summary.md` 进入 `coverage.json`，分别核对成员、批次、调用终态和必要清理。
@@ -1619,7 +1663,8 @@ the guide differ.
   读 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)、[ADR-0179](docs/adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md) 与 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 后再改身份、字段继承、派发或清理授权。
   BE seal 先不可回退撤销 writer 删除权；FE 收齐后做本地交接。缺产物清单不能报 cleanup Complete。
   `rest_protocol/http.rs::send_once` 在最后一次本地 I/O 准入之后、交给传输之前领取变更授权。
-  `catalog_control/orphan_files.rs::delete_candidates` 按实际批调用或单文件调用分别授权。
+  孤儿清理与快照过期回收共用 `catalog/object_deletion.rs::ObjectDeletion::send`，按实际批调用或单文件调用分别授权。
+  回收按物理对象核对存活引用，见 [ADR-0408](docs/adr/ADR-0408-reclaim-expired-iceberg-files-by-physical-reference.md)。
   领取 journal、候选分组和授权均不代表已确认提交。分离后不能启动新业务变更。
   精确 operation-owned cleanup 与扫描 GC 各自使用原授权。显式 `EXECUTE remove_orphan_files`
   由原 Iceberg Connector 核对准确表对象、固定截止时间、完整有效文件名后逐批删除，
@@ -1682,11 +1727,14 @@ the guide differ.
   `novarocks/rpc/{coordinator,worker,transport}/src/**`, `novarocks/execution/worker/src/**`, `novarocks/server/worker/src/**`, and the neutral contracts under `novarocks/connector/api/**`
   (Connector). Catalog generations belong to `novarocks/catalog/service/**`.
 - **Optimizer observability / plan-shape regression**: see
-  `novarocks/sql/planner/src/explain/**` for the EXPLAIN formatter (Normal/Verbose/Costs/
-  Analyze). `EXPLAIN ANALYZE` returns a query-level Planning/Execution/
-  Rows header above the Verbose plan; per-operator runtime stats are a
-  follow-up. Verbose/Costs/Analyze append a stable `stats={rows=N}`
-  trailer to each physical node. `SET SESSION disable_optimizer_rules = 'RuleA,RuleB'`
+  `novarocks/sql/planner/src/explain/**` for the EXPLAIN formatter. Every physical
+  level prints one Trino-format `Estimates` line below a node, written by
+  `explain/estimates.rs` when the plan freezes. `?` marks a value without a statistical base.
+  `EXPLAIN ANALYZE VERBOSE` adds `Reorder joins cost` to inner joins chosen by cost.
+  `compiler/rule_statistics.rs` records what each rule and step costs, for `optimizerRulesSummaries`
+  and `system.runtime.optimizer_rule_stats`.
+  See [ADR-0399](docs/adr/ADR-0399-report-planner-estimates-and-rule-costs-in-trino-form.md).
+  `SET SESSION disable_optimizer_rules = 'RuleA,RuleB'`
   bisects optimizer rules at session level;
   see `novarocks/sql/planner/src/optimizer/options.rs`. Use the `tests/sql/correctness/optimizer/` suite
   for plan-golden cases, and `-- @explain_contains=<substr>` /

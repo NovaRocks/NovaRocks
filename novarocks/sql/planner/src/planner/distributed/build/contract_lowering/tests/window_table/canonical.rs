@@ -393,14 +393,19 @@ fn canonical_window_cv_order_and_frame_remain_independent_ordered_channels() {
         assert_eq!(function_order_by[0].direction, SortDirection::Descending);
         assert_eq!(function_order_by[0].null_ordering, NullOrdering::First);
         let Some(ContractWindowFrame {
-            start: ContractWindowBound::Preceding(offset),
+            start:
+                ContractWindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(root)),
             end: ContractWindowBound::CurrentRow,
             ..
         }) = frame
         else {
             panic!("original ROWS frame");
         };
-        assert!(receipt.arguments().iter().all(|id| !matches!(receipt.definitions().definition(*id).unwrap().kind, ContractExprKind::Constant(reference) if reference == *offset)));
+        let offset_def = receipt.definitions().root_definition(*root).unwrap();
+        assert!(!receipt.arguments().contains(&offset_def.id));
+        let ContractExprKind::Constant(ref offset) = offset_def.kind else {
+            panic!("distance literal")
+        };
         assert_eq!(
             receipt
                 .reference_constant(*offset, work)?
@@ -650,7 +655,7 @@ fn canonical_window_table_repeat_nullable_source_changes_selected_arguments_befo
     // they do not assert optimizer placement or lifecycle runtime preparation.
     let input = column(1, "k", DataType::Int64, false);
     let (mut plan, binding) = window_fixture(vec![reference(&input)], vec![]);
-    plan.children = vec![repeat(input, integer(9))];
+    plan.children = vec![ordered_window_input(repeat(input, integer(9)))];
     plan.output_columns[0].value_type = plan.output_columns[0]
         .value_type
         .with_nullable(true)

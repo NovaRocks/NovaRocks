@@ -304,6 +304,7 @@ fn typed_expr_semantically_eq_with(
         }
         (
             ExprKind::WindowCall {
+                key_sources: _,
                 name: left_name,
                 args: left_args,
                 distinct: left_distinct,
@@ -316,6 +317,7 @@ fn typed_expr_semantically_eq_with(
                 ignore_nulls: left_ignore_nulls,
             },
             ExprKind::WindowCall {
+                key_sources: _,
                 name: right_name,
                 args: right_args,
                 distinct: right_distinct,
@@ -333,7 +335,20 @@ fn typed_expr_semantically_eq_with(
                 && left_binding == right_binding
                 && left_aggregate_binding == right_aggregate_binding
                 && left_ignore_nulls == right_ignore_nulls
-                && left_frame == right_frame
+                && match (left_frame, right_frame) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) if a.shape() == b.shape() => {
+                        let mut equal = true;
+                        for (x, y) in a.inputs().zip(b.inputs()) {
+                            if !typed_expr_semantically_eq_with(x, y, work)? {
+                                equal = false;
+                                break;
+                            }
+                        }
+                        equal
+                    }
+                    _ => false,
+                }
                 && typed_expr_slices_semantically_eq_with(left_args, right_args, work)?
                 && sort_item_slices_semantically_eq_with(
                     left_function_order_by,

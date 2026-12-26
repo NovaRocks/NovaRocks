@@ -185,8 +185,27 @@ pub struct SortExpr {
 }
 
 pub use novarocks_scalar_types::{WindowFrameExclusion, WindowFrameUnits};
-pub type WindowBound = novarocks_scalar_types::WindowBound<crate::ConstantReference>;
-pub type WindowFrame = novarocks_scalar_types::WindowFrame<crate::ConstantReference>;
+pub type WindowFrameOffset = novarocks_scalar_types::WindowFrameOffset<RootOrdinal>;
+pub type WindowBound = novarocks_scalar_types::WindowBound<WindowFrameOffset>;
+pub type WindowFrame = novarocks_scalar_types::WindowFrame<WindowFrameOffset>;
+
+/// Window roots follow the call's arguments and aggregate ordering. Each
+/// RANGE bound consumes its own boundary first, then its comparison key.
+pub fn window_frame_roots(frame: &WindowFrame) -> impl Iterator<Item = RootOrdinal> {
+    [frame.start, frame.end]
+        .into_iter()
+        .flat_map(|bound| match bound {
+            WindowBound::Preceding(offset) | WindowBound::Following(offset) => match offset {
+                WindowFrameOffset::Count(count) => [Some(count), None],
+                WindowFrameOffset::Range {
+                    boundary,
+                    comparison_key,
+                } => [Some(boundary), Some(comparison_key)],
+            },
+            _ => [None, None],
+        })
+        .flatten()
+}
 
 /// Read one direct input value through this node's exact root.
 pub fn expression_value(

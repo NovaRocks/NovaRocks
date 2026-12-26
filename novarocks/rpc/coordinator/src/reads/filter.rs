@@ -104,12 +104,10 @@ pub(super) fn classify_dynamic_filter_status(
         status.message(),
         status.code()
     );
-    match status.code() {
-        tonic::Code::Unavailable
-        | tonic::Code::DeadlineExceeded
-        | tonic::Code::Cancelled
-        | tonic::Code::Unknown => DynamicFilterReadError::Unavailable(detail),
-        _ => DynamicFilterReadError::Refused(detail),
+    if super::read_was_lost(status.code()) {
+        DynamicFilterReadError::Unavailable(detail)
+    } else {
+        DynamicFilterReadError::Refused(detail)
     }
 }
 

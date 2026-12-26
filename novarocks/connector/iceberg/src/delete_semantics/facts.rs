@@ -1102,35 +1102,14 @@ pub(crate) fn validate_partition_binding(
 pub struct ReadDomain {
     observation: ReadObservationId,
     endpoint: PinnedEndpointFacts,
-    expanded_descriptor_bytes: usize,
 }
 
 impl ReadDomain {
     pub fn new(observation: ReadObservationId, endpoint: PinnedEndpointFacts) -> Self {
-        // Canonical expanded scheduling charge, independent of Arc sharing.
-        // Precompute once: split charge must not re-walk the schema/spec maps.
-        let expanded_descriptor_bytes = endpoint
-            .partition_spec_jsons
-            .values()
-            .chain(endpoint.partition_type_jsons.values())
-            .fold(
-                size_of::<Self>()
-                    .saturating_add(endpoint.metadata_identity.len())
-                    .saturating_add(endpoint.schema_json.len()),
-                |bytes, json| {
-                    bytes
-                        .saturating_add(size_of::<i32>() + size_of::<Arc<str>>())
-                        .saturating_add(json.len())
-                },
-            );
         Self {
             observation,
             endpoint,
-            expanded_descriptor_bytes,
         }
-    }
-    pub const fn expanded_descriptor_bytes(&self) -> usize {
-        self.expanded_descriptor_bytes
     }
     pub const fn observation(&self) -> ReadObservationId {
         self.observation

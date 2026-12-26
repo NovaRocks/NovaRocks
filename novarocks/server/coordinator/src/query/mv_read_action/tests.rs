@@ -238,7 +238,7 @@ impl Fixture {
 #[tokio::test(flavor = "current_thread")]
 async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() {
     let mut fixture =
-        Fixture::for_explain(Some(novarocks_sql::compiler::ExplainLevel::Costs)).await;
+        Fixture::for_explain(Some(novarocks_sql::compiler::ExplainLevel::Verbose)).await;
     let original = fixture
         .state
         .as_ref()
@@ -340,4 +340,4 @@ fn explain_domain_projection_preserves_actual_connector_cause_and_missing_pure_i
 }
 
 #[path = "tests/source_projection_tests.rs"]
-mod source_projection_tests;
+pub(crate) mod source_projection_tests;

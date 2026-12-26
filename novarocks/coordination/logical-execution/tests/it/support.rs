@@ -80,7 +80,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
                 LogicalOutputMode::InternalResultStream => LogicalFinishBoundary::ComputationReady,
                 LogicalOutputMode::CompletionOnly => LogicalFinishBoundary::TaskCompletion,
             },
-            retain_diagnostics: false,
             root_carrier: (output != LogicalOutputMode::CompletionOnly)
                 .then(|| carrier(output == LogicalOutputMode::InternalResultStream)),
             internal_plan: (output == LogicalOutputMode::InternalResultStream).then_some(PLAN),
@@ -88,7 +87,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
             observation: ObservationBudgets {
-                diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
             },
         },
@@ -169,28 +167,29 @@ impl Fixture {
         self.result(action, result);
         self.exit(action)
     }
-    pub fn acknowledge_original_read_close(&mut self, activation: AttemptActivationIdentity) {
-        let close = self.take(|body| matches!(body, LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: held, .. }) if *held == activation));
-        let LogicalEffectBody::Backend(BackendEffect::SealRootRead { sealed, .. }) = close.body
-        else {
-            unreachable!()
-        };
-        assert_eq!(sealed.task().query_execution_id(), activation.execution());
-        // A public Core action result, never a real port callback or host exit.
-        self.ack(close.action, ActionResult::Backend(BackendFact::Applied));
-    }
     pub fn begin(&mut self) {
         self.begin_pending();
         self.port(AttemptToLogicalBody::HeadersReady);
+    }
+    pub fn began_closing(&self) -> bool {
+        self.effects.iter().any(|effect| {
+            matches!(&effect.body, LogicalEffectBody::AttemptPort(message)
+                if matches!(message.body, LogicalToAttemptBody::BeginConvergence { .. }))
+        })
     }
     pub fn all_closed(&mut self) {
         self.port(AttemptToLogicalBody::ConvergenceProgress {
             closure: Some(RemoteClosure::AllClosed),
             local_exited: false,
-            lifecycle_runtime_filters: None,
         });
     }
     pub fn begin_pending(&mut self) {
+        if let Some(expose) = self.begin_unexposed() {
+            self.ack(expose, ActionResult::Consumer(ConsumerFact::OutputExposed));
+        }
+    }
+    /// Start the attempt and leave the statement's output handover pending.
+    pub fn begin_unexposed(&mut self) -> Option<LogicalActionId> {
         self.send(LogicalInput::Started);
         let register = self.take(|b| {
             matches!(
@@ -204,18 +203,16 @@ impl Fixture {
                 activation: activation(1),
             }),
         );
-        if let Some(i) = self.effects.iter().position(|e| {
-            matches!(
-                e.body,
-                LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
-            )
-        }) {
-            let expose = self.effects.remove(i);
-            self.ack(
-                expose.action,
-                ActionResult::Consumer(ConsumerFact::OutputExposed),
-            );
-        }
+        let expose = self
+            .effects
+            .iter()
+            .position(|e| {
+                matches!(
+                    e.body,
+                    LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
+                )
+            })
+            .map(|i| self.effects.remove(i).action);
         let activate = self.take(|b| {
             matches!(
                 b,
@@ -238,6 +235,36 @@ impl Fixture {
             })
             .action,
         );
+        expose
+    }
+    /// Reserve the client position and return the End delivery the core asks for.
+    pub fn end_slot_ready(&mut self) -> LogicalActionId {
+        let slot = self.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
+            )
+        });
+        self.ack(
+            slot.action,
+            ActionResult::Consumer(ConsumerFact::EndSlotReady),
+        );
+        self.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+            )
+        })
+        .action
+    }
+    /// Report that the client queue accepted End, as the writer does.
+    pub fn hand_off_end(&mut self, action: LogicalActionId) {
+        assert!(self.core.end_deliverable(activation(1)));
+        assert_ne!(
+            self.core.facts().conclusion(),
+            Some(LogicalConclusion::Succeeded)
+        );
+        self.send(LogicalInput::EndHandedOff { action });
     }
     pub fn port(&mut self, body: AttemptToLogicalBody) {
         self.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {

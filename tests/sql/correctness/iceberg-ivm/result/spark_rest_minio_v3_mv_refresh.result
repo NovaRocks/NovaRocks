@@ -11,3 +11,9 @@ id	metric
 3	30
 4	40
 6	60
+
+-- query 11
+-- types	bigint	integer
+id	metric
+2	120
+7	70

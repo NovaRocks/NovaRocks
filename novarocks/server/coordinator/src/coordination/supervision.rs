@@ -36,11 +36,10 @@ use crate::task_execution::{
         CleanupRequest,
         resend::{self, NodeResult},
     },
-    split::SplitEvent,
     subscription::read_record::SubscriptionEvent,
 };
 use futures::FutureExt;
-use novarocks_attempt::{input::ExecutorFact, port_projection};
+use novarocks_attempt::port_projection;
 use novarocks_coordination_types::{MonotonicInstant, QueryExecutionError};
 use novarocks_execution_types::{NodeExecutionRef, failure::FailureClass};
 use novarocks_query::api::{
@@ -96,7 +95,7 @@ impl Drop for Guard {
                 _ => {}
             }
         }
-        if let Some(active) = &writer.active {
+        if let Some(active) = &mut writer.active {
             takeover::stop(active);
         }
         writer
@@ -167,6 +166,15 @@ pub(super) async fn run(
             _ => failed(),
         }
     };
+    // End woke the reader on this runtime. Let it run while the original
+    // supervisor still owns the failed writer and has not reported its failure.
+    #[cfg(all(test, novarocks_dev_controls))]
+    {
+        let release = task.writer.slot.probe.after_end.lock().take();
+        if let Some(release) = release {
+            let _ = release.await;
+        }
+    }
     let recovery = AssertUnwindSafe(recover(task, handle, error.clone()))
         .catch_unwind()
         .await;

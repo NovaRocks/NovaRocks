@@ -26,6 +26,7 @@ mod partitions;
 mod region;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
@@ -45,6 +46,11 @@ use super::stats_input::OptimizerStatsInput;
 use crate::column_id::ColumnId;
 use crate::common::{JoinKind, OutputColumn};
 use crate::compiler::SqlCompileError;
+use crate::compiler::rule_statistics::{RuleCheck, RuleRecorder};
+
+/// Name in the rule statistics. The strategy controls this pass, so the name
+/// is not accepted by `novarocks_disable_optimizer_rules`.
+pub(crate) const REORDER_JOINS: &str = "ReorderJoins";
 
 /// What happened to one run of inner joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,16 +85,78 @@ pub(crate) fn reorder_joins(
     max_reordered_joins: usize,
     stats_input: &OptimizerStatsInput,
     control: &dyn PureCompileControl,
+    recorder: &RuleRecorder,
 ) -> Result<Vec<RegionReport>, SqlCompileError> {
     let kinds = [PartitionKind::Crossing, PartitionKind::AsWritten];
-    reorder_partitions(
+    let mut clock = RegionClock::start(recorder);
+    let result = reorder_partitions(
         memo,
         root,
         max_reordered_joins,
         &kinds,
         stats_input,
         control,
-    )
+        &mut clock,
+    );
+    clock.stop(&result);
+    result
+}
+
+/// Divides the time of the whole pass between its regions. Each region also
+/// gets the work since the previous one, and the last gets the rest.
+struct RegionClock<'r> {
+    recorder: &'r RuleRecorder,
+    since: Instant,
+    /// The last region and whether it was enumerated. It is recorded once it is
+    /// known that it does not get the rest.
+    last: Option<(Duration, bool)>,
+}
+
+impl<'r> RegionClock<'r> {
+    fn start(recorder: &'r RuleRecorder) -> Self {
+        Self {
+            recorder,
+            since: Instant::now(),
+            last: None,
+        }
+    }
+
+    fn lap(&mut self) -> Duration {
+        let now = Instant::now();
+        now - std::mem::replace(&mut self.since, now)
+    }
+
+    fn region_done(&mut self, enumerated: bool) {
+        self.record_last();
+        self.last = Some((self.lap(), enumerated));
+    }
+
+    fn stop<T>(mut self, result: &Result<T, SqlCompileError>) {
+        let rest = self.lap();
+        if result.is_ok() {
+            if let Some((time, _)) = &mut self.last {
+                *time += rest;
+            }
+            self.record_last();
+            return;
+        }
+        self.record_last();
+        let mut check = RuleCheck::default();
+        check.add_time(rest);
+        self.recorder.finish(REORDER_JOINS, check, result);
+    }
+
+    fn record_last(&mut self) {
+        if let Some((time, enumerated)) = self.last.take() {
+            let mut check = RuleCheck::default();
+            check.add_time(time);
+            check.executed(time);
+            if enumerated {
+                check.changed();
+            }
+            self.recorder.finish(REORDER_JOINS, check, &Ok(()));
+        }
+    }
 }
 
 fn reorder_partitions(
@@ -98,6 +166,7 @@ fn reorder_partitions(
     kinds: &[PartitionKind],
     stats_input: &OptimizerStatsInput,
     control: &dyn PureCompileControl,
+    clock: &mut RegionClock<'_>,
 ) -> Result<Vec<RegionReport>, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let mut regions = find_regions(memo, root, max_reordered_joins, kinds, control, &mut work)?;
@@ -127,6 +196,7 @@ fn reorder_partitions(
                     root: group,
                     partitions,
                 });
+                clock.region_done(enumerated);
                 enumerated
             }
         };
@@ -331,6 +401,7 @@ impl Pass<'_, '_> {
             }
             subset_count += 1;
             let group = group.expect("a connected subset has a split");
+            self.memo.reordered_joins.insert(group);
             let stats = estimate.finish().expect("a connected subset has a split");
             if group == root {
                 result = Some(self.split_props(group, self.output_of(root), stats));

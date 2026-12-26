@@ -103,9 +103,16 @@ pub(crate) fn try_for_each_child<'a, E>(
             function_order_by,
             partition_by,
             order_by,
+            window_frame,
             ..
         } => all(
-            window_group_inputs(args, function_order_by, partition_by, order_by),
+            window_group_inputs(
+                args,
+                function_order_by,
+                partition_by,
+                order_by,
+                window_frame.as_deref(),
+            ),
             each,
         ),
         ExprKind::ColumnRef { .. }
@@ -170,8 +177,12 @@ pub(crate) fn for_each_child_mut(expr: &mut TypedExpr, each: &mut dyn FnMut(&mut
             function_order_by,
             partition_by,
             order_by,
+            window_frame,
             ..
         } => {
+            for input in window_frame.iter_mut().flat_map(|f| f.inputs_mut()) {
+                each(input);
+            }
             args.iter_mut().for_each(&mut *each);
             partition_by.iter_mut().for_each(&mut *each);
             for item in function_order_by.iter_mut().chain(order_by.iter_mut()) {

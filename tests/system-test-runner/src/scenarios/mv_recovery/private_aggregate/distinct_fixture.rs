@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{Cell, PhysicalTable, TableReader};
 use super::*;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(serde::Serialize)]
 pub(super) struct Publication<'a> {
@@ -34,27 +35,66 @@ pub(super) struct Publication<'a> {
     pub(super) result_to: i64,
 }
 
+/// The three physical tables of one publication, opened past NovaRocks.
+pub(super) struct PhysicalPublication {
+    pub(super) source: PhysicalTable,
+    pub(super) state: PhysicalTable,
+    pub(super) result: PhysicalTable,
+}
+
 impl Publication<'_> {
-    pub(super) fn render(&self, template: &str) -> Result<String> {
+    /// Open the exact tables and require T and S to end in this publication.
+    /// The source window is left to the caller, since some scenarios keep
+    /// changing the source after the publication.
+    pub(super) fn open(
+        &self,
+        context: &ScenarioContext,
+        tables: &TableReader,
+        source: &str,
+    ) -> Result<PhysicalPublication> {
         ensure!(
             self.state
                 .strip_prefix("__novarocks_mv_state_")
                 .is_some_and(|suffix| suffix.len() == 32
                     && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
         );
-        Ok(template
-            .replace("__SOURCE_UUID__", self.source_uuid)
-            .replace("__STATE__", self.state)
-            .replace("__STATE_UUID__", self.state_uuid)
-            .replace("__RESULT_NAME__", self.storage)
-            .replace("__RESULT_UUID__", self.result_uuid)
-            .replace("__SOURCE_FROM__", &self.source_from.to_string())
-            .replace("__SOURCE_TO__", &self.source_to.to_string())
-            .replace("__STATE_FROM__", &self.state_from.to_string())
-            .replace("__STATE_TO__", &self.state_to.to_string())
-            .replace("__RESULT_FROM__", &self.result_from.to_string())
-            .replace("__RESULT_TO__", &self.result_to.to_string()))
+        let source = tables.open(context, "ns", source)?;
+        let state = tables.open(context, "ns", self.state)?;
+        let result = tables.open(context, "ns", self.storage)?;
+        source.require_uuid(self.source_uuid)?;
+        state.require_uuid(self.state_uuid)?;
+        result.require_uuid(self.result_uuid)?;
+        state.require_window(self.state_to, self.state_from)?;
+        result.require_window(self.result_to, self.result_from)?;
+        Ok(PhysicalPublication {
+            source,
+            state,
+            result,
+        })
     }
+}
+
+/// `COUNT(DISTINCT operand)` by `k`, computed from the stored source rows.
+pub(super) fn distinct_by_key(source: &PhysicalTable, snapshot: i64) -> Result<Vec<Vec<Cell>>> {
+    let mut groups = BTreeMap::<Cell, BTreeSet<Cell>>::new();
+    for row in source.rows(snapshot, &["k", "operand"])? {
+        let [key, operand] = <[Cell; 2]>::try_from(row.cells)
+            .map_err(|cells| anyhow::anyhow!("unexpected source row {cells:?}"))?;
+        let values = groups.entry(key).or_default();
+        if operand != Cell::Null {
+            values.insert(operand);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, values)| Ok(vec![key, Cell::Long(i64::try_from(values.len())?)]))
+        .collect()
+}
+
+pub(super) fn long_rows<const N: usize>(rows: &[[i64; N]]) -> Vec<Vec<Cell>> {
+    rows.iter()
+        .map(|row| row.iter().copied().map(Cell::Long).collect())
+        .collect()
 }
 
 pub(super) fn require_parent(metadata: &Value, snapshot: i64, parent: i64) -> Result<()> {
@@ -87,21 +127,22 @@ pub(super) fn uuid(metadata: &Value) -> Result<&str> {
     Ok(id)
 }
 
-pub(super) fn manifest_paths(stdout: &str, prefix: &str) -> Result<BTreeSet<String>> {
-    stdout
-        .lines()
-        .map(str::trim)
-        .filter_map(|line| line.strip_prefix(prefix))
-        .map(|uri| {
-            let (_, object) = uri
+/// The request paths under which the store serves these object locations.
+pub(super) fn object_paths<'a>(
+    locations: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeSet<String>> {
+    locations
+        .into_iter()
+        .map(|location| {
+            let (_, object) = location
                 .split_once("://")
-                .context("Spark manifest file path has no URI scheme")?;
+                .context("manifest file path has no URI scheme")?;
             Ok(format!("/{object}"))
         })
         .collect()
 }
 
-/// The relay reports the HTTP path, while Spark reports the Iceberg object
+/// The relay reports the HTTP path, while manifests hold the Iceberg object
 /// location. This fixture writes only direct integral k partition components.
 pub(super) fn integral_k_paths(paths: &BTreeSet<String>) -> BTreeSet<String> {
     paths
@@ -124,83 +165,27 @@ pub(super) fn integral_k_paths(paths: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-#[cfg(unix)]
-pub(super) fn run_manifest_oracle<T>(
+/// Run one independent proof and retain its evidence or its failure.
+pub(super) fn retain_proof<T>(
     context: &ScenarioContext,
-    fixture: &ManagedMvRestFixture,
     artifact_name: &str,
-    scala: &str,
-    observe: impl FnOnce(&str) -> Result<(T, Value)>,
+    prove: impl FnOnce() -> Result<(T, Value)>,
 ) -> Result<T> {
-    use novarocks_test_support::{ManagedCommand, capture_command_until};
-    use std::os::unix::fs::OpenOptionsExt;
-
     let artifact = context.scenario_root().join(artifact_name);
     fs::create_dir(&artifact)?;
-    let path = artifact.join("manifest-oracle.scala");
-    fs::write(&path, scala)?;
-    let program =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-shell.sh");
-    let spark = fixture.rest_fixture();
-    let environment = spark.runtime_env_file()?;
-    let workspace = spark.workspace_root();
-    let mut managed = ManagedCommand::new(&program);
-    managed
-        .arg(&path)
-        .env("NOVA_ENV_REST_ENV_FILE", &environment)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
-        .observe_group_exit_until(context.deadline());
+    let proof = prove();
     fs::write(
-        artifact.join("oracle-command.json"),
+        artifact.join("physical-proof.json"),
         serde_json::to_vec_pretty(&json!({
-            "program":program, "arguments":[path], "environment_locators":{
-                "NOVA_ENV_REST_ENV_FILE":environment, "NOVAROCKS_WORKSPACE_ROOT":workspace,
-            },
+            "observation": proof.as_ref().ok().map(|(_, evidence)| evidence),
+            "observation_failure": proof.as_ref().err().map(|error| format!("{error:#}")),
         }))?,
     )?;
-    let log = |name| {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(artifact.join(name))
-    };
-    let out = capture_command_until(
-        managed,
-        log("oracle.stdout")?,
-        log("oracle.stderr")?,
-        context.deadline(),
-    )?;
-    let observed = observe(&String::from_utf8_lossy(&out.output.stdout));
-    fs::write(
-        artifact.join("oracle-exit.json"),
-        serde_json::to_vec_pretty(&json!({
-            "exit":out.output.status.code(), "local_group_exited":out.group_exit_observed(),
-            "failures":out.failures, "timed_out":out.timed_out,
-            "observation": observed.as_ref().ok().map(|(_, evidence)| evidence),
-            "observation_failure": observed.as_ref().err().map(|error| format!("{error:#}")),
-        }))?,
-    )?;
-    ensure!(
-        out.output.status.success()
-            && !out.timed_out
-            && out.group_exit_observed()
-            && out.failures.is_empty(),
-        "the independent Spark manifest oracle did not complete naturally: {artifact:?}"
-    );
-    let (result, _) = observed?;
-    out.release_diagnostics()?;
+    let (result, _) = proof.with_context(|| {
+        format!(
+            "the independent physical proof failed: {}",
+            artifact.display()
+        )
+    })?;
     Ok(result)
-}
-
-#[cfg(not(unix))]
-pub(super) fn run_manifest_oracle<T>(
-    _: &ScenarioContext,
-    _: &ManagedMvRestFixture,
-    _: &str,
-    _: &str,
-    _: impl FnOnce(&str) -> Result<(T, Value)>,
-) -> Result<T> {
-    bail!("independent Iceberg manifest evidence requires the Unix fixture runner")
 }

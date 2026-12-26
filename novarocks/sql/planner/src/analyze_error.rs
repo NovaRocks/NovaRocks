@@ -120,8 +120,28 @@ const EXPRESSION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const MISSING_OVER: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.missing_over"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const MISSING_ORDER_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.missing_order_by"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_ORDER_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_order_by"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_WINDOW_REFERENCE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_window_reference"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_PARTITION_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_partition_by"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -288,7 +308,11 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     NESTED_WINDOW,
     NULL_TREATMENT_NOT_ALLOWED,
     EXPRESSION_NOT_AGGREGATE,
+    MISSING_OVER,
     MISSING_ORDER_BY,
+    INVALID_ORDER_BY,
+    INVALID_WINDOW_REFERENCE,
+    INVALID_PARTITION_BY,
     INVALID_WINDOW_FRAME,
     INVALID_GRACE_PERIOD,
     INVALID_LITERAL,
@@ -336,7 +360,11 @@ pub enum AnalyzeErrorKind {
     NestedWindow,
     NullTreatmentNotAllowed,
     ExpressionNotAggregate,
+    MissingOver,
     MissingOrderBy,
+    InvalidOrderBy,
+    InvalidWindowReference,
+    InvalidPartitionBy,
     InvalidWindowFrame,
     InvalidGracePeriod,
     InvalidLiteral,
@@ -392,7 +420,11 @@ impl AnalyzeErrorKind {
             Self::NestedWindow => NESTED_WINDOW,
             Self::NullTreatmentNotAllowed => NULL_TREATMENT_NOT_ALLOWED,
             Self::ExpressionNotAggregate => EXPRESSION_NOT_AGGREGATE,
+            Self::MissingOver => MISSING_OVER,
             Self::MissingOrderBy => MISSING_ORDER_BY,
+            Self::InvalidOrderBy => INVALID_ORDER_BY,
+            Self::InvalidWindowReference => INVALID_WINDOW_REFERENCE,
+            Self::InvalidPartitionBy => INVALID_PARTITION_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
             Self::InvalidGracePeriod => INVALID_GRACE_PERIOD,
             Self::InvalidLiteral => INVALID_LITERAL,

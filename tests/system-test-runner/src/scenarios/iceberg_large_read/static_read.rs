@@ -317,7 +317,6 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         file_record_count: number("record_count")?,
         file_format: IcebergFileFormat::Parquet,
         partition_spec_id: 0,
-        read_domain: domain,
         partition_data_json: TypedPartition::bind(&partition_spec, &schema, &Struct::empty())?
             .to_json_string(),
         deletes: vec![].into(),

@@ -96,6 +96,8 @@ pub enum SqlResultConstraintOrigin {
     },
     /// An operand target selected by an installed numeric operator overload.
     OperatorDecimalFloatCoercion,
+    /// An explicit CAST or TRY_CAST with a direct, fully declared result.
+    ExplicitValueConversion,
     ValueDomainConversion {
         /// The original full final assignment/CAST target, before the one
         /// conversion owner chose its explicit intermediate contract.

@@ -192,7 +192,7 @@
 | `iceberg.object-store-layout.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.parquet-footer-cache.memory.max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.parquet-footer-cache.type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `iceberg.planning-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `iceberg.planning-threads` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Manifests read at a time for planning statistics, as a count or a multiple of the cores such as 2C |
 | `iceberg.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -231,7 +231,7 @@
 | `iceberg.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Catalog access control implementation |
 | `iceberg.sorted-writing-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.sorted-writing.local-staging-path` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `iceberg.split-manager-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `iceberg.split-manager-threads` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Manifests read at a time to discover scan files or reclaim expired snapshot files, as a count or a multiple of the cores such as 2C |
 | `iceberg.table-statistics-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.target-max-file-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Target size of Iceberg data files |
 | `iceberg.unique-table-location` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1186,11 +1186,11 @@
 | `query.remote-task.guaranteed-splits-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.max-callback-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.max-consecutive-error-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query.remote-task.max-error-duration` | `config.properties` | coordinator | supported |  | novarocks-server-application | Error window for remote task operations, status subscriptions and separate remote cleanup |
+| `query.remote-task.max-error-duration` | `config.properties` | coordinator | supported |  | novarocks-server-application | Error window for remote task operations, status subscriptions, Root result reads and separate remote cleanup |
 | `query.remote-task.max-request-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.min-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.remote-task.request-size-headroom` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `query.reported-rule-stats-limit` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query.reported-rule-stats-limit` | `config.properties` | coordinator | supported |  | novarocks-server-application | Optimizer rules listed in the details of a query, the slowest first |
 | `query.schedule-split-batch-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.stage-count-warning-threshold` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `re2j.dfa-retries` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |

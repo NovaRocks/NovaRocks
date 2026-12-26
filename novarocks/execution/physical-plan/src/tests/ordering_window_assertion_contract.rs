@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect private window constant validation and local table-function definitions before publication.
+//! Inspect window root validation and local table-function definitions before publication.
 
 use crate::testkit::ordering::{
     SourceDistribution, append_exchange_source, contains_error, distribution, ordering, sort_expr,
@@ -52,8 +52,16 @@ enum WindowFixtureLayout {
     Singleton,
 }
 
+enum FrameInput {
+    Key,
+    Distance(i64),
+    NullableDistance,
+    Unsigned,
+    Boolean,
+}
+
 fn finish_window(
-    build_frame: impl FnOnce(&mut crate::testkit::constant_fixture::ConstantFixture) -> WindowFrame,
+    build_frame: impl FnOnce(&mut dyn FnMut(FrameInput) -> RootOrdinal) -> WindowFrame,
     layout: WindowFixtureLayout,
 ) -> Result<(Fragment, ConstantPools), ValidationErrors> {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
@@ -91,7 +99,35 @@ fn finish_window(
             novarocks_expression_types::RootScope::Port(0),
         )
     });
-    let frame = build_frame(&mut fixture_constants);
+    let frame = build_frame(&mut |input| {
+        let nullable = matches!(input, FrameInput::NullableDistance);
+        let (data_type, kind) = match input {
+            FrameInput::NullableDistance => (
+                DataType::Int64,
+                fixture_constants.i64(1, &ty(DataType::Int64, true)),
+            ),
+            FrameInput::Key => (DataType::Int64, ExprKind::input(order)),
+            FrameInput::Distance(value) => (
+                DataType::Int64,
+                fixture_constants.i64(value, &ty(DataType::Int64, false)),
+            ),
+            FrameInput::Unsigned => (
+                DataType::UInt64,
+                fixture_constants.u64(1, &ty(DataType::UInt64, false)),
+            ),
+            FrameInput::Boolean => (
+                DataType::Boolean,
+                fixture_constants.boolean(true, &ty(DataType::Boolean, false)),
+            ),
+        };
+        let definition = builder.define(node, ty(data_type, nullable), kind).unwrap();
+        builder.root_definition(
+            node,
+            definition,
+            novarocks_scalar_types::EvaluationDemand::Value,
+            RootScope::Port(0),
+        )
+    });
     let output = builder
         .add_value(
             ty(DataType::Int64, false),
@@ -176,7 +212,7 @@ fn finish_window(
             node,
             FragmentSink::Noop,
             dop(),
-            &WindowConstantControl,
+            &WindowControl,
             crate::StagePlacementPolicy::Singleton,
         )
         .map_err(|error| match error {
@@ -185,7 +221,7 @@ fn finish_window(
         })?;
     let fragment = crate::tests::original_call_requests::with_original_relational_requests(
         fragment,
-        &WindowConstantControl,
+        &WindowControl,
     );
     use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, FunctionInstanceState, FunctionNullBehavior,
@@ -211,7 +247,7 @@ fn finish_window(
                     proof_scope: CallProofScope::Relation(context.identity),
                 },
             }],
-            &WindowConstantControl,
+            &WindowControl,
         )
         .expect("fixture authored its exact Window relation claim");
     if matches!(layout, WindowFixtureLayout::MissingOrdering) {
@@ -236,7 +272,7 @@ fn finish_window(
         &fragment,
         &pools,
         true,
-        &WindowConstantControl,
+        &WindowControl,
     ) {
         let mut errors = crate::validation::ValidationContext::new();
         errors.push(ValidationError::new("window.constants", error.to_string()));
@@ -244,8 +280,8 @@ fn finish_window(
     }
     Ok((fragment, pools))
 }
-struct WindowConstantControl;
-impl novarocks_scalar_types::PureCompileControl for WindowConstantControl {
+struct WindowControl;
+impl novarocks_scalar_types::PureCompileControl for WindowControl {
     fn checkpoint(
         &self,
         _: novarocks_scalar_types::CompilePhase,
@@ -294,74 +330,192 @@ fn window_owns_one_partition_order_and_preserves_frame_exclusion() {
         ),
         "window frame start follows its end"
     ));
+}
 
-    for (start_offset, end_offset, preceding) in [(5, 10, true), (10, 5, false)] {
-        let result = finish_window(
-            |fixture_constants| {
-                let ExprKind::Constant(start) =
-                    fixture_constants.u64(start_offset, &ty(DataType::UInt64, false))
-                else {
-                    unreachable!("checked constant fixture returns its exact reference")
-                };
-                let ExprKind::Constant(end) =
-                    fixture_constants.u64(end_offset, &ty(DataType::UInt64, false))
-                else {
-                    unreachable!("checked constant fixture returns its exact reference")
-                };
-                if preceding {
-                    WindowFrame {
-                        units: WindowFrameUnits::Rows,
-                        start: WindowBound::Preceding(start),
-                        end: WindowBound::Preceding(end),
-                        exclusion: WindowFrameExclusion::NoOthers,
-                    }
-                } else {
-                    WindowFrame {
-                        units: WindowFrameUnits::Rows,
-                        start: WindowBound::Following(start),
-                        end: WindowBound::Following(end),
-                        exclusion: WindowFrameExclusion::NoOthers,
-                    }
-                }
+#[test]
+fn window_count_roots_allow_zero_and_same_direction_empty_frames() {
+    for (start, end, preceding) in [(5, 10, true), (10, 5, false), (0, 0, true), (7, 3, true)] {
+        let bound = if preceding {
+            WindowBound::Preceding
+        } else {
+            WindowBound::Following
+        };
+        let (fragment, pools) = finish_window(
+            |root| WindowFrame {
+                units: WindowFrameUnits::Rows,
+                start: bound(WindowFrameOffset::Count(root(FrameInput::Distance(start)))),
+                end: bound(WindowFrameOffset::Count(root(FrameInput::Distance(end)))),
+                exclusion: WindowFrameExclusion::NoOthers,
             },
             WindowFixtureLayout::Exact,
-        );
-        assert!(contains_error(
-            result,
-            "window frame start follows its end after comparing exact constant offsets"
-        ));
+        )
+        .unwrap();
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+            &WindowControl,
+            novarocks_scalar_types::CompilePhase::Validate,
+        )
+        .unwrap();
+        let projected = project_fragment_constants_observed(&pools, &fragment, &mut work).unwrap();
+        work.finish().unwrap();
+        assert_eq!(projected.entries().len(), pools.entries().len());
+        assert!(!projected.entries().is_empty());
     }
+}
 
+fn range_frame(root: &mut dyn FnMut(FrameInput) -> RootOrdinal) -> WindowFrame {
+    WindowFrame {
+        units: WindowFrameUnits::Range,
+        start: WindowBound::Preceding(WindowFrameOffset::Range {
+            boundary: root(FrameInput::Distance(5)),
+            comparison_key: root(FrameInput::Key),
+        }),
+        end: WindowBound::Following(WindowFrameOffset::Range {
+            boundary: root(FrameInput::Unsigned),
+            comparison_key: root(FrameInput::Unsigned),
+        }),
+        exclusion: WindowFrameExclusion::Group,
+    }
+}
+
+#[test]
+fn window_range_roots_have_independent_types_and_exact_occurrences() {
+    let (fragment, _) = finish_window(range_frame, WindowFixtureLayout::Exact).unwrap();
+    let node = &fragment.nodes()[&fragment.root()];
+    let mut roots = vec![];
+    node.kind.root_references(&mut roots);
+    assert_eq!(roots, (0..6).map(RootOrdinal::new).collect::<Vec<_>>());
+    for root in roots {
+        let expr = node.expressions.as_ref().unwrap().root(root).unwrap();
+        assert_eq!(expr.scope, RootScope::Port(0));
+        assert_eq!(expr.demand, novarocks_scalar_types::EvaluationDemand::Value);
+    }
+    let id = node.id;
+    let mut parts = fragment.into_parts();
+    let NodeKind::Window(spec) = &mut parts.nodes.get_mut(&id).unwrap().kind else {
+        unreachable!()
+    };
+    let frame = spec.calls[0].frame.as_mut().unwrap();
+    frame.end = WindowBound::Following(WindowFrameOffset::Range {
+        boundary: RootOrdinal::new(4),
+        comparison_key: RootOrdinal::new(4),
+    });
     assert!(contains_error(
-        finish_window(
-            |fixture_constants| {
-                let ExprKind::Constant(offset) =
-                    fixture_constants.i64(1, &ty(DataType::Int64, false))
-                else {
-                    unreachable!("checked constant fixture returns its exact reference")
-                };
-                WindowFrame {
-                    units: WindowFrameUnits::Range,
-                    start: WindowBound::Preceding(offset),
-                    end: WindowBound::CurrentRow,
-                    exclusion: WindowFrameExclusion::NoOthers,
-                }
-            },
-            WindowFixtureLayout::Exact,
-        ),
-        "RANGE window offsets require typed order-key arithmetic not represented by contract revision 1"
+        crate::validate_fragment_definition(&parts.into()),
+        "two node fields share one root ordinal"
     ));
 }
 
 #[test]
+fn window_offset_units_and_root_types_must_agree() {
+    let count_frame = |root: &mut dyn FnMut(FrameInput) -> RootOrdinal, units, input| WindowFrame {
+        units,
+        start: WindowBound::Preceding(WindowFrameOffset::Count(root(input))),
+        end: WindowBound::CurrentRow,
+        exclusion: WindowFrameExclusion::NoOthers,
+    };
+    let exact = WindowFixtureLayout::Exact;
+    let no_order = WindowFixtureLayout::StrongerOrdering;
+    finish_window(
+        |root| count_frame(root, WindowFrameUnits::Groups, FrameInput::Key),
+        exact,
+    )
+    .unwrap();
+    assert!(contains_error(
+        finish_window(
+            |root| count_frame(root, WindowFrameUnits::Groups, FrameInput::Key),
+            no_order
+        ),
+        "GROUPS window frame with an offset requires an order key"
+    ));
+    assert!(contains_error(
+        finish_window(range_frame, no_order),
+        "RANGE window frame with an offset requires exactly one order key"
+    ));
+    for invalid in [FrameInput::Unsigned, FrameInput::NullableDistance] {
+        assert!(contains_error(
+            finish_window(
+                |root| count_frame(root, WindowFrameUnits::Rows, invalid),
+                exact
+            ),
+            "window frame distance requires a non-null BIGINT root"
+        ));
+    }
+    assert!(contains_error(
+        finish_window(
+            |root| count_frame(root, WindowFrameUnits::Range, FrameInput::Key),
+            exact
+        ),
+        "window frame offset does not match its unit"
+    ));
+    assert!(contains_error(
+        finish_window(
+            |root| WindowFrame {
+                units: WindowFrameUnits::Groups,
+                ..range_frame(root)
+            },
+            exact
+        ),
+        "window frame offset does not match its unit"
+    ));
+    for (value, key) in [
+        (FrameInput::Unsigned, FrameInput::Key),
+        (FrameInput::Boolean, FrameInput::Boolean),
+    ] {
+        assert!(contains_error(
+            finish_window(
+                |root| WindowFrame {
+                    units: WindowFrameUnits::Range,
+                    start: WindowBound::CurrentRow,
+                    end: WindowBound::Following(WindowFrameOffset::Range {
+                        boundary: root(value),
+                        comparison_key: root(key),
+                    }),
+                    exclusion: WindowFrameExclusion::Ties,
+                },
+                exact
+            ),
+            "RANGE boundary and comparison key require the same orderable type"
+        ));
+    }
+}
+
+#[test]
 fn window_accepts_singleton_coarser_hash_and_stronger_ordering() {
-    let frame = |_: &mut crate::testkit::constant_fixture::ConstantFixture| WindowFrame {
+    let frame = |_: &mut dyn FnMut(FrameInput) -> RootOrdinal| WindowFrame {
         units: WindowFrameUnits::Rows,
         start: WindowBound::UnboundedPreceding,
         end: WindowBound::CurrentRow,
         exclusion: WindowFrameExclusion::NoOthers,
     };
-    finish_window(frame, WindowFixtureLayout::Singleton).unwrap();
+    let (singleton, _) = finish_window(frame, WindowFixtureLayout::Singleton).unwrap();
+    let root = singleton.root();
+    let mut parts = singleton.into_parts();
+    // Placement alone cannot establish the missing suffix.
+    let node = parts.nodes.get_mut(&root).unwrap();
+    node.required_inputs[0].ordering = node.required_inputs[0].ordering[..1].into();
+    assert!(contains_error(
+        crate::validate_fragment_definition(&parts.into()),
+        "window child and output properties differ from its exact partition ordering",
+    ));
+    let (hash, _) = finish_window(frame, WindowFixtureLayout::Exact).unwrap();
+    let root = hash.root();
+    let mut parts = hash.into_parts();
+    let node = parts.nodes.get_mut(&root).unwrap();
+    let other = node.required_inputs[0].ordering[1].value;
+    let unrelated = distribution(SourceDistribution::Hash(73), other);
+    node.required_inputs[0].distribution = unrelated.clone();
+    node.output_properties.distribution = unrelated.clone();
+    let input = node.inputs[0];
+    parts
+        .nodes
+        .get_mut(&input)
+        .unwrap()
+        .output_properties
+        .distribution = unrelated;
+    assert!(contains_error(
+        crate::validate_fragment_definition(&parts.into()),
+        "window partition lacks its exact input and output distribution contract",
+    ));
     finish_window(frame, WindowFixtureLayout::HashKeySubset).unwrap();
     finish_window(frame, WindowFixtureLayout::StrongerOrdering).unwrap();
 }
@@ -511,7 +665,7 @@ fn finish_table_function_with_sink(
     )?;
     let fragment = crate::tests::original_call_requests::with_original_relational_requests(
         fragment,
-        &WindowConstantControl,
+        &WindowControl,
     );
     use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, FunctionInstanceState, FunctionNullBehavior,
@@ -543,7 +697,7 @@ fn finish_table_function_with_sink(
                 effects,
                 decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             }],
-            &WindowConstantControl,
+            &WindowControl,
         )
         .expect("fixture authored its exact Table relation claim");
     crate::validate_fragment_definition(&fragment)?;

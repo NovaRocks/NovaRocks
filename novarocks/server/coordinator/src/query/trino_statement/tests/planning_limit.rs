@@ -20,6 +20,7 @@
 //! where planning waits when its limit is reached.
 
 mod worker_wait;
+mod write_cpu;
 
 use super::*;
 use novarocks_catalog::ConnectorControlHost;
@@ -556,6 +557,7 @@ struct Lake<'a> {
     workload: &'a novarocks_workload_control::WorkloadObservationHandle,
     host: &'a ConnectorControlHost,
     gates: Arc<Gates>,
+    policy: Arc<TestPolicy>,
     workers: Arc<novarocks_query::statement_workers::testkit::TestWorkerTopology>,
     catalog: RestTestCatalog,
     /// How long the catalog takes to answer a table load.
@@ -569,6 +571,15 @@ impl Lake<'_> {
     }
 
     async fn run_with(&self, properties: &[(&str, &str)], sql: &str) -> Outcome {
+        self.run_observed(properties, sql, |_| {}).await
+    }
+
+    async fn run_observed(
+        &self,
+        properties: &[(&str, &str)],
+        sql: &str,
+        registered: impl FnOnce(&str),
+    ) -> Outcome {
         use novarocks_query::query_control::{
             ClientQueryColumns, ClientQueryConclusion, ClientQueryStart, ClientQueryTime,
         };
@@ -614,6 +625,7 @@ impl Lake<'_> {
                 .with_client_query_claim(claim),
             )
             .unwrap();
+        registered(id.as_str());
         let result = tokio::time::timeout(Duration::from_secs(60), execute(&session, sql))
             .await
             .unwrap_or_else(|_| panic!("statement did not stop: {sql}"));
@@ -678,6 +690,9 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
     let load_delay = Arc::new(Mutex::new(Duration::ZERO));
     let delay = Arc::clone(&load_delay);
     let catalog = RestTestCatalog::with_interceptor(move |request| {
+        if request.path() == "/v1/namespaces/db/views/source_view" {
+            return write_cpu::source_view(&request.method);
+        }
         if request.method == "GET" && request.path().contains("/tables/") {
             let delay = *delay.lock().unwrap();
             std::thread::sleep(delay);
@@ -689,7 +704,7 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
     let host = Arc::new(
         ConnectorControlHost::with_role_factories(vec![Arc::new(GatedFactory::new(gates.clone()))])
             .unwrap()
-            .with_system_policies(vec![policy], false)
+            .with_system_policies(vec![policy.clone()])
             .unwrap(),
     );
     crate::server::with_development_catalogs(host.clone(), async |mut service, workload, _| {
@@ -700,6 +715,7 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
             workload: &workload,
             host: &host,
             gates: gates.clone(),
+            policy,
             workers,
             catalog,
             load_delay,

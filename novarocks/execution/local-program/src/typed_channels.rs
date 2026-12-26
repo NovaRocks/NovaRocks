@@ -534,7 +534,7 @@ impl ChannelValidation<'_> {
                                 return Err(ProgramChannelTypeError::WrongShape);
                             }
                             let ty = self.definition(id)?;
-                            if !comparator.supports_value_type(ty)
+                            if !comparator.supports_grouped_state_key(ty)
                                 || !novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
                                     .supports_partition_value_type(ty)
                             {
@@ -630,6 +630,7 @@ impl ChannelValidation<'_> {
                 ProgramNodeKind::Analytic {
                     input,
                     functions,
+                    order_by_exprs,
                     output_columns,
                     ..
                 } => {
@@ -648,6 +649,43 @@ impl ChannelValidation<'_> {
                             return Err(ProgramChannelTypeError::WrongKind);
                         };
                         let contract = kernel.contract();
+                        if let Some(frame) = &source.frame {
+                            use crate::{WindowOffset, WindowType};
+                            for offset in frame.offsets() {
+                                match (frame.window_type, offset) {
+                                    (
+                                        WindowType::Range,
+                                        WindowOffset::Range {
+                                            boundary,
+                                            comparison_key,
+                                            ..
+                                        },
+                                    ) if order_by_exprs.len() == 1 => {
+                                        let value = self.definition(boundary)?;
+                                        let key = self.definition(comparison_key)?;
+                                        if !value.same_value_domain_observed(key, || {
+                                            work.step().map_err(ProgramChannelTypeError::from)
+                                        })? {
+                                            return Err(ProgramChannelTypeError::TypeMismatch);
+                                        }
+                                        same_carrier(value.data_type(), key.data_type(), work)?;
+                                    }
+                                    (
+                                        WindowType::Rows | WindowType::Groups,
+                                        WindowOffset::Count(id),
+                                    ) => {
+                                        let ty = self.definition(id)?;
+                                        if ty.nullable()
+                                            || !novarocks_scalar_types::is_integer_value_type(ty)
+                                            || ty.data_type() != &arrow_schema::DataType::Int64
+                                        {
+                                            return Err(ProgramChannelTypeError::TypeMismatch);
+                                        }
+                                    }
+                                    _ => return Err(ProgramChannelTypeError::WrongShape),
+                                }
+                            }
+                        }
                         let arguments = contract.logical_argument_types();
                         let ordering = contract.order_argument_types();
                         if source.args.len() != arguments.len()

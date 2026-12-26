@@ -81,10 +81,62 @@ fn root_render_type_uses_nominal_uuid_and_keeps_binary_distinct() {
 }
 
 #[test]
-fn root_render_type_preserves_nested_uuid_and_variant_declarations() {
+fn root_render_type_distinguishes_hyperloglog_from_varbinary_on_the_same_carrier() {
+    let facts = TrinoJsonFacts::default();
+    let family = RenderFamilyRequest::TrinoJson(&facts);
+    let ty =
+        ValueType::try_with_logical_type(D::Binary, true, ValueLogicalType::HyperLogLog).unwrap();
+    let mut sketch = port(ty);
+    assert!(client_render_schema_from_port(Some(&sketch), family).is_err());
+    sketch.fields[0].domain = ResultValueDomain::HyperLogLog;
+    let schema = client_render_schema_from_port(Some(&sketch), family).unwrap();
+    assert_eq!(schema.columns()[0].field.render_type, R::HyperLogLog);
+    sketch.fields[0].ty = ValueType::new(D::Binary, true);
+    assert!(client_render_schema_from_port(Some(&sketch), family).is_err());
+}
+
+#[test]
+fn root_render_type_rejects_mismatched_qdigest_and_tdigest_domains() {
+    use ResultValueDomain as Domain;
+    use ValueLogicalType as V;
+    let facts = TrinoJsonFacts::default();
+    let family = RenderFamilyRequest::TrinoJson(&facts);
+    for (logical, domain, expected) in [
+        (V::QDigestBigint, Domain::QDigestBigint, R::QDigestBigint),
+        (V::QDigestReal, Domain::QDigestReal, R::QDigestReal),
+        (V::QDigestDouble, Domain::QDigestDouble, R::QDigestDouble),
+        (V::TDigest, Domain::TDigest, R::TDigest),
+    ] {
+        let mut sketch = port(ValueType::try_with_logical_type(D::Binary, true, logical).unwrap());
+        for actual in [
+            Domain::Plain,
+            Domain::HyperLogLog,
+            Domain::QDigestBigint,
+            Domain::QDigestReal,
+            Domain::QDigestDouble,
+            Domain::TDigest,
+        ] {
+            sketch.fields[0].domain = actual;
+            let result = client_render_schema_from_port(Some(&sketch), family);
+            if actual == domain {
+                assert_eq!(result.unwrap().columns()[0].field.render_type, expected);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn root_render_type_preserves_nested_nominal_declarations() {
     let facts = TrinoJsonFacts::default();
     for (storage, nominal, expected) in [
         (D::FixedSizeBinary(16), ValueLogicalType::Uuid, R::Uuid),
+        (D::Binary, ValueLogicalType::HyperLogLog, R::HyperLogLog),
+        (D::Binary, ValueLogicalType::QDigestBigint, R::QDigestBigint),
+        (D::Binary, ValueLogicalType::QDigestReal, R::QDigestReal),
+        (D::Binary, ValueLogicalType::QDigestDouble, R::QDigestDouble),
+        (D::Binary, ValueLogicalType::TDigest, R::TDigest),
         (D::LargeBinary, ValueLogicalType::Variant, R::Variant),
     ] {
         let hold = ValueTypeStorageLifetime::pure();

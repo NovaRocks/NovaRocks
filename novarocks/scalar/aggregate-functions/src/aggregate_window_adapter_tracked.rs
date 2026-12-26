@@ -26,10 +26,9 @@ use arrow_array::{Array, ArrayRef, LargeBinaryArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
 use hashbrown::{HashMap, hash_map::DefaultHashBuilder, raw::RawTable};
-use novarocks_functions::ExtremaOrder;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarStateAllocator;
-use novarocks_functions::aggregate_scalar::{ExtremaDirection, ScalarWork};
+use novarocks_functions::aggregate_scalar::ScalarWork;
 use novarocks_functions::control_values::{
     assemble_indexed_values_in, indexed_value_offset_count, normalize_indexed_value_in,
     visit_indexed_value_offsets, window_i32_offset_failure,
@@ -47,12 +46,12 @@ use novarocks_functions::selected_copy::{checked_utf8_output_offset, list_from_s
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, KeyComparison, KeyRelation, PureCompileControl,
-    WindowFrameExclusion,
 };
 use novarocks_value_arrays::ValueFailure;
 use novarocks_value_arrays::hash_eq::{
     BoundKeyArray, KeyPreparationFailure, KeyRows, PreparedKeyOperations,
 };
+use novarocks_value_arrays::ordered::{Order, OrderedArray, PreparedOrder};
 use std::{cmp::Ordering, hash::Hasher, sync::Arc};
 
 fn observed<T>(
@@ -96,6 +95,10 @@ impl TrackedWindowOwner {
 
 trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
     type Saved: Send;
+    type Prefix: Send;
+    fn prefix_bytes(&self, _: &Self::Prefix) -> usize {
+        0
+    }
 
     fn contract(&self) -> &Arc<AggregateCallContract>;
     fn array(&self) -> bool {
@@ -128,14 +131,8 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
                 || aggregate.phase() != AggregateKernelPhase::Single
                 || aggregate.state_input_type().is_some()
                 || contract.options().ignore_nulls()
-                || contract
-                    .options()
-                    .frame()
-                    .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers)
             {
-                return Err(invalid(
-                    "tracked OVER requires its exact Single aggregate and full frame",
-                ));
+                return Err(invalid("tracked OVER requires its exact Single aggregate"));
             }
             let json_distinct = aggregate.distinct()
                 && self.array()
@@ -166,17 +163,7 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
             } else {
                 Box::default()
             };
-            let ordering = aggregate
-                .order_argument_types()
-                .zip(aggregate.order_keys())
-                .map(|(arg, key)| {
-                    let order = ExtremaOrder::prepare(arg.value_type(), arg.data_type(), || {
-                        work.step().map_err(compile_failure)
-                    })?
-                    .ok_or_else(|| invalid("window ORDER BY has no exact order recipe"))?;
-                    Ok::<_, KernelFailure>((order, *key))
-                })
-                .collect::<Result<Box<[_]>, _>>()?;
+            let ordering = prepare_order(aggregate, &mut work)?;
             let offsets = indexed_value_offset_count(contract.result_type().data_type())?;
             Ok(Arc::new(PreparedTrackedWindow {
                 owner: self,
@@ -250,10 +237,6 @@ pub(crate) fn admit_known_frame_modifiers(
                     "aggregate function ORDER BY expression must be orderable".into(),
                 ));
             }
-            if !ExtremaOrder::supports(argument.value_type(), argument.data_type(), || work.step())?
-            {
-                return Err(unavailable());
-            }
         } else if distinct
             && !(allow_scalar_json && logical_count == 1 && !ordered && is_scalar_json(argument))
             && KeyRelation::Identical
@@ -278,7 +261,7 @@ struct PreparedTrackedWindow<S> {
     contract: Arc<WindowCallContract>,
     keys: Box<[PreparedKeyOperations]>,
     json_distinct: bool,
-    ordering: Box<[(ExtremaOrder, AggregateOrderKey)]>,
+    ordering: Box<[(PreparedOrder, Order)]>,
     offsets: usize,
 }
 
@@ -287,12 +270,6 @@ pub(crate) struct WindowChannel {
     broadcast: Option<usize>,
 }
 impl WindowChannel {
-    pub(crate) fn column(array: ArrayRef) -> Self {
-        Self {
-            array,
-            broadcast: None,
-        }
-    }
     fn new(source: EvaluatedArgument<'_>) -> Self {
         let broadcast = match source {
             EvaluatedArgument::Column(_) | EvaluatedArgument::SelectedColumn(_) => None,
@@ -316,12 +293,13 @@ struct TrackedWindowPartition<S: Strategy> {
     saved: WindowVec<S::Saved>,
     saved_bytes: usize,
     prepared: Arc<PreparedTrackedWindow<S>>,
-    frames: WindowVec<WindowRowRange>,
+    frames: WindowVec<WindowFrameRows>,
     logical: WindowVec<WindowChannel>,
     order: WindowVec<WindowChannel>,
     geometry: WindowVec<usize>,
     checked: WindowVec<Option<usize>>,
     emission: FrameScratch,
+    prefix: Option<S::Prefix>,
     json_keys: Option<WindowJsonKeys>,
     host: Arc<dyn AggregateStateAllocator>,
     allocator: HostAggregateAllocator,
@@ -420,7 +398,7 @@ impl<S: Strategy> PreparedTrackedWindow<S> {
                 )?;
             }
             let mut frames = scratch(rows, &allocator)?;
-            for &frame in input.frames() {
+            for frame in input.retained_frames() {
                 frames.push(frame);
                 work.step()?;
             }
@@ -440,6 +418,7 @@ impl<S: Strategy> PreparedTrackedWindow<S> {
                 geometry: scratch(count, &allocator)?,
                 checked,
                 emission,
+                prefix: None,
                 json_keys,
                 host,
                 allocator,
@@ -463,7 +442,7 @@ struct FrameScratch {
     rows: WindowVec<usize>,
     temporary: WindowVec<usize>,
     index: RawTable<KeyEntry, HostAggregateAllocator>,
-    last: Option<WindowRowRange>,
+    last: Option<WindowFrameRows>,
 }
 
 /// One installed JSON channel uses actual source coordinates so broadcast
@@ -546,6 +525,10 @@ impl WindowJsonKeys {
 }
 
 impl FrameScratch {
+    fn can_reuse(&self, frame: WindowFrameRows) -> bool {
+        !frame.has_exclusion() && self.last == Some(frame)
+    }
+
     fn new(allocator: &HostAggregateAllocator) -> Result<Self, KernelFailure> {
         Ok(Self {
             rows: scratch(0, allocator)?,
@@ -568,7 +551,7 @@ struct FrameRows<'a> {
     order: &'a [WindowChannel],
     keys: &'a [PreparedKeyOperations],
     bound_keys: WindowVec<BoundKeyArray<'a>>,
-    ordering: &'a [(ExtremaOrder, AggregateOrderKey)],
+    ordering: WindowVec<OrderedChannel<'a>>,
     state: &'a mut FrameScratch,
     allocator: &'a HostAggregateAllocator,
     json_keys: Option<&'a mut WindowJsonKeys>,
@@ -599,7 +582,7 @@ impl<'a> FrameRows<'a> {
             order,
             keys,
             bound_keys,
-            ordering: &prepared.ordering,
+            ordering: bind_order(&prepared.ordering, order, allocator, work)?,
             state,
             allocator,
             json_keys,
@@ -608,25 +591,27 @@ impl<'a> FrameRows<'a> {
 
     fn fill(
         &mut self,
-        frame: WindowRowRange,
+        frame: WindowFrameRows,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<usize, KernelFailure> {
         work.step()?;
-        if self.state.last == Some(frame) {
+        if self.state.can_reuse(frame) {
             return Ok(self.state.rows.len());
         }
-        let append = self.state.last.filter(|last| {
-            self.ordering.is_empty() && last.start == frame.start && last.end <= frame.end
-        });
-        let start = if let Some(last) = append {
-            last.end
+        let append =
+            super::append_from(self.state.last, frame).filter(|_| self.ordering.is_empty());
+        let start = if let Some(end) = append {
+            end
         } else {
             self.state.rows.clear();
             self.state.index.clear();
-            frame.start
+            frame.raw().start
         };
         let prefix = self.state.rows.len();
-        for row in start..frame.end {
+        for row in frame
+            .segments()
+            .flat_map(|segment| segment.start.max(start)..segment.end)
+        {
             work.step()?;
             if (!self.keys.is_empty() || self.json_keys.is_some()) && !self.insert_key(row, work)? {
                 continue;
@@ -649,13 +634,12 @@ impl<'a> FrameRows<'a> {
                 .try_reserve(self.state.rows.len())
                 .map_err(|_| self.allocator.take_failure())?;
             self.state.temporary.resize(self.state.rows.len(), 0);
-            let ordering = self.ordering;
-            let channels = self.order;
+            let ordering = &self.ordering;
             stable_positions(
                 &mut self.state.rows,
                 &mut self.state.temporary,
                 work,
-                |left, right, work| compare_order(ordering, channels, left, right, work),
+                |left, right, work| compare_order(ordering, left, right, work),
             )?;
             work.flush()?;
         }
@@ -812,29 +796,72 @@ fn key_failure(failure: ValueFailure<KernelFailure>) -> KernelFailure {
     }
 }
 
-pub(crate) fn compare_order(
-    ordering: &[(ExtremaOrder, AggregateOrderKey)],
-    channels: &[WindowChannel],
+fn prepare_order(
+    contract: &AggregateCallContract,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Box<[(PreparedOrder, Order)]>, KernelFailure> {
+    contract
+        .order_argument_types()
+        .zip(contract.order_keys())
+        .map(|(argument, key)| {
+            let prepared = PreparedOrder::new(argument, &mut |n| observe_compile(n, work))
+                .map_err(key_failure)?;
+            Ok((
+                prepared,
+                Order {
+                    descending: !key.ascending,
+                    nulls_first: key.nulls_first,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// A literal or parameter has one physical position for every frame row.
+struct OrderedChannel<'a> {
+    values: OrderedArray<'a>,
+    order: Order,
+    broadcast: Option<usize>,
+}
+
+fn bind_order<'a>(
+    ordering: &'a [(PreparedOrder, Order)],
+    channels: &'a [WindowChannel],
+    allocator: &HostAggregateAllocator,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<WindowVec<OrderedChannel<'a>>, KernelFailure> {
+    let mut bound = scratch(channels.len(), allocator)?;
+    for ((prepared, order), channel) in ordering.iter().zip(channels) {
+        let values = prepared
+            .bind(&channel.array, KeyRows::All, &mut |n| work.advance(n))
+            .map_err(key_failure)?;
+        bound.push(OrderedChannel {
+            values,
+            order: *order,
+            broadcast: channel.broadcast,
+        });
+    }
+    Ok(bound)
+}
+
+fn compare_order(
+    ordering: &[OrderedChannel<'_>],
     left: usize,
     right: usize,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Ordering, KernelFailure> {
-    for ((order, key), channel) in ordering.iter().zip(channels) {
+    for channel in ordering {
         work.step()?;
-        let array = channel.array.as_ref();
-        let (l, r) = (channel.row(left), channel.row(right));
-        let null = |row| array.data_type() == &DataType::Null || array.is_null(row);
-        let compared = match (null(l), null(r)) {
-            (true, true) => Ordering::Equal,
-            (true, false) if key.nulls_first => Ordering::Less,
-            (true, false) => Ordering::Greater,
-            (false, true) if key.nulls_first => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            (false, false) => {
-                let ord = order.compare((array, l), (array, r), ExtremaDirection::Minimum, work)?;
-                if key.ascending { ord } else { ord.reverse() }
-            }
-        };
+        let compared = channel
+            .values
+            .compare(
+                channel.broadcast.unwrap_or(left),
+                &channel.values,
+                channel.broadcast.unwrap_or(right),
+                channel.order,
+                &mut |n| work.advance(n),
+            )
+            .map_err(key_failure)?;
         if compared != Ordering::Equal {
             return Ok(compared);
         }
@@ -877,7 +904,7 @@ impl TrackedWindowPartition<TrackedWindowOwner> {
         let mut last_checked = None;
         for &frame in &self.frames {
             work.step()?;
-            let same_frame = rows.state.last == Some(frame);
+            let same_frame = rows.state.can_reuse(frame);
             let prefix = rows.fill(frame, work)?;
             match &self.prepared.owner {
                 TrackedWindowOwner::Array(_) => {
@@ -1231,13 +1258,17 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
     fn retained_bytes(&self) -> usize {
         self.allocator.metadata_bytes()
             + self.body.remaining_bytes()
-            + self.frames.capacity() * size_of::<WindowRowRange>()
+            + self.frames.capacity() * size_of::<WindowFrameRows>()
             + (self.logical.capacity() + self.order.capacity()) * size_of::<WindowChannel>()
             + self.saved_bytes
             + self.saved.capacity() * size_of::<S::Saved>()
             + self.geometry.capacity() * size_of::<usize>()
             + self.checked.capacity() * size_of::<Option<usize>>()
             + self.emission.retained_bytes()
+            + self
+                .prefix
+                .as_ref()
+                .map_or(0, |state| self.prepared.owner.prefix_bytes(state))
             + self
                 .json_keys
                 .as_ref()
@@ -1247,6 +1278,7 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
 
 impl Strategy for TrackedWindowOwner {
     type Saved = ();
+    type Prefix = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.aggregate()
     }

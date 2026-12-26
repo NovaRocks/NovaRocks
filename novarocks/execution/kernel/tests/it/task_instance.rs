@@ -18,44 +18,19 @@
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskInstanceSpec, TaskKey,
-    TaskRuntimeOptions, TaskSinkAssignment,
+    ExchangeInputAssignments, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
 };
-use novarocks_execution_types::{FragmentContractVersion, FragmentNodeId, QueryId};
-use std::collections::BTreeMap;
+use novarocks_execution_types::{
+    AttemptId, ExchangeDeliveryRequirement, ExchangeInbound, ExchangeSource, ExchangeTopology,
+    FragmentContractVersion, FragmentNodeId, QueryExecutionId, QueryId, StageId, TaskId,
+    TaskIdentity,
+};
 use std::num::NonZeroUsize;
 
 #[test]
 fn task_key_round_trips_unique_id() {
     let raw = UniqueId::new(7, 11);
     assert_eq!(TaskKey::new(raw).get(), raw);
-}
-
-#[test]
-fn assignment_collections_use_typed_ordered_node_ids_and_nonzero_senders() {
-    assert!(NonZeroUsize::new(0).is_none());
-    let exchange_node = FragmentNodeId::new(5);
-    let exchange_assignment =
-        ExchangeInputAssignment::new(NonZeroUsize::new(2).expect("non-zero sender count"));
-    let exchanges =
-        ExchangeInputAssignments::new(BTreeMap::from([(exchange_node, exchange_assignment)]));
-    assert_eq!(exchanges.len(), 1);
-    assert!(!exchanges.is_empty());
-    assert_eq!(
-        exchanges
-            .get(&exchange_node)
-            .expect("exchange assignment")
-            .sender_count()
-            .get(),
-        2
-    );
-    assert_eq!(
-        exchanges
-            .iter()
-            .map(|(node_id, _)| node_id.get())
-            .collect::<Vec<_>>(),
-        vec![5]
-    );
 }
 
 #[test]
@@ -90,10 +65,25 @@ fn sink_assignment_variants_preserve_explicit_placement() {
 #[test]
 fn instance_spec_exposes_immutable_domain_parts() {
     let exchange_node = FragmentNodeId::new(5);
-    let exchanges = ExchangeInputAssignments::new(BTreeMap::from([(
+    let execution =
+        QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap()).unwrap();
+    let sources = [1, 2].map(|task| {
+        let sender = TaskIdentity::new(
+            execution,
+            StageId::new(2).unwrap(),
+            TaskId::new(task).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        ExchangeSource::new(sender, task - 1)
+    });
+    let inbound = ExchangeInbound::try_new(
         exchange_node,
-        ExchangeInputAssignment::new(NonZeroUsize::new(2).expect("sender count")),
-    )]));
+        sources.to_vec(),
+        ExchangeDeliveryRequirement::DemandDriven,
+    )
+    .unwrap();
+    let topology = ExchangeTopology::try_new(Vec::new(), vec![inbound]).unwrap();
+    let exchanges = ExchangeInputAssignments::new(topology.inbound_index().clone());
     let runtime_options = TaskRuntimeOptions::new(QueryOptions::default());
     let spec = TaskInstanceSpec::new(
         FragmentContractVersion::CURRENT,
@@ -110,14 +100,12 @@ fn instance_spec_exposes_immutable_domain_parts() {
     assert_eq!(spec.contract_version(), FragmentContractVersion::CURRENT);
     assert_eq!(spec.query_id(), QueryId::new(13, 17));
     assert_eq!(spec.task_key().get(), UniqueId::new(19, 23));
-    assert_eq!(
-        spec.exchange_inputs()
-            .get(&exchange_node)
-            .expect("exchange assignment")
-            .sender_count()
-            .get(),
-        2
-    );
+    let (input, _) = spec
+        .exchange_inputs()
+        .inbound()
+        .find(exchange_node)
+        .unwrap();
+    assert_eq!(input.sources(), sources);
     assert!(matches!(
         spec.sink_assignment(),
         TaskSinkAssignment::StreamDestinations {

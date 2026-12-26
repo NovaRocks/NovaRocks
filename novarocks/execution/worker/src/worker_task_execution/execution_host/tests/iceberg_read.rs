@@ -264,7 +264,6 @@ impl Source {
                 file_record_count: 1,
                 file_format: IcebergFileFormat::Parquet,
                 partition_spec_id: 0,
-                read_domain: self.domain.clone(),
                 partition_data_json: format!("{partition}{}", " ".repeat(bytes)),
                 deletes: vec![].into(),
                 file_statistics_domain: TupleDomain::all(),
@@ -524,7 +523,6 @@ fn apply<const BODY: usize>(case: Case) {
                     panic!("data")
                 };
                 assert_eq!(data.path(), "file:///warehouse/t/data.parquet");
-                assert_eq!(data.read_domain(), &source.domain);
                 assert!(data.partition_data_json().len() >= BODY);
                 assert!(memory.accounted_bytes() - initial >= BODY as i64);
                 let held = memory.accounted_bytes();

@@ -5,3 +5,10 @@ A	1	10	3	60
 A	2	20	3	60
 A	2	30	3	60
 A	3	NULL	3	60
+
+-- query 4
+-- types	integer	integer	bigint	integer	bigint
+k	asc_first	asc_sum	desc_first	desc_sum
+1	1	8	2	3
+2	1	8	2	3
+5	5	5	5	8

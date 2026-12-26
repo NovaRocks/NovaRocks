@@ -124,6 +124,21 @@ impl KernelEvaluationControl for ObservedControl<'_> {
         }
         result
     }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        let result = self.original.monotonic_host_seconds();
+        if result.is_err() {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+        self.original.before_regexp_search_flush(offset)
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+        self.original.regexp_search_flush_refused(offset, pending);
+    }
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         let result = self.original.regexp_search_progress(offset);
         if result.is_err() {

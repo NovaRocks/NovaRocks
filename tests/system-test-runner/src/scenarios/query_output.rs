@@ -26,6 +26,7 @@ use crate::actors::trino_protocol::{RawResponse, TrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
+use crate::scenarios::task_evidence::ended_normally;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultSelector, RootReplyFaultBounds,
@@ -268,7 +269,7 @@ impl Scenario for TypedLayout {
     }
 }
 
-fn read_typed_pages(pages: &[RawResponse], label: &str) -> Result<(Value, Vec<Value>)> {
+pub(super) fn read_typed_pages(pages: &[RawResponse], label: &str) -> Result<(Value, Vec<Value>)> {
     let mut columns = None;
     let mut rows = Vec::new();
     for page in pages {
@@ -1439,6 +1440,7 @@ fn ordered_aggregate_pages(
             selected,
             (&stage(*source), &stage(*destination), node),
             &root,
+            false,
         )?;
     }
 
@@ -1576,12 +1578,13 @@ fn verify_additional_ordered_groups(
     Ok(())
 }
 
-fn verify_ordered_input_routes(
+pub(super) fn verify_ordered_input_routes(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     route: (&str, &str, &str),
     root: &Path,
-) -> Result<()> {
+    require_distributed: bool,
+) -> Result<BTreeSet<(String, String)>> {
     let (source_stage, destination_stage, node_id) = route;
     let deadline = context.deadline();
     loop {
@@ -1631,8 +1634,15 @@ fn verify_ordered_input_routes(
                 records.join("\n"),
             )?;
         }
-        if receivers.values().any(|sources| sources.len() >= 2) {
-            return Ok(());
+        let shared = receivers.values().any(|sources| sources.len() >= 2);
+        let distributed = receivers
+            .keys()
+            .map(|(worker, _)| worker)
+            .collect::<BTreeSet<_>>()
+            .len()
+            >= 2;
+        if shared && (!require_distributed || distributed) {
+            return Ok(receivers.into_keys().collect());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
@@ -1844,7 +1854,7 @@ fn deep_wide_pages(
     if let Some(selected) = selected {
         let source_fragment = plan_text
             .lines()
-            .find(|line| line.trim_start().starts_with("VALUES stats="))
+            .find(|line| line.trim_start().starts_with("VALUES [fragment="))
             .and_then(|line| line.split_once("[fragment="))
             .and_then(|(_, tail)| tail.split_once(','))
             .map(|(fragment, _)| fragment)
@@ -1887,7 +1897,7 @@ fn deep_wide_pages(
     Ok(())
 }
 
-fn observe_statement(
+pub(super) fn observe_statement(
     context: &mut ScenarioContext,
     client: &TrinoClient,
     selected: &SelectedStatement,
@@ -1978,12 +1988,12 @@ fn verify_deep_type_observations(
                                 .and_then(|value| value.parse::<usize>().ok())
                                 .is_some_and(|rows| ordinals.end <= rows)
                     });
-                    let task_finished = scoped.iter().copied().any(|record| {
+                    let task_ended = scoped.iter().copied().any(|record| {
                         record.contains(TASK_TERMINAL_RETAINED)
                             && same_task(record)
-                            && marker_field(record, "state") == Some("FINISHED")
+                            && marker_field(record, "state").is_some_and(ended_normally)
                     });
-                    if record_present && task_finished {
+                    if record_present && task_ended {
                         accepted_values.extend(pool_references.iter().copied().filter(
                             |(expected_pool, ordinal)| {
                                 pool == *expected_pool && ordinals.contains(ordinal)
@@ -2212,7 +2222,7 @@ impl Scenario for SingleStatementEffects {
     }
 }
 
-fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
+pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(
         actual == REQUIRED_BACKENDS,

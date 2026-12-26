@@ -233,6 +233,127 @@ fn mixed_reverse_dispatches_all_three_overloads_by_name_and_exact_identity() {
 }
 
 #[test]
+fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
+    use arrow_array::{
+        BinaryArray,
+        builder::{Int32Builder, MapBuilder},
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let mut map = MapBuilder::new(None, Int32Builder::new(), Int32Builder::new());
+    for _ in 0..3 {
+        for i in 0..3 {
+            map.keys().append_value(i);
+            map.values().append_null();
+        }
+        map.append(true).unwrap();
+        map.append(false).unwrap();
+    }
+    let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<
+        arrow_array::types::Int32Type,
+        _,
+        _,
+    >([
+        Some(vec![Some(1), None]),
+        None,
+        Some(vec![Some(1), None]),
+        None,
+        Some(vec![Some(1), None]),
+        None,
+    ]));
+    let map: ArrayRef = Arc::new(map.finish());
+    let digest: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&[2u8, 12, 0, 0][..]),
+        None,
+        Some(&[2u8, 12, 0, 0][..]),
+        None,
+        Some(&[2u8, 12, 0, 0][..]),
+        None,
+    ]));
+    let digest_type = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::HyperLogLog,
+    )
+    .unwrap();
+    let expected = [
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+    ];
+    let result_ty = FunctionValueType::new(DataType::Int64, true);
+    let rows: Vec<_> = catalogue
+        .public_function_overloads()
+        .filter(|row| row.name == "cardinality")
+        .collect();
+    assert_eq!(rows.len(), 3);
+    for (signature, input, count) in [
+        ("array(T)", list, 2i64),
+        ("map(K,V)", map, 3),
+        ("HyperLogLog", digest, 0),
+    ] {
+        let ty = if signature == "HyperLogLog" {
+            digest_type.clone()
+        } else {
+            FunctionValueType::from_legacy_declared_projection(input.data_type().clone(), true)
+        };
+        let args = [FunctionArgument::Value {
+            value_type: ty,
+            constant: None,
+        }];
+        let runtime = [EvaluatedArgument::Column(&input)];
+        let result: ArrayRef = Arc::new(Int64Array::from([Some(count), None].repeat(3)));
+        let public = rows
+            .iter()
+            .find(|row| row.argument_types == signature)
+            .unwrap();
+        for binding in [
+            CallBinding::User("cardinality"),
+            CallBinding::Exact {
+                function: public.function_id,
+                overload: public.overload_id,
+            },
+        ] {
+            let call = CallCase::scalar("cardinality", &catalogue, binding, &args);
+            check_scalar(&ScalarCase::new(
+                call,
+                expected.len(),
+                &runtime,
+                &result_ty,
+                Some(&result),
+                &expected,
+            ))
+            .unwrap();
+        }
+        for other in rows.iter().filter(|row| row.argument_types != signature) {
+            let call = CallCase::scalar(
+                "cardinality",
+                &catalogue,
+                CallBinding::Exact {
+                    function: other.function_id,
+                    overload: other.overload_id,
+                },
+                &args,
+            );
+            assert!(
+                check_scalar(&ScalarCase::new(
+                    call,
+                    expected.len(),
+                    &runtime,
+                    &result_ty,
+                    Some(&result),
+                    &expected
+                ))
+                .is_err()
+            );
+        }
+    }
+}
+
+#[test]
 fn only_the_complete_catalogue_installs_all_operators() {
     use novarocks_functions::{
         OperatorFunctionCatalogError, validate_installed_operator_functions,
@@ -1451,11 +1572,11 @@ fn anonymous_map_roles_are_normalized_at_the_binding_boundary() {
 fn hidden_conversions_install_each_exact_purpose_once() {
     use novarocks_functions::{
         authoring::ExactPattern,
-        value_conversion::{Conversion::*, VALUE_CONVERSION_NAME},
+        value_conversion::{Conversion::*, SketchDomain, VALUE_CONVERSION_NAME},
     };
     let catalogue = shared_installed_builtin_owner_catalogue();
     let control = CompileRecorder::new(None);
-    let purposes = [
+    let mut purposes = vec![
         OpaqueBinary,
         SignedLargeInt,
         BooleanLargeInt,
@@ -1482,6 +1603,20 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         TemporalWriteAssignment,
         OperatorDecimalFloat,
     ];
+    for domain in [
+        SketchDomain::HyperLogLog,
+        SketchDomain::QDigestBigint,
+        SketchDomain::QDigestReal,
+        SketchDomain::QDigestDouble,
+        SketchDomain::TDigest,
+    ] {
+        purposes.extend([
+            BinaryToSketch(domain),
+            TryBinaryToSketch(domain),
+            SketchToBinary(domain),
+            TrySketchToBinary(domain),
+        ]);
+    }
     assert!(
         !catalogue
             .public_function_overloads()

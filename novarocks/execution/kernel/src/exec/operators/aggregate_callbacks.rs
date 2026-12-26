@@ -68,6 +68,9 @@ impl KernelEvaluationControl for Callbacks<'_> {
     fn wait(&self, duration: std::time::Duration) -> Result<(), KernelFailure> {
         self.control.wait(duration)
     }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.control.monotonic_host_seconds()
+    }
     fn aggregate_callback(
         &self,
         index: usize,

@@ -59,14 +59,21 @@ fn placement_observes_refusal_on_a_plan_without_scalar_evaluation() {
         ..test_effect_query()
     };
     let mut plan = leaf(vec![out_col(1, "key")]);
+    // The interrupted step still reaches the observer of the statement.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let control =
+        SqlCompileControl::unbounded().with_rule_statistics_observer(Arc::new(move |statistics| {
+            let step = statistics.get(RUNTIME_FILTER_RULE).unwrap();
+            let counts = (step.checks, step.applied, step.failures);
+            sink.lock().unwrap().push(counts);
+        }));
+    let settings = SessionOptimizerSettings::default();
     assert!(matches!(
-        place_runtime_filters_for_compiled(
-            &mut plan,
-            &SessionOptimizerSettings::default(),
-            &effects
-        ),
+        place_runtime_filters_for_compiled(&mut plan, &settings, &effects, &control),
         Err(SqlCompileError::DeadlineExceeded)
     ));
+    assert_eq!(*seen.lock().unwrap(), [(1, 0, 0)]);
 }
 
 #[test]
@@ -1528,6 +1535,7 @@ fn column_id_vec_recurses_and_skips_unset() {
             ))),
         }),
         typed_expr(ExprKind::WindowCall {
+            key_sources: Default::default(),
             name: "row_number".to_string(),
             args: (vec![col_ref(9, "window_arg")]).into(),
             distinct: false,
@@ -1601,10 +1609,12 @@ fn stats_with_columns(output_row_count: f64, columns: &[(u32, f64)]) -> Physical
             .map(|(id, _)| ColumnId::new_for_test(*id))
             .collect(),
         output_row_count,
+        output_size_bytes: output_row_count * columns.iter().map(|(_, width)| width).sum::<f64>(),
+        rows_known: true,
         row_count_confidence: PlannerConfidence::Estimated,
         column_statistics,
         cost_estimate: None,
-        broadcast_decision: None,
+        reorder_cost: None,
     }
 }
 
@@ -1812,10 +1822,12 @@ fn values_node(marker: f64, children: Vec<PhysicalPlanNode>) -> PhysicalPlanNode
         stats: PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: marker,
+            output_size_bytes: marker * 8.0,
+            rows_known: true,
             row_count_confidence: PlannerConfidence::Exact,
             column_statistics: HashMap::new(),
             cost_estimate: None,
-            broadcast_decision: None,
+            reorder_cost: None,
         },
         probe_runtime_filters: vec![],
     }

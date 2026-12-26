@@ -37,6 +37,7 @@ tracing.workspace = true
 [dev-dependencies]
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+novarocks-execution-testkit.workspace = true
 novarocks-functions.workspace = true
 
 [package.metadata.novarocks.test]

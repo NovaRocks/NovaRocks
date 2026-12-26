@@ -57,6 +57,9 @@ pub mod aggregate_scalar_fingerprint;
 mod aggregate_state_column;
 
 pub mod aggregate_values;
+pub use aggregate_values::public_hll;
+pub use aggregate_values::public_qdigest;
+pub use aggregate_values::public_tdigest;
 pub mod allocation_failure;
 pub mod approx_percentile_aggregate_core;
 pub mod approx_percentile_core;
@@ -3061,9 +3064,8 @@ pub use window_invocation_input::{
 mod window_evaluation_invocation;
 pub use window_evaluation_invocation::WindowEvaluationInvocation;
 mod window_invocation_scratch;
-pub use window_invocation_scratch::WindowInvocationScratch;
-pub mod window_input_order;
 pub use window_invocation_data::WindowInvocationScope;
+pub use window_invocation_scratch::WindowInvocationScratch;
 
 pub mod array_backing_geometry;
 #[cfg(test)]

@@ -205,7 +205,14 @@ fn implement_applies_allocating_rule_once_per_logical_expression() {
     });
     let options = options::OptimizerOptions::default_settings();
 
-    implement(&mut memo, &[rule], &options, test_optimizer_control()).unwrap();
+    implement(
+        &mut memo,
+        &[rule],
+        &options,
+        test_optimizer_control(),
+        &RuleRecorder::default(),
+    )
+    .unwrap();
 
     assert_eq!(memo.groups[root].physical_exprs.len(), 1);
     assert_eq!(memo.groups.len(), 3);
@@ -272,7 +279,14 @@ fn implement_applies_every_rule_to_every_expression_once() {
     });
     let options = options::OptimizerOptions::default_settings();
 
-    implement(&mut memo, &rules, &options, test_optimizer_control()).unwrap();
+    implement(
+        &mut memo,
+        &rules,
+        &options,
+        test_optimizer_control(),
+        &RuleRecorder::default(),
+    )
+    .unwrap();
 
     assert_eq!(
         *applied.lock().unwrap(),
@@ -378,7 +392,14 @@ fn explore_rematches_a_parent_after_its_child_group_gains_an_expression() {
     let rules: [Box<dyn Rule>; 2] = [Box::new(MergeNestedLimit), Box::new(UnionToLimit)];
     let options = options::OptimizerOptions::default_settings();
 
-    explore(&mut memo, &rules, &options, test_optimizer_control()).unwrap();
+    explore(
+        &mut memo,
+        &rules,
+        &options,
+        test_optimizer_control(),
+        &RuleRecorder::default(),
+    )
+    .unwrap();
 
     assert_eq!(memo.groups[child].logical_exprs.len(), 2);
     let limits: Vec<_> = memo.groups[parent]
@@ -402,7 +423,14 @@ fn implement_preserves_child_distinct_physical_alternatives() {
     let rule: Box<dyn Rule> = Box::new(LimitToPhysicalWithOriginalChildren);
     let options = options::OptimizerOptions::default_settings();
 
-    implement(&mut memo, &[rule], &options, test_optimizer_control()).unwrap();
+    implement(
+        &mut memo,
+        &[rule],
+        &options,
+        test_optimizer_control(),
+        &RuleRecorder::default(),
+    )
+    .unwrap();
 
     let physical_children: Vec<_> = memo.groups[root]
         .physical_exprs
@@ -432,6 +460,7 @@ fn implement_skips_single_pure_dedup_only_when_split_alternative_exists() {
         )],
         &options,
         test_optimizer_control(),
+        &RuleRecorder::default(),
     )
     .expect("split aggregate exploration");
     assert!(
@@ -447,6 +476,7 @@ fn implement_skips_single_pure_dedup_only_when_split_alternative_exists() {
         &[Box::new(cascades_rules::implement::AggToHashAgg)],
         &options,
         test_optimizer_control(),
+        &RuleRecorder::default(),
     )
     .unwrap();
 
@@ -477,6 +507,7 @@ fn implement_keeps_single_pure_dedup_when_split_rule_disabled() {
         )],
         &options,
         test_optimizer_control(),
+        &RuleRecorder::default(),
     )
     .expect("disabled split aggregate exploration");
     assert!(
@@ -492,6 +523,7 @@ fn implement_keeps_single_pure_dedup_when_split_rule_disabled() {
         &[Box::new(cascades_rules::implement::AggToHashAgg)],
         &options,
         test_optimizer_control(),
+        &RuleRecorder::default(),
     )
     .unwrap();
 

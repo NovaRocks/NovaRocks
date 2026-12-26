@@ -16,12 +16,21 @@
 // under the License.
 
 use super::*;
+use novarocks_functions::value_conversion::SketchDomain;
 use novarocks_functions::{FunctionFailureBehavior, FunctionVisibility, testkit::check_compile};
 use novarocks_scalar_types::{ArgumentControl, FunctionArgumentTypes, FunctionNullBehavior};
 
 fn nominal(carrier: DataType, domain: ValueLogicalType) -> FunctionValueType {
     FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap()
 }
+
+const SKETCHES: [(SketchDomain, ValueLogicalType); 5] = [
+    (SketchDomain::HyperLogLog, ValueLogicalType::HyperLogLog),
+    (SketchDomain::QDigestBigint, ValueLogicalType::QDigestBigint),
+    (SketchDomain::QDigestReal, ValueLogicalType::QDigestReal),
+    (SketchDomain::QDigestDouble, ValueLogicalType::QDigestDouble),
+    (SketchDomain::TDigest, ValueLogicalType::TDigest),
+];
 
 #[test]
 fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
@@ -34,7 +43,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     let declaration = definition.binding_declaration().unwrap();
     declaration.validate_complete_effects().unwrap();
     let overloads = declaration.overloads();
-    assert_eq!(overloads.len(), 25);
+    let binary = ty(DataType::Binary);
     let decimal = ty(DataType::Decimal128(20, 1));
     let wide = ty(DataType::Decimal256(41, 2));
     let signed = ty(DataType::Int64);
@@ -45,7 +54,7 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
     let zone = clock(T::TimestampWithTimeZone(P::NANOSECONDS));
     let time = clock(T::TimeWithTimeZone(P::WHOLE_SECONDS));
     let large = large_type();
-    let samples = [
+    let mut samples = vec![
         (
             OpaqueBinary,
             nominal(DataType::Binary, ValueLogicalType::Percentile),
@@ -88,6 +97,16 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
         ),
         (OperatorDecimalFloat, decimal, double),
     ];
+    for (domain, ty) in SKETCHES {
+        let sketch = nominal(DataType::Binary, ty);
+        samples.extend([
+            (BinaryToSketch(domain), binary.clone(), sketch.clone()),
+            (TryBinaryToSketch(domain), binary.clone(), sketch.clone()),
+            (SketchToBinary(domain), sketch.clone(), binary.clone()),
+            (TrySketchToBinary(domain), sketch, binary.clone()),
+        ]);
+    }
+    assert_eq!(overloads.len(), samples.len());
     for (op, source, target) in samples {
         let pattern = ExactPattern::Conversion(op);
         let id = pattern.identity().unwrap();
@@ -98,7 +117,12 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
         assert_eq!(effects.environment_dependencies.as_ref(), op.dependencies());
         let is_try = matches!(
             op,
-            TryTextJsonPath | TryTemporal | TryTemporalZone | TryTemporalClock
+            TryTextJsonPath
+                | TryTemporal
+                | TryTemporalZone
+                | TryTemporalClock
+                | TryBinaryToSketch(_)
+                | TrySketchToBinary(_)
         );
         assert_eq!(
             effects.failure_behavior,
@@ -127,7 +151,13 @@ fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
             &control,
         );
         let expected = match op {
-            ArrayCommon | TemporalWriteAssignment | OperatorDecimalFloat => None,
+            ArrayCommon
+            | TemporalWriteAssignment
+            | OperatorDecimalFloat
+            | BinaryToSketch(_)
+            | TryBinaryToSketch(_)
+            | SketchToBinary(_)
+            | TrySketchToBinary(_) => None,
             TryTextJsonPath => Some(TextJsonPath),
             TryTemporal => Some(Temporal),
             TryTemporalZone => Some(TemporalZone),
@@ -466,6 +496,69 @@ fn nested_conversion_replay_requires_the_original_purpose_ports_and_target_layou
 }
 
 #[test]
+fn sketch_casts_do_not_implicitly_erase_nominal_types() {
+    use ExpectedRow::{SqlNull, Value};
+    use arrow_array::BinaryArray;
+    use novarocks_functions::value_conversion::conversion_intermediate_type;
+
+    let binary = ty(DataType::Binary);
+    let path = nominal(DataType::LargeBinary, ValueLogicalType::JsonPath);
+    let input: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(b"\x02\x0c\x00\x00".as_slice()),
+        Some(b"\x00".as_slice()),
+        Some(b"\x02\x0c\x01\x00\x81\x29\xe1\x30".as_slice()),
+        None,
+        Some(b"".as_slice()),
+    ]));
+    for (domain, ty) in SKETCHES {
+        let sketch = nominal(DataType::Binary, ty);
+        assert!(
+            conversion_intermediate_type(&sketch, &sketch)
+                .unwrap()
+                .is_none()
+        );
+        for (_, other) in SKETCHES {
+            if other != ty {
+                let wrong = nominal(DataType::Binary, other);
+                assert!(conversion_intermediate_type(&sketch, &wrong).is_err());
+            }
+        }
+        for (op, source, target) in [
+            (BinaryToSketch(domain), &binary, &sketch),
+            (TryBinaryToSketch(domain), &binary, &sketch),
+            (SketchToBinary(domain), &sketch, &binary),
+            (TrySketchToBinary(domain), &sketch, &binary),
+        ] {
+            if domain != SketchDomain::TDigest {
+                check(
+                    op,
+                    source,
+                    &input,
+                    target,
+                    &input,
+                    &[Value, Value, Value, SqlNull, Value],
+                );
+            }
+            reject(op, target, source);
+            reject(op, source, &target.with_nullable(false).unwrap());
+            reject(op, &path, target);
+            reject(op, source, &path);
+            for (_, other) in SKETCHES {
+                if other != ty {
+                    let wrong = nominal(DataType::Binary, other);
+                    reject(op, &binary, &wrong);
+                    reject(op, &wrong, &binary);
+                }
+            }
+        }
+        for (source, target) in [(&binary, &sketch), (&sketch, &binary)] {
+            reject(OpaqueBinary, source, target);
+            assert!(conversion_intermediate_type(source, target).is_err());
+        }
+    }
+}
+
+#[test]
 fn jsonpath_only_converts_valid_text_and_preserves_selected_errors() {
     use ExpectedRow::{SqlNull, Value};
     use arrow_array::LargeBinaryArray;
@@ -500,5 +593,69 @@ fn jsonpath_only_converts_valid_text_and_preserves_selected_errors() {
         let result = kernel.evaluate(Selection::all(5), &args, &control).unwrap();
         assert_eq!(result.errors().len(), 1);
         assert_eq!(result.values().to_data(), expected.to_data());
+    }
+}
+
+#[test]
+fn tdigest_decodes_on_cast_and_only_try_cast_nulls_malformed_input() {
+    use ExpectedRow::{RowError, SqlNull, Value};
+    use arrow_array::BinaryArray;
+    let binary = ty(DataType::Binary);
+    let sketch = nominal(DataType::Binary, ValueLogicalType::TDigest);
+    let domain = SketchDomain::TDigest;
+    // Trino 484 tdigest_agg(7e0), followed by one unused byte.
+    let mut bytes = vec![0];
+    for value in [7.0_f64, 7.0, 100.0, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(1_i32.to_le_bytes());
+    bytes.extend(7_f64.to_le_bytes());
+    bytes.extend(1_f64.to_le_bytes());
+    let valid = bytes.as_slice();
+    let trailing = [valid, &[0xff]].concat();
+    let input: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(valid),
+        Some(&valid[..1]),
+        None,
+        Some(trailing.as_slice()),
+        Some(valid),
+    ]));
+    let expected: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(valid),
+        None,
+        None,
+        Some(valid),
+        Some(valid),
+    ]));
+    let invalid = RowError {
+        reason: DataFailureReason::Domain(kernel_reason::INVALID_TDIGEST),
+        message: "Truncated TDigest header",
+        public_diagnostic: None,
+    };
+    check(
+        BinaryToSketch(domain),
+        &binary,
+        &input,
+        &sketch,
+        &expected,
+        &[Value, invalid, SqlNull, Value, Value],
+    );
+    check(
+        TryBinaryToSketch(domain),
+        &binary,
+        &input,
+        &sketch,
+        &expected,
+        &[Value, SqlNull, SqlNull, Value, Value],
+    );
+    for op in [SketchToBinary(domain), TrySketchToBinary(domain)] {
+        check(
+            op,
+            &sketch,
+            &expected,
+            &binary,
+            &expected,
+            &[Value, SqlNull, SqlNull, Value, Value],
+        );
     }
 }

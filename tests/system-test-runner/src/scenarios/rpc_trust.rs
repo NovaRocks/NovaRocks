@@ -858,6 +858,8 @@ pub(super) struct GrpcProbe {
     pub(super) http_status: u16,
     pub(super) grpc_status: Option<u16>,
     pub(super) grpc_message: Option<String>,
+    /// The decoded binary status details.
+    pub(super) grpc_details: Option<Vec<u8>>,
     // Only the existing bounded mode captures data, after its original cap check.
     // None means unobserved; Some(empty) proves a physically empty response body.
     pub(super) response_body: Option<Vec<u8>>,
@@ -979,6 +981,7 @@ fn raw_grpc_probe_with_deadline(
                 let http_status = response.status().as_u16();
                 let header_status = grpc_status(response.headers());
                 let header_message = grpc_message(response.headers());
+                let header_details = grpc_details(response.headers());
                 let mut body = response.into_body();
                 let mut response_bytes = 0usize;
                 let mut response_body = deadline.map(|_| Vec::new());
@@ -1007,10 +1010,13 @@ fn raw_grpc_probe_with_deadline(
                     header_status.or_else(|| trailer_status.as_ref().and_then(grpc_status));
                 let grpc_message =
                     header_message.or_else(|| trailer_status.as_ref().and_then(grpc_message));
+                let grpc_details =
+                    header_details.or_else(|| trailer_status.as_ref().and_then(grpc_details));
                 Ok(GrpcProbe {
                     http_status,
                     grpc_status,
                     grpc_message,
+                    grpc_details,
                     response_body,
                 })
             };
@@ -1035,6 +1041,11 @@ fn grpc_status(headers: &http::HeaderMap) -> Option<u16> {
         .get("grpc-status")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok())
+}
+
+fn grpc_details(headers: &http::HeaderMap) -> Option<Vec<u8>> {
+    let details = tonic::Status::from_header_map(headers)?;
+    (!details.details().is_empty()).then(|| details.details().to_vec())
 }
 
 fn grpc_message(headers: &http::HeaderMap) -> Option<String> {

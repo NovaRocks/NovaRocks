@@ -70,7 +70,7 @@ fn original_failure_survives_cancel_abort_and_drivers_stopped() {
     let terminal = m.send(outcome(false));
     assert_eq!(
         retirement(&terminal),
-        Some(TaskIngressRetirement::PreserveFailureStop)
+        Some(TaskIngressRetirement::FailureStop)
     );
     assert_eq!(m.state(1), TaskState::Failed);
     m.send(exited(1));
@@ -90,7 +90,7 @@ fn a_later_failure_is_diagnostic_after_abort_and_its_source_is_disposed() {
     );
     assert_eq!(
         retirement(&m.finish(false)),
-        Some(TaskIngressRetirement::Remove)
+        Some(TaskIngressRetirement::FailureStop)
     );
     m.send(exited(1));
     let decided = m.core.decided_task(task(1)).unwrap();
@@ -231,7 +231,7 @@ fn success_is_published_before_retirement_and_another_cancel_reads_that_version(
     let effects = m.finish(true);
     assert!(matches!(effects.as_slice(), [
         Effect::PublishConclusion { conclusion: TaskConclusion::Succeeded, .. },
-        Effect::PublishTask { snapshot, .. }, Effect::PermitRetirement { mode: TaskIngressRetirement::PreserveNormalClose, .. }
+        Effect::PublishTask { snapshot, .. }, Effect::PermitRetirement { mode: TaskIngressRetirement::NormalClose, .. }
     ] if snapshot.state() == TaskState::Finished));
     let terminal = m.core.status(task(1)).unwrap().clone();
     for after_join in [false, true] {
@@ -266,17 +266,12 @@ fn success_requires_stopped_drivers_and_positive_production_facts() {
 }
 
 #[test]
-fn receiver_retirement_requires_normal_close_and_respects_strict_cancel() {
-    for (must_drain, verified, aborting, mode) in [
-        (true, true, false, TaskIngressRetirement::Remove),
-        (false, true, true, TaskIngressRetirement::Remove),
-        (false, false, false, TaskIngressRetirement::Remove),
-        (
-            false,
-            true,
-            false,
-            TaskIngressRetirement::PreserveNormalClose,
-        ),
+fn a_canceled_task_closes_normally_only_when_it_was_installed_and_may_withdraw() {
+    for (installed, must_drain, aborting, mode) in [
+        (true, false, false, TaskIngressRetirement::NormalClose),
+        (true, true, false, TaskIngressRetirement::FailureStop),
+        (true, false, true, TaskIngressRetirement::FailureStop),
+        (false, false, false, TaskIngressRetirement::FailureStop),
     ] {
         let mut m = Model::active();
         let mut creation = create(1);
@@ -287,17 +282,15 @@ fn receiver_retirement_requires_normal_close_and_respects_strict_cancel() {
             *strict = must_drain;
         }
         m.command(creation);
-        m.send(install(1));
+        if installed {
+            m.send(install(1));
+        }
         m.command(cancel());
         if aborting {
             m.command(abort());
         }
         m.send(Input::DriversStopped { task: task(1) });
-        let mut input = outcome(false);
-        if let Input::ExecutionOutcome { outcome, .. } = &mut input {
-            outcome.normal_close_validated = verified;
-        }
-        assert_eq!(retirement(&m.send(input)), Some(mode));
+        assert_eq!(retirement(&m.send(outcome(false))), Some(mode));
     }
 }
 

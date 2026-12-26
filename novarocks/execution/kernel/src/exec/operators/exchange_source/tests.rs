@@ -26,15 +26,14 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 
 use super::*;
-use crate::exec::pipeline::binding::ExchangeBinding;
 use crate::exec::pipeline::driver::Driver;
 use crate::exec::pipeline::global_driver_executor::{
     DriverGroupCompletion, DriverRunner, GlobalDriverExecutor,
 };
 use crate::exec::pipeline::operator::Operator;
 use crate::exec::pipeline::task_context::TaskContext;
+use crate::runtime::exchange::{EndpointClose, ExchangeReceiveEndpoint};
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::io::ExchangeReceiverPort;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use novarocks_execution_types::ExchangeInputOrder;
 use novarocks_local_program::SlotId;
@@ -65,60 +64,13 @@ fn int32_wire_layout() -> novarocks_local_program::StaticLayout {
     )
 }
 
-fn register_int32_receiver(binding: &ExchangeBinding, fixture: &Fixture, sources: &[UniqueId]) {
-    register_int32_receiver_with_order(binding, fixture, sources, ExchangeInputOrder::Unordered)
-}
-
-fn register_int32_receiver_with_order(
-    binding: &ExchangeBinding,
+fn int32_receiver(
     fixture: &Fixture,
+    key: exchange::ExchangeKey,
     sources: &[UniqueId],
     order: ExchangeInputOrder,
-) {
-    let key = binding.key;
-    let layout = int32_wire_layout();
-    let creation_factory = fixture.creation(fixture.instance(key.task));
-    let expected_chunk_schema = creation_factory
-        .create_compiled_chunk_schema(&layout)
-        .unwrap();
-    binding
-        .receiver_port
-        .register(crate::runtime::task::io::ExchangeReceiverRegistration {
-            key,
-            expected_senders: binding.expected_senders,
-            wire_chunk_schema: expected_chunk_schema.clone(),
-            expected_chunk_schema,
-            column_binding: exchange::ExchangeColumnBinding::Positional,
-            creation_factory,
-        })
-        .expect("register typed receiver");
-    let streams = sources
-        .iter()
-        .enumerate()
-        .map(|(ordinal, source)| {
-            fixture.stream(
-                *source,
-                fixture.instance(key.task),
-                key.node_id,
-                ordinal as u32,
-            )
-        })
-        .collect();
-    fixture
-        .runtime
-        .exchange_registry()
-        .bind_unit_receiver_with_order(
-            binding.key,
-            streams,
-            fixture
-                .state(fixture.instance(key.task))
-                .error_state()
-                .clone(),
-            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
-            None,
-            order,
-        )
-        .unwrap();
+) -> Arc<ExchangeReceiveEndpoint> {
+    fixture.receiver(key, sources, order, &int32_wire_layout())
 }
 
 fn int32_values(chunk: &Chunk) -> Vec<i32> {
@@ -134,7 +86,7 @@ fn int32_values(chunk: &Chunk) -> Vec<i32> {
 
 fn deliver_fixture_unit(
     fixture: &Fixture,
-    binding: &ExchangeBinding,
+    binding: &Arc<ExchangeReceiveEndpoint>,
     source: UniqueId,
     ordinal: u32,
     chunk: Option<Chunk>,
@@ -145,7 +97,7 @@ fn deliver_fixture_unit(
 
 fn deliver_fixture_item(
     fixture: &Fixture,
-    binding: &ExchangeBinding,
+    binding: &Arc<ExchangeReceiveEndpoint>,
     source: UniqueId,
     ordinal: u32,
     position: (u64, u64),
@@ -156,14 +108,13 @@ fn deliver_fixture_item(
         ExchangeBacklog, ExchangeDemandEntry, ExchangeDemandOperation, ExchangeEnd,
         ExchangeUnitPayload, ExchangeUnitRange, ExchangeUnitReceiverFrame, ExchangeUnitSequence,
     };
-    let key = binding.key;
+    let key = binding.key();
     let stream = fixture.stream(source, fixture.instance(key.task), key.node_id, ordinal);
     let (sequence, start_offset) = position;
     let sequence = ExchangeUnitSequence::try_new(sequence).unwrap();
     let register = |operation| {
         binding
-            .receiver_port
-            .register_unit_demand(key, ExchangeDemandEntry { stream, operation })
+            .register(ExchangeDemandEntry { stream, operation })
             .unwrap()
     };
     if let Some(chunk) = chunk {
@@ -193,23 +144,19 @@ fn deliver_fixture_item(
         }));
         assert!(granted.facts.credit_end_offset >= end_offset);
         binding
-            .receiver_port
-            .receive_unit(
-                key,
-                ExchangeUnitReceiverFrame {
-                    stream,
-                    sender_count: u32::try_from(binding.expected_senders).unwrap(),
-                    units: vec![ExchangeUnitPayload {
-                        range,
-                        payload: bytes::Bytes::from(payload),
-                    }],
-                    terminal_end: end.then(|| ExchangeEnd {
-                        sequence: sequence.checked_next().unwrap(),
-                        end_offset,
-                    }),
-                    backlog: None,
-                },
-            )
+            .deliver(ExchangeUnitReceiverFrame {
+                stream,
+                sender_count: u32::try_from(binding.expected_senders()).unwrap(),
+                units: vec![ExchangeUnitPayload {
+                    range,
+                    payload: bytes::Bytes::from(payload),
+                }],
+                terminal_end: end.then(|| ExchangeEnd {
+                    sequence: sequence.checked_next().unwrap(),
+                    end_offset,
+                }),
+                backlog: None,
+            })
             .unwrap();
         end_offset
     } else {
@@ -336,24 +283,9 @@ fn test_guard_failure(message: &str) -> crate::runtime::task::ExecutionFailure {
     .into()
 }
 
-fn assert_input_consumed(fixture: &Fixture, binding: &ExchangeBinding, sources: &[UniqueId]) {
-    let streams = sources
-        .iter()
-        .enumerate()
-        .map(|(ordinal, source)| {
-            fixture.stream(
-                *source,
-                fixture.instance(binding.key.task),
-                binding.key.node_id,
-                u32::try_from(ordinal).unwrap(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let facts = binding
-        .receiver_port
-        .stream_close_facts(binding.key, &streams)
-        .unwrap();
-    assert_eq!(facts.len(), sources.len());
+fn assert_input_consumed(binding: &ExchangeReceiveEndpoint, senders: usize) {
+    let facts = binding.stream_closes();
+    assert_eq!(facts.len(), senders);
     assert!(facts.iter().all(|fact| matches!(
         fact.disposition,
         novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
@@ -368,16 +300,16 @@ struct WaitingPipeline {
     completion: Arc<DriverGroupCompletion>,
     fragment: Arc<TaskContext>,
     source: Box<dyn Operator>,
-    binding: ExchangeBinding,
+    binding: Arc<ExchangeReceiveEndpoint>,
 }
 
 fn waiting_pipeline(fixture: Arc<Fixture>, key: exchange::ExchangeKey) -> WaitingPipeline {
-    let binding = ExchangeBinding {
+    let binding = int32_receiver(
+        &fixture,
         key,
-        expected_senders: 1,
-        receiver_port: fixture.port.clone(),
-    };
-    register_int32_receiver(&binding, &fixture, &[UniqueId::new(92_000, 1)]);
+        &[UniqueId::new(92_000, 1)],
+        ExchangeInputOrder::Unordered,
+    );
     let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let state = fixture.state(fixture.instance(key.task));
     let (mut source, observable) = factory.create_source(0);
@@ -488,8 +420,8 @@ fn no_first_packet_wait_outlives_transport_deadline_and_real_data_wakes_the_pipe
     );
     assert!(completion.stopped_fact().unwrap().conclusion().is_ok());
     assert!(state.error().is_none());
-    assert_input_consumed(&fixture, &binding, &[UniqueId::new(92_000, 1)]);
-    binding.receiver_port.cancel_task(key.task);
+    assert_input_consumed(&binding, 1);
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -560,8 +492,8 @@ fn partial_data_stall_outlives_transport_deadline_and_real_end_rewakes_the_pipel
     );
     assert!(completion.stopped_fact().unwrap().conclusion().is_ok());
     assert!(state.error().is_none());
-    assert_input_consumed(&fixture, &binding, &[UniqueId::new(92_000, 1)]);
-    binding.receiver_port.cancel_task(key.task);
+    assert_input_consumed(&binding, 1);
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -571,13 +503,8 @@ fn sibling_chunk_consumption_preserves_every_driver_receiver_wake_without_deadli
         task: fixture.task(UniqueId::new(92_021, 92_022)),
         node_id: 92_023,
     };
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 1,
-        receiver_port: fixture.port.clone(),
-    };
     let sources = [UniqueId::new(92_020, 1)];
-    register_int32_receiver(&binding, &fixture, &sources);
+    let binding = int32_receiver(&fixture, key, &sources, ExchangeInputOrder::Unordered);
     let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let (mut first, first_signal) = factory.create_source(0);
     let (mut second, second_signal) = factory.create_source(1);
@@ -645,8 +572,8 @@ fn sibling_chunk_consumption_preserves_every_driver_receiver_wake_without_deadli
         source_step(&mut second, &state).next,
         NextStep::Finished
     ));
-    assert_input_consumed(&fixture, &binding, &sources);
-    binding.receiver_port.cancel_task(key.task);
+    assert_input_consumed(&binding, sources.len());
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -657,7 +584,7 @@ fn original_task_failure_wakes_a_parked_source_without_input_or_idle_deadline() 
         node_id: 92_043,
     };
     let WaitingPipeline {
-        fixture,
+        fixture: _fixture,
         state,
         observable: _,
         rows,
@@ -697,26 +624,11 @@ fn original_task_failure_wakes_a_parked_source_without_input_or_idle_deadline() 
             .same_occurrence(&original)
     );
     assert_eq!(rows.load(Ordering::Acquire), 0);
-    assert!(
-        binding
-            .receiver_port
-            .stream_close_facts(
-                key,
-                &[fixture.stream(
-                    UniqueId::new(92_000, 1),
-                    fixture.instance(key.task),
-                    key.node_id,
-                    0
-                )]
-            )
-            .unwrap()
-            .iter()
-            .all(|fact| !matches!(
-                fact.disposition,
-                novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
-            ))
-    );
-    binding.receiver_port.cancel_task(key.task);
+    assert!(binding.stream_closes().iter().all(|fact| !matches!(
+        fact.disposition,
+        novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
+    )));
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -731,12 +643,7 @@ fn every_parked_driver_observes_the_shared_three_sender_eos() {
         UniqueId::new(92_030, 2),
         UniqueId::new(92_030, 3),
     ];
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 3,
-        receiver_port: fixture.port.clone(),
-    };
-    register_int32_receiver(&binding, &fixture, &sources);
+    let binding = int32_receiver(&fixture, key, &sources, ExchangeInputOrder::Unordered);
     let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let state = fixture.state(fixture.instance(key.task));
     let fragment = Arc::new(TaskContext::new(
@@ -818,33 +725,8 @@ fn every_parked_driver_observes_the_shared_three_sender_eos() {
         )
         .expect("all exchange drivers finish after the third sender EOS");
     assert_eq!(rows.load(Ordering::Acquire), 0);
-    assert_input_consumed(&fixture, &binding, &sources);
-    binding.receiver_port.cancel_task(key.task);
-}
-
-#[test]
-fn compiled_factory_leaves_receiver_registration_to_the_fragment_resource_lease() {
-    // Receiver registration is acquired exactly once by LocalTaskResources during
-    // prepare. The factory only consumes that registration through its binding.
-    let fixture = Fixture::new();
-    let key = exchange::ExchangeKey {
-        task: fixture.task(UniqueId::new(77_001, 88_002)),
-        node_id: 5,
-    };
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 4,
-        receiver_port: fixture.port.clone(),
-    };
-    let factory = ExchangeOperatorFactory::new_compiled(5, binding);
-    assert!(
-        binding_receiver_port(&factory).snapshot(key).is_none(),
-        "factory must not create a second exchange receiver registration"
-    );
-}
-
-fn binding_receiver_port(factory: &ExchangeOperatorFactory) -> &Arc<dyn ExchangeReceiverPort> {
-    &factory.binding.receiver_port
+    assert_input_consumed(&binding, sources.len());
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -856,13 +738,13 @@ fn exchange_source_coalesces_ready_units_and_flushes_before_waiting_for_input() 
             task: fixture.task(UniqueId::new(92_171, i64::from(ready_together))),
             node_id: 33,
         };
-        let binding = ExchangeBinding {
-            key,
-            expected_senders: 1,
-            receiver_port: fixture.port.clone(),
-        };
         let source_task_key = UniqueId::new(92_170, 1);
-        register_int32_receiver(&binding, &fixture, &[source_task_key]);
+        let binding = int32_receiver(
+            &fixture,
+            key,
+            &[source_task_key],
+            ExchangeInputOrder::Unordered,
+        );
         let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
         let (mut source, _) = factory.create_source(0);
         let state = fixture.state(fixture.instance(key.task));
@@ -915,8 +797,8 @@ fn exchange_source_coalesces_ready_units_and_flushes_before_waiting_for_input() 
             source_step(&mut source, &state).next,
             NextStep::Finished
         ));
-        assert_input_consumed(&fixture, &binding, &[source_task_key]);
-        binding.receiver_port.cancel(key);
+        assert_input_consumed(&binding, 1);
+        binding.shut(EndpointClose::Normal);
     }
 }
 
@@ -930,15 +812,10 @@ fn exchange_source_keeps_a_partial_prefix_across_one_row_work_pages() {
         task: fixture.task(UniqueId::new(92_172, 1)),
         node_id: 33,
     };
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 1,
-        receiver_port: fixture.port.clone(),
-    };
     let sender = UniqueId::new(92_170, 1);
-    register_int32_receiver_with_order(
-        &binding,
+    let binding = int32_receiver(
         &fixture,
+        key,
         &[sender],
         ExchangeInputOrder::OrderedPerStream,
     );
@@ -988,8 +865,8 @@ fn exchange_source_keeps_a_partial_prefix_across_one_row_work_pages() {
     assert!(zero.output.is_none());
     zero.exchange_handoff.take().unwrap().publish().unwrap();
     assert!(matches!(drive().next, NextStep::Finished));
-    assert_input_consumed(&fixture, &binding, &[sender]);
-    binding.receiver_port.cancel(key);
+    assert_input_consumed(&binding, 1);
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -1011,15 +888,10 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         node_id: 33,
     };
     let receiver = key;
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 1,
-        receiver_port: fixture.port.clone(),
-    };
     let sender = UniqueId::new(92_173, 2);
-    register_int32_receiver_with_order(
-        &binding,
+    let binding = int32_receiver(
         &fixture,
+        key,
         &[sender],
         ExchangeInputOrder::OrderedPerStream,
     );
@@ -1061,27 +933,13 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         );
     }
     deliver_fixture_item(&fixture, &binding, sender, 0, (4, offset), None, true);
-    assert_eq!(
-        binding
-            .receiver_port
-            .snapshot(receiver)
-            .unwrap()
-            .queued_units,
-        3
-    );
+    assert_eq!(binding.snapshot().queued_units, 3);
 
     // The first two slices claim data Units. The third claims the zero-row
     // boundary and puts the combined batch on the driver's edge for the next push.
     for queued_units in [2, 1, 0] {
         assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-        assert_eq!(
-            binding
-                .receiver_port
-                .snapshot(receiver)
-                .unwrap()
-                .queued_units,
-            queued_units
-        );
+        assert_eq!(binding.snapshot().queued_units, queued_units);
         assert!(output.take_chunks().is_empty());
         assert_eq!(output.eof_count(), 0);
     }
@@ -1111,10 +969,7 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
     assert_eq!(final_state, DriverState::Finished);
     assert_eq!(output.eof_count(), 1);
     let stream = fixture.stream(sender, fixture.instance(receiver.task), receiver.node_id, 0);
-    let facts = binding
-        .receiver_port
-        .stream_close_facts(receiver, &[stream])
-        .unwrap();
+    let facts = binding.stream_closes();
     assert_eq!(
         facts,
         [novarocks_execution_types::ExchangeStreamClose {
@@ -1124,7 +979,7 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
             },
         }]
     );
-    binding.receiver_port.cancel(receiver);
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -1134,15 +989,10 @@ fn ordered_exchange_source_holds_zero_row_successor_until_publication() {
         task: fixture.task(UniqueId::new(92_181, 92_182)),
         node_id: 34,
     };
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 2,
-        receiver_port: fixture.port.clone(),
-    };
     let sources = [UniqueId::new(92_180, 1), UniqueId::new(92_180, 2)];
-    register_int32_receiver_with_order(
-        &binding,
+    let binding = int32_receiver(
         &fixture,
+        key,
         &sources,
         ExchangeInputOrder::OrderedPerStream,
     );
@@ -1242,8 +1092,8 @@ fn ordered_exchange_source_holds_zero_row_successor_until_publication() {
         source_candidate_for_mode(&mut first, &state, true).next,
         NextStep::Finished
     ));
-    assert_input_consumed(&fixture, &binding, &sources);
-    binding.receiver_port.cancel(key);
+    assert_input_consumed(&binding, sources.len());
+    binding.shut(EndpointClose::Normal);
 }
 
 #[test]
@@ -1253,13 +1103,8 @@ fn unordered_exchange_source_publishes_a_successor_while_earlier_rows_are_held()
         task: fixture.task(UniqueId::new(92_181, 92_183)),
         node_id: 34,
     };
-    let binding = ExchangeBinding {
-        key,
-        expected_senders: 1,
-        receiver_port: fixture.port.clone(),
-    };
     let sender = UniqueId::new(92_184, 1);
-    register_int32_receiver(&binding, &fixture, &[sender]);
+    let binding = int32_receiver(&fixture, key, &[sender], ExchangeInputOrder::Unordered);
     let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone())
         .with_output_policy(ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
@@ -1331,8 +1176,8 @@ fn unordered_exchange_source_publishes_a_successor_while_earlier_rows_are_held()
         source_step(&mut second, &state).next,
         NextStep::Finished
     ));
-    assert_input_consumed(&fixture, &binding, &[sender]);
-    binding.receiver_port.cancel(key);
+    assert_input_consumed(&binding, 1);
+    binding.shut(EndpointClose::Normal);
 }
 
 impl ExchangeOperatorFactory {
@@ -1343,13 +1188,8 @@ impl ExchangeOperatorFactory {
             task: fixture.task(UniqueId::new(92_172, 1)),
             node_id: 33,
         };
-        let binding = ExchangeBinding {
-            key,
-            expected_senders: 2,
-            receiver_port: fixture.port.clone(),
-        };
         let sources = [UniqueId::new(92_171, 1), UniqueId::new(92_171, 2)];
-        register_int32_receiver(&binding, &fixture, &sources);
+        let binding = int32_receiver(&fixture, key, &sources, ExchangeInputOrder::Unordered);
         let offset = deliver_fixture_item(
             &fixture,
             &binding,
@@ -1372,7 +1212,7 @@ impl ExchangeOperatorFactory {
         (
             Self::new_compiled(key.node_id, binding.clone()),
             fixture.state(fixture.instance(key.task)),
-            move || assert_input_consumed(&fixture, &binding, &sources),
+            move || assert_input_consumed(&binding, sources.len()),
         )
     }
 }

@@ -68,7 +68,7 @@ case "${1:-}" in
     *)
         echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT {--fixture iceberg-rest|--tools-only} [options]' >&2
         echo '       linux-env.sh activate --user ACCOUNT --fixture iceberg-rest --object-store-config FILE [--worktree PATH]' >&2
-        echo '       linux-env.sh prepare --user ACCOUNT --oss-image-inputs [--profile FILE]' >&2
+        echo '       linux-env.sh prepare --user ACCOUNT --oss-image-inputs [--profile FILE] [--default-ci]' >&2
         exit 2
         ;;
 esac

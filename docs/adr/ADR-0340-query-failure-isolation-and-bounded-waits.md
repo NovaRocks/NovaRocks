@@ -37,6 +37,7 @@ code-anchors:
   - "novarocks/server/coordinator/src/task_execution/closing/record.rs (CloseRecord::settle)"
   - "novarocks/connector/iceberg/src/rest_protocol/http.rs (send_once)"
   - "novarocks/connector/iceberg/src/catalog_control/orphan_files.rs (delete_candidates)"
+  - "novarocks/connector/iceberg/src/catalog/object_deletion.rs (ObjectDeletion::send)"
   - "novarocks/worker/src/local_activity.rs (WorkerLocalActivity)"
   - "novarocks/execution/kernel/src/runtime/termination.rs (Termination)"
   - "novarocks-server/library/src/supervisor/final_stop.rs (ProcessOwner)"

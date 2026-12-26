@@ -45,6 +45,8 @@ pub struct MvAnalysis {
     /// Opaque SQL-owned carrier for refresh-property planning. Core retains it
     /// only to hand it back to SQL; it cannot inspect the analyzer tree.
     pub refresh_input: SqlResolvedMvRefreshInput,
+    /// Reads made by the definition, for the caller to authorize.
+    pub(crate) access: Box<[novarocks_sql::compiler::AccessRecord]>,
 }
 
 #[derive(Clone, Debug)]

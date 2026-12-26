@@ -447,6 +447,15 @@ fn installed_exact_window_owners_keep_ranking_offset_value_and_ntile_declaration
     }
     let selected = canonical(
         &catalog,
+        "nth_value",
+        FunctionKind::Window,
+        &[value(DataType::Int64, false), constant(&count)],
+        &[value(DataType::Int64, true), value(DataType::Int64, true)],
+        PureKernelAbi::WindowV1,
+    );
+    assert_eq!(scalar_carrier(&selected), &DataType::Int64);
+    let selected = canonical(
+        &catalog,
         "ntile",
         FunctionKind::Window,
         &[constant(&count)],

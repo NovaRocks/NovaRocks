@@ -26,7 +26,7 @@ use novarocks_rpc_codec::operation::{
     RevisionStatusSubscription, encode_revision_status_subscription,
 };
 use novarocks_rpc_codec::rpc::RpcMethod;
-use novarocks_rpc_transport::subscription::status_subscription_refusing_process;
+use novarocks_rpc_transport::process_refusal::refusing_process;
 use std::fmt;
 use tokio::time::Instant;
 
@@ -103,7 +103,7 @@ impl Client {
         }
         let stream = headers
             .map_err(|error| {
-                if status_subscription_refusing_process(&error).is_some_and(|id| id != expected) {
+                if refusing_process(&error).is_some_and(|id| id != expected) {
                     self.invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &acquired);
                     SubscriptionFailure::ForeignProcess(SubscriptionStatus(error))
                 } else {

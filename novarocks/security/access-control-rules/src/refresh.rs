@@ -149,9 +149,6 @@ pub enum ConnectorPolicy {
 }
 
 impl SystemPolicy {
-    pub fn restrictive(&self) -> bool {
-        matches!(self, Self::File(_) | Self::ReadOnly)
-    }
     pub async fn load(
         &self,
         reader: Arc<dyn RuleReader>,
@@ -166,9 +163,6 @@ impl SystemPolicy {
 }
 
 impl ConnectorPolicy {
-    pub fn restrictive(&self) -> bool {
-        !matches!(self, Self::AllowAll)
-    }
     pub async fn load(
         &self,
         reader: Arc<dyn RuleReader>,

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Preparation-bound exchange units. Task identity and delivery remain with
-//! the original registry, stream owner and unit-ingress claim.
+//! the receive endpoint and its stream window.
 
 use super::*;
 use crate::exec::pipeline::operator::{
@@ -31,6 +31,7 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime, dictionary_value_layout,
 };
 use std::alloc::Layout;
+use std::collections::HashMap;
 
 #[path = "aligned_unit.rs"]
 mod aligned_unit;

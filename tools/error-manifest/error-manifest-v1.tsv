@@ -17,6 +17,7 @@ query.execution.invalid_arguments	Execution
 query.execution.invalid_cast_argument	Execution
 query.execution.invalid_data	Execution
 query.execution.invalid_function_argument	Execution
+query.execution.invalid_window_frame	Execution
 query.execution.invariant	Execution
 query.execution.merge_target_row_multiple_matches	Execution
 query.execution.numeric_out_of_range	Execution
@@ -97,15 +98,19 @@ sql.analyze.invalid_function_argument	Analyze
 sql.analyze.invalid_grace_period	Analyze
 sql.analyze.invalid_json_path	Analyze
 sql.analyze.invalid_literal	Analyze
+sql.analyze.invalid_order_by	Analyze
+sql.analyze.invalid_partition_by	Analyze
 sql.analyze.invalid_query_shape	Analyze
 sql.analyze.invalid_type_argument	Analyze
 sql.analyze.invalid_view	Analyze
 sql.analyze.invalid_window_frame	Analyze
+sql.analyze.invalid_window_reference	Analyze
 sql.analyze.json_path_syntax	Analyze
 sql.analyze.mismatched_column_aliases	Analyze
 sql.analyze.missing_argument	Analyze
 sql.analyze.missing_column_name	Analyze
 sql.analyze.missing_order_by	Analyze
+sql.analyze.missing_over	Analyze
 sql.analyze.nested_window	Analyze
 sql.analyze.null_treatment_not_allowed	Analyze
 sql.analyze.numeric_out_of_range	Analyze

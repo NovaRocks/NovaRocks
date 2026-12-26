@@ -18,7 +18,7 @@
 //! The original refresh algorithm, suspended only at named I/O leaves.
 
 use super::async_facts::{PreparationError, require_source_snapshot, validate_source_snapshot};
-use super::async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog};
+use super::async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery};
 use super::io_gate::MvRefreshPreparationIo;
 use super::*;
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
@@ -474,12 +474,17 @@ pub(crate) async fn analyze_visible_refresh_query(
         current_database,
         visible_query,
         None,
+        None,
         connector_context,
     )
     .await?;
     Ok(analysis)
 }
 
+// Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
+// Design: ADR-0407 (docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)
+/// Start each analysis as the caller. Layout reanalysis follows the initial
+/// target check and does not need to load the public view again.
 pub(crate) async fn capture_visible_refresh_analysis(
     io: &MvRefreshPreparationIo,
     ports: &IcebergMvCorePorts,
@@ -487,6 +492,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
     current_database: &str,
     visible_query: &novarocks_sql_parser::ast::Query,
     saved_binding: Option<&novarocks_mv::persistence::codec::BindingDocument>,
+    public: Option<&novarocks_connector_types::ConnectorCurrentView>,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     (
@@ -495,6 +501,14 @@ pub(crate) async fn capture_visible_refresh_analysis(
     ),
     PreparationError,
 > {
+    if let Some(public) = public {
+        super::definition_access::require_target_owner(public)?;
+    }
+    let caller = crate::query_execution::completion_facts::caller_access(
+        connector_context,
+        ports.connector_control_host().access_control(),
+    )?
+    .subject;
     let captured_catalog = super::async_original::capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(visible_query.clone())),
@@ -520,11 +534,12 @@ pub(crate) async fn capture_visible_refresh_analysis(
             &captured_catalog.bindings,
         )?;
     }
-    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
+    let mut analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
         captured_catalog.catalog.provider(),
         current_database,
         visible_query,
+        novarocks_sql::compiler::CheckSubject::Explicit(caller),
         ports.function_catalog().as_ref(),
         ports.sealed_functions().clone(),
         ports.constant_policy(),
@@ -533,6 +548,12 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ),
     )
     .map_err(PreparationError::from)?;
+    // Stored SQL positions do not refer to the submitted refresh statement.
+    for record in &mut analysis.access {
+        record.span = novarocks_sql_parser::SYNTHETIC;
+    }
+    io.check_definition_access(ports, &analysis.access, connector_context)
+        .await?;
     Ok((analysis, captured_catalog.bindings))
 }
 
@@ -635,38 +656,21 @@ async fn prepare_managed_repartition_transition(
         }
     }
 
-    let captured_catalog = capture_catalog(
-        MvCatalogCaptureInput {
-            query: MvCatalogCaptureQuery::Query(Box::new(query.clone())),
-            ports: source.clone(),
-            current_catalog: current_catalog.map(str::to_owned),
-            current_database: current_database.to_owned(),
-            context: connector_context.clone(),
-            control: crate::query_execution::planning::sql_compile_control_from_connector_request(
-                connector_context,
-            ),
-            bindings: Arc::new(QueryTableBindingStore::try_new()?),
-            overlays: super::super::query_local_bindings::freeze_captured_source_overlays(
-                &io.captured_sources(),
-            )?,
-        },
+    let (analysis, _) = capture_visible_refresh_analysis(
         io,
+        source,
+        current_catalog,
+        current_database,
+        &query,
+        None,
+        Some(retained_target.binding.require_public_view()?),
+        connector_context,
     )
     .await?;
     let completion_control =
         crate::query_execution::planning::sql_compile_control_from_connector_request(
             connector_context,
         );
-    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
-        current_catalog,
-        captured_catalog.catalog.provider(),
-        current_database,
-        &query,
-        source.function_catalog().as_ref(),
-        source.sealed_functions().clone(),
-        source.constant_policy(),
-        completion_control.clone(),
-    )?;
     if derive_fragment_property(&analysis, &completion_control)?
         .is_composed_aggregate_schema_contract_fallback()
     {

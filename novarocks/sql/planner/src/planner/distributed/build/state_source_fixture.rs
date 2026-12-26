@@ -56,10 +56,12 @@ fn stats() -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: Vec::new(),
         output_row_count: 1.0,
+        output_size_bytes: 8.0,
+        rows_known: true,
         row_count_confidence: PlannerConfidence::Exact,
         column_statistics: HashMap::new(),
         cost_estimate: None,
-        broadcast_decision: None,
+        reorder_cost: None,
     }
 }
 

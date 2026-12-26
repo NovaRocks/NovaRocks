@@ -79,9 +79,11 @@ pub(crate) struct Host {
     pub(crate) apply: Gate,
     pub(crate) applying: Notify,
     pub(crate) withdrawn: AtomicUsize,
-    pub(crate) aborted: AtomicUsize,
     pub(crate) releases: AtomicUsize,
     pub(crate) root: Option<Arc<crate::root_result_channel::RootResultChannel>>,
+    /// The inputs of the next installed Task.
+    pub(crate) exchange:
+        Mutex<Vec<Arc<novarocks_execution::runtime::exchange::ExchangeReceiveEndpoint>>>,
     pub(crate) panic: Option<Stage>,
     pub(crate) stops: Mutex<Option<oneshot::Sender<StoppedExecution>>>,
     pub(crate) history: Mutex<Vec<Stage>>,
@@ -183,10 +185,6 @@ impl TaskPreparer for Host {
         if self.hold_next.swap(false, Ordering::SeqCst) {
             self.before_install.notify_one();
             self.second.block();
-            assert!(
-                self.aborted.load(Ordering::SeqCst) > 0,
-                "installation must see the revoked grant"
-            );
             self.refused.store(true, Ordering::SeqCst);
             return Err(PreparationFailure {
                 failure: crate::HostRejection::from_domain(
@@ -209,14 +207,6 @@ impl TaskPreparer for Host {
             });
         }
         Ok(Arc::new(Fake(self)))
-    }
-    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {
-        self.aborted.fetch_add(1, Ordering::SeqCst);
-    }
-    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
-        false
     }
 }
 impl TaskEndpoints for Host {
@@ -269,6 +259,7 @@ impl PreparedTask for Fake {
         .with_withdrawable_edges(
             [novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(1).unwrap()].into(),
         )
+        .with_exchange_endpoints(std::mem::take(&mut *self.0.exchange.lock().unwrap()).into())
     }
     fn take_stopped(&self) -> oneshot::Receiver<StoppedExecution> {
         let (tx, rx) = oneshot::channel();
@@ -309,16 +300,14 @@ impl PreparedTask for Fake {
             } else {
                 TerminalIntent::FinishExistingTermination { output: None }
             },
-            normal_close_validated: false,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,
         }
     }
-    fn retire_receiver(&self, mode: TaskIngressRetirement) -> Result<(), HostRejection> {
+    fn retire_receiver(&self, mode: TaskIngressRetirement) {
         assert!(self.0.retired.lock().unwrap().replace(mode).is_none());
         self.0.record(Stage::Removing);
-        Ok(())
     }
 }
 
@@ -565,7 +554,7 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
                 if disconnect == Some(Stage::AwaitRetirement) {
                     drop(mode)
                 } else {
-                    mode.send(TaskIngressRetirement::Remove).unwrap()
+                    mode.send(TaskIngressRetirement::FailureStop).unwrap()
                 }
                 break;
             }
@@ -593,7 +582,7 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
     assert_eq!(history.last(), Some(&Stage::Removing));
     assert_eq!(
         *host.retired.lock().unwrap(),
-        Some(TaskIngressRetirement::Remove)
+        Some(TaskIngressRetirement::FailureStop)
     );
     if panic.is_some() && panic != Some(Stage::Removing) {
         assert!(failures > 0);
@@ -681,7 +670,7 @@ async fn finish_job(mut run: Run, failures: usize) -> Arc<Host> {
             }
             NodeMessage::ExecutionOutcome { .. } => {
                 let mode = run.execution.waits.retirement.take().unwrap();
-                mode.send(TaskIngressRetirement::Remove).unwrap();
+                mode.send(TaskIngressRetirement::FailureStop).unwrap();
                 break;
             }
             _ => panic!("unexpected task message"),

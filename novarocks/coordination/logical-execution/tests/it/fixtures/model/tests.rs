@@ -19,7 +19,7 @@ use super::*;
 use crate::support::*;
 
 #[test]
-fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
+fn seeded_result_receipts_keep_end_success_and_node_closing_in_order() {
     for seed in 0..12 {
         let mut f = Fixture::new(LogicalOutputMode::ResultStream);
         f.begin();
@@ -58,21 +58,9 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
             f.core.facts().conclusion(),
             Some(LogicalConclusion::Succeeded)
         );
+        assert!(!f.began_closing());
         port.relay_end_handoff(&mut f, original_end);
-        let read_close = f.take(|b| {
-            matches!(
-                b,
-                LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-            )
-        });
-        assert!(!f.effects.iter().any(|e| matches!(&e.body,
-            LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
-        f.ack(
-            read_close.action,
-            ActionResult::Backend(BackendFact::Applied),
-        );
-        assert!(f.effects.iter().any(|e| matches!(&e.body,
-            LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
+        assert!(f.began_closing());
         port.settle_all(&mut f);
         if seed % 2 == 1 {
             port.cancel(&mut f);

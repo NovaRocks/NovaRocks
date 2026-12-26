@@ -168,6 +168,10 @@ enum Code {
     NullTreatmentNotAllowed,
     ExpressionNotAggregate,
     MissingOrderBy,
+    MissingOver,
+    InvalidOrderBy,
+    InvalidWindowReference,
+    InvalidPartitionBy,
     InvalidParameterUsage,
     TypeNotFound,
     InvalidLiteral,
@@ -200,6 +204,7 @@ enum Code {
     PageTransportTimeout,
     NoNodesAvailable,
     RemoteTaskError,
+    OptimizerTimeout,
     ServerShuttingDown,
     ServerStartingUp,
     RemoteHostGone,
@@ -277,6 +282,10 @@ impl Code {
             NullTreatmentNotAllowed => (83, "NULL_TREATMENT_NOT_ALLOWED", "USER_ERROR"),
             ExpressionNotAggregate => (73, "EXPRESSION_NOT_AGGREGATE", "USER_ERROR"),
             MissingOrderBy => (65, "MISSING_ORDER_BY", "USER_ERROR"),
+            MissingOver => (66, "MISSING_OVER", "USER_ERROR"),
+            InvalidOrderBy => (91, "INVALID_ORDER_BY", "USER_ERROR"),
+            InvalidWindowReference => (93, "INVALID_WINDOW_REFERENCE", "USER_ERROR"),
+            InvalidPartitionBy => (94, "INVALID_PARTITION_BY", "USER_ERROR"),
             TypeNotFound => (43, "TYPE_NOT_FOUND", "USER_ERROR"),
             InvalidLiteral => (59, "INVALID_LITERAL", "USER_ERROR"),
             DuplicateParameterName => (112, "DUPLICATE_PARAMETER_NAME", "USER_ERROR"),
@@ -317,6 +326,7 @@ impl Code {
             RemoteTaskError => (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR"),
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
+            OptimizerTimeout => (65556, "OPTIMIZER_TIMEOUT", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
             CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
             InsufficientResources => (
@@ -717,6 +727,18 @@ fn service_error(
             );
         }
     }
+    if let Some(message) = novarocks_query::execution_error::optimizer_timeout_message(error) {
+        return project_message(
+            query_id,
+            Code::OptimizerTimeout,
+            PublicMessage::Borrowed(&message),
+            None,
+            StatementExternalEffectDisposition::combine(
+                error.external_effect_disposition(),
+                effect,
+            ),
+        );
+    }
     let code = if let Some(input) = error.execution_failure() {
         execution_code(input)
     } else if let Some(user) = error.user_error() {
@@ -1005,6 +1027,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
         JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
         PATH_EVALUATION_ERROR,
     };
+    use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
@@ -1022,6 +1045,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
             return Code::IcebergFilesystemError;
         }
         (FailureClass::Dependency, ICEBERG_COMMIT_ERROR) => return Code::IcebergCommitError,
+        (FailureClass::Unexpected, OPTIMIZER_TIMEOUT) => return Code::OptimizerTimeout,
         _ => {}
     }
     let descriptor = input.descriptor().descriptor;
@@ -1133,6 +1157,10 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.null_treatment_not_allowed" => NullTreatmentNotAllowed,
         "sql.analyze.expression_not_aggregate" => ExpressionNotAggregate,
         "sql.analyze.missing_order_by" => MissingOrderBy,
+        "sql.analyze.missing_over" => MissingOver,
+        "sql.analyze.invalid_order_by" => InvalidOrderBy,
+        "sql.analyze.invalid_window_reference" => InvalidWindowReference,
+        "sql.analyze.invalid_partition_by" => InvalidPartitionBy,
         "sql.admit.unknown_type" | "sql.analyze.unknown_type" => TypeNotFound,
         "sql.analyze.invalid_literal" => InvalidLiteral,
         "sql.analyze.json_path_syntax" => Syntax,
@@ -1199,6 +1227,7 @@ fn user_code(code: &str) -> Option<Code> {
         "query.execution.division_by_zero" => DivisionByZero,
         "query.execution.invalid_cast_argument" => InvalidCastArgument,
         "query.execution.invalid_function_argument" => InvalidFunctionArgument,
+        "query.execution.invalid_window_frame" => InvalidWindowFrame,
         "query.execution.exceeded_function_memory_limit" => ExceededFunctionMemoryLimit,
         "sql.analyze.too_many_arguments" => TooManyArguments,
         "query.execution.cancelled" => UserCanceled,

@@ -29,6 +29,8 @@ under the License.
 REFRESH MATERIALIZED VIEW view_name
 ```
 
+执行者需要目标物化视图的 `UPDATE`。从执行者及其提交时的组开始，[逐层检查定义的读取权限](../security/access.md#刷新经过多层视图时)。例如定义直接汇总订单表时，执行者还要能读取涉及的订单列。即使本次无需写入，也要通过这些检查。
+
 先看 SHOW CREATE、基表当前快照和上次刷新信息。需要预先评估代价时使用 EXPLAIN REFRESH MATERIALIZED VIEW。全量、增量和无变化的选择受定义、历史可用性和实际实现限制。返回值不能直接当作新增的源行数。
 
 ## 示例
@@ -46,6 +48,15 @@ SELECT sum(amount) FROM lake.demo_shop.mv_sales;
 ```
 
 首次合计 300。源和定义不变时第二次刷新返回 0。追加后、再次刷新前就可能因 INLINE 看到 600。本例刷新后仍为 600。要确认存储已前进，应核对[实际发布](../connectors/iceberg/materialized-views.md)，不能只看两次 SUM 相同。
+
+## 常见错误
+
+| 错误码 | 检查项 |
+|---|---|
+| `PERMISSION_DENIED` | 检查执行者对目标的 `UPDATE` 和对所引用对象的读取权。消息含 `View owner` 时，核对该层所有者的组和受托权限 |
+| `NOT_SUPPORTED` | 消息含 `does not have an owner` 时，先[转让所有者](alter-materialized-view.md#转让所有者)，或用 `CREATE OR REPLACE` 重新创建 |
+
+`EXPLAIN REFRESH MATERIALIZED VIEW` 做同样的检查。替换定义后若需要重建存储，重建前后都要检查。重建后权限收紧或规则来源不可用时，刷新会失败，存储可能已清空。恢复授权或服务后重新刷新。
 
 ## 相关操作
 

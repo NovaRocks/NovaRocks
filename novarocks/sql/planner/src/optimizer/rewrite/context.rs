@@ -26,6 +26,7 @@ use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileContr
 
 use crate::column_id::ColumnRefFactory;
 use crate::compiler::SqlCompileError;
+use crate::compiler::rule_statistics::RuleRecorder;
 use crate::optimizer::options::SessionOptimizerSettings;
 use crate::optimizer::rewrite::trace::RewriteTrace;
 use crate::optimizer::scalar::{ScalarArena, ScalarId};
@@ -71,6 +72,7 @@ pub(crate) struct RewriteContext<'a> {
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     policy: RewritePolicy,
     trace: RewriteTrace,
+    rule_recorder: Option<&'a RuleRecorder>,
     extension: Option<Arc<dyn Any + Send + Sync>>,
     query_stats_input: Option<Arc<OptimizerStatsInput>>,
     deadline: Option<Instant>,
@@ -102,6 +104,7 @@ impl<'a> RewriteContext<'a> {
             decimal_overflow_policy,
             policy: RewritePolicy::default(),
             trace: RewriteTrace::default(),
+            rule_recorder: None,
             extension: None,
             query_stats_input: None,
             deadline: None,
@@ -202,6 +205,15 @@ impl<'a> RewriteContext<'a> {
 
     pub(crate) fn trace_mut(&mut self) -> &mut RewriteTrace {
         &mut self.trace
+    }
+
+    /// Record the rules in the planning call that owns `recorder`.
+    pub(crate) fn set_rule_recorder(&mut self, recorder: &'a RuleRecorder) {
+        self.rule_recorder = Some(recorder);
+    }
+
+    pub(crate) fn rule_recorder(&self) -> Option<&'a RuleRecorder> {
+        self.rule_recorder
     }
 
     pub(crate) fn set_extension<T>(&mut self, extension: T)

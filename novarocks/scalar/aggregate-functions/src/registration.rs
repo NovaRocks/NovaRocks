@@ -55,7 +55,9 @@ enum AggregateVariant {
     TopN,
     VariantKeys,
     /// Every logical argument must have this exact physical scalar type.
-    Uniform(&'static DataType),
+    Uniform(&'static DataType, ValueLogicalType),
+    QDigestBuild(&'static DataType, ValueLogicalType),
+    QDigestMerge,
 }
 
 #[derive(Clone, Copy)]
@@ -152,20 +154,68 @@ impl Aggregate {
         self.state("top-n-state-v1")
     }
     pub(super) fn uniform(mut self, input: &'static DataType) -> Self {
-        self.variant = AggregateVariant::Uniform(input);
+        self.variant = AggregateVariant::Uniform(input, ValueLogicalType::Physical);
         self
     }
     pub(super) fn variant_keys(mut self) -> Self {
         self.variant = AggregateVariant::VariantKeys;
         self.state("variant-key-state-v1")
     }
+    pub(super) fn nominal_input(mut self, input: ValueLogicalType) -> Self {
+        self.variant = AggregateVariant::Uniform(&DataType::Binary, input);
+        self
+    }
+    pub(super) fn required_state(mut self) -> Self {
+        self.state_nullable = false;
+        self
+    }
+    pub(super) fn qdigest_build(
+        mut self,
+        input: &'static DataType,
+        result: ValueLogicalType,
+    ) -> Self {
+        self.variant = AggregateVariant::QDigestBuild(input, result);
+        self
+    }
+    pub(super) fn qdigest_merge(mut self) -> Self {
+        self.variant = AggregateVariant::QDigestMerge;
+        self
+    }
+    fn output_domain(&self, request: FunctionBindingRequest<'_>) -> ValueLogicalType {
+        match self.variant {
+            AggregateVariant::QDigestBuild(_, result) => return result,
+            AggregateVariant::QDigestMerge => {
+                let FunctionArgument::Value { value_type, .. } = &request.arguments[0] else {
+                    unreachable!("validated digest input")
+                };
+                return value_type.logical_type();
+            }
+            _ => {}
+        }
+        match self.semantics {
+            Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog) => {
+                ValueLogicalType::HyperLogLog
+            }
+            Some(AggregateSemantics::TDigestAgg | AggregateSemantics::MergeTDigest) => {
+                ValueLogicalType::TDigest
+            }
+            _ => ValueLogicalType::Physical,
+        }
+    }
     fn is_top_n(&self) -> bool {
         self.variant == AggregateVariant::TopN
     }
     fn operation(&self) -> &'static str {
         match (self.variant, self.name) {
+            (AggregateVariant::QDigestMerge, _) => "merge_qdigest",
+            (_, "merge") if self.semantics == Some(AggregateSemantics::MergeTDigest) => {
+                "merge_tdigest"
+            }
             (AggregateVariant::TopN, "min") => "min_n",
             (AggregateVariant::TopN, "max") => "max_n",
+            (_, "merge") if self.semantics == Some(AggregateSemantics::MergeHyperLogLog) => {
+                "merge_hyperloglog"
+            }
             _ => self.name,
         }
     }
@@ -175,7 +225,10 @@ impl Aggregate {
         abi: PureKernelAbi,
     ) -> Result<ProtocolOverload<Self>, FunctionCatalogError> {
         let version = match self.variant {
-            AggregateVariant::Primary | AggregateVariant::Uniform(_) => "selected-v1",
+            AggregateVariant::Primary | AggregateVariant::Uniform(..) => "selected-v1",
+            AggregateVariant::QDigestBuild(..) | AggregateVariant::QDigestMerge => {
+                "qdigest-selected-v1"
+            }
             AggregateVariant::TopN => "top-n-selected-v1",
             AggregateVariant::VariantKeys => "variant-key-selected-v1",
         };
@@ -319,6 +372,14 @@ impl AggregateResolver {
     pub(super) fn primary_semantics(&self) -> Option<AggregateSemantics> {
         self.variants[0].semantics
     }
+    pub(super) fn overload_for(&self, semantics: AggregateSemantics) -> &FunctionOverloadId {
+        &self
+            .variants
+            .iter()
+            .find(|v| v.semantics == Some(semantics))
+            .expect("registered aggregate semantics")
+            .key
+    }
     pub(super) fn visibility(&self) -> FunctionVisibility {
         self.variants[0].visibility
     }
@@ -351,21 +412,46 @@ impl AggregateResolver {
         arguments: crate::aggregate_types::AggregateTypeArguments<'_>,
     ) -> Option<&Profile> {
         let primary = self.logical(arity);
-        if !matches!(primary.variant, AggregateVariant::Uniform(_)) {
+        if !matches!(
+            primary.variant,
+            AggregateVariant::Uniform(..)
+                | AggregateVariant::QDigestBuild(..)
+                | AggregateVariant::QDigestMerge
+        ) {
             return Some(primary);
         }
         self.variants.iter().find(|profile| {
-            let AggregateVariant::Uniform(expected) = profile.variant else {
+            if arity != profile.min_args
+                || arguments.len() < arity
+                || (!profile.ordered && arguments.len() != arity)
+            {
                 return false;
-            };
-            arity == profile.min_args
-                && arguments.len() == arity
-                && (0..arity).all(|index| {
-                    arguments.data_type(index) == Some(expected)
+            }
+            match profile.variant {
+                AggregateVariant::Uniform(expected, domain) => (0..arity).all(|index| {
+                    arguments
+                        .data_type(index)
+                        .is_some_and(|actual| matches_carrier(expected, actual))
                         && arguments
                             .value_type(index)
-                            .is_none_or(|arg| arg.logical_type() == ValueLogicalType::Physical)
-                })
+                            .map_or(ValueLogicalType::Physical, |arg| arg.logical_type())
+                            == domain
+                }),
+                AggregateVariant::QDigestBuild(first, _) => {
+                    qdigest_arguments_match(first, arity, arguments)
+                }
+                AggregateVariant::QDigestMerge => {
+                    use ValueLogicalType::{QDigestBigint, QDigestDouble, QDigestReal};
+                    arguments.value_type(0).is_some_and(|arg| {
+                        arg.data_type() == &DataType::Binary
+                            && matches!(
+                                arg.logical_type(),
+                                QDigestBigint | QDigestReal | QDigestDouble
+                            )
+                    })
+                }
+                _ => false,
+            }
         })
     }
     fn declaration_for_overload(
@@ -383,6 +469,24 @@ impl AggregateResolver {
             })
     }
 }
+// The sort inputs follow the SQL arguments, and can have unrelated carriers.
+// An erased signature can validate update channels, but cannot recover a
+// digest's parameter from Binary or distinguish a temporal declaration.
+fn qdigest_arguments_match(
+    first: &DataType,
+    arity: usize,
+    arguments: crate::aggregate_types::AggregateTypeArguments<'_>,
+) -> bool {
+    let inputs = [first, &DataType::Int64, &DataType::Float64];
+    (1..=3).contains(&arity) && inputs[..arity].iter().enumerate().all(|(index, &ty)|{
+        arguments.data_type(index) == Some(ty)
+            && arguments.value_type(index).is_none_or(|value| matches!(value.value_type().kind(),novarocks_scalar_types::ValueKind::Scalar(actual) if actual == ty))
+    })
+}
+fn matches_carrier(expected: &DataType, actual: &DataType) -> bool {
+    expected == actual || matches!((expected, actual), (DataType::Utf8, DataType::Utf8View))
+}
+
 impl AggregateSignatureResolver for AggregateResolver {
     fn resolve_aggregate(
         &self,
@@ -406,7 +510,7 @@ impl AggregateSignatureResolver for AggregateResolver {
     }
 
     fn supports_ordered_update_channels(&self) -> bool {
-        self.variants[0].ordered
+        self.variants.iter().any(|profile| profile.ordered)
     }
 
     fn state_argument_contract(
@@ -423,9 +527,21 @@ impl AggregateSignatureResolver for AggregateResolver {
         update_argument_types: &[DataType],
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         let declaration = self.declaration_for_overload(selected_overload)?;
-        if let AggregateVariant::Uniform(expected) = declaration.variant
-            && update_argument_types.iter().any(|ty| ty != expected)
-        {
+        let valid = match declaration.variant {
+            AggregateVariant::Uniform(expected, _) => update_argument_types
+                .iter()
+                .all(|ty| matches_carrier(expected, ty)),
+            AggregateVariant::QDigestBuild(first, _) => qdigest_arguments_match(
+                first,
+                declaration.min_args,
+                crate::aggregate_types::AggregateTypeArguments::Arrow(update_argument_types),
+            ),
+            AggregateVariant::QDigestMerge => {
+                update_argument_types.first() == Some(&DataType::Binary)
+            }
+            _ => true,
+        };
+        if !valid {
             return Err(FunctionResolutionError::BadSignature(
                 "aggregate input differs from the selected width".into(),
             ));
@@ -509,7 +625,7 @@ impl AggregateDecision<'_> {
         if !self.output.matches_value_observed(
             output.typed_binding().borrowed(),
             self.declaration.nullable,
-            ValueLogicalType::Physical,
+            self.declaration.output_domain(self.request),
             work,
         )? {
             return Ok(false);
@@ -538,9 +654,10 @@ impl AggregateDecision<'_> {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         work.flush()?;
-        let output = self
-            .output
-            .materialize_value_pure(self.declaration.nullable, ValueLogicalType::Physical)?;
+        let output = self.output.materialize_value_pure(
+            self.declaration.nullable,
+            self.declaration.output_domain(self.request),
+        )?;
         work.step()?;
         let aggregate = if let Some(recipe) = &self.intermediate {
             let intermediate_type = recipe.materialize_value_pure(
@@ -713,6 +830,30 @@ impl AggregateResolver {
                     if value_type.logical_type() == ValueLogicalType::Physical
                        && value_type.data_type() == &DataType::Int64
             )
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        if matches!(
+            declaration.semantics,
+            Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog)
+        ) && arguments
+            .value_type(0)
+            .and_then(crate::aggregate_public_hll::HllInput::from_value)
+            .is_none()
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        // A digest may be selected as a payload, but has no key relation,
+        // even when nested inside an otherwise orderable row or array.
+        let key_index = match name {
+            "min" | "max" | "map_agg" => Some(0),
+            "min_by" | "max_by" => Some(1),
+            _ => None,
+        };
+        if key_index
+            .and_then(|i| arguments.value_type(i))
+            .and_then(|v| v.value_type().non_comparable_leaf())
+            .is_some()
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }

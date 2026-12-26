@@ -32,12 +32,10 @@ use super::*;
 use crate::exec::chunk::Chunk;
 use crate::exec::expr::fixtures::{RandArgument, program};
 use crate::exec::fragment::program::FragmentContractVersion;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::node::scan::ScanSource;
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskKey, TaskRuntimeOptions,
-    TaskSinkAssignment,
+    ExchangeInputAssignments, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
 };
 use crate::runtime::task::scan::compiled_fixture::{
     FixtureScanOp, FixtureScanSource, rows, scan_chunk, scan_program,
@@ -49,6 +47,15 @@ fn refused(result: Result<PreparedTaskExecution, LocalTaskLaunchError>) -> Local
         Ok(_) => panic!("compiled preparation must be refused"),
         Err(error) => error,
     }
+}
+
+/// Assignments of `task` that feed `node` from one sender.
+fn fed_by_one_sender(
+    task: novarocks_execution_types::TaskIdentity,
+    node: i32,
+) -> ExchangeInputAssignments {
+    let (input, _) = crate::runtime::exchange::endpoint::fixture::input(task, node, 1);
+    ExchangeInputAssignments::new(input.inbound)
 }
 
 fn instance(
@@ -162,9 +169,7 @@ pub(in crate::runtime::task) fn gather_receiver_program() -> Arc<LocalProgram> {
 #[test]
 fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias() {
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
-    use crate::runtime::exchange::{
-        ExchangeColumnBinding, ExchangeKey, ExchangePopResult, online_unit,
-    };
+    use crate::runtime::exchange::{EndpointClose, ExchangeKey, ExchangePopResult, online_unit};
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::io::{
         exchange::test_support::Fixture,
@@ -192,25 +197,17 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
         &arrow::datatypes::DataType::Int32
     );
     let fixture = Fixture::new();
-    let registry = fixture.runtime.exchange_registry();
     let key = ExchangeKey {
         task: fixture.task(UniqueId::new(88021, 88022)),
         node_id: input.receiver_node as i32,
     };
-    registry
-        .try_register_expected_chunk_schema_with_binding(
-            key,
-            1,
-            wire.clone(),
-            local.clone(),
-            ExchangeColumnBinding::Positional,
-            factory.clone(),
-        )
-        .unwrap();
     let task_key = UniqueId::new(88021, 88022);
     let sender_key = UniqueId::new(88023, 88024);
-    let receiver_key = key;
-    fixture.bind(receiver_key, &[sender_key]);
+    let endpoint = fixture.receiver_with(key, &[sender_key], &input.wire_layout, |input| {
+        input.wire_schema = wire.clone();
+        input.local_schema = local.clone();
+        input.creation_factory = factory.clone();
+    });
     let stream = fixture.stream(sender_key, task_key, key.node_id, 0);
     drop(program);
     assert!(
@@ -228,29 +225,29 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
         online_unit::encode(&recipe, &source, factory.as_ref(), &control).unwrap(),
     );
 
-    registry
-        .register_unit_demand(
-            key,
-            ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
-        )
+    endpoint
+        .register(ExchangeDemandEntry::test_backlog(
+            stream,
+            1,
+            0,
+            payload.len() as u64,
+        ))
         .unwrap();
-    let receipt = registry
-        .receive_unit(
-            key,
-            ExchangeUnitReceiverFrame::test_single_unit(stream, 1, 1, 0, payload, true),
-        )
+    let receipt = endpoint
+        .deliver(ExchangeUnitReceiverFrame::test_single_unit(
+            stream, 1, 1, 0, payload, true,
+        ))
         .unwrap();
     assert_eq!(receipt.facts.custody_through, 2);
-    let receiver = registry.get_receiver_pin(key, 1).unwrap();
-    let Some(ExchangePopResult::Chunk(chunk)) = receiver.consume_unit_for_fixture(1).unwrap()
-    else {
+    let receiver = endpoint.consumer().unwrap();
+    let Some(ExchangePopResult::Chunk(chunk)) = receiver.consume_unit_for_fixture().unwrap() else {
         panic!("the installed recipe must decode its retained wire Unit");
     };
     assert!(matches!(
-        receiver.consume_unit_for_fixture(1).unwrap(),
+        receiver.consume_unit_for_fixture().unwrap(),
         Some(ExchangePopResult::Finished(_)),
     ));
-    receiver.complete_input_consumption(1).unwrap();
+    receiver.complete_input_consumption().unwrap();
     let schema = chunk.chunk_schema_ref();
     let slot = schema.slots()[0].clone();
     let bare_buffer = chunk.columns()[0].to_data().buffers()[0].clone();
@@ -262,8 +259,8 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     drop(wire);
     drop(local);
     drop(recipe);
-    registry.remove_exchange_key(key);
-    drop(registry);
+    endpoint.shut(EndpointClose::Normal);
+    drop(endpoint);
     drop(fixture);
     drop(factory);
     assert!(tracker.current() > 0);
@@ -316,18 +313,15 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
         }
     }
     let program = gather_receiver_program();
-    let receiver_id = FragmentNodeId::new(
-        program
-            .exchange_inputs()
-            .values()
-            .next()
-            .unwrap()
-            .receiver_node as i32,
-    );
-    let assignments = ExchangeInputAssignments::new(BTreeMap::from([(
-        receiver_id,
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]));
+    let node = program
+        .exchange_inputs()
+        .values()
+        .next()
+        .unwrap()
+        .receiver_node as i32;
+    let task = crate::runtime::exchange::test_task();
+    let assignments = fed_by_one_sender(task, node);
+    let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     for refuse_at in [1, 2] {
         let tracker = LayoutProbe::new("wire and local schema refusal");
         let inner = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -342,12 +336,16 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
             refuse_at,
         });
         let original: Arc<dyn InputConstructionFactory> = factory.clone();
-        let result = crate::runtime::task::exchange::materialize_compiled_exchange_receivers(
+        let result = crate::runtime::task::exchange::build_compiled_exchange_endpoints(
             &program,
-            Some(crate::runtime::exchange::test_task()),
+            Some(task),
             &assignments,
-            Arc::new(crate::runtime::task::io::UnavailableExchangeReceiverPort),
-            Some(&original),
+            Some(&runtime),
+            &original,
+            Arc::default(),
+            None,
+            #[cfg(novarocks_dev_controls)]
+            None,
         );
         assert!(matches!(result, Err(ConstructionFailure::Memory(_))));
         assert_eq!(
@@ -366,10 +364,7 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
 }
 
 #[test]
-fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_control() {
-    use super::super::tests::ReceiverConstructionPort;
-    use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::task::io::ExchangeReceiverPort;
+fn compiled_receiver_after_exchange_failure_keeps_the_primary_cause_and_leaves_no_endpoint() {
     use crate::runtime::task::resources::ResourceKind;
     use crate::runtime::task::{LocalTaskLaunchErrorKind, LocalTaskLaunchStage};
 
@@ -380,25 +375,9 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
         program.graph().nodes()[node.index()].kind(),
         ProgramNodeKind::ExchangeSource { .. }
     ));
-    let receiver_id = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
-    let addresses = ExchangeInputAssignments::new(BTreeMap::from([(
-        receiver_id,
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]));
-    let submission = CompiledTaskSubmission::try_new(
-        Arc::clone(&program),
-        CompiledScanSources::new(),
-        instance(UniqueId::new(247, 248), 1, addresses),
-    )
-    .unwrap();
-    assert!(matches!(
-        program.graph().sink(),
-        Some(StaticSinkProgram::RootResult(_))
-    ));
-    let runtime = crate::runtime::execution_runtime::test_execution_runtime();
-    let port = ReceiverConstructionPort::new(Arc::clone(&runtime));
+    let task_key = UniqueId::new(247, 248);
     let execution = novarocks_execution_types::QueryExecutionId::new(
-        submission.instance().query_id(),
+        QueryId::new(task_key.high() - 2, task_key.low() - 2),
         novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
@@ -408,26 +387,49 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
         novarocks_execution_types::TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
+    let assignments = fed_by_one_sender(identity, i32::try_from(input.receiver_node).unwrap());
+    let submission = CompiledTaskSubmission::try_new(
+        Arc::clone(&program),
+        CompiledScanSources::new(),
+        instance(task_key, 1, assignments),
+    )
+    .unwrap();
+    assert!(matches!(
+        program.graph().sink(),
+        Some(StaticSinkProgram::RootResult(_))
+    ));
+    let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let session = RootHost::for_task(identity);
     let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
         runtime.memory_manager().clone(),
     );
-    let mut context = session
+    let context = session
         .context()
         .with_query_memory(Some(binding))
-        .with_execution_runtime(runtime)
-        .with_registration_owned_exchange_receivers()
+        .with_execution_runtime(Arc::clone(&runtime))
         .with_prepare_failure(PrepareFailurePoint::AfterExchange)
         .with_cleanup_failure(ResourceKind::Exchange);
 
-    context.exchange_receiver_port = port.clone();
     let error = refused(prepare_compiled_task(submission, context));
     assert_eq!(error.stage(), LocalTaskLaunchStage::Register);
     assert_eq!(error.kind(), LocalTaskLaunchErrorKind::ResourceUnavailable);
+    let detail = PrepareFailurePoint::AfterExchange.detail();
+    assert_eq!(error.detail(), detail);
+    let primary = novarocks_functions::KernelFailure::Internal(
+        novarocks_functions::KernelDiagnostic::new(detail),
+    );
     assert_eq!(
-        error.detail(),
-        "injected failure after exchange registration"
+        error.cause().cause(),
+        &ExecutionFailureCause::Kernel(primary.clone())
+    );
+    assert_eq!(
+        std::error::Error::source(&error)
+            .unwrap()
+            .source()
+            .unwrap()
+            .downcast_ref::<novarocks_functions::KernelFailure>(),
+        Some(&primary),
     );
     assert_eq!(
         error
@@ -437,29 +439,11 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
             .collect::<Vec<_>>(),
         &["injected exchange registration cleanup failure".to_owned()]
     );
-    let registration = {
-        let registrations = port.registrations.lock().unwrap();
-        assert_eq!(registrations.len(), 1);
-        registrations[0].clone()
-    };
-    assert_eq!(registration.key.node_id, receiver_id.get());
-    assert!(port.snapshot(registration.key).is_none());
-    match registration
-        .creation_factory
-        .begin_typed_construction(&registration.expected_chunk_schema)
-    {
-        Err(ConstructionFailure::Caller(_)) => {}
-        Err(other) => panic!("rollback lost its stopped receiver control: {other:?}"),
-        Ok(_) => panic!("rolled-back receiver must refuse new construction"),
-    }
-    let factory = Arc::downgrade(&registration.creation_factory);
-    assert!(factory.upgrade().is_some());
-    drop(registration);
-    port.registrations.lock().unwrap().clear();
-    drop(port);
-    drop(session);
-    drop(program);
-    assert!(factory.upgrade().is_none());
+    let flow = runtime
+        .exchange_endpoint_factory()
+        .try_flow_snapshot()
+        .unwrap();
+    assert_eq!(flow.live_instances, 0);
 }
 
 #[test]
@@ -569,10 +553,7 @@ fn compiled_submission_refuses_a_foreign_dop_and_unaddressed_inputs() {
 
     // An exchange assignment for a receiver the program does not have is
     // refused at registration, and nothing stays registered.
-    let stray = ExchangeInputAssignments::new(std::collections::BTreeMap::from([(
-        crate::exec::fragment::program::FragmentNodeId::new(7),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]));
+    let stray = fed_by_one_sender(crate::runtime::exchange::test_task(), 7);
     let submission = CompiledTaskSubmission::try_new(
         program,
         CompiledScanSources::new(),

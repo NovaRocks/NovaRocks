@@ -29,6 +29,7 @@ mod iceberg_delete_warm;
 mod iceberg_large_read;
 mod iceberg_large_schema;
 mod iceberg_manifest_pruning;
+mod iceberg_progressive_discovery;
 mod iceberg_range_reads;
 #[cfg(unix)]
 mod independent_root_target;
@@ -42,6 +43,7 @@ mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
 mod observation_records;
+mod ordered_window;
 mod paimon;
 mod preparation_capacity;
 mod query_concurrency;
@@ -88,7 +90,39 @@ mod worker_membership;
 mod write_after_worker_exit;
 mod writer_statement_actor;
 
+pub(super) fn warm_memory(
+    context: &mut crate::scenario::ScenarioContext,
+    source: &str,
+    key: &str,
+    rows: i64,
+) -> anyhow::Result<()> {
+    if !context.memory_warm {
+        return Ok(());
+    }
+    let baseline = query_lifecycle::resource_snapshot(context)?;
+    let mut session = crate::actors::sql::SqlSession::new(
+        context.sql_user(),
+        context.trino_port(),
+        context.deadline(),
+    )?;
+    let sql = format!("SELECT sum(CASE WHEN {key} > 0 THEN 1 ELSE 0 END) FROM {source}");
+    let result = session.execute(&sql)?;
+    anyhow::ensure!(
+        rows > 0 && crate::actors::sql::integer_column(&result)? == [rows],
+        "incorrect memory warmup result"
+    );
+    query_lifecycle::await_resource_convergence(context, &baseline)?;
+    context.action(format!(
+        "completed distributed warmup {sql} with {rows} rows"
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn all() -> Vec<Box<dyn Scenario>> {
+    for_memory(Default::default())
+}
+pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scenario>> {
     let mut scenarios = Vec::new();
     scenarios.extend(work_termination::scenarios());
     scenarios.extend(worker_membership::scenarios());
@@ -96,6 +130,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
+    scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
     scenarios.extend(control_rpc_progress::scenarios());
     scenarios.extend(memory_attribution::scenarios());
@@ -130,6 +165,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
         iceberg_manifest_pruning::IcebergManifestPruning::default(),
     ));
     scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergProgressiveDiscovery::default(),
+    ));
+    scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),
     ));
     scenarios.extend(distributed_writer::scenarios());
@@ -149,7 +187,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(exchange_normal_close::scenarios());
     scenarios.extend(exchange_flow::scenarios());
     scenarios.extend(preparation_capacity::scenarios());
-    scenarios.extend(execution_failure::scenarios());
+    scenarios.extend(execution_failure::scenarios(options));
     scenarios.extend(execution_failure_representation::scenarios());
     scenarios.extend(execution_failure_streaming::scenarios());
     #[cfg(unix)]

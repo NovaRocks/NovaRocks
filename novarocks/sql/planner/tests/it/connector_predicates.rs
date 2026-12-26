@@ -199,7 +199,7 @@ fn compile_with(
 fn explain(level: ExplainLevel) -> SqlCompileIntent {
     SqlCompileIntent::Explain {
         level,
-        analyze: level == ExplainLevel::Analyze,
+        analyze: matches!(level, ExplainLevel::Analyze { .. }),
     }
 }
 
@@ -262,7 +262,6 @@ fn explain_uses_the_answer_and_original_projection_of_each_self_join_scan() {
     for lines in [
         tree(&plan, ExplainLevel::Normal),
         tree(&plan, ExplainLevel::Verbose),
-        tree(&plan, ExplainLevel::Costs),
         contract,
     ] {
         assert!(
@@ -384,7 +383,7 @@ fn exact_answer_removes_only_the_offered_roots() {
 fn explain_analyze_retains_the_original_offer_after_the_profile_is_bound() {
     let completed = compile(
         "SELECT k FROM orders WHERE k IS NULL",
-        explain(ExplainLevel::Analyze),
+        explain(ExplainLevel::Analyze { verbose: false }),
         |_| Some(Answer::PruningOnly),
     );
     let plan = completed.plan();

@@ -15,18 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{Cell, PhysicalTable, TableReader, total_rows};
 use super::super::private_aggregate_concurrent::join_vector::{
     SourcePair, initial_state_inputs, publication_inputs, require_source_ids, state_inputs,
 };
 use super::distinct_fixture::{
-    Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
+    Publication, long_rows, object_paths, require_parent, retain_proof, uuid,
 };
 use super::*;
 use novarocks_observation_markers::{
     MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED, MV_AGGREGATE_SCOPE_SCAN_SKIPPED,
 };
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LEFT: &str = "aggregate_empty_join_left";
 const RIGHT: &str = "aggregate_empty_join_right";
@@ -415,33 +416,109 @@ fn independent_oracle(
     right_snapshot: i64,
     expected: [&BTreeSet<String>; 3],
 ) -> Result<()> {
-    let scala = publication
-        .render(include_str!("join_empty_scope.scala"))?
-        .replace("__RIGHT_UUID__", right_uuid)
-        .replace("__RIGHT_SNAPSHOT__", &right_snapshot.to_string())
-        .replace("__COLD_ROWS__", &COLD_ROWS.to_string());
-    run_manifest_oracle(context, fixture, "join-empty-manifests", &scala, |stdout| {
-        let rosters = [
-            manifest_paths(stdout, "MV_JOIN_EMPTY_LEFT_HISTORY ")?,
-            manifest_paths(stdout, "MV_JOIN_EMPTY_LEFT_APPEND ")?,
-            manifest_paths(stdout, "MV_JOIN_EMPTY_RIGHT_CONTEXT ")?,
-        ];
-        let witnesses: Vec<_> = stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("MV_JOIN_EMPTY_PROVED "))
-            .collect();
+    retain_proof(context, "join-empty-manifests", || {
+        let reader = TableReader::new(fixture);
+        let tables = publication.open(context, &reader, LEFT)?;
+        let left = &tables.source;
+        left.require_window(publication.source_to, publication.source_from)?;
+        let right = reader.open(context, "ns", RIGHT)?;
+        right.require_uuid(right_uuid)?;
+        right.require_head(right_snapshot)?;
+        let operand = left.long_field("operand")?;
+        let history = left.files(publication.source_from)?;
+        let to = left.files(publication.source_to)?;
+        let context_files = right.files(right_snapshot)?;
+        let mut appended = to.clone();
+        appended.retain(|path, _| !history.contains_key(path));
         ensure!(
-            witnesses.len() == 1
-                && rosters
-                    .iter()
-                    .zip(expected)
-                    .all(|(actual, expected)| actual == expected),
-            "Spark did not prove the exact two source rosters and pinned visible JOIN"
+            !history.is_empty()
+                && !appended.is_empty()
+                && !context_files.is_empty()
+                && history.keys().all(|path| to.contains_key(path)),
+            "the left window is not a pure append to the frozen history"
+        );
+        ensure!(
+            to.values().all(|file| file.deletes.is_empty()
+                && file.rows() > 0
+                && file.null_count(operand) == Some(file.rows()))
+                && context_files.values().all(|file| file.deletes.is_empty()),
+            "manifest facts do not prove the exact all-NULL left operand"
+        );
+        ensure!(
+            total_rows(history.values()) == u64::try_from(COLD_ROWS)?
+                && total_rows(appended.values()) == 1
+                && total_rows(context_files.values()) == 3,
+            "observed source rows differ from the exact JOIN fixture"
+        );
+
+        let half = COLD_ROWS / 2;
+        const STATE: [&str; 3] = ["_mv_key_0", "_mv_group_count", "_mv_state_0_0"];
+        ensure!(
+            tables.state.bag(publication.state_from, &STATE)?
+                == long_rows(&[[1, half, 0], [2, COLD_ROWS, 0]])
+                && tables.state.bag(publication.state_to, &STATE)?
+                    == long_rows(&[[1, half, 0], [2, COLD_ROWS + 2, 0]]),
+            "T lost or duplicated the right duplicate contribution to the exactly appended left row"
+        );
+        for (source, result) in [
+            (publication.source_from, publication.result_from),
+            (publication.source_to, publication.result_to),
+        ] {
+            let visible = tables.result.bag(result, &["k", "n"])?;
+            ensure!(
+                visible.len() == 2
+                    && visible == joined_distinct(left, source, &right, right_snapshot)?,
+                "the published bag at {result} differs from the JOIN of the exact two inputs"
+            );
+        }
+        let rosters = [
+            object_paths(history.keys())?,
+            object_paths(appended.keys())?,
+            object_paths(context_files.keys())?,
+        ];
+        ensure!(
+            rosters
+                .iter()
+                .zip(expected)
+                .all(|(actual, expected)| actual == expected),
+            "the manifests do not name the exact two source rosters the relay observed"
         );
         Ok((
             (),
-            json!({"witnesses": witnesses, "left_history": rosters[0], "left_append": rosters[1], "right_context": rosters[2]}),
+            json!({
+                "publication": publication, "right_snapshot": right_snapshot,
+                "left_history": rosters[0], "left_append": rosters[1], "right_context": rosters[2],
+            }),
         ))
     })
+}
+
+/// `COUNT(DISTINCT l.operand)` by `l.k` over `l JOIN r ON l.k = r.k`, computed
+/// from the stored rows of both inputs.
+fn joined_distinct(
+    left: &PhysicalTable,
+    left_snapshot: i64,
+    right: &PhysicalTable,
+    right_snapshot: i64,
+) -> Result<Vec<Vec<Cell>>> {
+    let matches = right
+        .rows(right_snapshot, &["k"])?
+        .into_iter()
+        .map(|row| row.cells[0].clone())
+        .collect::<BTreeSet<_>>();
+    let mut groups = BTreeMap::<Cell, BTreeSet<Cell>>::new();
+    for row in left.rows(left_snapshot, &["k", "operand"])? {
+        let key = &row.cells[0];
+        if *key == Cell::Null || !matches.contains(key) {
+            continue;
+        }
+        let values = groups.entry(key.clone()).or_default();
+        if row.cells[1] != Cell::Null {
+            values.insert(row.cells[1].clone());
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, values)| Ok(vec![key, Cell::Long(i64::try_from(values.len())?)]))
+        .collect()
 }

@@ -92,4 +92,14 @@ JOIN c r ON l.k = r.k
 WHERE l.v >= 20
 ORDER BY l.k;
 
+-- A read that a filter follows shows no cost. An exchange that reads the
+-- producer directly shares its receive node and shows its own transfer.
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+WITH c AS (
+    SELECT k, v, payload FROM ${case_db}.oq1c_cte_src
+)
+SELECT l.k, r.payload
+FROM c l
+CROSS JOIN c r;
+
 DROP TABLE IF EXISTS ${case_db}.oq1c_cte_src;

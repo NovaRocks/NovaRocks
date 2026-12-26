@@ -5,6 +5,13 @@ domain: [connector, iceberg]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0400
+    scope: "The resource ruling that one manifest body is charged and released before the next one is opened."
+    link: "ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md"
+  - id: ADR-0406
+    scope: "The premise that an ordinary table scan reads every kept manifest before its first split exists, and that only static predicates may skip a manifest."
+    link: "ADR-0406-discover-iceberg-files-while-splits-are-consumed.md"
 date: 2026-12-02
 provenance:
   - "discussion: 2026-12-02 static manifest pruning and historical writer semantics"

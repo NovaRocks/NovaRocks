@@ -46,5 +46,7 @@ pub type RemainingQueryWork =
 
 pub trait QueryReclaimer: Send + Sync {
     fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork);
+    /// Store a terminal inventory without declaring a local health failure.
+    fn hold(&self, query: DetachedQuery, original: Box<dyn Send>);
     fn retain(&self, query: DetachedQuery, original: Box<dyn Send>);
 }

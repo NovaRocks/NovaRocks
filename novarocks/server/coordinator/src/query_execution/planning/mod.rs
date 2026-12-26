@@ -31,7 +31,7 @@ use novarocks_query::{
     statement_workers::{WorkerRequirement, WorkerWaitError},
 };
 use novarocks_sql::compiler::{
-    OptimizerWorkerCount, SqlAnalyzeRequest, SqlCancellationObservation,
+    OptimizerWorkerCount, SqlAnalyzeRequest, SqlCancellationObservation, SqlRuleStatisticsObserver,
 };
 
 #[derive(Clone)]
@@ -89,6 +89,7 @@ pub(crate) fn sql_compile_control_from_execution(
         execution.deadline(),
         sql_cancellation_observation(execution.cancellation().clone()),
     );
+    let control = report_rule_statistics(control, execution.rule_statistics_observer().cloned());
     let control = match execution.fold_dependency_observer() {
         Some(observer) => control.with_fold_dependency_observer(Arc::clone(observer)),
         None => control,
@@ -137,10 +138,21 @@ pub(crate) fn sql_compile_control_from_statement(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
     cancellation: &QueryCancellationView,
 ) -> novarocks_sql::compiler::SqlCompileControl {
-    novarocks_sql::compiler::SqlCompileControl::new(
+    let control = novarocks_sql::compiler::SqlCompileControl::new(
         Some(context.deadline()),
         sql_cancellation_observation(cancellation.clone()),
-    )
+    );
+    report_rule_statistics(control, cancellation.rule_statistics_observer())
+}
+
+fn report_rule_statistics(
+    control: novarocks_sql::compiler::SqlCompileControl,
+    observer: Option<Arc<SqlRuleStatisticsObserver>>,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    match observer {
+        Some(observer) => control.with_rule_statistics_observer(observer),
+        None => control,
+    }
 }
 
 #[allow(
@@ -247,5 +259,67 @@ mod dependency_projection_tests {
             control.checkpoint(CompilePhase::CarrierPreflight, 0),
             Err(CompileControlError::Cancelled)
         );
+    }
+
+    /// ANALYZE plans under a stop source of its own.
+    #[tokio::test]
+    async fn a_computation_reports_its_rules_to_the_original_statement() {
+        use novarocks_query::{
+            query_control::QueryApplicationControl,
+            session_control::{QueryControlService, SessionIdentity},
+        };
+        use novarocks_workload_control::{ResultWindowClass, WorkloadConfig, WorkloadControl};
+        let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+        let session = service
+            .register_session(SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
+        workload.mark_ready().unwrap();
+        let owner = service
+            .begin_queued_governed_query_statement_with_result(
+                session.token(),
+                &workload.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+            )
+            .await
+            .unwrap();
+        let context = |cancellation| {
+            QueryExecutionContext::new(
+                novarocks_cluster_types::ClusterRole::Coordinator,
+                novarocks_query::statement_workers::testkit::statement_workers(0),
+                None,
+                cancellation,
+                SessionOptimizerSettings::default(),
+                novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            )
+        };
+        let executions = || -> u64 {
+            let totals = service.optimizer_rule_totals().unwrap().snapshot();
+            totals.iter().map(|(_, record)| record.executions).sum()
+        };
+        let plan = |execution: &QueryExecutionContext| {
+            let before = executions();
+            crate::query_execution::tests::complete_observed_fixture(
+                &[&crate::fixtures::functions::Value],
+                "SELECT a FROM (VALUES 1, 2) AS t(a) ORDER BY a LIMIT 1",
+                SessionOptimizerSettings::default(),
+                sql_compile_control_from_execution(execution),
+            );
+            executions() - before
+        };
+        let statement = context(owner.query_cancellation());
+        let stop = QueryCancellationSource::new();
+        assert!(plan(&statement) > 0);
+        assert_eq!(plan(&context(stop.view())), 0);
+        assert!(plan(&context(stop.view()).with_rule_statistics_of(&statement)) > 0);
+        let _ = owner.protocol_fail();
     }
 }

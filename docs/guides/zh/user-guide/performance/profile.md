@@ -46,6 +46,9 @@ EXPLAIN ANALYZE SELECT sum(v) FROM lake.plan_demo.l WHERE k BETWEEN 1 AND 2;
 
 | 可搜索的指标 | 示例 | 含义 |
 |---|---:|---|
+| `ConnectorManifestsSelected` | 1 | 选中一份要读取的清单 |
+| `ConnectorManifestsPrunedByStaticPredicate` | 0 | 查询条件没有排除清单 |
+| `ConnectorManifestsPrunedByDynamicFilter` | 0 | 动态过滤没有排除清单 |
 | `ConnectorFilesConsidered` | 1 | 协调节点检查了一个候选文件 |
 | `ConnectorWholeFilesPruned` | 0 | 没有排除整个文件 |
 | `ConnectorSplitsEmitted` | 1 | 生成一份扫描工作 |

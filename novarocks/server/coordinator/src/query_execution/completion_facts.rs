@@ -38,7 +38,6 @@ pub(crate) use planning_cpu::{
     ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
 };
 pub(crate) use system_source::{PreparedShowQuery, ShowInput};
-use view_storage::authorization::MvReadAuthorization;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) use connector_source::CoordinatorCompletionCustody;
@@ -128,13 +127,8 @@ impl CompletionFactOwners {
         mut self,
         catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         policy: novarocks_functions::ConstantValidation,
-        authorization: Option<Arc<dyn MvReadAuthorization>>,
     ) -> Self {
-        self.view_read_functions = Some(view_storage::ViewReadFunctions {
-            catalog,
-            policy,
-            authorization,
-        });
+        self.view_read_functions = Some(view_storage::ViewReadFunctions { catalog, policy });
         self
     }
 
@@ -211,7 +205,6 @@ pub(crate) struct StatementFactScope {
     bindings: Arc<QueryTableBindingStore>,
     connector_context: ConnectorRequestContext,
     current_catalog: Option<Arc<str>>,
-    query_observer_principal: Option<Arc<str>>,
     capacity: QueryResultCapacityBinding,
     planning: Option<StatementPlanningInputs>,
     #[cfg(novarocks_dev_controls)]
@@ -241,11 +234,6 @@ impl StatementFactScope {
         self
     }
 
-    pub(crate) fn with_query_observer_principal(mut self, principal: Option<Arc<str>>) -> Self {
-        self.query_observer_principal = principal;
-        self
-    }
-
     pub(crate) fn binding_only(
         view_owners: &novarocks_query::admitted_query_context::ViewOwners,
         bindings: Arc<QueryTableBindingStore>,
@@ -266,7 +254,6 @@ impl StatementFactScope {
             bindings,
             connector_context,
             current_catalog: current_catalog.map(Arc::from),
-            query_observer_principal: None,
             capacity,
             planning: None,
             #[cfg(novarocks_dev_controls)]
@@ -392,10 +379,6 @@ impl CoordinatorCatalogFacts {
         .await
     }
 
-    pub(crate) fn restrict_mv_data(&self) -> bool {
-        self.owners.connector_control.restrict_materialized_views()
-    }
-
     fn materializer(
         &self,
     ) -> Result<
@@ -414,7 +397,6 @@ impl CoordinatorCatalogFacts {
             self.scope.query_local_overlays.clone(),
         )
         .with_catalog_application(self.owners.catalog_application.as_deref())
-        .with_mv_restriction(self.restrict_mv_data())
         .with_local_views(self.local_views.clone()?)
         .with_system_relations(self.owners.system_relations().clone()))
     }
@@ -439,8 +421,17 @@ fn statement_access(
     owners: &CompletionFactOwners,
     scope: &StatementFactScope,
 ) -> Result<novarocks_access_control::StatementAccess, SqlCompileError> {
-    let novarocks_connector_types::OperationIdentity::Statement(subject) =
-        scope.connector_context.identity()
+    caller_access(
+        &scope.connector_context,
+        owners.connector_control.access_control(),
+    )
+}
+
+pub(crate) fn caller_access(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
+) -> Result<novarocks_access_control::StatementAccess, SqlCompileError> {
+    let novarocks_connector_types::OperationIdentity::Statement(subject) = context.identity()
     else {
         return Err(SqlCompileError::InvalidRequest(
             "Statement relation access requires an authenticated caller".into(),
@@ -448,7 +439,7 @@ fn statement_access(
     };
     Ok(novarocks_access_control::StatementAccess {
         subject: subject.clone(),
-        policy: owners.connector_control.access_control(),
+        policy,
     })
 }
 
@@ -501,7 +492,7 @@ pub(crate) async fn check_access_record(
     use novarocks_sql::compiler::{AccessTarget, CheckSubject};
     let subject = match &read.context.subject {
         CheckSubject::Statement => &access.subject,
-        CheckSubject::Owner(owner) => owner,
+        CheckSubject::Explicit(subject) => subject,
     };
     let delegated = read.context.delegated;
     let (catalog, action) = match &read.target {
@@ -580,26 +571,6 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 target.as_ref().unwrap_or(read),
             )
             .await?;
-        }
-        if self.restrict_mv_data() {
-            for read in relations {
-                let Some(target) = read.relation() else {
-                    continue;
-                };
-                if crate::catalog_application::query_catalog::relation::is_mv_data_read(
-                    &self.scope.bindings,
-                    &target.relation,
-                )
-                .await?
-                {
-                    return Err(SqlCompileError::access(
-                        novarocks_access_control::AccessError::NotSupported(
-                            crate::mv::domain::iceberg_guard::MV_DATA_UNAVAILABLE.into(),
-                        ),
-                        read.span,
-                    ));
-                }
-            }
         }
         Ok(())
     }

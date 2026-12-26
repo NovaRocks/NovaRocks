@@ -256,7 +256,10 @@ impl<'a> PureOverloadDeclaration<'a> {
                 .overload_profile(&entry.identity.implementation.overload)
                 .unwrap_or(entry.profile.as_ref());
         }
-        self.attachment.metadata_owner.as_ref()
+        self.attachment
+            .owner
+            .overload_profile(&self.implementation().overload)
+            .unwrap_or(self.attachment.metadata_owner.as_ref())
     }
 
     pub fn checked_installation(&self) -> Option<&'a CheckedPureInstallation> {
@@ -1464,44 +1467,72 @@ struct ScalarHigherOrderOwner<O>(Arc<RegisteredOwner<O>>);
 struct AggregateOwner<O>(Arc<RegisteredOwner<O>>);
 struct AggregateWindowOwner<O>(Arc<RegisteredOwner<O>>);
 
-struct AggregateOverloadOwners<W, A> {
-    window: AggregateWindowOwner<W>,
-    ordinary: AggregateOwner<A>,
-    implementations: Arc<[PureImplementationDeclaration]>,
+type AggregateWindowFactory =
+    dyn FnOnce(Arc<FunctionBindingDeclaration>) -> Arc<dyn InstalledPureOwner>;
+
+/// Carries an aggregate implementation without erasing its preparation checks.
+pub struct PureAggregateWindowRoute {
+    implementation: PureImplementationDeclaration,
+    declaration: Arc<FunctionBindingDeclaration>,
+    build: Box<AggregateWindowFactory>,
+}
+impl PureAggregateWindowRoute {
+    pub fn try_new<O>(key: &FunctionOverloadId, owner: Arc<O>) -> Result<Self, PureCatalogError>
+    where
+        O: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static,
+    {
+        let (registered, implementations) =
+            register_owner(owner, &[PureKernelAbi::AggregateWindowV1])?;
+        let implementation = implementations
+            .iter()
+            .find(|item| &item.overload == key)
+            .ok_or_else(|| {
+                PureCatalogError::ImplementationCoverage(
+                    registered.declaration.function_id().clone(),
+                )
+            })?
+            .clone();
+        Ok(Self {
+            implementation,
+            declaration: registered.declaration.clone(),
+            // The checked loan uses pointer identity. Build the typed owner
+            // from the catalog's one declaration after coverage validation.
+            build: Box::new(move |declaration| {
+                Arc::new(AggregateWindowOwner(Arc::new(RegisteredOwner {
+                    owner: registered.owner.clone(),
+                    declaration,
+                    aggregate_admission: None,
+                })))
+            }),
+        })
+    }
 }
 
-impl<W, A> AggregateOverloadOwners<W, A>
-where
-    W: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static,
-    A: PureFunctionMetadataOwner + PureAggregateImplementation + 'static,
-{
+/// Typed aggregate owners sharing a binding declaration may implement different
+/// overloads even when they have the same ABI. Route only by the selected key.
+struct AggregateOverloadOwners {
+    routes: Box<[(FunctionOverloadId, Arc<dyn InstalledPureOwner>)]>,
+}
+
+impl AggregateOverloadOwners {
     fn select(
         &self,
         overload: &FunctionOverloadId,
     ) -> Result<&dyn InstalledPureOwner, FunctionSpecializationFailure> {
-        let implementation = self
-            .implementations
-            .binary_search_by(|item| item.overload.cmp(overload))
-            .map(|index| &self.implementations[index])
-            .map_err(|_| wrong_options())?;
-        match implementation.abi {
-            PureKernelAbi::AggregateV1 => Ok(&self.ordinary),
-            PureKernelAbi::AggregateWindowV1 => Ok(&self.window),
-            _ => Err(wrong_options()),
-        }
+        self.routes
+            .binary_search_by(|(key, _)| key.cmp(overload))
+            .map(|index| self.routes[index].1.as_ref())
+            .map_err(|_| wrong_options())
     }
 }
-impl<W, A> InstalledPureOwner for AggregateOverloadOwners<W, A>
-where
-    W: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static,
-    A: PureFunctionMetadataOwner + PureAggregateImplementation + 'static,
-{
+impl InstalledPureOwner for AggregateOverloadOwners {
     fn checked_aggregate_adapter(&self) -> Option<Arc<dyn InstalledPureOwner>> {
-        Some(Arc::new(Self {
-            window: AggregateWindowOwner(self.window.0.with_prepared_aggregate_admission()),
-            ordinary: AggregateOwner(self.ordinary.0.with_prepared_aggregate_admission()),
-            implementations: self.implementations.clone(),
-        }))
+        let routes = self
+            .routes
+            .iter()
+            .map(|(key, owner)| Some((key.clone(), owner.checked_aggregate_adapter()?)))
+            .collect::<Option<Box<[_]>>>()?;
+        Some(Arc::new(Self { routes }))
     }
 
     fn checked_installation(
@@ -2771,15 +2802,25 @@ impl FunctionDefinition {
                 registered.declaration.function_id().clone(),
             ));
         }
-        let owner = Arc::new(AggregateOverloadOwners {
-            window: AggregateWindowOwner(registered.clone()),
-            ordinary: AggregateOwner(Arc::new(RegisteredOwner {
+        let grouped: Arc<dyn InstalledPureOwner> =
+            Arc::new(AggregateOwner(Arc::new(RegisteredOwner {
                 declaration: registered.declaration.clone(),
                 owner: ordinary,
                 aggregate_admission: None,
-            })),
-            implementations: implementations.clone(),
-        });
+            })));
+        let both: Arc<dyn InstalledPureOwner> = Arc::new(AggregateWindowOwner(registered.clone()));
+        let routes = implementations
+            .iter()
+            .map(|entry| {
+                let adapter = if entry.abi == PureKernelAbi::AggregateV1 {
+                    &grouped
+                } else {
+                    &both
+                };
+                (entry.overload.clone(), adapter.clone())
+            })
+            .collect();
+        let owner = Arc::new(AggregateOverloadOwners { routes });
         attach_definition(
             name,
             visibility,
@@ -2787,6 +2828,56 @@ impl FunctionDefinition {
             implementations,
             owner,
             Some(legacy),
+            &[],
+        )
+    }
+
+    /// Install one checked aggregate-window adapter for each overload. All
+    /// implementations must agree with the resolver's full declaration.
+    pub fn try_new_pure_aggregate_window_routes<O>(
+        name: impl AsRef<str>,
+        visibility: FunctionVisibility,
+        binding: Arc<O>,
+        routes: impl IntoIterator<Item = PureAggregateWindowRoute>,
+    ) -> Result<Self, PureCatalogError>
+    where
+        O: PureFunctionMetadataOwner
+            + PureAggregateWindowImplementation
+            + AggregateSignatureResolver
+            + 'static,
+    {
+        let (registered, implementations) =
+            register_owner(binding.clone(), &[PureKernelAbi::AggregateWindowV1])?;
+        let mut routes = routes.into_iter().collect::<Vec<_>>();
+        routes.sort_unstable_by(|a, b| a.implementation.overload.cmp(&b.implementation.overload));
+        if routes.len() != implementations.len()
+            || routes
+                .iter()
+                .zip(implementations.iter())
+                .any(|(route, expected)| {
+                    &route.implementation != expected || route.declaration != registered.declaration
+                })
+        {
+            return Err(PureCatalogError::ImplementationCoverage(
+                registered.declaration.function_id().clone(),
+            ));
+        }
+        let routes = routes
+            .into_iter()
+            .map(|route| {
+                (
+                    route.implementation.overload,
+                    (route.build)(registered.declaration.clone()),
+                )
+            })
+            .collect();
+        attach_definition(
+            name,
+            visibility,
+            registered,
+            implementations,
+            Arc::new(AggregateOverloadOwners { routes }),
+            Some(binding),
             &[],
         )
     }

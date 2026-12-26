@@ -22,7 +22,7 @@ use super::ExecutorStep;
 use crate::api::*;
 use futures::{FutureExt, future::Shared};
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryFailureReason,
+    AttemptActivationIdentity, AttemptComputationCut, QueryFailureReason,
 };
 use novarocks_execution_types::{
     ResultPacketSequence, SafeDetail, TaskIdentity, failure::FailureProjection,
@@ -55,11 +55,6 @@ struct SegmentState {
 /// A projection implemented by the original observation owner at composition.
 /// It may report only observations actually published by that owner.
 pub trait ConsumerObservationPort: Send + Sync {
-    fn diagnostics(
-        &self,
-        activation: AttemptActivationIdentity,
-        deadline: MonotonicInstant,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
     fn convergence(
         &self,
         activation: AttemptActivationIdentity,
@@ -262,6 +257,7 @@ pub struct ConsumerExecutor {
     plan: Option<PlanSeal>,
     capacity: Option<NonZeroUsize>,
     internal_mode: bool,
+    statement: Option<Arc<crate::cancellation::StatementDecision>>,
     state: Mutex<State>,
     source: AsyncMutex<Option<Box<dyn LogicalFactSource>>>,
     observations: Option<Arc<dyn ConsumerObservationPort>>,
@@ -294,6 +290,17 @@ impl ConsumerExecutor {
             Some(output),
             observations,
         ))
+    }
+    pub(crate) fn with_client_statement(
+        mut self,
+        statement: Option<Arc<crate::cancellation::StatementDecision>>,
+    ) -> Self {
+        if self.carrier.is_some_and(|carrier| {
+            carrier.kind == novarocks_result_types::RootOutputKind::ClientRows
+        }) {
+            self.statement = statement;
+        }
+        self
     }
     pub fn new_internal(
         activation: AttemptActivationIdentity,
@@ -373,6 +380,7 @@ impl ConsumerExecutor {
             plan,
             capacity,
             internal_mode,
+            statement: None,
             state: Mutex::new(State {
                 next: 1,
                 source_id: None,
@@ -1234,10 +1242,8 @@ impl ConsumerExecutor {
         owner: impl std::ops::Deref<Target = Self> + Send + Sync + 'a,
         effect: ConsumerEffect,
     ) -> Result<ExecutorStep<'a, ConsumerFact>, QueryExecutionError> {
-        if !matches!(
-            effect,
-            ConsumerEffect::PublishDiagnostics { .. } | ConsumerEffect::PublishConvergence { .. }
-        ) && let Some(error) = owner.lock().supervision.clone()
+        if !matches!(effect, ConsumerEffect::PublishConvergence { .. })
+            && let Some(error) = owner.lock().supervision.clone()
         {
             return Err(error);
         }
@@ -1274,26 +1280,6 @@ impl ConsumerExecutor {
                         }
                         state.end_slot = Some(slot);
                         Ok(ConsumerFact::EndSlotReady)
-                    }
-                    .await;
-                    result.unwrap_or_else(ConsumerFact::Failed)
-                })));
-            }
-            ConsumerEffect::PublishDiagnostics {
-                activation,
-                deadline,
-            } => {
-                return Ok(ExecutorStep::Wait(Box::pin(async move {
-                    let result: Result<_, QueryExecutionError> = async {
-                        owner
-                            .observations
-                            .as_ref()
-                            .ok_or_else(|| {
-                                protocol("original diagnostic publication owner is not configured")
-                            })?
-                            .diagnostics(activation, deadline)
-                            .await?;
-                        Ok(ConsumerFact::DiagnosticsPublished)
                     }
                     .await;
                     result.unwrap_or_else(ConsumerFact::Failed)
@@ -1455,7 +1441,7 @@ impl ConsumerExecutor {
                 Ok(ConsumerFact::Applied)
             }
             ConsumerEffect::PublishFailure(error) => {
-                let (completion, failure, internal) = {
+                let (completion, failure, internal, exposed) = {
                     let mut state = owner.lock();
                     if let Some(error) = &state.supervision {
                         return Err(error.clone());
@@ -1474,12 +1460,20 @@ impl ConsumerExecutor {
                         .as_mut()
                         .filter(|original| original.ready_issued.is_none())
                         .map(|original| InternalFailureNotice::reserve(original, error.clone()));
-                    (completion, failure, internal)
+                    (completion, failure, internal, state.exposed)
                 };
                 if let Some(reply) = completion {
                     let _ = reply.send(Err(error));
                 }
                 if let Some((failure, original)) = failure {
+                    // Startup and Internal failures still belong to their original
+                    // recipients. Only an exposed, uncommitted row stream reports
+                    // a final failure to the statement before waking its reader.
+                    if exposed && let Some(statement) = &owner.statement {
+                        statement.fail(crate::session_outcome::governed_query_execution_error(
+                            original.clone(),
+                        ));
+                    }
                     notify_original_failure(&failure, original);
                 }
                 if let Some(original) = internal {

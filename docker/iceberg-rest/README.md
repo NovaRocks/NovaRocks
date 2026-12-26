@@ -41,6 +41,10 @@ source "$fixture/runtime/local/env.sh"
 `spark-sql.sh` 的无参入口使用生成的 Iceberg v3 示例。传入文件时执行该文件原文。
 Spark 和容器内 Trino 走所选 Compose 网络，宿主 FE/BE 走生成的宿主地址。
 
+只运行默认用例时可以不准备 Spark。给 `provision.sh` 加 `--without-spark`，并在上面的
+`up` 命令末尾写明 `rest rest-mv`，MinIO 随依赖启动。这样生成的 `compose.env` 没有
+`SPARK_IMAGE`。运行依赖 Spark 的显式用例前，按完整命令重新准备。
+
 使用相同 Compose 参数执行 `ps` 查看服务。维护者在升级窗口先执行 `down`
 保留卷，再按新镜像供给结果执行 `up -d --wait`。清理工作树生成文件可单独执行，
 共享容器和数据归共享项目。

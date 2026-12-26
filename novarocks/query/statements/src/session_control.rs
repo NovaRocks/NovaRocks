@@ -33,8 +33,8 @@ pub use background_source::{
 pub(crate) use statement_action::StatementProgressCursor;
 pub use statement_action::{
     BackgroundActionResultGuard, GovernedStatementAction, GovernedStatementResidual,
-    StatementActionAttempt, StatementActionFailure, StatementActionReady, StatementActionReceipt,
-    StatementActionValue, StatementActionWaitError, StatementActionWaiter,
+    ResidualDisposition, StatementActionAttempt, StatementActionFailure, StatementActionReady,
+    StatementActionReceipt, StatementActionValue, StatementActionWaitError, StatementActionWaiter,
     StatementCommandCompletion, StatementCommandRowCount, StatementCompletionProjection,
 };
 #[doc(hidden)]
@@ -328,13 +328,25 @@ impl std::fmt::Display for GovernedQueryStatementBeginError {
 
 impl std::error::Error for GovernedQueryStatementBeginError {}
 
+#[doc(hidden)]
+pub enum StatementCutTarget<'a> {
+    Exact(Option<&'a Arc<StatementActionSource>>),
+    Command,
+}
+
+#[doc(hidden)]
+pub struct StatementCutReceipt {
+    pub cut: crate::cancellation::StatementCut,
+    pub source: Option<Arc<StatementActionSource>>,
+}
+
 pub trait QueryControlPort: Send + Sync + 'static {
     fn termination_timeout(&self) -> std::time::Duration;
     fn cut_statement(
         &self,
         decision: &Arc<crate::cancellation::StatementDecision>,
-        source: Option<&Arc<StatementActionSource>>,
-    ) -> Option<crate::cancellation::StatementCut>;
+        target: StatementCutTarget<'_>,
+    ) -> Option<StatementCutReceipt>;
 
     #[doc(hidden)]
     fn client_query_lifecycle(&self) -> Option<&dyn ClientQueryLifecyclePort> {
@@ -525,7 +537,24 @@ impl QueryControlService {
         decision: &Arc<crate::cancellation::StatementDecision>,
         source: Option<&Arc<StatementActionSource>>,
     ) -> Option<crate::cancellation::StatementCut> {
-        self.port.cut_statement(decision, source)
+        self.port
+            .cut_statement(decision, StatementCutTarget::Exact(source))
+            .map(|receipt| receipt.cut)
+    }
+
+    /// Transfer the bound source together with the command's original Join.
+    pub fn cut_command(
+        &self,
+        decision: &Arc<crate::cancellation::StatementDecision>,
+    ) -> Option<(
+        crate::cancellation::StatementCut,
+        Option<crate::reclaim::RemainingQueryWork>,
+    )> {
+        let receipt = self
+            .port
+            .cut_statement(decision, StatementCutTarget::Command)?;
+        let work = receipt.source.map(|source| source.cleanup(self.clone()));
+        Some((receipt.cut, work))
     }
 
     pub fn mint_client_query_id(&self) -> ClientQueryId {
@@ -563,6 +592,13 @@ impl QueryControlService {
         self.port
             .client_query_lifecycle()
             .ok_or(QueryControlError::ClientQueryLifecycleUnavailable)
+    }
+
+    /// What the optimizer rules of this process cost since startup.
+    pub fn optimizer_rule_totals(
+        &self,
+    ) -> Result<&crate::optimizer_rules::OptimizerRuleTotals, QueryControlError> {
+        Ok(self.client_query_lifecycle()?.optimizer_rule_totals())
     }
 
     pub fn statement_execution_writer(
@@ -2030,8 +2066,8 @@ impl QueryControlPort for TestQueryControlPort {
     fn cut_statement(
         &self,
         _decision: &Arc<crate::cancellation::StatementDecision>,
-        _source: Option<&Arc<StatementActionSource>>,
-    ) -> Option<crate::cancellation::StatementCut> {
+        _target: StatementCutTarget<'_>,
+    ) -> Option<StatementCutReceipt> {
         None
     }
 
@@ -2142,6 +2178,14 @@ pub struct StatementRequestGuard<'a> {
 }
 
 impl StatementMemoryControl {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn statement_token(&self) -> Option<StatementToken> {
+        match &self.root {
+            MemoryRoot::Statement(_, token) => Some(*token),
+            MemoryRoot::Independent(_) => None,
+        }
+    }
+
     pub(crate) fn request(
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,

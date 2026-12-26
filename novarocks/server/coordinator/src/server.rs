@@ -549,13 +549,9 @@ fn build_coordinator_query_session_factory_from_role_products(
     let view_command_executor =
         core_capabilities::view_command_executor(core_capabilities::ViewCommandPorts::new(
             Arc::clone(&function_catalog),
-            Arc::clone(&catalog_service),
-            Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control),
-            connector_control_host.user_groups(),
             Arc::clone(&products.view_service),
             host.constant_policy(),
-            products.system_relations.clone(),
             host.required_constant_interpreter().sealed_functions(),
         ));
     let iceberg_ref_command_executor = core_capabilities::iceberg_ref_command_executor(
@@ -1790,6 +1786,11 @@ mod tests {
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
+            // A held write and an independent Action must both be admitted.
+            .with_statement_limits(novarocks_workload_control::WorkloadConfig {
+                query_concurrency_limit: 2,
+                ..crate::workload::original_owner_test_workload()
+            })
             .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory)
             .with_session_property_registry_for_test(Arc::new(
                 SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(

@@ -41,6 +41,7 @@ use crate::loaded_table::{
     IcebergRestVendedS3LeaseRefresher, IcebergVendedCredentialLeaseSeed,
     IcebergVendedS3RenewalCapability,
 };
+use crate::read_snapshot::manifest_jobs::ManifestJobs;
 use crate::resources::IcebergMetadataResources;
 
 #[cfg(test)]
@@ -282,6 +283,9 @@ pub struct IcebergMetadataContext {
     /// Proven-committed drops awaiting collection. Generation-local and
     /// bounded; retired with the generation.
     drop_cleanup: Arc<crate::catalog_control::drop_cleanup::DropCleanupQueue>,
+    /// Parallel manifest reads of this generation. `None` reads in place.
+    planning_manifests: Option<ManifestJobs>,
+    scan_manifests: Option<ManifestJobs>,
     /// Opaque per-generation cache identity. It is local-only and prevents
     /// two catalog generations in one query scope from sharing a table view.
     attempt_metadata_cache_owner: u64,
@@ -291,6 +295,16 @@ pub struct IcebergMetadataContext {
 impl IcebergMetadataContext {
     pub(crate) fn parquet_read_defaults(&self) -> crate::catalog_config::IcebergCatalogReadConfig {
         self.control_state.configuration().read
+    }
+
+    /// Statistics read while a statement is planned.
+    pub(crate) fn planning_manifest_jobs(&self) -> Option<&ManifestJobs> {
+        self.planning_manifests.as_ref()
+    }
+
+    /// Files observed when a scan opens, including materialized-view targets.
+    pub(crate) fn scan_manifest_jobs(&self) -> Option<&ManifestJobs> {
+        self.scan_manifests.as_ref()
     }
 
     /// Construct one fully local connector generation.  REST and HMS client
@@ -408,7 +422,15 @@ impl IcebergMetadataContext {
             control_state.configuration(),
             &catalog,
         )?;
+        let manifest_jobs = |concurrency: u32| {
+            (concurrency != 0).then(|| {
+                ManifestJobs::new(resources.catalog_runtime().clone(), concurrency as usize)
+            })
+        };
+        let concurrency = control_state.configuration().manifest_reads;
         Ok(Self {
+            planning_manifests: manifest_jobs(concurrency.planning),
+            scan_manifests: manifest_jobs(concurrency.split_manager),
             control_state,
             resources,
             novarocks_catalog,
@@ -425,6 +447,8 @@ impl IcebergMetadataContext {
         novarocks_catalog: Arc<dyn crate::catalog::NovaRocksCatalog>,
     ) -> Self {
         Self {
+            planning_manifests: None,
+            scan_manifests: None,
             control_state,
             resources,
             novarocks_catalog,

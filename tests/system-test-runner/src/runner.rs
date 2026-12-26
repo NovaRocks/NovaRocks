@@ -1,5 +1,6 @@
 // Design: ADR-0314 (docs/adr/ADR-0314-dispatch-system-scenarios-from-native-declarations.md)
 mod inputs;
+pub(crate) mod memory_trials;
 
 use crate::cli::Cli;
 use crate::config::RunnerConfig;
@@ -116,6 +117,9 @@ pub(crate) fn read_only_topology(
 }
 
 pub fn run(cli: Cli, build: crate::build_information::BuildInformation) -> Result<()> {
+    if cli.memory.trial == Some(crate::cli::Trial::Pair) && !cli.check_run_inputs {
+        return memory_trials::run(cli, build);
+    }
     run_dispatch(cli, build)
 }
 
@@ -128,7 +132,8 @@ fn run_dispatch_with_reference_resolver(
     build: crate::build_information::BuildInformation,
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
 ) -> Result<()> {
-    run_with_registry(cli, build, &scenarios::all(), resolver)
+    let registry = scenarios::for_memory(cli.memory);
+    run_with_registry(cli, build, &registry, resolver)
 }
 
 fn run_with_registry(
@@ -136,6 +141,16 @@ fn run_with_registry(
     build: crate::build_information::BuildInformation,
     scenarios: &[Box<dyn Scenario>],
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
+) -> Result<()> {
+    run_registry(cli, build, scenarios, resolver, None)
+}
+
+fn run_registry(
+    cli: Cli,
+    build: crate::build_information::BuildInformation,
+    scenarios: &[Box<dyn Scenario>],
+    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
+    peer: Option<memory_trials::Peer>,
 ) -> Result<()> {
     validate_features(scenarios)?;
     if cli.list || cli.list_default {
@@ -196,6 +211,20 @@ fn run_with_registry(
         return Ok(());
     }
 
+    let mut memory_inputs = Vec::new();
+    for scenario in batches.iter().flat_map(|b| &b.scenarios) {
+        let roles = scenario.memory_trial_inputs()?;
+        if roles.is_empty() {
+            continue;
+        }
+        let copies = if cli.memory.trial == Some(crate::cli::Trial::Pair) {
+            2
+        } else {
+            1
+        };
+        let host = memory_trials::resources::check(&roles, copies)?;
+        memory_inputs.push(serde_json::json!({"member":scenario.name(),"host":host}));
+    }
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut checks = inputs::Checks::default();
     checks.select(batches[0].scenarios[0], "runner configuration");
@@ -205,10 +234,13 @@ fn run_with_registry(
             validate_run_inputs(&batches, &config, &repository, &mut checks)?;
             checks.preflight(&repository, &batches)
         })();
-        let document = match &result {
+        let mut document = match &result {
             Ok(bindings) => serde_json::json!({"selection":selection, "bindings":bindings}),
             Err(error) => serde_json::json!({"selection":selection, "issue":checks.issue(error)}),
         };
+        if !memory_inputs.is_empty() {
+            document["memory_inputs"] = serde_json::json!(memory_inputs);
+        }
         println!("{document}");
         return result.map(drop);
     }
@@ -221,6 +253,13 @@ fn run_with_registry(
         .then(|| validate_run_inputs(&batches, &config, &repository, &mut checks))
         .transpose()?;
     let artifact_root = config.artifact_root.clone();
+    if !memory_inputs.is_empty() {
+        fs::create_dir_all(&artifact_root)?;
+        fs::write(
+            artifact_root.join("memory-inputs.json"),
+            serde_json::to_vec_pretty(&memory_inputs)?,
+        )?;
+    }
     let mut invocation = SystemInvocation::begin(
         &artifact_root,
         batches
@@ -253,6 +292,12 @@ fn run_with_registry(
         }
     };
     config.reference = reference;
+    if let Some(peer) = peer {
+        if let Err(error) = peer.bound(config.timeout) {
+            return fail_invocation(&mut invocation, "paired-preflight", error);
+        }
+        config.peer = Some(peer);
+    }
     let mut index = 0;
     for batch in batches {
         config.launch_profile = batch.profile;
@@ -386,6 +431,10 @@ pub(crate) fn validate_features(scenarios: &[Box<dyn Scenario>]) -> Result<()> {
         anyhow::ensure!(
             artifact_directories.insert(artifact_directory(name)),
             "System scenario {name} uses a shared artifact directory",
+        );
+        anyhow::ensure!(
+            scenario.is_explicit_stage() || !scenario.declaration().fixture.uses_spark(),
+            "default System scenario {name} depends on Spark; assert the stored objects directly or make it explicit",
         );
     }
     Ok(())
@@ -836,6 +885,8 @@ fn run_one_inner(
         launch_profile: config.launch_profile,
         build: config.build,
     });
+    context.memory_peer = config.peer.clone();
+    context.memory_warm = config.memory_warm;
     context.action(if public_readiness {
         "public information and SQL topology verified with management denied"
     } else {

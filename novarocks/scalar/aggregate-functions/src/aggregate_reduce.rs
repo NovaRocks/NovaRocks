@@ -197,11 +197,15 @@ impl Kernel {
     }
 }
 impl FrameFold for Kernel {
+    type Frame = State;
+    type Prefix = ();
     fn frame(
         &self,
         logical: &[WindowChannel],
         rows: &[usize],
         allocator: &Allocator,
+        _: &Arc<dyn AggregateStateAllocator>,
+        _: &mut Option<Self::Prefix>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<State, KernelFailure> {
         let mut state = State::new(allocator.clone());
@@ -215,9 +219,13 @@ impl FrameFold for Kernel {
         }
         Ok(state)
     }
+    fn saved_bytes(&self, state: &State) -> usize {
+        self.retained_bytes(state)
+    }
     fn output<'a>(
         &self,
-        states: impl ExactSizeIterator<Item = &'a State>,
+        states: impl ExactSizeIterator<Item = &'a State> + Clone,
+        _: &Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
         self.emit(states, work)

@@ -192,7 +192,7 @@ impl Parser<'_> {
         let name = self.word()?;
         let mut signature = TypeSignature::simple(name.clone());
         match name.as_str() {
-            "array" => {
+            "array" | "qdigest" => {
                 self.expect('(')?;
                 signature.arguments.push(TypeArgument::Type(self.ty()?));
                 self.expect(')')?;
@@ -283,7 +283,8 @@ impl Parser<'_> {
                 }
             }
             "unknown" | "boolean" | "tinyint" | "smallint" | "integer" | "bigint" | "real"
-            | "double" | "varbinary" | "uuid" | "date" | "json" | "variant" => {}
+            | "double" | "varbinary" | "HyperLogLog" | "tdigest" | "uuid" | "date" | "json"
+            | "variant" => {}
             _ => bail!("unsupported Trino type: {name}"),
         }
         signature.validate()?;

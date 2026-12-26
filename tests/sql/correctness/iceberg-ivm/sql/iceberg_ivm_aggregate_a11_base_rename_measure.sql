@@ -43,15 +43,10 @@ REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 SELECT region, c_amount, s FROM agg_mv_${uuid0} ORDER BY region;
 
 -- query 4
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-agg-measure-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.orders RENAME COLUMN amount TO gross_amount;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'orders' rename-column amount gross_amount
 
 -- query 5
 -- @skip_result_check=true
@@ -73,7 +68,8 @@ GROUP BY region
 ORDER BY region;
 
 -- query 9
--- @result_contains=MV_ORIGINAL_AGGREGATE_STORAGE_RETAINED
+-- The view cannot be read, so give its exact storage metadata a fixed table name.
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
 probe="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py"
 target="$(python3 "$probe" '${iceberg_rest_uri}' 'ns_${uuid0}' 'agg_mv_${uuid0}')"
@@ -88,21 +84,18 @@ record = "novarocks.doc.v2.record.novarocks.mv~publication"
 assert [snap for snap in metadata["snapshots"] if record in snap["summary"]] == [current]
 assert current["summary"][record].startswith("2.")
 '
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-retained-XXXXXX.scala")"
-trap 'rm -f "$script"' EXIT
-cat > "$script" <<SPARK_SCALA
-try {
-  val rows = spark.sql("SELECT region, c_amount, s FROM ice_rest.ns_${uuid0}.$storage ORDER BY region")
-    .collect().toVector.map(row => (row.getString(0), row.getLong(1), row.getLong(2)))
-  require(rows == Vector(("east", 2L, 30L), ("west", 1L, 5L)), rows.toString)
-  println("MV_ORIGINAL_AGGREGATE_STORAGE_RETAINED")
-} catch {
-  case error: Throwable => error.printStackTrace(); System.exit(1)
-}
-SPARK_SCALA
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script"
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ns_${uuid0}' "$storage" register retained_${uuid0}
 
 -- query 10
+-- The original rows remain in the storage.
+SELECT region, c_amount, s FROM ice_rest.ns_${uuid0}.retained_${uuid0} ORDER BY region;
+
+-- query 11
+-- @cleanup=true
+-- @skip_result_check=true
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ns_${uuid0}' retained_${uuid0} drop --if-exists
+
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW agg_mv_${uuid0};

@@ -16,6 +16,7 @@
 // under the License.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use novarocks_connector_types::{ConnectorError, Domain, Range, TupleDomain};
 
@@ -33,16 +34,16 @@ use super::partition_types::legal_partition_type_join;
 mod projection;
 pub(crate) use projection::{project_partition, promote};
 
-/// The partition values that can satisfy one scan's static predicate, kept
-/// per partition spec for as long as the scan is being planned.
-pub(crate) struct PartitionProjections<'scan> {
-    schema: &'scan Schema,
+/// The partition values that can satisfy one predicate of a scan, kept per
+/// partition spec for as long as the scan selects manifests and files.
+pub(crate) struct PartitionProjections {
+    schema: Arc<Schema>,
     version: FormatVersion,
-    predicate: &'scan TupleDomain<IcebergColumnHandle>,
+    predicate: Arc<TupleDomain<IcebergColumnHandle>>,
     specs: BTreeMap<i32, SpecProjection>,
     /// Manifest bounds can be decoded only with this evidence per source.
     encodings: BTreeMap<i32, Option<SummaryEncoding>>,
-    backing: ScanBacking<'scan>,
+    backing: ScanBacking,
     /// Total bytes of the kept domains. The backing takes totals too.
     retained: u64,
     /// Steps left before the selection yields. Manifests share it because a
@@ -65,15 +66,15 @@ struct ProjectedField {
     domain: Domain,
 }
 
-impl<'scan> PartitionProjections<'scan> {
+impl PartitionProjections {
     // A scheduler work quantum. The cursor remains inside the same open.
     const STEPS_PER_POLL: usize = 64;
 
     pub(crate) fn new(
-        schema: &'scan Schema,
+        schema: Arc<Schema>,
         version: FormatVersion,
-        predicate: &'scan TupleDomain<IcebergColumnHandle>,
-        backing: ScanBacking<'scan>,
+        predicate: Arc<TupleDomain<IcebergColumnHandle>>,
+        backing: ScanBacking,
     ) -> Self {
         Self {
             schema,
@@ -145,8 +146,13 @@ impl<'scan> PartitionProjections<'scan> {
         Ok(true)
     }
 
-    pub(crate) fn predicate(&self) -> &'scan TupleDomain<IcebergColumnHandle> {
-        self.predicate
+    pub(crate) fn predicate(&self) -> &Arc<TupleDomain<IcebergColumnHandle>> {
+        &self.predicate
+    }
+
+    /// The projection of a spec that `for_files` or a manifest already loaded.
+    pub(crate) fn loaded(&self, spec_id: i32) -> Option<&SpecProjection> {
+        self.specs.get(&spec_id)
     }
 
     /// The projection used to test files, shared with the manifest selection.

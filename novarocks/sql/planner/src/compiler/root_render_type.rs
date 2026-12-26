@@ -271,6 +271,11 @@ fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
             (V::Variant, D::LargeBinary) => N::Variant,
             (V::LargeInt, D::FixedSizeBinary(16)) => N::LargeInt,
             (V::Uuid, D::FixedSizeBinary(16)) => N::Uuid,
+            (V::HyperLogLog, D::Binary) => N::HyperLogLog,
+            (V::QDigestBigint, D::Binary) => N::QDigestBigint,
+            (V::QDigestReal, D::Binary) => N::QDigestReal,
+            (V::QDigestDouble, D::Binary) => N::QDigestDouble,
+            (V::TDigest, D::Binary) => N::TDigest,
             (V::Object, D::Binary) => N::Opaque(O::Object),
             (V::Percentile, D::Binary) => N::Opaque(O::Percentile),
             _ => return Err(invalid()),
@@ -550,6 +555,11 @@ mod tests {
     fn output(name: &str, data_type: D, domain: Domain) -> ResultField {
         let logical = match domain {
             Domain::Plain => V::Physical,
+            Domain::HyperLogLog => V::HyperLogLog,
+            Domain::QDigestBigint => V::QDigestBigint,
+            Domain::QDigestReal => V::QDigestReal,
+            Domain::QDigestDouble => V::QDigestDouble,
+            Domain::TDigest => V::TDigest,
             Domain::Json => V::Json,
             Domain::Variant => V::Variant,
             Domain::Object => V::Object,

@@ -34,8 +34,10 @@ use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkOwner, WorkSc
 use tokio::runtime::Handle;
 
 mod child_admission;
+mod io_job;
 mod stable_job;
 pub(crate) use child_admission::ConnectorBlockingIoAdmission;
+pub(crate) use io_job::ConnectorIoJob;
 pub(crate) use stable_job::ConnectorOperationJob;
 
 /// Why a submitted blocking call produced no Connector outcome.
@@ -212,6 +214,11 @@ impl ConnectorBlockingIoJoinPin {
             joined: AtomicBool::new(false),
         }
     }
+
+    /// The thread that used the responsibility has returned.
+    pub(crate) fn joined(self) {
+        self.joined.store(true, Ordering::Release);
+    }
 }
 
 impl Drop for ConnectorBlockingIoJoinPin {
@@ -220,68 +227,6 @@ impl Drop for ConnectorBlockingIoJoinPin {
             let previous = self.cell.pending_joins.fetch_sub(1, Ordering::AcqRel);
             assert!(previous != 0, "original Connector join pin underflow");
         }
-    }
-}
-
-/// Borrowed access to one original job's fixed primary close-result slot.
-/// Installing a cause is not completion: only that job's original join does it.
-pub(crate) struct ConnectorSourceCloseResult<'a> {
-    failure: &'a Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
-    worker_failure: Option<&'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>>,
-    source_drop_unproven: Option<&'a AtomicBool>,
-}
-impl<'a> ConnectorSourceCloseResult<'a> {
-    #[cfg(test)]
-    pub(crate) fn for_fixture(
-        failure: &'a Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
-        worker_failure: &'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
-        source_drop_unproven: &'a AtomicBool,
-    ) -> Self {
-        Self {
-            failure,
-            worker_failure: Some(worker_failure),
-            source_drop_unproven: Some(source_drop_unproven),
-        }
-    }
-
-    pub(crate) fn record_source_drop_panic(&self, original: Box<dyn std::any::Any + Send>) {
-        if let Some(unproven) = self.source_drop_unproven {
-            unproven.store(true, Ordering::Release);
-        }
-        self.record_panic(original);
-    }
-    pub(crate) fn record_panic(&self, original: Box<dyn std::any::Any + Send>) {
-        let failure = novarocks_query::cpu::ExecutorJobFailure::panicked(original);
-        let rejected = if let Some(slot) = self.worker_failure {
-            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none() {
-                *slot = Some(failure);
-                None
-            } else {
-                Some(failure)
-            }
-        } else {
-            Some(failure)
-        };
-        // The same first raw cause is stable before any later foreign Drop.
-        drop(rejected);
-    }
-    pub(crate) fn record_error(&self, error: novarocks_connector_types::ConnectorError) {
-        let rejected = {
-            let mut first = self
-                .failure
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if first.is_none() {
-                *first = Some(Arc::new(error));
-                None
-            } else {
-                Some(error)
-            }
-        };
-        // A later opaque cause may itself have a destructor. The primary is
-        // already stable; no foreign destructor runs under the result lock.
-        drop(rejected);
     }
 }
 

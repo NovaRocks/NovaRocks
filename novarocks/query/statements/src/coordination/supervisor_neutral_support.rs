@@ -78,12 +78,7 @@ fn completion_request_in(
     )
     .unwrap();
     QueryExecutionRequest::bind(description, attempts).with_logical_runtime(
-        crate::api::LogicalRuntimeComposition::new(
-            executions.clone(),
-            executions.clone(),
-            None,
-            false,
-        ),
+        crate::api::LogicalRuntimeComposition::new(executions.clone(), executions.clone(), None),
     )
 }
 

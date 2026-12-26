@@ -41,7 +41,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 /// One fixed, non-cyclic wake header shared by the original request cells.
@@ -208,7 +208,23 @@ struct StreamBody {
 struct BodyReturn {
     // Read and written only while holding the original Body mutex.
     borrowed: AtomicBool,
-    wake: AtomicWaker,
+    /// Every caller that found the body on loan. Several deferred scans can
+    /// wait here at once, and one return has to reach all of them.
+    waiters: Mutex<Vec<Waker>>,
+}
+
+impl BodyReturn {
+    fn register(&self, waker: &Waker) {
+        let mut waiters = self.waiters.lock().unwrap_or_else(|p| p.into_inner());
+        if !waiters.iter().any(|waiting| waiting.will_wake(waker)) {
+            waiters.push(waker.clone());
+        }
+    }
+
+    fn wake_all(&self) {
+        let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|p| p.into_inner()));
+        waiters.into_iter().for_each(Waker::wake);
+    }
 }
 
 enum BodyLoanError {
@@ -231,7 +247,7 @@ impl<T> Drop for Loan<'_, T> {
         }
         drop(slot);
         if let Some(observer) = self.on_return {
-            observer.wake.wake();
+            observer.wake_all();
         }
     }
 }
@@ -815,7 +831,7 @@ impl MetadataIoAdmission {
     }
 
     fn observe_body_return(&self, cx: &Context<'_>) {
-        self.body_returned.wake.register(cx.waker());
+        self.body_returned.register(cx.waker());
         // Return may race waiter registration. Observe the slot before waking
         // and release its lock before notifying the observer.
         let available = self
@@ -824,7 +840,7 @@ impl MetadataIoAdmission {
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
         if available {
-            self.body_returned.wake.wake();
+            self.body_returned.wake_all();
         }
     }
 
@@ -1105,13 +1121,10 @@ impl MetadataIoAdmission {
         owner: &WorkOwner,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), WorkError>> {
-        self.poll_quiescent_with_owner(Some(owner), cx)
-    }
-    pub(crate) fn poll_quiescent_continuing(
-        &self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), WorkError>> {
-        self.poll_quiescent_with_owner(None, cx)
+        // Keep the original business-error contract while the action still
+        // selects its result.
+        self.poll_quiescence_with_owner(Some(owner), cx, ProgressObservation::Business)
+            .map(|result| result.and_then(|observed| observed.ordinary_failure.map_or(Ok(()), Err)))
     }
     /// Withdraw only a never-installed original bootstrap, preserving refusal facts.
     pub(crate) fn withdraw_unstarted_in(&self) -> Result<Option<MetadataIoQuiescence>, WorkError> {
@@ -1200,6 +1213,27 @@ impl MetadataIoAdmission {
         }))
     }
 
+    /// Observe the exit of every original request once a statement is closing.
+    /// A source that a cancelled statement never started is withdrawn. An
+    /// ordinary business refusal is returned as a fact and does not make the
+    /// exit unproven.
+    pub(crate) fn poll_actual_exit(
+        self: &Arc<Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<MetadataIoQuiescence, novarocks_query::api::StatementBackendHealthFailure>>
+    {
+        match self.withdraw_unstarted_in() {
+            Ok(Some(observed)) => Poll::Ready(Ok(observed)),
+            Ok(None) => self.poll_actual_quiescent_continuing(cx),
+            Err(error) => Poll::Ready(Err(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "metadata bootstrap withdrawal is unproven",
+                    Arc::new(error),
+                ),
+            )),
+        }
+    }
+
     /// A migrated residual consumes actual exit separately from the original
     /// business refusal. Raw health and structural custody failures still
     /// refuse retirement; absence of a health flag is never an exit receipt.
@@ -1225,15 +1259,6 @@ impl MetadataIoAdmission {
                 )
             })
         })
-    }
-    fn poll_quiescent_with_owner(
-        &self,
-        owner: Option<&WorkOwner>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), WorkError>> {
-        // Keep the original business-error contract for unmigrated callers.
-        self.poll_quiescence_with_owner(owner, cx, ProgressObservation::Business)
-            .map(|result| result.and_then(|observed| observed.ordinary_failure.map_or(Ok(()), Err)))
     }
     fn poll_quiescence_with_owner(
         &self,

@@ -29,6 +29,7 @@ mod l3_cold;
 pub(super) use l3_cold::AggregateResetColdRecovery;
 mod scoped_extrema;
 
+use super::physical_table::Compaction;
 use super::*;
 use crate::scenarios::mv_uea7_documents::wire::{
     AGGREGATE_STATE_RECORD, RECORD, ROOT, Version, aggregate_state_evidence,
@@ -1131,7 +1132,7 @@ fn verify_compacted_progress(
     expire_parent: bool,
     progress: bool,
 ) -> Result<SqlSession> {
-    use super::private_aggregate_maintenance::spark_rewrite;
+    use super::private_aggregate_maintenance::compact_state;
     use crate::scenarios::mv_uea7_documents::commit_updates;
 
     let rest = fixture.rest_uri();
@@ -1185,7 +1186,8 @@ fn verify_compacted_progress(
     context.handle().wait_fe_exit_until(deadline)?;
     let artifacts = context.scenario_root().join(format!("aggregate-{token}"));
     fs::create_dir_all(&artifacts)?;
-    let replacement = spark_rewrite(context, fixture, "ns", &state, t5, &artifacts)?;
+    let compaction = compact_state(context, fixture, "ns", &state, t5, &artifacts)?;
+    let replacement = compaction.after;
     ensure!(load_mv_storage_metadata(context, rest, "ns", RESULT)? == current);
     let expired = commit_updates(
         context,
@@ -1266,7 +1268,7 @@ fn verify_compacted_progress(
                 let physical = CapturedStorage::capture(context, rest, RESULT)?;
                 physical.assert_aggregate_rows(
                     context,
-                    &StorageRowOracle::new(fixture)?,
+                    &StorageRowOracle::new(fixture),
                     &s,
                     "orders",
                     &[
@@ -1295,7 +1297,8 @@ fn verify_compacted_progress(
         fixture,
         &token,
         &state,
-        (source_uuid, [w8, from, t5, replacement]),
+        (source_uuid, [w8, from]),
+        &compaction,
         &artifacts,
     )?;
     restart_coordinator(context, "start the next original aggregate process")?;
@@ -1307,12 +1310,14 @@ fn prove_compacted_successor(
     fixture: &ManagedMvRestFixture,
     token: &str,
     state: &str,
-    (source_uuid, [w8, w10, t5, replacement]): (&str, [i64; 4]),
+    (source_uuid, [w8, w10]): (&str, [i64; 2]),
+    compaction: &Compaction,
     artifacts: &Path,
 ) -> Result<()> {
     use super::private_aggregate_concurrent::rewrite_oracle::{
         COMPACTION_COLD_KEY, CompactionOracle, prove_positions,
     };
+    let replacement = compaction.after;
     let rest = fixture.rest_uri();
     let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
     let (source, expected_files) = with_successor(
@@ -1399,8 +1404,7 @@ fn prove_compacted_successor(
                 CompactionOracle {
                     state,
                     result: &storage,
-                    old_state: t5,
-                    compacted_state: replacement,
+                    compaction,
                     applied_state: t_head,
                     result_snapshot: s_head,
                     count_column: "orders",
@@ -1413,7 +1417,7 @@ fn prove_compacted_successor(
                 artifacts,
             )?;
             let location = strict_replay_marker_field(&proof, "file")
-                .context("Spark DV proof has no data path")?;
+                .context("the position proof has no data path")?;
             ensure!(
                 io.iter().any(|event| event.completed_get_for(location)),
                 "B did not complete a read of the exact compacted T data file"

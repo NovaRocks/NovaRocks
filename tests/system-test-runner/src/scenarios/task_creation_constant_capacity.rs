@@ -923,15 +923,20 @@ fn check_baseline_values(plan: &str, case: Case) -> Result<()> {
         "baseline must return its original CONTRACT plan"
     );
     let (rows, columns) = case.dimensions();
-    let mut lines = plan.lines();
-    let header = lines
-        .find(|line| {
-            line.trim_start()
-                .starts_with(&format!("VALUES stats={{rows={rows},"))
+    let lines = plan.lines().collect::<Vec<_>>();
+    let estimates = format!("Estimates: {{rows: {rows} (");
+    let at = lines
+        .windows(2)
+        .position(|pair| {
+            pair[0].trim_start().starts_with("VALUES ")
+                && pair[1].trim_start().starts_with(&estimates)
         })
         .context("baseline CONTRACT lost the selected Values cardinality")?;
+    let header = lines[at];
     let indent = header.len() - header.trim_start().len();
-    let values = lines
+    let values = lines[at + 1..]
+        .iter()
+        .copied()
         .take_while(|line| line.len() - line.trim_start().len() > indent)
         .collect::<Vec<_>>();
     let layout = values
@@ -1002,7 +1007,8 @@ mod tests {
 
         let lines = [
             "PHYSICAL PLAN version=baseline",
-            "    VALUES stats={rows=1, cpu=0} [fragment=1, node=0]",
+            "    VALUES [fragment=1, node=0]",
+            "        Estimates: {rows: 1 (9B), cpu: 0, memory: 0B, network: 0B}",
             "      rows=[[n0:r0]]",
             "      n0:e3 = builtin.scalar/rpad/v1#fixture",
         ];

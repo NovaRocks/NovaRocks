@@ -69,38 +69,6 @@ fn sqlx2_resolution_snapshot_preserves_typed_fatal_binding_failures() {
 }
 
 #[test]
-fn display_rows_sort_by_numeric_ref() {
-    let mut snapshot = QueryStatsSnapshot::empty();
-    snapshot.insert(
-        StatsRef::new(10),
-        "ten",
-        BaseTableStatistics::missing(StatsMissingReason::NoDataFiles),
-    );
-    snapshot.insert(
-        StatsRef::new(2),
-        "two",
-        BaseTableStatistics {
-            row_count: StatValue::known(
-                7,
-                crate::optimizer::statistics::Confidence::Exact,
-                StatsSource::IcebergManifest,
-            ),
-            columns: std::collections::HashMap::new(),
-            source: StatsSource::IcebergManifest,
-        },
-    );
-
-    assert_eq!(
-        snapshot.display_rows(),
-        vec![
-            "TABLE STATS ref=2 table=two rows=7 confidence=Exact source=IcebergManifest"
-                .to_string(),
-            "TABLE STATS ref=10 table=ten rows=missing reason=NoDataFiles".to_string(),
-        ]
-    );
-}
-
-#[test]
 fn get_returns_base_table_statistics() {
     let mut snapshot = QueryStatsSnapshot::empty();
     snapshot.insert(

@@ -29,7 +29,7 @@ use novarocks_proto::{connector_read as dto, novarocks::ApplyTaskOperationsReque
 use novarocks_rpc_codec::{
     FieldPath, ProtocolErrorKind,
     connector_common::encode_connector_payload_message,
-    connector_read::{QuotedSplitAssignment, quote_target},
+    connector_read::{SplitQuote, quote_target},
     domain::{encode_neutral_task_domain, wire_split_assignment},
     operation::{encode_update_task, wire_size},
 };
@@ -46,6 +46,10 @@ fn task() -> TaskIdentity {
 }
 
 fn item(sequence_id: u64) -> dto::ScheduledSplit {
+    item_of(12, sequence_id)
+}
+
+fn item_of(plan_node_id: i32, sequence_id: u64) -> dto::ScheduledSplit {
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
             ConnectorName::parse("iceberg").unwrap(),
@@ -59,7 +63,7 @@ fn item(sequence_id: u64) -> dto::ScheduledSplit {
     );
     dto::ScheduledSplit {
         sequence_id,
-        plan_node_id: 12,
+        plan_node_id,
         split: Some(dto::ConnectorSplit {
             split_weight_raw: 100,
             remotely_accessible: true,
@@ -73,8 +77,27 @@ fn item(sequence_id: u64) -> dto::ScheduledSplit {
     }
 }
 
-fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment, wait: MaxWait) -> usize {
-    let assignment = quoted.assignment;
+/// The connector message length, which is all a quote knows about a split.
+fn length() -> usize {
+    item(1).split.unwrap().encoded_len()
+}
+
+/// The assignment a quote stands for, checked against its quoted length.
+fn assignment(node: i32, first: u64, quoted: SplitQuote) -> dto::SplitAssignment {
+    let assignment = dto::SplitAssignment {
+        plan_node_id: node,
+        splits: (first..)
+            .take(quoted.splits)
+            .map(|id| item_of(node, id))
+            .collect(),
+        no_more_splits: quoted.sealed,
+    };
+    assert_eq!(assignment.encoded_len(), quoted.assignment_bytes);
+    assignment
+}
+
+fn verify(identity: TaskIdentity, first: u64, quoted: SplitQuote, wait: MaxWait) -> usize {
+    let assignment = assignment(12, first, quoted);
     let sizes = wire_size::task_update_sizes(
         wait,
         identity,
@@ -132,50 +155,76 @@ fn exact_prefix_prices_sequence_width_and_seal_without_allocating_an_identity() 
     let task = task();
     let node = PlanNodeId::new(12).unwrap();
     let wait = MaxWait::default_for(OperationKind::UpdateTask);
-    let verify = |identity, quoted| verify(identity, quoted, wait);
+    let verify = |first, quoted| verify(task, first, quoted, wait);
     let quote = |seq: std::ops::Range<u64>, limit, terminal| {
         quote_target(
             task,
             node,
             limit,
             wait,
-            seq.map(|id| Ok(item(id))).collect::<Vec<_>>().into_iter(),
+            seq.start,
+            vec![length(); (seq.end - seq.start) as usize].into_iter(),
             terminal,
         )
         .unwrap()
     };
-    let first = verify(task, quote(127..128, usize::MAX, false));
-    let second = verify(task, quote(128..129, usize::MAX, false));
-    assert_eq!(second, first + 1);
-    let exactly = verify(task, quote(127..129, usize::MAX, true));
+    let first = verify(127, quote(127..128, usize::MAX, false));
+    // Each of these is the first sequence that needs one more varint byte.
+    for wider in [128, 16384] {
+        let narrow = verify(wider - 1, quote(wider - 1..wider, usize::MAX, false));
+        let wide = verify(wider, quote(wider..wider + 1, usize::MAX, false));
+        assert_eq!(wide, narrow + 1);
+        verify(wider - 1, quote(wider - 1..wider + 1, usize::MAX, false));
+    }
+    let exactly = verify(127, quote(127..129, usize::MAX, true));
     let all = quote(127..129, exactly, true);
-    assert!(all.assignment.no_more_splits);
-    assert_eq!(all.assignment.splits.len(), 2);
-    assert_eq!(verify(task, all), exactly);
+    assert_eq!((all.splits, all.sealed), (2, true));
+    assert_eq!(verify(127, all), exactly);
     let data = quote(127..129, exactly - 1, true);
-    assert!(!data.assignment.no_more_splits);
-    assert_eq!(data.assignment.splits.len(), 2);
-    verify(task, data);
+    assert_eq!((data.splits, data.sealed), (2, false));
+    verify(127, data);
     let prefix = quote(127..129, first, true);
-    assert_eq!(prefix.assignment.splits, [item(127)]);
-    assert!(!prefix.assignment.no_more_splits);
-    verify(task, prefix);
-    let seal = verify(task, quote(129..129, first, true));
-    assert!(quote_target(task, node, seal - 1, wait, std::iter::empty(), true).is_err());
+    assert_eq!((prefix.splits, prefix.sealed), (1, false));
+    verify(127, prefix);
+    let seal = verify(129, quote(129..129, first, true));
+    assert!(quote_target(task, node, seal - 1, wait, 0, std::iter::empty(), true).is_err());
+}
+
+#[test]
+fn a_zero_sequence_or_plan_node_takes_no_bytes_in_the_quote() {
+    let wait = MaxWait::default_for(OperationKind::UpdateTask);
+    let quote = |node, first| {
+        let quoted = quote_target(
+            task(),
+            PlanNodeId::new(node).unwrap(),
+            usize::MAX,
+            wait,
+            first,
+            [length(); 2].into_iter(),
+            true,
+        )
+        .unwrap();
+        assignment(node, first, quoted);
+        quoted.assignment_bytes
+    };
+    // Sequence 1 costs its tag and value. Sequence 0 is omitted.
+    assert_eq!(quote(12, 1), quote(12, 0) + 2);
+    // The node is named once by the assignment and once by each split.
+    assert_eq!(quote(12, 1), quote(0, 1) + 6);
 }
 
 #[test]
 fn complete_public_split_and_operation_must_fit_even_when_private_bytes_do() {
     let task = task();
     let node = PlanNodeId::new(12).unwrap();
-    let split = item(1);
-    for limit in [512, split.encoded_len()] {
+    for limit in [512, item(1).encoded_len()] {
         let err = quote_target(
             task,
             node,
             limit,
             MaxWait::default_for(OperationKind::UpdateTask),
-            std::iter::once(Ok(split.clone())),
+            1,
+            std::iter::once(length()),
             false,
         )
         .unwrap_err();
@@ -194,11 +243,12 @@ fn split_price_tracks_the_configured_wait_across_varint_boundaries() {
             PlanNodeId::new(12).unwrap(),
             usize::MAX,
             wait,
-            std::iter::once(Ok(item(1))),
+            1,
+            std::iter::once(length()),
             false,
         )
         .unwrap();
-        verify(identity, quote, wait)
+        verify(identity, 1, quote, wait)
     };
     assert_eq!(price(128), price(127) + 1);
     assert_eq!(price(16384), price(16383) + 1);
@@ -224,14 +274,9 @@ fn the_carrier_rejects_gaps_before_deriving_the_range() {
             no_more_splits: true,
         };
         assert_eq!(
-            SplitAssignment::parse(carrier.clone(), FieldPath::root("assignment")).is_ok(),
+            SplitAssignment::parse(carrier, FieldPath::root("assignment")).is_ok(),
             allowed,
             "{ids:?}"
-        );
-        assert_eq!(
-            novarocks_rpc_codec::domain::split_offer(&carrier, FieldPath::root("assignment"))
-                .is_ok(),
-            allowed
         );
     }
 }

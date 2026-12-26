@@ -19,11 +19,11 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn activation_reader_and_send_panics_retire_the_registered_query() {
-    for fault in [
-        Fault::ActivateJob,
-        Fault::Reader,
-        Fault::SendBeforeReport,
-        Fault::SendAfterReport,
+    for (fault, expected) in [
+        (Fault::ActivateJob, Retired::BySupervisor),
+        (Fault::Reader, Retired::ByWriter),
+        (Fault::SendBeforeReport, Retired::ByWriter),
+        (Fault::SendAfterReport, Retired::ByWriter),
     ] {
         let mut rig = Rig::new().await;
         let mut c = rig.start(None).await;
@@ -45,7 +45,7 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
         }
         let error = c.outcome(&[fault]).await.unwrap_err();
         assert!(error.execution_failure().is_some(), "{error:?}");
-        rig.finish(c, false).await;
+        rig.finish(c, expected).await;
         if send {
             assert_eq!(rig.peer.control_requests(), 1);
             use novarocks_proto::novarocks::task_operation::Operation;
@@ -71,28 +71,62 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn split_loop_panic_retires_the_registry_without_claiming_source_exit() {
+async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
+    use novarocks_attempt::input::{ObservationEvent, ObservationFact};
+    use novarocks_execution_types::TaskState;
+
     let mut rig = Rig::new().await;
     let split = Arc::new(OriginalSplitObservation::default());
-    let mut c = rig.start(Some(split.clone())).await;
+    let (mut c, details) = rig.start_observed(Some(split.clone()), false).await;
+    let root = c.root();
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
-    assert!(c.outcome(&[Fault::Split]).await.is_err());
-    rig.finish(c, true).await;
+    // A failure racing ahead of Create can leave a rejected Task, whose
+    // details are Unavailable. Lost requires a Task the Worker actually ran.
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let slot = c.slot().slot.clone();
+    slot.probe.applied.set(tx).unwrap();
+    let after_running = async {
+        while let Some(event) = events.recv().await {
+            if let ObservationEvent::Fact {
+                fact: ObservationFact::Status(status),
+                ..
+            } = event
+                && status.identity() == root
+                && status.state() == TaskState::Running
+            {
+                slot.probe.split_panic.notify_one();
+                return;
+            }
+        }
+        panic!("the original Root never ran");
+    };
+    let (result, observed) = tokio::join!(
+        c.outcome(&[Fault::Split]),
+        tokio::time::timeout(WAIT, after_running)
+    );
+    observed.expect("the writer applied the original Running status");
+    assert!(result.is_err());
+    rig.finish(c, Retired::ByWriter).await;
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
+    // The panic took the source with it, so nobody could close it.
     assert_eq!(split.closes.load(Ordering::Acquire), 0);
-    assert_eq!(split.drops.load(Ordering::Acquire), 0);
-    rig.drain(true).await;
+    assert_eq!(split.drops.load(Ordering::Acquire), 1);
+    rig.drain(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn a_failed_diagnostic_read_leaves_the_original_result_intact() {
+async fn a_collector_panic_costs_statistics_but_not_the_result() {
     let mut rig = Rig::new().await;
-    let mut c = rig
-        .start_with(None, true, ResultWindowClass::Internal)
-        .await;
+    let (mut c, details) = rig.start_observed(None, true).await;
+    let (root, mut snapshot) = (c.root(), c.snapshot());
     rig.worker(&c);
     c.outcome(&[Fault::Diagnostic]).await.unwrap();
-    rig.finish(c, false).await;
+    // The waiting EXPLAIN learns at once that no snapshot can arrive.
+    assert!(rig.drive(snapshot.changed()).await.is_err());
+    assert!(snapshot.published().is_none());
+    rig.finish(c, Retired::ByWriter).await;
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
     assert!(rig.peer.single_root_release_observed());
     rig.drain(false).await;
 }

@@ -361,11 +361,9 @@ fn role_registry_excludes_foreign_registry_families() {
 #[test]
 fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
     let owner = preparation_owner();
-    let inbound = novarocks_worker::TaskInboundCapabilities::new();
     let backend = WorkerMetricsRegistry::new()
         .expect("construct Backend registry")
-        .with_worker_node(owner.control.clone())
-        .with_inbound_retention(Arc::clone(&inbound));
+        .with_worker_node(owner.control.clone());
     let rendered = render_metrics(&backend).expect("render Backend metrics");
     for (owner, resource) in [
         ("node_execution", "compact_node_executions"),

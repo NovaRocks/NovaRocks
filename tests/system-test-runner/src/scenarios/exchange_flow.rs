@@ -2178,14 +2178,13 @@ fn applied_successor(observation: &ExchangeFaultObservation) -> bool {
     let Ok(next) = last.checked_next() else {
         return false;
     };
-    // Applied with no close or stop follows the receive queue commit.
+    // Applied with no close follows the receive queue commit.
     // Contiguous custody stays below the held Deliver's first Unit.
     observation.attempts.iter().any(|attempt| {
         attempt.candidate.target.stream() == candidate.target.stream()
             && attempt.candidate.target.sequence() == Some(next)
             && attempt.verdict == Some("Applied")
             && attempt.receiver_closed == Some(false)
-            && attempt.sender_stopped == Some(false)
             && attempt
                 .custody_through
                 .is_some_and(|custody| custody < first.get())
@@ -3372,7 +3371,7 @@ mod tests {
     fn physical_tree_display_ids_never_supply_frozen_receiver_identity() {
         // The physical tree is the gather shape captured by p10-native03.
         // Its global display ordinal 1 is not an original fragment node ID.
-        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST] stats={rows=24576}\n  1:GATHER stats={rows=24576}\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k] stats={rows=24576}\n  3:SCAN flow.rows stats={rows=24576}\n";
+        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST]\n  1:GATHER\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k]\n  3:SCAN flow.rows\n";
         // CONTRACT uses the separate completed.rs renderer's original IDs,
         // original edge identity and explicit fragment/depth fields.
         let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN flow.rows [fragment=1, node=0, depth=0]\n";
@@ -3411,7 +3410,7 @@ mod tests {
     fn contract_build_selection_preserves_original_side_edge_and_fragment() {
         // This is the partitioned tree captured by p10-native03. It contains
         // no frozen build-side field and cannot supply a protocol identity.
-        let tree = "PLAN FRAGMENT 0\n0:GATHER stats={rows=24648}\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k] stats={rows=24648}\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=24648}\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN flow.rows (alias=p) stats={rows=24576}\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN flow.rows (alias=b) stats={rows=24576}\n";
+        let tree = "PLAN FRAGMENT 0\n0:GATHER\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k]\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k])\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN flow.rows (alias=p)\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN flow.rows (alias=b)\n";
         let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n edge10 kind=relational source={fragment=f1, projection=[v1]} destination={fragment=f0, node=n0, distribution=singleton, multiplicity=single-copy}\n edge11 kind=relational source={fragment=f2, projection=[v1]} destination={fragment=f1, node=n0, distribution=hash, multiplicity=single-copy}\n edge12 kind=relational source={fragment=f3, projection=[v1]} destination={fragment=f1, node=n1, distribution=hash, multiplicity=single-copy}\nEXCHANGE (EXCHANGE ID: 10) [fragment=0, node=0, depth=0]\nPROJECT [fragment=1, node=3, depth=0]\n HASH JOIN (PARTITIONED, INNER) [fragment=1, node=2, depth=1]\n  kind=INNER, build-side=right, distribution=PARTITIONED\n  HASH EXCHANGE (EXCHANGE ID: 11) [fragment=1, node=0, depth=2]\n  HASH EXCHANGE (EXCHANGE ID: 12) [fragment=1, node=1, depth=2]\nSCAN flow.rows [fragment=2, node=0, depth=0]\nSCAN flow.rows [fragment=3, node=0, depth=0]\n";
         let plan = ExplainedPlan::new(tree.into(), contract.into()).unwrap();
         let selected = plan.build_receiver(true).unwrap();

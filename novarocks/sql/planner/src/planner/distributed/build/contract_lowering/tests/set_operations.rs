@@ -18,7 +18,8 @@
 use super::super::super::fixtures::{column, literal_int, stats, values};
 use super::super::*;
 use super::fixtures::{
-    checked_constant_for_test, column_ref, finish_for_test, literal_int32, redistribute,
+    checked_constant_for_test, column_ref, finish_for_test, literal_int32, receiver_estimates,
+    redistribute, with_cost,
 };
 use crate::analysis::ProjectItem;
 use crate::planner::payload::PlanProjectNode;
@@ -123,6 +124,38 @@ fn comparison_repartitions_the_aligned_output_of_a_prepartitioned_set_branch() {
     };
     assert_eq!(keys.as_ref(), &[converted]);
     assert_eq!(edge.source.projection.as_ref(), &[converted]);
+}
+
+#[test]
+fn a_comparison_exchange_records_its_own_estimate() {
+    let branch = |id, cost| {
+        with_cost(
+            hash_values(
+                column(id, "value", DataType::Int32, false),
+                vec![vec![literal_int32(7)]],
+            ),
+            cost,
+        )
+    };
+    let plan = finish_for_test(&operation(
+        PlanSetOpKind::Except,
+        branch(1, [1.0, 2.0, 4.0]),
+        branch(2, [3.0, 5.0, 6.0]),
+        column(3, "result", DataType::Int32, false),
+    ))
+    .unwrap();
+    let mut estimates = receiver_estimates(&plan)
+        .into_values()
+        .flatten()
+        .collect::<Vec<_>>();
+    estimates.sort();
+    assert_eq!(
+        estimates,
+        [
+            "{rows: 1 (8B), cpu: 1, memory: 2B, network: 4B}",
+            "{rows: 1 (8B), cpu: 3, memory: 5B, network: 6B}",
+        ]
+    );
 }
 
 #[test]

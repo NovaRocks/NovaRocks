@@ -25,17 +25,19 @@ use novarocks_attempt::{
     start::PayloadRef,
 };
 use novarocks_attempt::{
-    effect::{AttemptEffect, EffectBody, OperationIntent, PumpKind},
+    effect::{AttemptEffect, EffectBody, OperationIntent},
     input::{
         AttemptInput, ExecutorFact, LocalDispatchResult, ObservationBatch, ObservationEvent,
-        ObservationFact, ObservationOpening, ReceivedObservation, SplitDeliveryRef,
+        ObservationFact, ObservationOpening, ReceivedObservation,
     },
     observation::SubscriptionRequest,
     operation::IngressRejection,
 };
 use novarocks_attempt::{
     input::{AckPayload, OperationReply, OperationReplyResult},
-    split_delivery::{AcceptedPlanNode, SplitDeliverySettlement, settle},
+    split_delivery::{
+        AcceptedPlanNode, SplitDeliverySettlement, SplitOutcome, SplitSubmission, settle,
+    },
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
@@ -229,26 +231,19 @@ fn queue(closed: bool) -> Arc<[SplitProgress]> {
         closed,
     }])
 }
-// The original split source remains live until this delivery has one final answer.
-fn dispatched_split() -> (
-    Run,
-    [SubscriptionRequest; 3],
-    AttemptActionId,
-    OperationIntent,
-) {
+/// Every Task is installed, and these ones read a scan.
+fn installed(scanning: &[usize]) -> (Run, [SubscriptionRequest; 3]) {
     let mut input = start();
-    input.plan.pumps = Box::new([(PayloadRef(id(101)), PumpKind::SplitAssignment)]);
     let graph = &mut input.plan.graph;
     graph
         .edges
         .get_mut(&ExchangeEdgeId::new(2).unwrap())
         .unwrap()
         .delivery = ExchangeDeliveryRequirement::DemandDriven;
-    graph
-        .tasks
-        .get_mut(&TaskId::new(3).unwrap())
-        .unwrap()
-        .split_plan_nodes = Box::new([node(7)]);
+    for task in scanning {
+        let id = TaskId::new(*task as u32 + 1).unwrap();
+        graph.tasks.get_mut(&id).unwrap().split_plan_nodes = Box::new([node(7)]);
+    }
     let mut run = Run::from_start(input);
     let streams = std::array::from_fn(|i| {
         run.confirm(i)
@@ -261,43 +256,63 @@ fn dispatched_split() -> (
     });
     for i in 0..3 {
         let mut status = TaskStatus::created(run.task(i)).with_installed();
-        if i == 2 {
+        if scanning.contains(&i) {
             status = status.with_split_progress(queue(false));
         }
         for (send, item) in sends(&run.create(i, status)) {
             run.send(send, accepted(item));
         }
     }
-    let step = run.turn(AttemptInput::Executor(ExecutorFact::PumpTaskUpdate {
-        pump: PayloadRef(id(101)),
-        delivery: SplitDeliveryRef(id(201)),
-        task: run.task(2),
-        domain: split(node(7), SplitOffer::Seal),
-    }));
-    let effects = run.apply(step);
+    (run, streams)
+}
+
+fn submit(run: &mut Run, submission: SplitSubmission) -> Vec<AttemptEffect> {
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::SplitSubmitted(
+        submission,
+    )));
+    run.apply(step)
+}
+
+// The original split source remains live until this delivery has one final answer.
+fn dispatched_split() -> (
+    Run,
+    [SubscriptionRequest; 3],
+    AttemptActionId,
+    OperationIntent,
+) {
+    let (mut run, streams) = installed(&[2]);
+    let sealed = seal(run.task(2));
+    let effects = submit(&mut run, sealed);
     let (send, update) = sends(&effects)
         .next()
         .unwrap_or_else(|| panic!("{effects:?}"));
-    assert!(effects.iter().any(|e|matches!(e.body,EffectBody::PumpOperationReleased{operation,..}if operation==update.operation_id())));
     (run, streams, send, update.clone())
 }
 
-fn results(effects: &[AttemptEffect], op: &OperationIntent) -> Vec<SplitDeliverySettlement> {
-    effects
-        .iter()
-        .filter_map(|e| match &e.body {
-            EffectBody::PumpOperationSettled {
-                delivery,
-                operation,
-                settlement,
-                ..
-            } => {
-                assert_eq!(*delivery, SplitDeliveryRef(id(201)));
-                assert_eq!(*operation, op.operation_id());
-                Some(settlement.clone())
-            }
-            _ => None,
-        })
+fn seal(task: TaskIdentity) -> SplitSubmission {
+    SplitSubmission {
+        task,
+        node: node(7),
+        offer: SplitOffer::Seal,
+        payload: PayloadRef(id(201)),
+        queued_bytes: 1,
+    }
+}
+
+/// Takes every verdict decided since the last call.
+fn results(run: &mut Run) -> Vec<SplitDeliverySettlement> {
+    let target = run.task(2);
+    std::iter::from_fn(|| run.core.next_split_outcome())
+        .map(
+            |SplitOutcome {
+                 task,
+                 payload,
+                 settlement,
+             }| {
+                assert_eq!((task, payload), (target, PayloadRef(id(201))));
+                settlement
+            },
+        )
         .collect()
 }
 #[derive(Clone, Copy, Debug)]
@@ -340,30 +355,23 @@ fn answer(op: &OperationIntent, which: Answer) -> OperationReply {
 fn stopping_settles_a_waiting_split_without_another_send() {
     for kind in [Answer::Unknown, Answer::Busy, Answer::Terminal] {
         let (mut run, _, send, op) = dispatched_split();
-        let effects = run.send(send, answer(&op, kind));
-        assert!(results(&effects, &op).is_empty());
+        run.send(send, answer(&op, kind));
+        assert!(results(&mut run).is_empty());
         let step = stop(&mut run);
         let effects = run.apply(step);
         assert!(
             matches!(
-                results(&effects, &op).as_slice(),
+                results(&mut run).as_slice(),
                 [SplitDeliverySettlement::Local(_)]
             ),
             "{kind:?} {effects:?}"
         );
         assert!(sends(&effects).all(|(_, item)| item.operation_id() != op.operation_id()));
-        let step = run.turn(AttemptInput::Executor(ExecutorFact::PumpFinished {
-            pump: PayloadRef(id(101)),
-            result: Ok(()),
-        }));
-        assert!(results(&step.effects, &op).is_empty());
         let step = run.turn(AttemptInput::Port(LogicalToAttempt {
             activation: run.activation,
             body: LogicalToAttemptBody::BeginConvergence {
                 mode: AttemptConvergenceMode::Cleanup,
                 remote_deadline: run.now.saturating_add(Duration::from_secs(1)),
-                computation_ready: None,
-                retain_diagnostics: false,
             },
         }));
         assert!(
@@ -447,22 +455,18 @@ fn an_in_flight_split_settles_once_after_the_stop() {
                 }
                 let (mut run, streams, send, op) = dispatched_split();
                 let (first, second) = if answer_first {
-                    (
-                        run.send(send, answer(&op, kind)),
-                        end_delivery(&mut run, &streams, end),
-                    )
+                    run.send(send, answer(&op, kind));
+                    let first = results(&mut run);
+                    end_delivery(&mut run, &streams, end);
+                    (first, results(&mut run))
                 } else {
-                    (
-                        end_delivery(&mut run, &streams, end),
-                        run.send(send, answer(&op, kind)),
-                    )
+                    end_delivery(&mut run, &streams, end);
+                    let first = results(&mut run);
+                    run.send(send, answer(&op, kind));
+                    (first, results(&mut run))
                 };
-                assert!(
-                    results(&first, &op).is_empty(),
-                    "{end:?} {kind:?} {first:?}"
-                );
-                let notices = results(&second, &op);
-                let [outcome] = notices.as_slice() else {
+                assert!(first.is_empty(), "{end:?} {kind:?} {first:?}");
+                let [outcome] = second.as_slice() else {
                     panic!("{end:?} {kind:?} {second:?}")
                 };
                 match kind {
@@ -481,9 +485,36 @@ fn an_in_flight_split_settles_once_after_the_stop() {
                         "{end:?} {kind:?} {outcome:?}"
                     ),
                 }
-                let step = run.turn(AttemptInput::Timer);
-                assert!(results(&step.effects, &op).is_empty());
+                run.turn(AttemptInput::Timer);
+                assert!(results(&mut run).is_empty());
             }
         }
+    }
+}
+
+#[test]
+fn each_task_settles_its_own_split_whichever_answers_first() {
+    let (mut run, _) = installed(&[1, 2]);
+    let mut sent = Vec::new();
+    for (task, payload) in [(1, 201), (2, 202)] {
+        let submission = SplitSubmission {
+            payload: PayloadRef(id(payload)),
+            ..seal(run.task(task))
+        };
+        // A Task with an update in flight does not hold the other one back.
+        let effects = submit(&mut run, submission);
+        let (send, update) = sends(&effects).next().unwrap();
+        sent.push((run.task(task), submission.payload, send, update.clone()));
+        assert!(run.core.next_split_outcome().is_none());
+    }
+    for (task, payload, send, update) in sent.into_iter().rev() {
+        run.send(send, answer(&update, Answer::Accepted));
+        let settled = run.core.next_split_outcome().unwrap();
+        assert_eq!((settled.task, settled.payload), (task, payload));
+        assert!(matches!(
+            settled.settlement,
+            SplitDeliverySettlement::Accepted(node) if node.no_more_splits
+        ));
+        assert!(run.core.next_split_outcome().is_none());
     }
 }

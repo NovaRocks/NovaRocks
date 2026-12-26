@@ -34,15 +34,15 @@ use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use super::data_runtime::CoordinatorDataRuntime;
 use super::transport::Client;
 pub use novarocks_coordinator_rpc::reads::{
-    DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalTaskInfoRead,
+    DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalReadError,
+    FinalTaskInfoRead,
 };
-use novarocks_coordinator_rpc::reads::{FinalTaskReadError, RootFailureKind, RootReadFailure};
+use novarocks_coordinator_rpc::reads::{RootFailureKind, RootReadFailure};
 use novarocks_execution_types::{
     DomainVersion, FinalTaskInfoKey, NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::{SafeDetail, WorkerProcessDescriptor, failure::FailureProjection};
 use novarocks_query::{
-    api::QueryExecutionError,
     coordination::RootResultFetchFailure,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
@@ -74,19 +74,22 @@ impl TaskReadGrace {
     }
 }
 
+/// Each call is one attempt, bounded by the caller's deadline from connection
+/// to reply. The caller decides whether an unanswered read is asked again.
 pub trait TaskResultTransport: Send + Sync + 'static {
     fn final_node_execution_info(
         &self,
         node_execution: NodeExecutionRef,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>>;
+    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>>;
     /// Reads one stopped task's bounded final info without blocking a turn.
     /// The caller keeps this future in its original local owner while pending;
     /// a read result is not a Task lifecycle or resource-exit receipt.
     fn final_task_info(
         &self,
         key: FinalTaskInfoKey,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>>;
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>>;
 }
 
 /// The RPC implementation over one frozen backend process set.
@@ -177,39 +180,34 @@ impl RpcTaskResultTransport {
     }
 }
 
-fn root_failure(
+fn root_failure_input(
     reason: QueryFailureReason,
     site: ExecutionFailureSite,
     detail: &'static str,
-) -> RootResultFetchFailure {
-    RootResultFetchFailure::from_input(ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(detail),
-        site,
-    ))
+) -> ExecutionFailureInput {
+    ExecutionFailureInput::new(reason.failure_fact(), SafeDetail::truncating(detail), site)
 }
 
 fn project_root_failure(failure: RootReadFailure, root: TaskIdentity) -> RootResultFetchFailure {
-    let reason = match failure.kind {
-        RootFailureKind::BackendLost => {
-            return root_failure(
-                QueryFailureReason::BackendLost,
-                ExecutionFailureSite::Backend {
-                    process: root.worker_process_id(),
-                },
-                failure.detail,
-            );
-        }
-        RootFailureKind::TransportDeadline => QueryFailureReason::TransportDeadline,
-        RootFailureKind::TransportCapacity => QueryFailureReason::TransportCapacity,
-        RootFailureKind::TransportRefused => QueryFailureReason::TransportRefused,
-        RootFailureKind::ResultProtocol => QueryFailureReason::ResultProtocol,
+    let read = ExecutionFailureSite::RootRead { root };
+    let (reason, site) = match failure.kind {
+        RootFailureKind::BackendLost => (
+            QueryFailureReason::BackendLost,
+            ExecutionFailureSite::Backend {
+                process: root.worker_process_id(),
+            },
+        ),
+        RootFailureKind::TransportDeadline => (QueryFailureReason::TransportDeadline, read),
+        RootFailureKind::TransportCapacity => (QueryFailureReason::TransportCapacity, read),
+        RootFailureKind::TransportRefused => (QueryFailureReason::TransportRefused, read),
+        RootFailureKind::ResultProtocol => (QueryFailureReason::ResultProtocol, read),
     };
-    root_failure(
-        reason,
-        ExecutionFailureSite::RootRead { root },
-        failure.detail,
-    )
+    let input = root_failure_input(reason, site, failure.detail);
+    if failure.retryable {
+        RootResultFetchFailure::transient(input)
+    } else {
+        RootResultFetchFailure::fatal(input)
+    }
 }
 
 impl TaskResultTransport for RpcTaskResultTransport {
@@ -217,12 +215,16 @@ impl TaskResultTransport for RpcTaskResultTransport {
         &self,
         node_execution: NodeExecutionRef,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
+    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>> {
         Box::pin(async move {
             let client = self
                 .clients
                 .get(&node_execution.worker_process_id())
-                .ok_or("final node execution read is outside the frozen roster")?;
+                .ok_or_else(|| {
+                    FinalReadError::Refused(
+                        "final node execution read is outside the frozen roster".into(),
+                    )
+                })?;
 
             client
                 .final_node_execution_info(node_execution, deadline)
@@ -233,76 +235,19 @@ impl TaskResultTransport for RpcTaskResultTransport {
     fn final_task_info(
         &self,
         key: FinalTaskInfoKey,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
-        #[cfg(novarocks_dev_controls)]
-        if let Ok((client, _)) = self.client_of(key.identity())
-            && let Some(control) = client.control_rpc()
-            && let Some((replay, dial_held)) = control.replay_for(key.identity())
-        {
-            return Box::pin(async move {
-                self.client_of(replay.identity())?
-                    .0
-                    .retire_short_probe_channel()?;
-                // Independent pool jobs can start in either order. Start the
-                // other read only once the replay's cold dial is actually held.
-                let mut replay_read = self.read_final_info(replay);
-                tokio::select! {
-                    _ = dial_held => {}
-                    early = &mut replay_read => {
-                        early?;
-                        return Err("statistics replay completed before its cold dial was held".into());
-                    }
-                }
-                let (held, actual) = tokio::join!(replay_read, self.read_final_info(key));
-                if !matches!(held?, FinalTaskInfoRead::Available(_)) {
-                    return Err("retained statistics were unavailable on replay".into());
-                }
-                actual
-            });
-        }
-        self.read_final_info(key)
-    }
-}
-
-impl RpcTaskResultTransport {
-    fn read_final_info(
-        &self,
-        key: FinalTaskInfoKey,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         Box::pin(async move {
             let identity = key.identity();
-            let (client, address) = self.client_of(identity)?;
-            // Final info is a projection of a retained record, answered
-            // immediately, so this bound only covers a backend that stopped
-            // answering. It has to be bounded for the same reason as the poll
-            // above, and more sharply: this read runs inside the attempt's drain,
-            // whose whole point is not to hold a client-visible completion.
-            let deadline = self.grace.deadline_for(std::time::Duration::ZERO);
-            let expires_at = tokio::time::Instant::now() + deadline;
-            let mut retry = true;
-
-            // Only the FE can authorize the original one retry on Unavailable.
-            loop {
-                match client
-                    .final_task_info(key, &address, expires_at, deadline)
-                    .await
-                {
-                    Ok(answer) => {
-                        #[cfg(novarocks_dev_controls)]
-                        if matches!(answer, FinalTaskInfoRead::Available(_))
-                            && let Some(control) = client.control_rpc()
-                        {
-                            control.remember_statistics(key);
-                            control.read(identity, "statistics", 1);
-                        }
-                        return Ok(answer);
-                    }
-                    Err(FinalTaskReadError::Unavailable(_)) if retry => retry = false,
-                    Err(
-                        FinalTaskReadError::Unavailable(error) | FinalTaskReadError::Failed(error),
-                    ) => return Err(error),
-                }
+            let (client, address) = self.client_of(identity).map_err(FinalReadError::Refused)?;
+            let answer = client.final_task_info(key, &address, deadline).await?;
+            #[cfg(novarocks_dev_controls)]
+            if matches!(answer, FinalTaskInfoRead::Available(_))
+                && let Some(control) = client.control_rpc()
+            {
+                control.read(identity, "statistics", 1);
             }
+            Ok(answer)
         })
     }
 }
@@ -336,7 +281,6 @@ pub(crate) struct RpcBoundedRootReadPort {
     original_read_observation:
         std::sync::Mutex<Option<std::sync::Weak<OriginalRootReadObservation>>>,
     transport: Arc<RpcTaskResultTransport>,
-    sealed: std::sync::atomic::AtomicBool,
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -349,7 +293,6 @@ impl RpcBoundedRootReadPort {
             #[cfg(all(test, novarocks_dev_controls))]
             original_read_observation: std::sync::Mutex::new(None),
             transport,
-            sealed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(novarocks_dev_controls)]
             root_observer: None,
             #[cfg(novarocks_dev_controls)]
@@ -417,7 +360,6 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
             observer.observe_first_root_read(&request);
         }
         let root = request.root_task();
-        let sealed = self.sealed.load(std::sync::atomic::Ordering::Acquire);
         let route = self
             .transport
             .client_of(root)
@@ -427,20 +369,13 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
         let observation = self.original_read_observation.lock().unwrap().clone();
         let original = async move {
             let site = ExecutionFailureSite::RootRead { root };
-            if sealed {
-                return Err(root_failure(
-                    QueryFailureReason::ResultProtocol,
-                    site,
-                    "root reads are sealed",
-                ));
-            }
             let (client, address) = route.map_err(|error| {
                 tracing::warn!(task = %root, error = %error, "Root read has no frozen route");
-                root_failure(
+                RootResultFetchFailure::fatal(root_failure_input(
                     QueryFailureReason::ResultProtocol,
                     site,
                     "root read has no frozen route",
-                )
+                ))
             })?;
             let deadline = grace.deadline_for(request.max_wait());
             let expires_at = tokio::time::Instant::now() + deadline;
@@ -466,7 +401,11 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
             novarocks_query::api::RetainedRootReply::try_new(response, physical_guard, visible)
                 .map_err(|error| {
                     tracing::warn!(task = %root, error = %error, "Root response conflicts with its retained window");
-                    root_failure(QueryFailureReason::ResultProtocol, site, "root response conflicts with its retained window")
+                    RootResultFetchFailure::fatal(root_failure_input(
+                        QueryFailureReason::ResultProtocol,
+                        site,
+                        "root response conflicts with its retained window",
+                    ))
                 })
         };
         #[cfg(all(test, novarocks_dev_controls))]
@@ -481,21 +420,11 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
         };
         Box::pin(original)
     }
-
-    fn seal(
-        &self,
-        _sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-    ) -> Result<(), QueryExecutionError> {
-        self.sealed
-            .store(true, std::sync::atomic::Ordering::Release);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_coordination_types::AttemptFailureClass;
     fn classify_fetch_root_result_rpc_status(
         error: tonic::Status,
         root: TaskIdentity,
@@ -518,72 +447,95 @@ mod tests {
             novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
-    #[test]
-    fn remote_status_and_local_deadline_do_not_prove_backend_loss() {
-        let root = root();
-        for code in [
-            tonic::Code::Unavailable,
-            tonic::Code::DeadlineExceeded,
-            tonic::Code::Unknown,
-            tonic::Code::Cancelled,
-        ] {
-            let failure = classify_fetch_root_result_rpc_status(
-                tonic::Status::new(code, "Service was not ready: transport error"),
-                root,
-            );
-            assert_eq!(failure.class(), AttemptFailureClass::ExecutionFailure);
-            assert_eq!(
-                failure.input().site(),
-                ExecutionFailureSite::RootRead { root }
-            );
-        }
-        let capacity = classify_fetch_root_result_rpc_status(
-            tonic::Status::resource_exhausted("private remote diagnostic"),
-            root,
-        );
-        assert_eq!(capacity.class(), AttemptFailureClass::ResourceGovernance);
-        assert_eq!(capacity.input().fact().resource(), None);
-        assert!(!capacity.error().message().contains("private"));
+    /// Every answered row: the reported reason, whether the same segment may
+    /// be asked for again, and which owner the failure blames.
+    fn assert_row(error: tonic::Status, reason: QueryFailureReason, retryable: bool) {
+        assert_row_of(root(), error, reason, retryable);
     }
-    #[test]
-    fn original_typed_connection_loss_preserves_its_exact_backend() {
-        let root = root();
-        let status = tonic::Status::from_error(Box::new(std::io::Error::new(
-            std::io::ErrorKind::ConnectionReset,
-            "private socket detail",
-        )));
-        let failure = classify_fetch_root_result_rpc_status(status, root);
-        assert_eq!(failure.class(), AttemptFailureClass::ExecutionFailure);
-        assert_eq!(
-            failure.input().site(),
-            ExecutionFailureSite::Backend {
-                process: root.worker_process_id()
-            }
-        );
+    fn assert_row_of(
+        root: TaskIdentity,
+        error: tonic::Status,
+        reason: QueryFailureReason,
+        retryable: bool,
+    ) {
+        let code = error.code();
+        let failure = classify_fetch_root_result_rpc_status(error, root);
         assert_eq!(
             failure.input().fact(),
-            QueryFailureReason::BackendLost.failure_fact()
+            reason.failure_fact(),
+            "reason of {code:?}"
         );
+        assert_eq!(failure.is_retryable(), retryable, "retry of {code:?}");
+        let site = if reason == QueryFailureReason::BackendLost {
+            ExecutionFailureSite::Backend {
+                process: root.worker_process_id(),
+            }
+        } else {
+            ExecutionFailureSite::RootRead { root }
+        };
+        assert_eq!(failure.input().site(), site, "site of {code:?}");
         assert!(!failure.error().message().contains("private"));
     }
     #[test]
-    fn unrelated_source_and_timeout_do_not_manufacture_connection_loss() {
-        let root = root();
+    fn transient_statuses_may_be_asked_again_without_blaming_the_backend() {
+        for (code, reason) in [
+            (
+                tonic::Code::DeadlineExceeded,
+                QueryFailureReason::TransportDeadline,
+            ),
+            (
+                tonic::Code::Unavailable,
+                QueryFailureReason::TransportRefused,
+            ),
+            (tonic::Code::Cancelled, QueryFailureReason::TransportRefused),
+            (tonic::Code::Unknown, QueryFailureReason::TransportRefused),
+        ] {
+            assert_row(
+                tonic::Status::new(code, "private: transport error"),
+                reason,
+                true,
+            );
+        }
+        // Text and a local timeout are not evidence of a lost connection.
         for error in [
             std::io::Error::other("connection closed"),
             std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out"),
         ] {
-            let mut status = tonic::Status::cancelled("operation canceled");
+            let mut status = tonic::Status::cancelled("private operation canceled");
             status.set_source(Arc::new(error));
-            assert_eq!(
-                classify_fetch_root_result_rpc_status(status, root).class(),
-                AttemptFailureClass::ExecutionFailure
+            assert_row(status, QueryFailureReason::TransportRefused, true);
+        }
+    }
+    #[test]
+    fn an_observed_connection_loss_may_be_asked_again_and_blames_its_exact_backend() {
+        let status = tonic::Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "private socket detail",
+        )));
+        assert_row(status, QueryFailureReason::BackendLost, true);
+    }
+    #[test]
+    fn capacity_and_authorization_refusals_do_not_heal_by_asking_again() {
+        assert_row(
+            tonic::Status::resource_exhausted("private remote diagnostic"),
+            QueryFailureReason::TransportCapacity,
+            false,
+        );
+        for code in [
+            tonic::Code::Unauthenticated,
+            tonic::Code::PermissionDenied,
+            tonic::Code::AlreadyExists,
+            tonic::Code::Aborted,
+        ] {
+            assert_row(
+                tonic::Status::new(code, "private refusal"),
+                QueryFailureReason::TransportRefused,
+                false,
             );
         }
     }
     #[test]
     fn outer_framing_and_answered_protocol_codes_are_not_remote_application_refusals() {
-        let root = root();
         for code in [
             tonic::Code::OutOfRange,
             tonic::Code::DataLoss,
@@ -593,14 +545,25 @@ mod tests {
             tonic::Code::Unimplemented,
             tonic::Code::NotFound,
         ] {
-            let failure = classify_fetch_root_result_rpc_status(
-                tonic::Status::new(code, "arbitrary text"),
-                root,
+            assert_row(
+                tonic::Status::new(code, "private text"),
+                QueryFailureReason::ResultProtocol,
+                false,
             );
-            assert_eq!(failure.class(), AttemptFailureClass::ContractViolation);
-            assert_eq!(
-                failure.input().site(),
-                ExecutionFailureSite::RootRead { root }
+        }
+    }
+    #[test]
+    fn a_refusal_naming_a_process_reports_the_original_execution_as_gone() {
+        let root = root();
+        for responder in [
+            root.worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        ] {
+            assert_row_of(
+                root,
+                novarocks_rpc_transport::process_refusal::process_refusal(responder),
+                QueryFailureReason::BackendLost,
+                false,
             );
         }
     }

@@ -68,6 +68,11 @@ pub(crate) fn declared_test_value(
         nullable,
         match domain {
             D::Plain => L::Physical,
+            D::HyperLogLog => L::HyperLogLog,
+            D::QDigestBigint => L::QDigestBigint,
+            D::QDigestReal => L::QDigestReal,
+            D::QDigestDouble => L::QDigestDouble,
+            D::TDigest => L::TDigest,
             D::Json => L::Json,
             D::Variant => L::Variant,
             D::Object => L::Object,

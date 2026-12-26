@@ -265,7 +265,7 @@ pub(crate) struct ScalarWindowSpec {
     pub aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
     pub partition_by: Vec<ScalarId>,
     pub order_by: Vec<SortKey>,
-    pub window_frame: Option<WindowFrame>,
+    pub window_frame: Option<WindowFrame<ScalarId>>,
     pub ignore_nulls: bool,
 }
 

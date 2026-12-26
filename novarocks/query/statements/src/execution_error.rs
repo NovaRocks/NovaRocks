@@ -92,6 +92,31 @@ pub fn prefixed_connector_failure_detail(
     origin.prefixed_public_detail()
 }
 
+/// The complete text of an optimizer that used up its own time limit. Error
+/// conversion shortens it or puts a general text in its place, and keeps the
+/// cause.
+pub fn optimizer_timeout_message(
+    error: &crate::session_error::QueryServiceError,
+) -> Option<String> {
+    use novarocks_scalar_types::CompileControlError;
+
+    let selected = error.execution_failure()?.fact();
+    if selected.reason() != novarocks_failure_types::sql_reason::OPTIMIZER_TIMEOUT {
+        return None;
+    }
+    let compiler = match error.compile_control_error() {
+        Some(CompileControlError::Source(cause)) => Some(cause),
+        _ => None,
+    };
+    let cause = error
+        .failure_cause()
+        .cloned()
+        .into_iter()
+        .chain(compiler)
+        .find(|cause| cause.failure_fact() == selected)?;
+    std::error::Error::source(&cause).map(ToString::to_string)
+}
+
 /// Project the publication verdict from the original terminal for a specific
 /// data mutation. The statement tag is selected at admission, not from SQL text.
 pub fn data_mutation_publication_effect(
@@ -188,11 +213,23 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidFunctionArgument
         } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_WINDOW_FRAME
+        {
+            K::InvalidWindowFrame
+        } else if self.fact().class() == FailureClass::Data
             && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_ARGUMENTS
         {
             K::InvalidArguments
         } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason() == novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+            && matches!(
+                self.fact().reason(),
+                novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+                    | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE)
         {
             K::Unexpected
         } else if self.fact().class() == FailureClass::Data
@@ -487,6 +524,7 @@ pub enum SqlExecutionErrorKind {
     DivisionByZero,
     InvalidCastArgument,
     InvalidFunctionArgument,
+    InvalidWindowFrame,
     ExceededFunctionMemoryLimit,
     UnknownEpochTimeZone,
     InvalidArguments,
@@ -530,6 +568,7 @@ impl SqlExecutionErrorDescriptor {
             DivisionByZero => ("query.execution.division_by_zero", 1365, "22012"),
             InvalidCastArgument => ("query.execution.invalid_cast_argument", 1105, "HY000"),
             InvalidFunctionArgument => ("query.execution.invalid_function_argument", 1105, "HY000"),
+            InvalidWindowFrame => ("query.execution.invalid_window_frame", 1105, "HY000"),
             ExceededFunctionMemoryLimit => (
                 "query.execution.exceeded_function_memory_limit",
                 1105,
@@ -591,6 +630,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidCastArgument).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidFunctionArgument)
         .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidWindowFrame).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededFunctionMemoryLimit)
         .descriptor,
     ErrorCodeDescriptor {
@@ -629,6 +669,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         DivisionByZero,
         InvalidCastArgument,
         InvalidFunctionArgument,
+        InvalidWindowFrame,
         ExceededFunctionMemoryLimit,
         UnknownEpochTimeZone,
         InvalidArguments,
@@ -1209,7 +1250,7 @@ pub(crate) mod boundary_tests {
     }
 
     #[test]
-    fn temporal_value_errors_require_the_original_kernel_data_reason() {
+    fn temporal_and_window_errors_require_the_original_kernel_data_reason() {
         use novarocks_function_types::kernel_failure::{
             INVALID_ARGUMENTS, NUMERIC_OUT_OF_RANGE, TEMPORAL_INTERNAL, UNKNOWN_EPOCH_TIME_ZONE,
             UNSUPPORTED_TEMPORAL,
@@ -1225,8 +1266,36 @@ pub(crate) mod boundary_tests {
                 SqlExecutionErrorKind::UnknownEpochTimeZone,
             ),
             (INVALID_ARGUMENTS, SqlExecutionErrorKind::InvalidArguments),
+            (
+                novarocks_function_types::kernel_failure::INVALID_WINDOW_FRAME,
+                SqlExecutionErrorKind::InvalidWindowFrame,
+            ),
             (UNSUPPORTED_TEMPORAL, SqlExecutionErrorKind::Unsupported),
             (TEMPORAL_INTERNAL, SqlExecutionErrorKind::Unexpected),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_QDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
         ] {
             let expected = SqlExecutionErrorDescriptor::for_kind(kind);
             let fact = FailureFact::new(FailureClass::Data, reason);

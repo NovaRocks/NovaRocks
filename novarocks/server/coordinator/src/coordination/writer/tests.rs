@@ -22,6 +22,7 @@ mod activation;
 #[path = "../../fixtures/attempt.rs"]
 mod attempt;
 mod closure_cutoff;
+mod end_delivery;
 #[path = "../../fixtures/scripts.rs"]
 mod scripts;
 mod fixtures {
@@ -37,6 +38,10 @@ mod same_batch_priority;
 mod seal;
 mod send_settlement;
 mod silence;
+pub(crate) mod split_bench;
+mod split_close;
+mod split_interrupt;
+mod split_sources;
 mod split_supply;
 mod split_targets;
 mod stop_and_withdraw;

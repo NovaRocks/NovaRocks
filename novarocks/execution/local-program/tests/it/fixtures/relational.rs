@@ -239,6 +239,7 @@ pub(crate) fn local_frame() -> WindowFrame {
     WindowFrame {
         start: None,
         end: Some(WindowBoundary::CurrentRow),
+        exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
         window_type: WindowType::Rows,
     }
 }

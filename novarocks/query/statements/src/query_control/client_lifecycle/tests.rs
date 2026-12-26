@@ -658,6 +658,7 @@ fn recent_query_history_expires_while_readers_hold_the_original_text() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::from_millis(9),
+        ..Default::default()
     }));
     let original = ClientQueryText::new("SELECT 1".into());
     let backing = Arc::downgrade(&original.0);
@@ -804,6 +805,7 @@ fn recent_query_history_requires_both_count_and_age_in_finish_order() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 1,
         min_expire_age: Duration::from_millis(10),
+        ..Default::default()
     }));
     let first_registered = fixture.post(None);
     let second_registered = fixture.post(None);
@@ -833,6 +835,7 @@ fn recent_query_history_requires_both_count_and_age_in_finish_order() {
     let zero = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::ZERO,
+        ..Default::default()
     }));
     let query = zero.post(None);
     zero.service
@@ -992,6 +995,7 @@ fn management_cancel_after_claim_prevents_session_installation_and_preserves_the
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::from_millis(9),
+        ..Default::default()
     }));
     let registration = fixture.post(None);
     let claim = fixture.claim(&registration);
@@ -1431,6 +1435,7 @@ fn public_failure_text_follows_the_original_history_and_last_reader() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::from_millis(5),
+        ..Default::default()
     }));
     let registration = fixture.post(None);
     fixture
@@ -1627,4 +1632,100 @@ async fn an_authorized_kill_cannot_move_to_a_new_registration_for_the_same_id() 
         Err(KillClientQueryError::NotFound)
     );
     assert!(service.client_query_cancellation(&replacement).is_none());
+}
+
+/// White-box because history keeps every rule, while a detail never lists more
+/// than the configured number.
+#[test]
+fn details_list_the_slowest_rules_and_history_keeps_all_of_them() {
+    use crate::completed_plan_fixture::plan_observed;
+    use crate::optimizer_rules::OptimizerRuleSummary;
+    use std::collections::BTreeMap;
+
+    for conclusion in [
+        ClientQueryConclusion::Finished,
+        ClientQueryConclusion::Failed(USER_CANCELED),
+    ] {
+        let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+            reported_rule_stats_limit: 2,
+            ..Default::default()
+        }));
+        let registration = fixture.post(None);
+        let session = fixture.session(&registration);
+        let statement = fixture.begin(session.token()).unwrap();
+        let report = statement
+            .query_cancellation()
+            .rule_statistics_observer()
+            .unwrap();
+        let rules = |pruned| {
+            let ClientQueryDetailLookup::Found(detail) =
+                fixture.service.observe_client_query_detail(
+                    "root",
+                    registration.id().as_str(),
+                    pruned,
+                    fixture.at(5),
+                )
+            else {
+                panic!("the query is visible");
+            };
+            detail.optimizer_rules
+        };
+        assert_eq!(rules(false), []);
+
+        let merged = Arc::new(std::sync::Mutex::new(BTreeMap::<
+            String,
+            OptimizerRuleSummary,
+        >::new()));
+        let plan = |sql| {
+            let (merged, report) = (Arc::clone(&merged), Arc::clone(&report));
+            plan_observed(
+                sql,
+                Arc::new(move |statistics| {
+                    report(statistics);
+                    let mut merged = merged.lock().unwrap();
+                    for (name, record) in statistics.iter() {
+                        let rule = merged.entry(name.into()).or_insert(OptimizerRuleSummary {
+                            rule: name.into(),
+                            invocations: 0,
+                            applied: 0,
+                            total_nanos: 0,
+                            failures: 0,
+                        });
+                        rule.invocations += record.checks;
+                        rule.applied += record.applied;
+                        rule.total_nanos += record.check_nanos;
+                        rule.failures += record.failures;
+                    }
+                }),
+            );
+        };
+        plan("SELECT 1 AS a");
+        let first = merged.lock().unwrap()["CostBasedSearch"].invocations;
+        plan("SELECT a FROM (VALUES 1, 2) AS t(a) ORDER BY a LIMIT 1");
+        let mut expected: Vec<_> = merged.lock().unwrap().values().cloned().collect();
+        expected.sort_by(|left, right| {
+            (right.total_nanos.cmp(&left.total_nanos)).then(left.rule.cmp(&right.rule))
+        });
+        assert!(expected.len() > 2);
+        assert!(merged.lock().unwrap()["CostBasedSearch"].invocations > first);
+        assert_eq!(rules(false), expected[..2]);
+        assert_eq!(rules(true), []);
+
+        let settled = fixture
+            .service
+            .settle_client_query(&registration, conclusion, fixture.at(4));
+        assert!(settled.is_some());
+        // A planning thread that outlives the statement still reports.
+        plan_observed("SELECT 1 AS a", Arc::clone(&report));
+        assert_eq!(rules(false), expected[..2]);
+        assert_eq!(rules(true), []);
+        let state = fixture.control.lock();
+        let row = state
+            .client_queries
+            .history
+            .get_live(registration.id().as_str(), fixture.at(5).monotonic)
+            .unwrap();
+        let kept = row.detail(ClientQueryColumns::default(), false, usize::MAX);
+        assert_eq!(kept.optimizer_rules, expected);
+    }
 }

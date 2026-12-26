@@ -215,7 +215,6 @@ pub struct ExchangeStreamFacts {
     pub custody_through: u64,
     pub credit_end_offset: u64,
     pub observed_end_sequence: Option<ExchangeUnitSequence>,
-    pub sender_stopped: bool,
     pub receiver_closed: Option<ExchangeUnitCloseDisposition>,
 }
 

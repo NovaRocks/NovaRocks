@@ -425,8 +425,6 @@ fn cleanup_keeps_the_original_stop_and_aborts_dispatched_nodes() {
         body: Command::BeginConvergence {
             mode,
             remote_deadline: end,
-            computation_ready: None,
-            retain_diagnostics: false,
         },
     };
     let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
@@ -449,8 +447,6 @@ fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
         body: Command::BeginConvergence {
             mode: Mode::Cleanup,
             remote_deadline: end,
-            computation_ready: None,
-            retain_diagnostics: false,
         },
     };
     let step = core.turn(core.now, AttemptInput::Port(cleanup)).unwrap();

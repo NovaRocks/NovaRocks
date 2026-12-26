@@ -33,16 +33,20 @@ pub use crate::analyzer::access_columns::{
     AccessRecord, AccessTarget, CheckContext, CheckSubject, RelationRead,
 };
 pub use crate::explain::ExplainLevel;
-pub use crate::optimizer::is_known_rule_name;
 pub use crate::optimizer::options::{
     JoinDistributionType, JoinReorderingStrategy, OptimizerWorkerCount, SessionOptimizerSettings,
 };
+pub use crate::optimizer::{is_known_rule_name, optimizer_rule_names};
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
 pub use prepared_description::{SqlDescribedColumn, SqlPreparedDescription};
 mod prepared_parameters;
 pub use prepared_parameters::{PreparedContextNeed, PreparedParameterError, SqlPreparedParameters};
 mod required_constant;
+pub(crate) mod rule_statistics;
+pub use rule_statistics::{
+    SqlOptimizerTimeout, SqlRuleRecord, SqlRuleStatistics, SqlRuleStatisticsObserver, SqlRuleTimes,
+};
 pub(crate) mod table_changes;
 pub(crate) mod table_sequence;
 pub use required_constant::{
@@ -1190,6 +1194,7 @@ pub struct SqlCompileControl {
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
     json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
+    rule_statistics_observer: Option<Arc<SqlRuleStatisticsObserver>>,
 }
 
 struct SqlNeverCancelled;
@@ -1211,6 +1216,7 @@ impl SqlCompileControl {
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
             final_plan_observer: None,
+            rule_statistics_observer: None,
         }
     }
 
@@ -1224,6 +1230,7 @@ impl SqlCompileControl {
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
             final_plan_observer: None,
+            rule_statistics_observer: None,
         }
     }
 
@@ -1252,6 +1259,20 @@ impl SqlCompileControl {
 
     pub(crate) fn json_path_fold_allocator(&self) -> Option<&Arc<SqlJsonPathFoldAllocator>> {
         self.json_path_fold_allocator.as_ref()
+    }
+
+    /// Receive what each planning call recorded about its rules and steps. One
+    /// statement may hand over several times, also after a failure.
+    pub fn with_rule_statistics_observer(
+        mut self,
+        observer: Arc<SqlRuleStatisticsObserver>,
+    ) -> Self {
+        self.rule_statistics_observer = Some(observer);
+        self
+    }
+
+    pub(crate) fn rule_statistics_observer(&self) -> Option<&Arc<SqlRuleStatisticsObserver>> {
+        self.rule_statistics_observer.as_ref()
     }
 
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
@@ -1898,13 +1919,23 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub control: SqlCompileControl,
+    /// Who reads the relations the definition names. It never supplies a value
+    /// to an expression: definitions reject session-dependent expressions.
+    pub subject: CheckSubject,
+}
+
+/// A checked MV definition and the reads its authorization must cover.
+#[derive(Debug)]
+pub struct SqlMvDefinitionAnalysis {
+    pub refresh_input: crate::planning::mv::SqlResolvedMvRefreshInput,
+    pub access: Box<[AccessRecord]>,
 }
 
 /// Analyze a prepared MV query without exposing analyzer nodes, CTE state, or
 /// the column-id factory to application code.
 pub fn analyze_mv_refresh_input(
     context: SqlMvRefreshAnalysisContext<'_>,
-) -> Result<crate::planning::mv::SqlResolvedMvRefreshInput, SqlCompileError> {
+) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> {
     let SqlMvRefreshAnalysisContext {
         query,
         current_database,
@@ -1913,6 +1944,7 @@ pub fn analyze_mv_refresh_input(
         sealed_functions,
         constant_policy,
         control,
+        subject,
     } = context;
     control.check()?;
     // Keep typed analysis/control failures intact at the compiler boundary.
@@ -1923,18 +1955,24 @@ pub fn analyze_mv_refresh_input(
     .map_err(SqlCompileError::Compilation)?;
     let scoped_functions = functions.snapshot_with_execution(sealed_functions);
     let functions = scoped_functions.as_ref();
-    let admitted = crate::analyzer::analyze_mv_definition(
+    let mut admitted = crate::analyzer::analyze_mv_definition(
         &query,
         catalog.planner_table_provider(),
         &current_database,
+        subject,
         functions,
         constant_policy,
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
+    let access = admitted.take_access().into();
+    let refresh_input = crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
         functions, admitted, &query,
-    )
+    )?;
+    Ok(SqlMvDefinitionAnalysis {
+        refresh_input,
+        access,
+    })
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its
@@ -2571,6 +2609,7 @@ impl SqlCompiler {
                         })?
                         .snapshot(),
                 },
+                request.control.rule_statistics_observer().map(Arc::as_ref),
             )?;
             validate_imv_rewrite_outcome(input, &outcome)?;
             logical_plan = outcome.plan;
@@ -2738,7 +2777,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_services(&control),
+                .with_statement_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2754,7 +2793,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_services(&control),
+                .with_statement_services(&control),
             ),
         }?;
         control.check()?;
@@ -3709,6 +3748,7 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
         .expect_err("unsupported persisted semantics");
         assert!(error.to_string().starts_with("Unsupported:"));
@@ -3756,17 +3796,17 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
-        .expect("analyze MV query through opaque terminal");
+        .expect("analyze MV query through opaque terminal")
+        .refresh_input;
 
         let facts = input.analysis_facts();
         assert_eq!(facts.output_columns.len(), 1);
         assert_eq!(facts.output_columns[0].name, "order_id");
         let _: fn(
             SqlMvRefreshAnalysisContext<'_>,
-        )
-            -> Result<crate::planning::mv::SqlResolvedMvRefreshInput, SqlCompileError> =
-            analyze_mv_refresh_input;
+        ) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> = analyze_mv_refresh_input;
     }
 
     #[test]
@@ -3787,6 +3827,7 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
         .expect_err("unregistered MV table must not analyze");
         assert!(

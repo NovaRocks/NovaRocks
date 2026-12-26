@@ -330,3 +330,40 @@ fn large_read_scan_hold_is_granted_only_to_the_selected_statement_and_worker() {
     assert!(single.faults.is_empty());
     assert_eq!(pressure.faults, [(0, hold)]);
 }
+
+#[test]
+fn memory_windows_and_reservations_are_launch_private() {
+    use novarocks_dev_controls::memory::{MemoryPoint, ProbeStep};
+    let owner = SqlIntentOwner::default();
+    let mut schedule = MemorySchedule {
+        pages: vec![],
+        probes: vec![(ProbePlan::Pause, 0..1), (ProbePlan::Trigger, 0..1)],
+        tasks: BTreeMap::from([(
+            (0, 0),
+            TaskHold {
+                point: MemoryPoint::BeforeBlock,
+                reserve_bytes: 1 << 20,
+            },
+        )]),
+    };
+    let statements = || vec![spec("SELECT 1"), spec("SELECT 1")];
+    assert!(
+        owner
+            .freeze_memory(statements(), &schedule, None, 3, deadline())
+            .is_err()
+    );
+    schedule.probes[1].1 = 1..2;
+    let _plan = owner
+        .freeze_memory(statements(), &schedule, None, 3, deadline())
+        .unwrap();
+    let first = owner.probe_window(0).unwrap();
+    let second = owner.probe_window(1).unwrap();
+    assert_ne!(first.directory, second.directory);
+    let original = owner.take(0).unwrap();
+    assert_eq!(first.participants, [original.token]);
+    assert_eq!(original.faults, [(0, "task-memory-hold")]);
+    assert!(owner.take(1).unwrap().faults.is_empty());
+    assert!(first.request(ProbeStep::Trigger).is_err());
+    first.request(ProbeStep::Drain).unwrap();
+    assert!(!second.completed(ProbeStep::Drain).unwrap());
+}

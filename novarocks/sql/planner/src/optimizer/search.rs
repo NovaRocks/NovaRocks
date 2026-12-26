@@ -53,11 +53,20 @@ pub(crate) struct Winner {
     pub(crate) expr_index: usize,
     pub(crate) cost_estimate: CostEstimate,
     pub(crate) operator_cost_estimate: CostEstimate,
-    pub(crate) enforcer_cost_estimate: Option<CostEstimate>,
+    /// The operator and everything below it, without the enforcers that the
+    /// parent's requirement adds on top.
+    pub(crate) operator_cumulative_cost: CostEstimate,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "States in search tests why a broadcast was allowed"
+        )
+    )]
     pub(crate) operator_broadcast_decision: Option<super::cost::BroadcastDecision>,
     pub(crate) total_cost: TotalCost,
-    /// If present, the winner needs an enforcer on top of the physical expr.
-    pub(crate) enforcer: Option<EnforcerInfo>,
+    /// Applied in order from the physical expression outwards.
+    pub(crate) enforcers: Vec<EnforcerInfo>,
     /// The delivered layout. A sort enforcer changes only the ordering.
     pub(crate) output: PhysicalPropertySet,
     pub(crate) alt_kind: PropertyAlternativeKind,
@@ -75,10 +84,10 @@ impl Winner {
         expr_index: usize,
         cost_estimate: CostEstimate,
         operator_cost_estimate: CostEstimate,
-        enforcer_cost_estimate: Option<CostEstimate>,
+        operator_cumulative_cost: CostEstimate,
         operator_broadcast_decision: Option<super::cost::BroadcastDecision>,
         cost_options: &CostOptions,
-        enforcer: Option<EnforcerInfo>,
+        enforcers: Vec<EnforcerInfo>,
         output: PhysicalPropertySet,
         alt_kind: PropertyAlternativeKind,
         child_props: Vec<PhysicalPropertySet>,
@@ -90,10 +99,10 @@ impl Winner {
             expr_index,
             cost_estimate,
             operator_cost_estimate,
-            enforcer_cost_estimate,
+            operator_cumulative_cost,
             operator_broadcast_decision,
             total_cost,
-            enforcer,
+            enforcers,
             output,
             alt_kind,
             child_props,
@@ -107,7 +116,7 @@ impl Winner {
         expr_index: usize,
         total_cost: TotalCost,
         cost_options: &CostOptions,
-        enforcer: Option<EnforcerInfo>,
+        enforcers: Vec<EnforcerInfo>,
         output: PhysicalPropertySet,
         alt_kind: PropertyAlternativeKind,
         child_props: Vec<PhysicalPropertySet>,
@@ -125,11 +134,11 @@ impl Winner {
             group_id,
             expr_index,
             operator_cost_estimate: cost_estimate.clone(),
+            operator_cumulative_cost: cost_estimate.clone(),
             cost_estimate,
-            enforcer_cost_estimate: None,
             operator_broadcast_decision: None,
             total_cost,
-            enforcer,
+            enforcers,
             output,
             alt_kind,
             child_props,
@@ -143,10 +152,10 @@ impl Winner {
             expr_index: 0,
             cost_estimate: CostEstimate::default(),
             operator_cost_estimate: CostEstimate::default(),
-            enforcer_cost_estimate: None,
+            operator_cumulative_cost: CostEstimate::default(),
             operator_broadcast_decision: None,
             total_cost: f64::INFINITY,
-            enforcer: None,
+            enforcers: Vec::new(),
             output: PhysicalPropertySet::any(),
             alt_kind: PropertyAlternativeKind::Default,
             child_props: vec![],
@@ -159,10 +168,7 @@ impl Winner {
 #[derive(Clone, Debug)]
 pub(crate) struct EnforcerInfo {
     pub(crate) kind: EnforcerKind,
-    /// The child properties that the enforcer's input was optimized for.
-    /// Kept for debugging / future cross-checks; extract.rs walks the
-    /// underlying expr via `winner.expr_index` instead.
-    #[allow(dead_code)]
+    pub(crate) cost_estimate: CostEstimate,
     pub(crate) child_props: PhysicalPropertySet,
 }
 
@@ -292,10 +298,10 @@ impl<'a> SearchContext<'a> {
         let mut best_cost = f64::INFINITY;
         let mut best_cost_estimate = CostEstimate::default();
         let mut best_operator_cost_estimate = CostEstimate::default();
-        let mut best_enforcer_cost_estimate = None;
+        let mut best_operator_cumulative_cost = CostEstimate::default();
         let mut best_operator_broadcast_decision = None;
         let mut best_index: usize = 0;
-        let mut best_enforcer: Option<EnforcerInfo> = None;
+        let mut best_enforcer = Vec::new();
         let mut best_output = PhysicalPropertySet::any();
         let mut best_alt_kind = PropertyAlternativeKind::Default;
         let mut best_child_props = Vec::new();
@@ -388,7 +394,9 @@ impl<'a> SearchContext<'a> {
                     options: &self.cost_options,
                 };
                 let operator_estimate = compute_cost_estimate(&cost_input).sanitized();
-                let mut candidate_estimate = child_cost_estimate.add_sanitized(&operator_estimate);
+                let operator_cumulative_cost =
+                    child_cost_estimate.add_sanitized(&operator_estimate);
+                let mut candidate_estimate = operator_cumulative_cost.clone();
                 let provided = super::derive::derive_output_for_alternative(
                     &expr.op,
                     &memo.scalars,
@@ -396,66 +404,48 @@ impl<'a> SearchContext<'a> {
                     &alt.kind,
                 );
 
-                // Bridge provided → required via enforcer if needed.
-                let (actual_output, enforcer_info, candidate_materialized_enforcer_estimate) =
-                    if provided.satisfies_in_group(required, group.logical_props.as_ref()) {
-                        (provided, None, None)
-                    } else {
-                        let enforcers = super::derive::needed_enforcers(required, &provided);
-                        if enforcers.is_empty() {
-                            continue;
-                        }
-                        let group_stats = stats_for_group(
-                            &memo.groups[group_id],
-                            memo,
-                            &self.stats_input,
-                            self.control,
-                        )?;
-                        let mut candidate_materialized_enforcer_estimate: Option<CostEstimate> =
-                            None;
-                        for enforcer in &enforcers {
-                            work.step()?;
-                            let enforcer_estimate = super::derive::estimate_enforcer_cost_estimate(
-                                enforcer,
-                                &group_stats,
-                                &self.cost_options,
-                            )
-                            .sanitized();
-                            if candidate_materialized_enforcer_estimate.is_none() {
-                                candidate_materialized_enforcer_estimate =
-                                    Some(enforcer_estimate.clone());
-                            }
-                            candidate_estimate =
-                                candidate_estimate.add_sanitized(&enforcer_estimate);
-                        }
-                        let kind = enforcers.into_iter().next().unwrap();
-                        // Search cost includes every conceptual enforcer, but
-                        // extract.rs currently materializes only this first one.
-                        // The frozen explain self-cost must describe the exported
-                        // enforcer node rather than the full conceptual chain.
-                        let mut output = required.clone();
-                        if matches!(kind, EnforcerKind::Sort(_)) {
-                            output.distribution = provided.distribution.clone();
-                        }
-                        (
-                            output,
-                            Some(EnforcerInfo {
-                                kind,
-                                child_props: provided,
-                            }),
-                            candidate_materialized_enforcer_estimate,
+                let mut actual_output = provided;
+                let mut steps = Vec::new();
+                let kinds = super::derive::needed_enforcers(
+                    required,
+                    &actual_output,
+                    group.logical_props.as_ref(),
+                );
+                if !kinds.is_empty() {
+                    let group_stats = stats_for_group(
+                        &memo.groups[group_id],
+                        memo,
+                        &self.stats_input,
+                        self.control,
+                    )?;
+                    for kind in kinds {
+                        work.step()?;
+                        let cost_estimate = super::derive::estimate_enforcer_cost_estimate(
+                            &kind,
+                            &group_stats,
+                            &self.cost_options,
                         )
-                    };
+                        .sanitized();
+                        candidate_estimate = candidate_estimate.add_sanitized(&cost_estimate);
+                        let child_props = actual_output;
+                        actual_output = super::derive::enforcer_output(&kind, &child_props);
+                        steps.push(EnforcerInfo {
+                            kind,
+                            child_props,
+                            cost_estimate,
+                        });
+                    }
+                }
                 let candidate_cost = candidate_estimate.total_with_options(&self.cost_options);
 
                 if candidate_cost < best_cost {
                     best_cost = candidate_cost;
                     best_cost_estimate = candidate_estimate;
                     best_operator_cost_estimate = operator_estimate.clone();
-                    best_enforcer_cost_estimate = candidate_materialized_enforcer_estimate;
+                    best_operator_cumulative_cost = operator_cumulative_cost;
                     best_operator_broadcast_decision = operator_broadcast_decision;
                     best_index = expr_idx;
-                    best_enforcer = enforcer_info;
+                    best_enforcer = steps;
                     best_output = actual_output;
                     best_alt_kind = alt.kind;
                     best_child_props = child_reqs;
@@ -474,7 +464,7 @@ impl<'a> SearchContext<'a> {
                 best_index,
                 best_cost_estimate,
                 best_operator_cost_estimate,
-                best_enforcer_cost_estimate,
+                best_operator_cumulative_cost,
                 best_operator_broadcast_decision,
                 &self.cost_options,
                 best_enforcer,
@@ -530,16 +520,19 @@ pub(crate) fn cost_estimate_for_total(
                     cpu_cost: dimension_cost,
                     memory_cost: 0.0,
                     network_cost: 0.0,
+                    ..Default::default()
                 },
                 1 => CostEstimate {
                     cpu_cost: 0.0,
                     memory_cost: dimension_cost,
                     network_cost: 0.0,
+                    ..Default::default()
                 },
                 2 => CostEstimate {
                     cpu_cost: 0.0,
                     memory_cost: 0.0,
                     network_cost: dimension_cost,
+                    ..Default::default()
                 },
                 _ => unreachable!("fixed cost dimension list has three entries"),
             };
@@ -563,6 +556,7 @@ pub(crate) fn cost_estimate_for_total(
             cpu_cost: MAX_FINITE_COST,
             memory_cost: 0.0,
             network_cost: 0.0,
+            ..Default::default()
         })
 }
 

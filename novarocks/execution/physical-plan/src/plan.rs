@@ -117,6 +117,11 @@ pub enum ResultValueDomain {
     Variant,
     Object,
     Percentile,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
 }
 
 // Design: ADR-0325 (docs/adr/ADR-0325-select-root-formats-by-consumer.md)
@@ -127,6 +132,13 @@ impl ResultValueDomain {
             Self::Plain => true,
             Self::Json => matches!(data_type, D::LargeBinary),
             Self::Variant => matches!(data_type, D::LargeBinary),
+            Self::HyperLogLog
+            | Self::QDigestBigint
+            | Self::QDigestReal
+            | Self::QDigestDouble
+            | Self::TDigest => {
+                matches!(data_type, D::Binary)
+            }
             Self::Object | Self::Percentile => {
                 matches!(data_type, D::Binary | D::LargeBinary)
             }
@@ -142,6 +154,11 @@ impl ResultValueDomain {
             V::Variant => Self::Variant,
             V::Object => Self::Object,
             V::Percentile => Self::Percentile,
+            V::HyperLogLog => Self::HyperLogLog,
+            V::QDigestBigint => Self::QDigestBigint,
+            V::QDigestReal => Self::QDigestReal,
+            V::QDigestDouble => Self::QDigestDouble,
+            V::TDigest => Self::TDigest,
         }
     }
 }
@@ -538,8 +555,8 @@ pub struct AggregateCall {
     pub output: ValueId,
 }
 
-/// One real relational window call. Its scalar parameters belong to this
-/// node's unit; frame offsets retain their original checked constant addresses.
+/// The node's expression unit owns arguments, internal ORDER BY and frame
+/// roots in that order. Only the first two contribute to the call signature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowCallSpec {
     pub binding: novarocks_expression_types::BoundFunction,
@@ -1143,6 +1160,9 @@ impl NodeKind {
                 for call in &spec.calls {
                     output.extend(call.arguments.iter().copied());
                     output.extend(call.order_by.iter().map(|item| item.expr));
+                    if let Some(frame) = &call.frame {
+                        output.extend(crate::window_frame_roots(frame));
+                    }
                 }
             }
             Self::Values { rows } => {

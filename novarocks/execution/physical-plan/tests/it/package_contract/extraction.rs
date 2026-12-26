@@ -247,7 +247,7 @@ fn remote_plan_statistics_do_not_grow_a_fragment_package() {
     builder.add_fragment(fragment).unwrap();
     builder.add_annotation(PlanAnnotation {
         subject: AnnotationSubject::Plan,
-        key: "optimizer.table_statistics".into(),
+        key: "optimizer.estimates".into(),
         value: "remote table statistics".repeat(100).into(),
     });
     let after = publish_plan(builder, &fixture_constants).unwrap();

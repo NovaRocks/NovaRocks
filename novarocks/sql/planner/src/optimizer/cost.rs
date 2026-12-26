@@ -31,7 +31,7 @@ use super::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::derive::PropertyAlternativeKind;
 use crate::optimizer::statistics::{
     CostEstimate, DEFAULT_CPU_COST_WEIGHT, DEFAULT_MEMORY_COST_WEIGHT, DEFAULT_NETWORK_COST_WEIGHT,
-    MAX_FINITE_COST, Statistics, TableStatistics, finite_non_negative_dimension,
+    KnownCosts, MAX_FINITE_COST, Statistics, TableStatistics, finite_non_negative_dimension,
 };
 use crate::optimizer::stats_input::OptimizerStatsInput;
 
@@ -441,11 +441,12 @@ fn scan_bound_table_statistics(
         .map(|(stats, _)| stats)
 }
 
+fn scan_file_bytes(scan: &ScanOp, input: &CostInput<'_>) -> Option<u128> {
+    input.stats_input?.query_stats().file_bytes(scan.stats_ref?)
+}
+
 fn scan_input_cost_size(scan: &ScanOp, input: &CostInput<'_>) -> f64 {
-    if let Some(bytes) = input
-        .stats_input
-        .and_then(|stats| stats.query_stats().file_bytes(scan.stats_ref?))
-    {
+    if let Some(bytes) = scan_file_bytes(scan, input) {
         return finite_non_negative_cost(bytes as f64);
     }
     let Some(table_stats) = scan_bound_table_statistics(scan, input.stats_input) else {
@@ -479,10 +480,18 @@ fn estimate_scan_cost_estimate(input: &CostInput<'_>, scan: &ScanOp) -> CostEsti
                 * input.options.predicate_cost_factor,
         )
     };
+    // Frozen file bytes ground the payload without a row count. Predicates are
+    // always charged per row.
+    let payload_known = scan_file_bytes(scan, input).is_some() || input.own_stats.rows_known();
+    let predicates_known = scan.predicates.is_empty() || input.own_stats.rows_known();
     CostEstimate {
         cpu_cost: finite_non_negative_cost(payload_cost + predicate_cost),
         memory_cost: 0.0,
         network_cost: 0.0,
+        known: KnownCosts {
+            cpu: payload_known && predicates_known,
+            ..KnownCosts::ALL
+        },
     }
 }
 
@@ -579,12 +588,14 @@ fn scalar_complexity(arena: Option<&ScalarArena>, expr: ScalarId) -> f64 {
         ScalarNode::WindowCall {
             args,
             partition_by,
+            window_frame,
             order_by,
             ..
         } => {
             4.0 + args
                 .iter()
                 .chain(partition_by.iter())
+                .chain(window_frame.iter().flat_map(|frame| frame.inputs()))
                 .map(|arg| scalar_complexity(Some(arena), *arg))
                 .sum::<f64>()
                 + order_by.len() as f64
@@ -659,6 +670,13 @@ fn estimate_hash_join_cost(input: &CostInput<'_>, join: &PhysicalHashJoinOp) -> 
         cpu_cost: finite_non_negative_cost(base + (copies - 1.0) * build_rows * key_cpu + residual),
         memory_cost: finite_non_negative_cost(hash * copies),
         network_cost: 0.0,
+        known: KnownCosts {
+            cpu: probe_stats.is_none_or(Statistics::rows_known)
+                && build_stats.is_none_or(Statistics::rows_known)
+                && input.own_stats.rows_known(),
+            memory: build_stats.unwrap_or(input.own_stats).rows_known(),
+            network: true,
+        },
     }
 }
 
@@ -678,12 +696,21 @@ fn estimate_nested_loop_join_cost(input: &CostInput<'_>) -> CostEstimate {
         .get(1)
         .map(|stats| safe_compute_size(stats))
         .unwrap_or(0.0);
+    let right_known = input
+        .child_stats
+        .get(1)
+        .is_none_or(|stats| stats.rows_known());
     CostEstimate {
         cpu_cost: finite_non_negative_cost(
             left_rows * right_rows * cost_row_width(input.own_stats) * NEST_LOOP_COST_PENALTY,
         ),
         memory_cost: finite_non_negative_cost(build_size),
         network_cost: 0.0,
+        known: KnownCosts {
+            cpu: child_rows_known(input, 0) && right_known,
+            memory: right_known,
+            network: true,
+        },
     }
 }
 
@@ -704,6 +731,7 @@ fn estimate_aggregate_cost(input: &CostInput<'_>, agg: &PhysicalHashAggregateOp)
         ),
         memory_cost: safe_compute_size(input.own_stats),
         network_cost: 0.0,
+        known: input_cpu_own_memory(input),
     }
 }
 
@@ -723,6 +751,11 @@ pub(crate) fn estimate_distribution_cost_estimate(
                 1.0
             },
         ),
+        known: KnownCosts {
+            cpu: true,
+            memory: stats.rows_known(),
+            network: stats.rows_known(),
+        },
     }
 }
 
@@ -735,6 +768,31 @@ pub(crate) fn estimate_sort_cost_estimate(
         cpu_cost: finite_non_negative_cost(rows * rows.log2().max(1.0) * options.sort_cost_factor),
         memory_cost: safe_compute_size(stats),
         network_cost: 0.0,
+        known: KnownCosts {
+            cpu: stats.rows_known(),
+            memory: stats.rows_known(),
+            network: true,
+        },
+    }
+}
+
+/// Whether the row count a formula reads from one input has a base. Formulas
+/// fall back to the operator's own statistics when that input is absent.
+fn child_rows_known(input: &CostInput<'_>, ordinal: usize) -> bool {
+    input
+        .child_stats
+        .get(ordinal)
+        .copied()
+        .unwrap_or(input.own_stats)
+        .rows_known()
+}
+
+/// Unary operators that read their input once and hold their own output.
+fn input_cpu_own_memory(input: &CostInput<'_>) -> KnownCosts {
+    KnownCosts {
+        cpu: child_rows_known(input, 0),
+        memory: input.own_stats.rows_known(),
+        network: true,
     }
 }
 
@@ -754,6 +812,7 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 ),
                 memory_cost: safe_compute_size(input.own_stats) * 0.05,
                 network_cost: 0.0,
+                known: input_cpu_own_memory(input),
             }
         }
         Operator::PhysicalProject(project) => {
@@ -763,7 +822,8 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 .map(|stats| cost_row_count(stats))
                 .unwrap_or_else(|| cost_row_count(input.own_stats));
             let exprs: Vec<_> = project.items.iter().map(|item| item.expr).collect();
-            let memory_cost = if is_passthrough_project(input.scalars, project) {
+            let passthrough = is_passthrough_project(input.scalars, project);
+            let memory_cost = if passthrough {
                 0.0
             } else {
                 safe_compute_size(input.own_stats) * 0.02
@@ -776,6 +836,11 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 ),
                 memory_cost,
                 network_cost: 0.0,
+                known: KnownCosts {
+                    cpu: child_rows_known(input, 0),
+                    memory: passthrough || input.own_stats.rows_known(),
+                    network: true,
+                },
             }
         }
         Operator::PhysicalSort(_) => {
@@ -786,6 +851,7 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 .unwrap_or(input.own_stats);
             let mut estimate = estimate_sort_cost_estimate(stats, input.options);
             estimate.memory_cost = safe_compute_size(input.own_stats);
+            estimate.known = input_cpu_own_memory(input);
             estimate
         }
         Operator::PhysicalTopN(topn) => {
@@ -807,12 +873,17 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 ),
                 memory_cost: safe_compute_size(input.own_stats),
                 network_cost: 0.0,
+                known: input_cpu_own_memory(input),
             }
         }
         Operator::PhysicalLimit(_) | Operator::PhysicalAssertOneRow(_) => CostEstimate {
             cpu_cost: finite_non_negative_cost(cost_row_count(input.own_stats) * 0.001),
             memory_cost: 0.0,
             network_cost: 0.0,
+            known: KnownCosts {
+                cpu: input.own_stats.rows_known(),
+                ..KnownCosts::ALL
+            },
         },
         Operator::PhysicalHashJoin(join) => estimate_hash_join_cost(input, join),
         Operator::PhysicalNestLoopJoin(_) => estimate_nested_loop_join_cost(input),
@@ -841,6 +912,11 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 cpu_cost,
                 memory_cost: 0.0,
                 network_cost: 0.0,
+                known: KnownCosts {
+                    cpu: input.own_stats.rows_known()
+                        && input.child_stats.iter().all(|stats| stats.rows_known()),
+                    ..KnownCosts::ALL
+                },
             }
         }
     }

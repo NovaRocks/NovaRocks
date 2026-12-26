@@ -20,8 +20,10 @@
 //! statement lock adds the typed error and serializes effects with delivery.
 
 use crate::api::{PublicationFacts, StatementExternalEffectDisposition as Effect};
+use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
+use novarocks_sql::compiler::SqlRuleStatisticsObserver;
 use novarocks_workload_control::{
     CancellationReason, CancellationView, PlanningTimeLimit, StatementPlace,
     WorkCancellationRequestOutcome, WorkCancellationRequester,
@@ -119,6 +121,8 @@ pub struct StatementDecision {
     pub(crate) place: Arc<StatementPlace>,
     state: Mutex<State>,
     changed: Notify,
+    rules: StatementRuleSummaries,
+    rule_totals: Arc<OptimizerRuleTotals>,
 }
 
 pub struct CommandReturn(Arc<StatementDecision>);
@@ -135,6 +139,7 @@ impl StatementDecision {
         cancellation: &GovernedStatementCancellation,
         fixed_timeout_ms: Option<u64>,
         timeout: Duration,
+        rule_totals: Arc<OptimizerRuleTotals>,
     ) -> Arc<Self> {
         Arc::new(Self {
             query_id,
@@ -147,7 +152,22 @@ impl StatementDecision {
             place: Arc::default(),
             state: Mutex::default(),
             changed: Notify::new(),
+            rules: StatementRuleSummaries::default(),
+            rule_totals,
         })
+    }
+
+    /// Planning reports here what each optimizer rule and step cost.
+    pub fn rule_statistics_observer(self: &Arc<Self>) -> Arc<SqlRuleStatisticsObserver> {
+        let statement = Arc::clone(self);
+        Arc::new(move |statistics| {
+            statement.rules.merge(statistics);
+            statement.rule_totals.merge(statistics);
+        })
+    }
+
+    pub(crate) fn rule_summaries(&self) -> Vec<OptimizerRuleSummary> {
+        self.rules.snapshot()
     }
 
     pub fn query_id(&self) -> &Arc<str> {
@@ -173,18 +193,26 @@ impl StatementDecision {
     /// Only final failures belong here. A connector still resolving an
     /// ambiguous result or a retryable intermediate step must not call this.
     pub fn fail(&self, error: QueryServiceError) -> bool {
-        self.record(error, false)
+        self.record(error, false, |_| {})
     }
 
     /// A real delivery error is possible after the session effect was sealed.
     pub fn protocol_fail(&self, error: QueryServiceError) -> bool {
-        self.record(error, true)
+        self.record(error, true, |_| {})
     }
 
-    fn record(&self, error: QueryServiceError, delivery: bool) -> bool {
+    /// The adapter holds its delivery lock until it has associated the wire
+    /// error with the winner. Release that lock in `publish`, before any wake.
+    pub fn protocol_fail_with(&self, error: QueryServiceError, publish: impl FnOnce(bool)) -> bool {
+        self.record(error, true, publish)
+    }
+
+    fn record(&self, error: QueryServiceError, delivery: bool, publish: impl FnOnce(bool)) -> bool {
         let cause = StatementFailure::Error(Arc::new(error));
         let mut state = self.state.lock().unwrap();
         if state.frozen.is_some() || state.failure.is_some() {
+            drop(state);
+            publish(false);
             return false;
         }
         let outcome = self
@@ -205,6 +233,7 @@ impl StatementDecision {
             state.failure = Some(FirstFailure { at, cause });
         }
         drop(state);
+        publish(won);
         if !matches!(outcome, Ok(WorkCancellationRequestOutcome::SuccessSealed)) {
             let _ = self.requester.request(CancellationReason::Requested);
         }
@@ -265,12 +294,21 @@ impl StatementDecision {
             });
         }
     }
-    pub(crate) fn cleanup_kind(&self) -> crate::reclaim::QueryWorkKind {
+    /// The original wait category is frozen with the statement at cutoff.
+    pub fn cleanup_kind(&self) -> crate::reclaim::QueryWorkKind {
         self.state
             .lock()
             .unwrap()
             .cleanup_kind
             .unwrap_or(crate::reclaim::QueryWorkKind::Statement)
+    }
+
+    pub(crate) fn command_pending(&self) -> bool {
+        self.state.lock().unwrap().join_pending
+    }
+
+    pub fn command_receiver_dropped(&self) {
+        let _ = self.requester.request(CancellationReason::OwnerDropped);
     }
 
     /// Only the original task publishes its return. Arrival at a deadline
@@ -333,18 +371,41 @@ impl StatementDecision {
             .collect()
     }
 
+    // Called under the original source lock. Timer readiness alone cannot
+    // take a later local phase or detach an exclusively remote wait.
+    pub(crate) fn cleanup_due_now(&self, local: Option<Instant>) -> Option<Instant> {
+        let state = self.state.lock().unwrap();
+        let now = Instant::now();
+        if let Some(first) = state.first(&self.view) {
+            return (now >= self.cut(&state, &first)).then_some(first.at);
+        }
+        let start = state.settled_at?.max(local?);
+        (now >= start + self.timeout).then_some(start)
+    }
+
     pub async fn cleanup_due(&self, local: Instant) -> Instant {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let settled = self.state.lock().unwrap().settled_at;
+            let settled = {
+                let state = self.state.lock().unwrap();
+                state
+                    .settled_at
+                    .filter(|_| state.first(&self.view).is_none())
+            };
             if let Some(at) = settled {
                 let start = at.max(local);
                 tokio::select! {
                     first = self.due() => return first.at,
-                    _ = tokio::time::sleep_until(start + self.timeout) => return start,
+                    _ = tokio::time::sleep_until(start + self.timeout) => {
+                        if let Some(at) = self.cleanup_due_now(Some(local)) {
+                            return at;
+                        }
+                    }
+                    _ = changed => continue,
                 }
+                continue;
             }
             tokio::select! {
                 first = self.due() => return first.at,

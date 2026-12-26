@@ -20,7 +20,6 @@
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::scope::{GrantHandle, ProcessBinding};
 use novarocks_dev_controls::target_binding::StatementWorkNomination;
-use novarocks_execution::task_execution::FinalTaskInfoKey;
 use novarocks_execution_types::{QueryExecutionId, TaskIdentity, TaskOperationId};
 use novarocks_observation_markers as markers;
 use serde::Deserialize;
@@ -52,9 +51,8 @@ struct Grant {
     permission: GrantHandle,
     target: Target,
     execution: OnceLock<QueryExecutionId>,
-    statistics: OnceLock<FinalTaskInfoKey>,
-    replay: OnceLock<WorkerProcessId>,
-    dial_held: tokio::sync::Notify,
+    /// The worker whose short dial was held, decided by the first such dial.
+    held: OnceLock<Option<WorkerProcessId>>,
 }
 pub(crate) struct ControlRpc(BTreeMap<String, Grant>);
 fn execution_id(execution: QueryExecutionId) -> String {
@@ -105,9 +103,7 @@ impl ControlRpc {
                         permission,
                         target,
                         execution: OnceLock::new(),
-                        statistics: OnceLock::new(),
-                        replay: OnceLock::new(),
-                        dial_held: tokio::sync::Notify::new(),
+                        held: OnceLock::new(),
                     },
                 )
                 .is_some()
@@ -259,60 +255,39 @@ impl ControlRpc {
         );
         true
     }
-    pub(crate) fn remember_statistics(&self, key: FinalTaskInfoKey) {
-        if let Some(grant) = self.grant(key.identity().query_execution_id())
-            && grant.target.action == Action::HoldDial
-        {
-            let _ = grant.statistics.set(key);
-        }
-    }
-
-    // The original attempt issues diagnostics serially. Replay one actual
-    // retained key while it requests diagnostics from a different worker.
-    pub(crate) fn replay_for(
-        &self,
-        identity: TaskIdentity,
-    ) -> Option<(FinalTaskInfoKey, impl Future<Output = ()> + '_)> {
-        let grant = self.grant(identity.query_execution_id())?;
-        let key = *grant.statistics.get()?;
-        let peer = key.identity().worker_process_id();
-        if peer == identity.worker_process_id() {
-            return None;
-        }
-        grant.replay.set(peer).ok()?;
-        Some((key, grant.dial_held.notified()))
-    }
-
+    /// Hold the first short dial of the statement. Its other dials go on once
+    /// that hold has been announced, so they are observed to pass a held one.
     pub(crate) async fn before_dial(&self, execution: QueryExecutionId, backend: WorkerProcessId) {
         let Some(grant) = self.grant(execution) else {
             return;
         };
-        eprintln!(
-            "{} token={} execution_id={} backend={backend}",
-            markers::CONTROL_RPC_SHORT_DIAL,
-            grant.target.token.escape_default(),
-            execution_id(execution)
-        );
-        if grant.replay.get() != Some(&backend) {
-            return;
-        }
+        let announce = |marker: &str| {
+            eprintln!(
+                "{marker} token={} execution_id={} backend={backend}",
+                grant.target.token.escape_default(),
+                execution_id(execution)
+            );
+        };
         let Some(barrier) = &grant.target.barrier else {
+            announce(markers::CONTROL_RPC_SHORT_DIAL);
             return;
         };
         let scope = grant.permission.cancellation();
-        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
-            return;
-        };
-        if claim.record_hit().is_err() {
+        let mut first = false;
+        let held = *grant.held.get_or_init(|| {
+            first = true;
+            announce(markers::CONTROL_RPC_SHORT_DIAL);
+            let mut claim = grant.permission.claim_once(scope.process()).ok()?;
+            claim.record_hit().ok()?;
+            announce(markers::CONTROL_RPC_DIAL_HELD);
+            Some(backend)
+        });
+        if !first {
+            announce(markers::CONTROL_RPC_SHORT_DIAL);
+        }
+        if held != Some(backend) {
             return;
         }
-        eprintln!(
-            "{} token={} execution_id={} backend={backend}",
-            markers::CONTROL_RPC_DIAL_HELD,
-            grant.target.token.escape_default(),
-            execution_id(execution)
-        );
-        grant.dial_held.notify_one();
         while scope.is_active() {
             if std::fs::read_to_string(barrier).is_ok_and(|text| text == grant.target.token) {
                 let _ = std::fs::write(barrier.with_extension("resumed"), &grant.target.token);
@@ -348,7 +323,7 @@ impl ControlRpc {
     pub(crate) fn split_window(
         &self,
         marker: &'static str,
-        progress: &crate::query_execution::split_assignment::TargetProgress,
+        progress: &novarocks_attempt::split_delivery::TaskSplitSnapshot,
         queue: novarocks_execution_types::SplitProgress,
         decision: Option<&crate::query_execution::split_assignment::WindowDecision>,
         response_bytes: usize,

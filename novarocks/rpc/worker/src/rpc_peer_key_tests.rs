@@ -27,6 +27,7 @@ use hyper::rt::Executor;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use novarocks_cluster_types::RpcEndpoint;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
 use std::convert::Infallible;
@@ -37,7 +38,6 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use novarocks_rpc_transport::rpc_lane::RpcLaneChannel as Channel;
@@ -77,7 +77,7 @@ impl JoinedExecutor {
 struct Server {
     endpoint: RpcEndpoint,
     accepted: Arc<AtomicUsize>,
-    stop: CancellationToken,
+    stop: StopSource,
     accept_task: JoinHandle<()>,
     executor: JoinedExecutor,
 }
@@ -91,15 +91,15 @@ impl Server {
         let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
         let accepted = Arc::new(AtomicUsize::new(0));
         let observed = accepted.clone();
-        let stop = CancellationToken::new();
-        let stopping = stop.clone();
+        let stop = StopSource::new();
+        let stopping = stop.view();
         let executor = JoinedExecutor::default();
         let serving = executor.clone();
         let accept_task = tokio::spawn(async move {
             loop {
                 let (io, _) = tokio::select! {
                     biased;
-                    _ = stopping.cancelled() => break,
+                    _ = stopping.stopped() => break,
                     accepted = listener.accept() => accepted.unwrap(),
                 };
                 let id = first_id + observed.fetch_add(1, Ordering::SeqCst);
@@ -127,7 +127,7 @@ impl Server {
     }
 
     async fn shutdown(self) {
-        self.stop.cancel();
+        self.stop.request_stop();
         tokio::time::timeout(WATCHDOG, self.accept_task)
             .await
             .unwrap()

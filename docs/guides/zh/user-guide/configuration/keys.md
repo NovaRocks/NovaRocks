@@ -22,6 +22,7 @@
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
 | [`iceberg.incremental-refresh-enabled`](connector-keys.md#icebergincremental-refresh-enabled) | coordinator | supported |
 | [`iceberg.max-partitions-per-writer`](connector-keys.md#icebergmax-partitions-per-writer) | coordinator | supported |
+| [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |
 | [`iceberg.rest-catalog.http-headers`](connector-keys.md#icebergrest-cataloghttp-headers) | coordinator | supported |
 | [`iceberg.rest-catalog.oauth2.credential`](connector-keys.md#icebergrest-catalogoauth2credential) | coordinator, worker | supported |
@@ -38,6 +39,7 @@
 | [`iceberg.rest-catalog.view-endpoints-enabled`](connector-keys.md#icebergrest-catalogview-endpoints-enabled) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.warehouse`](connector-keys.md#icebergrest-catalogwarehouse) | coordinator | mapped |
 | [`iceberg.security`](connector-keys.md#icebergsecurity) | coordinator, worker | supported |
+| [`iceberg.split-manager-threads`](connector-keys.md#icebergsplit-manager-threads) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
@@ -129,6 +131,7 @@
 | [`query.max-total-memory`](query-keys.md#querymax-total-memory) | coordinator | resource-protection (delete if unavailable) |
 | [`query.min-expire-age`](query-keys.md#querymin-expire-age) | coordinator | supported |
 | [`query.remote-task.max-error-duration`](query-keys.md#queryremote-taskmax-error-duration) | coordinator | supported |
+| [`query.reported-rule-stats-limit`](query-keys.md#queryreported-rule-stats-limit) | coordinator | supported |
 | [`shutdown.grace-period`](query-keys.md#shutdowngrace-period) | coordinator, worker | supported |
 | [`sink.max-buffer-size`](query-keys.md#sinkmax-buffer-size) | worker | supported |
 | [`sql.forced-session-time-zone`](query-keys.md#sqlforced-session-time-zone) | coordinator | supported |

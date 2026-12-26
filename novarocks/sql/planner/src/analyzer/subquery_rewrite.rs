@@ -3137,10 +3137,18 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
-        if let Some(state) = self.grouping_scope.borrow().as_ref() {
-            *state.from_scope.borrow_mut() = Some(merged_scope.clone());
-            state.enabled.set(true);
-        }
+        let group_by_exprs =
+            super::simple_group_by_expressions(&select.group_by).ok_or_else(|| {
+                AnalyzeError::unsupported_query_shape(
+                    "GROUP BY ALL is not supported",
+                    select
+                        .group_by
+                        .as_ref()
+                        .map_or(select.span, |group| group.span),
+                )
+            })?;
+        let has_aggregation =
+            self.analyze_select_inputs(select, &merged_scope, !group_by_exprs.is_empty())?;
         // --- SELECT list ---
         // Use inner_scope for wildcard expansion (SELECT * should only produce
         // the subquery's own columns, not outer scope columns) but use
@@ -3161,16 +3169,6 @@ impl<'a> AnalyzerContext<'a> {
             state.enabled.set(false);
         }
         // --- GROUP BY ---
-        let group_by_exprs =
-            super::simple_group_by_expressions(&select.group_by).ok_or_else(|| {
-                AnalyzeError::unsupported_query_shape(
-                    "GROUP BY ALL is not supported",
-                    select
-                        .group_by
-                        .as_ref()
-                        .map_or(select.span, |group| group.span),
-                )
-            })?;
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
         for gb_expr in group_by_exprs {
             self.check_control()?;
@@ -3181,14 +3179,12 @@ impl<'a> AnalyzerContext<'a> {
             ));
         }
 
-        // --- Detect aggregation ---
-        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
-        let has_aggregation = !group_by.is_empty()
-            || has_agg_in_select
-            || select
-                .having
-                .as_ref()
-                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+        if has_aggregation {
+            self.check_grouped_window_definitions(&select.windows, &group_by)?;
+            for item in &projection {
+                self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
+            }
+        }
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             state.enabled.set(true);
@@ -3657,6 +3653,7 @@ fn qualify_inner_shadowing_column_refs(
             )),
         },
         ExprKind::WindowCall {
+            key_sources,
             name,
             args,
             distinct,
@@ -3671,6 +3668,7 @@ fn qualify_inner_shadowing_column_refs(
             value_type: expr.value_type,
 
             kind: ExprKind::WindowCall {
+                key_sources,
                 name,
                 args: args
                     .into_iter()
@@ -3695,7 +3693,22 @@ fn qualify_inner_shadowing_column_refs(
                     outer_scope,
                 ))
                 .into(),
-                window_frame,
+                window_frame: window_frame.as_ref().map(|frame| {
+                    frame
+                        .try_map(|e| {
+                            Ok::<_, std::convert::Infallible>(
+                                novarocks_sql_parser::ast::AstBox::new(
+                                    qualify_inner_shadowing_column_refs(
+                                        (**e).clone(),
+                                        inner_scope,
+                                        outer_scope,
+                                    ),
+                                ),
+                            )
+                        })
+                        .unwrap_or_else(|e| match e {})
+                        .into()
+                }),
                 ignore_nulls,
             },
         },
@@ -4604,9 +4617,7 @@ fn collect_column_ids_in_expr(expr: &TypedExpr, out: &mut Vec<crate::column_id::
 pub(super) fn expr_contains_placeholder(expr: &TypedExpr, placeholder_id: usize) -> bool {
     !walk_expression(expr, &mut |expr| match &expr.kind {
         _ if is_placeholder(expr, placeholder_id) => Visit::Stop,
-        ExprKind::LambdaFunction { .. } | ExprKind::Lambda { .. } | ExprKind::WindowCall { .. } => {
-            Visit::SkipChildren
-        }
+        ExprKind::LambdaFunction { .. } | ExprKind::Lambda { .. } => Visit::SkipChildren,
         _ => Visit::Continue,
     })
 }
@@ -5067,6 +5078,7 @@ fn replace_placeholder_in_expr(
             }
         }
         ExprKind::WindowCall {
+            key_sources,
             name,
             args,
             distinct,
@@ -5081,6 +5093,7 @@ fn replace_placeholder_in_expr(
             value_type: expr.value_type.clone(),
 
             kind: ExprKind::WindowCall {
+                key_sources: key_sources.clone(),
                 name: name.clone(),
                 args: args
                     .iter()
@@ -5101,8 +5114,26 @@ fn replace_placeholder_in_expr(
                     .iter()
                     .map(|p| replace_placeholder_in_expr(p, placeholder_id, replacement))
                     .collect(),
-                order_by: order_by.clone(),
-                window_frame: window_frame.clone(),
+                order_by: order_by
+                    .iter()
+                    .map(|item| SortItem {
+                        expr: replace_placeholder_in_expr(&item.expr, placeholder_id, replacement),
+                        asc: item.asc,
+                        nulls_first: item.nulls_first,
+                    })
+                    .collect(),
+                window_frame: window_frame.as_ref().map(|frame| {
+                    frame
+                        .try_map(|e| {
+                            Ok::<_, std::convert::Infallible>(
+                                novarocks_sql_parser::ast::AstBox::new(
+                                    replace_placeholder_in_expr(e, placeholder_id, replacement),
+                                ),
+                            )
+                        })
+                        .unwrap_or_else(|e| match e {})
+                        .into()
+                }),
                 ignore_nulls: *ignore_nulls,
             },
         },

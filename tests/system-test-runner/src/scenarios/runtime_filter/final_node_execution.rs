@@ -95,10 +95,24 @@ impl Phase {
     fn matches_unavailable_reads(self, reads: &[&str]) -> bool {
         match self {
             Self::NoClosure | Self::MissingCounters => reads.is_empty(),
-            // Both ends use the remaining request budget. The FE can drop
-            // the call first, or the BE can report OperationTimedOut first.
-            Self::SealTimeout => matches!(reads, ["started"] | ["started", "wait_timeout"]),
-            Self::ReadTimeout => reads == ["started"],
+            // EXPLAIN ANALYZE asks again until the cleanup deadline. Both ends
+            // use the remaining budget of each request, so the FE can drop a
+            // call first, or the BE can report OperationTimedOut first.
+            Self::SealTimeout => {
+                let mut open = 0usize;
+                reads.iter().all(|read| match *read {
+                    "started" => {
+                        open += 1;
+                        true
+                    }
+                    "wait_timeout" if open > 0 => {
+                        open -= 1;
+                        true
+                    }
+                    _ => false,
+                }) && retried(reads)
+            }
+            Self::ReadTimeout => reads.iter().all(|read| *read == "started") && retried(reads),
             _ => false,
         }
     }
@@ -119,6 +133,10 @@ impl Phase {
             observations: observe_tasks(),
         }
     }
+}
+
+fn retried(reads: &[&str]) -> bool {
+    reads.iter().filter(|read| **read == "started").count() > 1
 }
 
 pub(super) fn observe_tasks() -> Vec<(usize, &'static str, Option<u64>)> {
@@ -291,13 +309,13 @@ fn wait_evidence(
                         !sealed && replies == 0,
                         "RF read completed before its original seal"
                     );
-                    closed && starts == 1
+                    closed && starts >= 1
                 }
                 // The reply and even the profile can precede the start of
                 // physical cleanup. Require both before releasing its gate.
                 Phase::DelayedCleanup => closed && sealed && replies == 1 && job.is_finished(),
                 Phase::ReadTimeout | Phase::OrdinaryPage => {
-                    closed && sealed && starts == 1 && replies == 0
+                    closed && sealed && starts >= 1 && replies == 0
                 }
                 _ => unreachable!(),
             };
@@ -545,14 +563,18 @@ pub(super) fn verify_reads(
 }
 
 #[test]
-fn held_rf_seal_allows_either_deadline_but_no_payload_or_retry() {
-    let phase = Phase::SealTimeout;
-    assert!(phase.matches_unavailable_reads(&["started"]));
-    assert!(phase.matches_unavailable_reads(&["started", "wait_timeout"]));
-    assert!(!phase.matches_unavailable_reads(&[]));
-    assert!(!phase.matches_unavailable_reads(&["started", "reply"]));
-    assert!(!phase.matches_unavailable_reads(&["started", "wait_timeout", "started"]));
-    assert!(!Phase::ReadTimeout.matches_unavailable_reads(&["started", "wait_timeout"]));
+fn a_held_rf_read_is_retried_but_never_answered() {
+    let seal = Phase::SealTimeout;
+    assert!(seal.matches_unavailable_reads(&["started", "started"]));
+    assert!(seal.matches_unavailable_reads(&["started", "wait_timeout", "started"]));
+    assert!(!seal.matches_unavailable_reads(&[]));
+    assert!(!seal.matches_unavailable_reads(&["started", "wait_timeout"]));
+    assert!(!seal.matches_unavailable_reads(&["wait_timeout", "started", "started"]));
+    assert!(!seal.matches_unavailable_reads(&["started", "started", "reply"]));
+    let read = Phase::ReadTimeout;
+    assert!(read.matches_unavailable_reads(&["started", "started"]));
+    assert!(!read.matches_unavailable_reads(&["started"]));
+    assert!(!read.matches_unavailable_reads(&["started", "wait_timeout", "started"]));
     for blocked in [Phase::NoClosure, Phase::MissingCounters] {
         assert!(blocked.matches_unavailable_reads(&[]));
         assert!(!blocked.matches_unavailable_reads(&["started"]));

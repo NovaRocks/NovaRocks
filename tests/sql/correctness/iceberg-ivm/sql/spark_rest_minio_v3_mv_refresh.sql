@@ -17,7 +17,8 @@
 
 -- @order_sensitive=true
 -- @sequential=true
--- Validate Iceberg MV refresh sees Spark-written base-table snapshots.
+-- Validate Iceberg MV refresh sees Spark-written base-table appends and
+-- a Spark overwrite, which replaces every file in one snapshot.
 
 -- query 1
 -- @skip_result_check=true
@@ -89,6 +90,30 @@ FROM mv_spark_refresh_${uuid0}
 ORDER BY id;
 
 -- query 9
+-- @result_contains=SPARK_SQL_OK
+shell: set -eu
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-overwrite-XXXXXX")"
+trap 'rm -f "$tmp_sql"' EXIT
+cat > "$tmp_sql" <<'SPARK_SQL'
+INSERT OVERWRITE TABLE ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0}
+VALUES
+  (2, 120),
+  (5, 5),
+  (7, 70);
+SPARK_SQL
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+printf 'SPARK_SQL_OK\n'
+
+-- query 10
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW mv_spark_refresh_${uuid0};
+
+-- query 11
+SELECT id, metric
+FROM mv_spark_refresh_${uuid0}
+ORDER BY id;
+
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest_mv.${case_db};

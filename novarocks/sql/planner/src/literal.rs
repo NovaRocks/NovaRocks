@@ -288,6 +288,21 @@ fn type_name_to_sql_type(data_type: &ast::TypeName) -> Result<SqlType, LiteralFa
         "boolean" | "bool" => Ok(SqlType::Boolean),
         "varchar" | "char" | "character" | "string" | "text" => Ok(SqlType::String),
         "json" | "jsonb" => Ok(SqlType::Json),
+        "qdigest" => match generic.arguments.as_slice() {
+            [ast::DataTypeParameter::Type(parameter)] => {
+                match type_name_to_sql_type(&parameter.data_type)? {
+                    SqlType::BigInt => Ok(SqlType::QDigestBigint),
+                    SqlType::Float => Ok(SqlType::QDigestReal),
+                    SqlType::Double => Ok(SqlType::QDigestDouble),
+                    _ => Err(LiteralFailure::rejected("Unsupported qdigest input type")),
+                }
+            }
+            _ => Err(LiteralFailure::rejected(
+                "qdigest requires exactly one type parameter",
+            )),
+        },
+        "hyperloglog" if generic.arguments.is_empty() => Ok(SqlType::HyperLogLog),
+        "tdigest" if generic.arguments.is_empty() => Ok(SqlType::TDigest),
         "jsonpath" if generic.arguments.is_empty() => Ok(SqlType::JsonPath),
         "number" if generic.arguments.is_empty() => Ok(SqlType::Number),
         "varbinary" | "binary" => Ok(SqlType::Binary),
@@ -563,6 +578,11 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         SqlType::Float => Ok(DataType::Float32),
         SqlType::Double => Ok(DataType::Float64),
         SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8View),
+        SqlType::HyperLogLog => Ok(DataType::Binary),
+        SqlType::QDigestBigint => Ok(DataType::Binary),
+        SqlType::QDigestReal => Ok(DataType::Binary),
+        SqlType::QDigestDouble => Ok(DataType::Binary),
+        SqlType::TDigest => Ok(DataType::Binary),
         SqlType::Json | SqlType::JsonPath | SqlType::Number => Ok(DataType::LargeBinary),
         SqlType::Binary => Ok(DataType::BinaryView),
         SqlType::Object | SqlType::Percentile => Ok(DataType::Binary),
@@ -610,14 +630,18 @@ fn sql_type_to_arrow_field(
 ) -> Result<Field, String> {
     use novarocks_scalar_types::arrow_logical_type::{LogicalType as L, field_with_logical_type};
     let field = Field::new(name, sql_type_to_arrow_type(sql_type)?, nullable);
-    if matches!(sql_type, SqlType::Number | SqlType::JsonPath) {
-        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
-
-        let domain = if *sql_type == SqlType::Number {
-            ValueLogicalType::Number
-        } else {
-            ValueLogicalType::JsonPath
-        };
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+    let domain = match sql_type {
+        SqlType::Number => Some(ValueLogicalType::Number),
+        SqlType::JsonPath => Some(ValueLogicalType::JsonPath),
+        SqlType::HyperLogLog => Some(ValueLogicalType::HyperLogLog),
+        SqlType::QDigestBigint => Some(ValueLogicalType::QDigestBigint),
+        SqlType::QDigestReal => Some(ValueLogicalType::QDigestReal),
+        SqlType::QDigestDouble => Some(ValueLogicalType::QDigestDouble),
+        SqlType::TDigest => Some(ValueLogicalType::TDigest),
+        _ => None,
+    };
+    if let Some(domain) = domain {
         let marker = domain.metadata_value().expect("nominal metadata");
         return Ok(field.with_metadata(std::collections::HashMap::from([(
             NR_LOGICAL_TYPE_KEY.to_owned(),

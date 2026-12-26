@@ -68,7 +68,7 @@ fn original_two_tasks_on_one_backend_keep_independent_feedback_cursors() {
     let source = PayloadRef(key(11));
     execution.bind_dynamic_feedback(Some(source), TaskUpdateRetryPolicy::default());
     assert!(matches!(advance(&mut execution, true, 1),
-        Some(EffectBody::StartPump { pump, kind: PumpKind::DynamicFilters }) if pump == source));
+        Some(EffectBody::StartPump { pump }) if pump == source));
     assert!(
         advance(&mut execution, true, 2).is_none(),
         "no advertisement means no fetch"

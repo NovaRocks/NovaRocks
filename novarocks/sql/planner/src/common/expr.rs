@@ -40,26 +40,90 @@ pub(crate) struct LambdaParam {
     pub value_type: novarocks_scalar_types::FunctionValueType,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct WindowFrame {
+pub use novarocks_scalar_types::WindowFrameUnits as WindowFrameType;
+use novarocks_scalar_types::{WindowFrameExclusion, WindowFrameOffset};
+type FrameInput = novarocks_sql_parser::ast::AstBox<crate::analysis::TypedExpr>;
+pub type WindowBound<T = FrameInput> = novarocks_scalar_types::WindowBound<WindowFrameOffset<T>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowFrame<T = FrameInput> {
     pub frame_type: WindowFrameType,
-    pub start: WindowBound,
-    pub end: WindowBound,
+    pub start: WindowBound<T>,
+    pub end: WindowBound<T>,
+    pub exclusion: WindowFrameExclusion,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum WindowFrameType {
-    Rows,
-    Range,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum WindowBound {
-    UnboundedPreceding,
-    Preceding(i64),
-    CurrentRow,
-    Following(i64),
-    UnboundedFollowing,
+impl<T> WindowFrame<T> {
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = &T> {
+        [&self.start, &self.end]
+            .into_iter()
+            .flat_map(|bound| match bound {
+                WindowBound::Preceding(offset) | WindowBound::Following(offset) => match offset {
+                    WindowFrameOffset::Count(value) => [Some(value), None],
+                    WindowFrameOffset::Range {
+                        boundary,
+                        comparison_key,
+                    } => [Some(boundary), Some(comparison_key)],
+                },
+                _ => [None, None],
+            })
+            .flatten()
+    }
+    pub(crate) fn inputs_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        [&mut self.start, &mut self.end]
+            .into_iter()
+            .flat_map(|bound| match bound {
+                WindowBound::Preceding(offset) | WindowBound::Following(offset) => match offset {
+                    WindowFrameOffset::Count(value) => [Some(value), None],
+                    WindowFrameOffset::Range {
+                        boundary,
+                        comparison_key,
+                    } => [Some(boundary), Some(comparison_key)],
+                },
+                _ => [None, None],
+            })
+            .flatten()
+    }
+    pub(crate) fn shape(&self) -> novarocks_scalar_types::WindowFrame<()> {
+        novarocks_scalar_types::WindowFrame {
+            units: self.frame_type,
+            start: self.start.shape(),
+            end: self.end.shape(),
+            exclusion: self.exclusion,
+        }
+    }
+    pub(crate) fn try_map<R, E>(
+        &self,
+        mut f: impl FnMut(&T) -> Result<R, E>,
+    ) -> Result<WindowFrame<R>, E> {
+        let mut offset = |input: &WindowFrameOffset<T>| -> Result<_, E> {
+            Ok(match input {
+                WindowFrameOffset::Count(value) => WindowFrameOffset::Count(f(value)?),
+                WindowFrameOffset::Range {
+                    boundary,
+                    comparison_key,
+                } => WindowFrameOffset::Range {
+                    boundary: f(boundary)?,
+                    comparison_key: f(comparison_key)?,
+                },
+            })
+        };
+        let mut bound = |b: &WindowBound<T>| -> Result<WindowBound<R>, E> {
+            Ok(match b {
+                WindowBound::Preceding(v) => WindowBound::Preceding(offset(v)?),
+                WindowBound::Following(v) => WindowBound::Following(offset(v)?),
+                WindowBound::CurrentRow => WindowBound::CurrentRow,
+                WindowBound::UnboundedPreceding => WindowBound::UnboundedPreceding,
+                WindowBound::UnboundedFollowing => WindowBound::UnboundedFollowing,
+            })
+        };
+        Ok(WindowFrame {
+            frame_type: self.frame_type,
+            start: bound(&self.start)?,
+            end: bound(&self.end)?,
+            exclusion: self.exclusion,
+        })
+    }
 }
 
 pub use novarocks_expression::typing::LiteralValue;

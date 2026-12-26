@@ -736,7 +736,7 @@ fn synthetic_project_explain_stats(
     };
     OptimizerExplainStats {
         cost_estimate: Some(compute_cost_estimate(&cost_input).sanitized()),
-        broadcast_decision: None,
+        reorder_cost: None,
     }
 }
 
@@ -761,7 +761,7 @@ fn rewritten_node_explain_stats(
     };
     OptimizerExplainStats {
         cost_estimate: Some(compute_cost_estimate(&cost_input).sanitized()),
-        broadcast_decision: node.explain_stats.broadcast_decision,
+        reorder_cost: node.explain_stats.reorder_cost.clone(),
     }
 }
 

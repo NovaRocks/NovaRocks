@@ -53,6 +53,8 @@ pub mod execution_error;
 
 /// Exact client-session identity and protocol-owned termination contracts.
 mod client_query_id;
+/// Optimizer rule statistics of one statement and of this process.
+pub mod optimizer_rules;
 /// Session registry and cancellation implementation owned by the query application.
 pub mod query_control;
 pub mod reclaim;

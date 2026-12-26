@@ -5,7 +5,11 @@ domain: [runtime-role, distributed-query-lifecycle, configuration]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0010, ADR-0217, ADR-0357, ADR-0369]
+related: [ADR-0010, ADR-0217, ADR-0357, ADR-0369, ADR-0398]
+partially-superseded-by:
+  - id: ADR-0398
+    scope: "The role-wide materialized view refusal in decision 5. Keep original-operation checks, policy composition and authorization before rewrite discovery."
+    link: "ADR-0398-compute-materialized-views-as-their-owners.md"
 partially-supersedes:
   - id: ADR-0102
     scope: "Replace same-principal control with effective owner and operation-specific grants. Preserve original cancellation and actual exit."
@@ -24,7 +28,7 @@ code-anchors:
   - "novarocks/security/access-control-rules/src/refresh.rs (RuleReader)"
   - "novarocks-server/library/src/roles/authorization.rs (RuleServices)"
   - "novarocks/server/coordinator/src/query_execution/completion_facts.rs (check_relation_access)"
-  - "novarocks/server/coordinator/src/mv/domain/rewrite_prep.rs (discover_candidates)"
+  - "novarocks/server/coordinator/src/mv/domain/rewrite_prep.rs (freeze_materialized_view_fact_with_ports_async)"
 ---
 
 ## 问题

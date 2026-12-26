@@ -988,6 +988,8 @@ mod tests {
                 "iceberg.rest-catalog.oauth2.credential=${ENV:SECRET}\n",
                 "iceberg.rest-catalog.oauth2.token-refresh-enabled=false\n",
                 "iceberg.max-partitions-per-writer=16385\n",
+                "iceberg.planning-threads=7\n",
+                "iceberg.split-manager-threads=0\n",
                 "parquet.max-read-block-size=0B\n",
             ),
             Some("iceberg.rest.allowed-credential-origins=https://issuer.example\n"),
@@ -1005,6 +1007,8 @@ mod tests {
         assert!(local.access.uri_is_private());
         assert!(local.access.oauth2().is_some());
         assert_eq!(local.catalog.write.max_partitions_per_writer(), 16385);
+        assert_eq!(local.catalog.manifest_reads.planning, 7);
+        assert_eq!(local.catalog.manifest_reads.split_manager, 0);
         assert_eq!(local.catalog.read.max_read_bytes, 0);
 
         let be = declaration

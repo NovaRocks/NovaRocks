@@ -3281,6 +3281,7 @@ dependencies = [
  "novarocks-aggregate-functions",
  "novarocks-collection-functions",
  "novarocks-conversion-functions",
+ "novarocks-digest-functions",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-json-functions",
@@ -3635,6 +3636,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-digest-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-error-manifest"
 version = "0.1.0"
 dependencies = [
@@ -3657,6 +3668,7 @@ dependencies = [
  "futures",
  "hashbrown 0.14.5",
  "hex",
+ "libc",
  "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-arrow-ipc-frame",
@@ -3664,6 +3676,7 @@ dependencies = [
  "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -3694,7 +3707,6 @@ dependencies = [
  "roaring 0.10.12",
  "sha2 0.10.9",
  "tokio",
- "tokio-util",
  "tracing",
  "uuid",
  "xxhash-rust",
@@ -3705,8 +3717,10 @@ name = "novarocks-execution-testkit"
 version = "0.1.0"
 dependencies = [
  "novarocks-execution",
+ "novarocks-execution-types",
  "novarocks-functions",
  "novarocks-numeric-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]
@@ -3844,6 +3858,7 @@ dependencies = [
  "hashbrown 0.14.5",
  "hex",
  "icu_properties",
+ "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-types",
  "novarocks-failure-types",
@@ -4299,6 +4314,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "loom",
  "novarocks-access-control",
  "novarocks-access-control-testkit",
  "novarocks-aggregate-functions",
@@ -4570,6 +4586,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-constant-types",
  "novarocks-conversion-functions",
+ "novarocks-digest-functions",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failure-types",
@@ -4993,6 +5010,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-coordination-runtime",
  "novarocks-execution",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-functions",
  "novarocks-local-program",
@@ -5068,7 +5086,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
- "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -5099,6 +5116,7 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-plan-codec",
  "novarocks-proto",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-rpc-transport",
@@ -5116,7 +5134,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
- "tokio-util",
  "tonic",
  "tower 0.5.2",
  "tracing",

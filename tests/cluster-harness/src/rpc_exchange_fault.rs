@@ -169,7 +169,6 @@ pub struct ExchangeFaultAttempt {
     pub admission_observed_at_millis: Option<u64>,
     pub custody_through: Option<u64>,
     pub receiver_closed: Option<bool>,
-    pub sender_stopped: Option<bool>,
     pub verdict: Option<&'static str>,
     pub reply_dropped: bool,
     pub reply_held_at_millis: Option<u64>,
@@ -828,7 +827,6 @@ fn add_attempt(
         admission_observed_at_millis: None,
         custody_through: None,
         receiver_closed: None,
-        sender_stopped: None,
         verdict: None,
         reply_dropped: false,
         reply_held_at_millis: None,
@@ -935,7 +933,6 @@ fn observed_open_unit_exited(attempt: &ExchangeFaultAttempt) -> bool {
         && attempt.admission_observed_at_millis.is_some()
         && matches!(attempt.verdict, Some("Applied" | "Idempotent"))
         && attempt.receiver_closed == Some(false)
-        && attempt.sender_stopped == Some(false)
         && !attempt.peer_cancelled
         && attempt.stream_future_exited_at_millis.is_some()
 }
@@ -2048,7 +2045,6 @@ pub(super) async fn forward(
                         attempt.admission_observed_at_millis = Some(now);
                         attempt.custody_through = Some(facts.custody_through);
                         attempt.receiver_closed = Some(facts.receiver_closed.is_some());
-                        attempt.sender_stopped = Some(facts.sender_stopped);
                         attempt.verdict = Some(match verdict {
                             ExchangeAdmissionVerdict::Applied => "Applied",
                             ExchangeAdmissionVerdict::Idempotent => "Idempotent",
@@ -2064,7 +2060,6 @@ pub(super) async fn forward(
                             && capture.armed
                             && !capture.released
                             && facts.custody_through >= frame.request_range().last.get()
-                            && !facts.sender_stopped
                             && facts.receiver_closed.is_none()
                         {
                             if capture.action == ExchangeFaultAction::DropAcceptedReply
@@ -2174,7 +2169,12 @@ pub(super) async fn forward(
                     } else {
                         poll_fn(|cx| std::task::Poll::Ready(response.poll_reset(cx))).await
                     };
-                    return Err(forwarding_output_failure("response-headers", reset, error));
+                    return Err(forwarding_output_failure(
+                        downstream,
+                        "response-headers",
+                        reset,
+                        error,
+                    ));
                 }
             };
             let output_id = output.stream_id().as_u32();
@@ -5251,7 +5251,15 @@ mod tests {
         )?;
         let expected = codec::DecodedExchangeDemandEntry {
             stream,
-            operation: codec::ExchangeDemandOperation::StopSender,
+            operation: codec::ExchangeDemandOperation::Backlog(
+                novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBacklog {
+                    next_sequence: ExchangeUnitSequence::FIRST,
+                    start_offset: 0,
+                    pending_wire_bytes: 1,
+                    head_wire_bytes: 1,
+                    following_wire_lengths: Vec::new(),
+                },
+            ),
         };
         let payload = encoded(codec::encode_demand_request(
             std::slice::from_ref(&expected),

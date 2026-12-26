@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{Cell, Compaction, PhysicalTable, Row, TableReader};
 use super::{ManagedMvRestFixture, ScenarioContext};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
 use std::path::Path;
 
 // The independent VARCHAR hash vectors for east and west-1 share Iceberg bucket 5.
@@ -25,8 +27,8 @@ pub(in crate::scenarios::mv_recovery) const COMPACTION_COLD_KEY: &str = "west-1"
 pub(in crate::scenarios::mv_recovery) struct CompactionOracle<'a> {
     pub state: &'a str,
     pub result: &'a str,
-    pub old_state: i64,
-    pub compacted_state: i64,
+    /// The compaction that produced the T snapshot B applied its change to.
+    pub compaction: &'a Compaction,
     pub applied_state: i64,
     pub result_snapshot: i64,
     pub count_column: &'a str,
@@ -37,214 +39,178 @@ pub(in crate::scenarios::mv_recovery) struct CompactionOracle<'a> {
     pub west_total: i64,
 }
 
-#[cfg(unix)]
+/// Prove from the stored files that the applied T withdrew exactly the
+/// compacted east row, and that S holds the matching complete bag.
 pub(in crate::scenarios::mv_recovery) fn prove_positions(
     context: &ScenarioContext,
     fixture: &ManagedMvRestFixture,
     point: CompactionOracle<'_>,
     artifacts: &Path,
 ) -> Result<String> {
-    use anyhow::{Context, ensure};
-    use novarocks_test_support::{ManagedCommand, capture_command_until};
-    use std::{fs, os::unix::fs::OpenOptionsExt};
+    let tables = TableReader::new(fixture);
+    let proof = prove(context, &tables, &point);
+    std::fs::write(
+        artifacts.join("position-proof.json"),
+        serde_json::to_vec_pretty(&json!({
+            "compaction": point.compaction,
+            "applied_state": point.applied_state,
+            "result_snapshot": point.result_snapshot,
+            "position": proof.as_ref().ok(),
+            "failure": proof.as_ref().err().map(|error| format!("{error:#}")),
+        }))?,
+    )?;
+    proof.context("independent position and pinned S proof")
+}
 
+fn prove(
+    context: &ScenarioContext,
+    tables: &TableReader,
+    point: &CompactionOracle<'_>,
+) -> Result<String> {
     let CompactionOracle {
-        state,
-        result,
-        old_state,
-        compacted_state,
+        compaction,
         applied_state,
         result_snapshot,
         count_column,
         cold_key,
-        east_count,
-        east_total,
-        west_count,
-        west_total,
-    } = point;
-    let original = fs::read_to_string(artifacts.join("spark.stdout"))?;
-    let prefix = format!("NOVAROCKS_T_EAST_ORIGINAL {old_state} ");
-    let points = original
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix(&prefix))
-        .collect::<Vec<_>>();
-    let [point] = points.as_slice() else {
-        anyhow::bail!("expected one original east group: {points:?}")
-    };
-    let (file, pos) = point.split_once(' ').context("missing original position")?;
+        ..
+    } = *point;
+    let (old_state, compacted_state) = (compaction.before, compaction.after);
+    let mut originals = compaction
+        .original_groups
+        .iter()
+        .filter(|row| row.cells[0] == Cell::text("east"));
+    let original = originals.next().context("no original east group")?;
     ensure!(
-        file.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+        originals.next().is_none(),
+        "more than one original east group"
     );
-    let pos = pos.parse::<u64>()?;
-    let scala = artifacts.join("prove-dv.scala");
-    fs::write(
-        &scala,
-        format!(
-            r#"try {{
-  import org.apache.iceberg.{{DeleteFile, FileFormat}}
-  import org.apache.iceberg.data.BaseDeleteLoader
-  import org.apache.iceberg.io.InputFile
-  import org.apache.iceberg.spark.Spark3Util
-  import org.apache.iceberg.util.BucketUtil
-  import scala.collection.JavaConverters._
 
-  val stateName = "ice_rest_mv.ns.{state}"
-  val table = Spark3Util.loadIcebergTable(spark, stateName)
-  require(table.currentSnapshot().snapshotId() == {applied_state}L, "the oracle did not open B's exact T")
-  require(table.currentSnapshot().parentId() == {compacted_state}L, "B used the wrong physical T parent")
-  def groupPositions(snapshot: Long) = {{
-    val rows = spark.read.format("iceberg").option("snapshot-id", snapshot.toString).load(stateName)
-      .select("_mv_key_0", "_file", "_pos", "_mv_group_hash").collect()
-    val keys = rows.map(row => row.getString(0) -> (row.getString(1), row.getLong(2), row.getLong(3))).toMap
-    require(rows.length == 2 && keys.keySet == Set("east", "{cold_key}"),
-      s"T snapshot $snapshot did not contain exactly one of each expected group")
-    keys
-  }}
-  val oldPath = new String(java.util.Base64.getDecoder.decode("{file}"), "UTF-8")
-  val oldPos = {pos}L
-  if (table.snapshot({old_state}L) != null) {{
-    val (observed, position, _) = groupPositions({old_state}L)("east")
-    require(observed == oldPath && position == oldPos, "retained T changed the sampled position")
-  }}
-  val compacted = groupPositions({compacted_state}L)
-  val (path, pos, hash) = compacted("east")
-  val (survivorPath, survivorPos, survivorHash) = compacted("{cold_key}")
-  require(oldPath != path, "the rewrite did not move the east group to a new data file")
-  require(f"$hash%016x" == "e5c9803a9df78bba" && f"$survivorHash%016x" == "931120c189c39246" &&
-    (BucketUtil.hash(hash) & Int.MaxValue) % 16 == 5 && (BucketUtil.hash(survivorHash) & Int.MaxValue) % 16 == 5,
-    "the compacted groups did not preserve the independent same-bucket hash vectors")
-  require(survivorPath == path && survivorPos != pos,
-    "Spark did not compact both distinct groups into the same physical file")
-  require(groupPositions({applied_state}L)("{cold_key}") == (survivorPath, survivorPos, survivorHash),
-    "B did not retain the unaffected group at the same compacted physical position")
-
-  val tasks = table.newScan().useSnapshot({applied_state}L).planFiles()
-  try {{
-    val related = tasks.iterator().asScala.filter(_.file().location() == path)
-      .flatMap(_.deletes().asScala).toList
-    require(related.size == 1, "B did not publish one position proof for the compacted east file")
-    val dv = related.head
-    require(dv.format() == FileFormat.PUFFIN && dv.referencedDataFile() == path, "B's Puffin does not target the independently located compacted file")
-    require(dv.contentOffset() != null && dv.contentSizeInBytes() != null, "B's Puffin lacks an actual blob range")
-    val loader = new BaseDeleteLoader(new java.util.function.Function[DeleteFile, InputFile] {{
-      override def apply(file: DeleteFile): InputFile = table.io().newInputFile(file)
-    }})
-    val deletes = loader.loadPositionDeletes(java.util.Collections.singletonList(dv), path)
-    require(deletes.cardinality() == 1L && deletes.isDeleted(pos), "B's actual DV does not delete exactly the compacted east position")
-    val dvPath = dv.location()
-    val dvOffset = dv.contentOffset()
-    val dvLength = dv.contentSizeInBytes()
-    println(s"NOVAROCKS_T_DV_EXACT parent={compacted_state} applied={applied_state} file=$path position=$pos survivor_position=$survivorPos prior_file=$oldPath prior_position=$oldPos puffin=$dvPath offset=$dvOffset length=$dvLength")
-  }} finally {{
-    tasks.close()
-  }}
-
-  val resultTable = Spark3Util.loadIcebergTable(spark, "ice_rest_mv.ns.{result}")
-  require(resultTable.currentSnapshot().snapshotId() == {result_snapshot}L)
-  if ("{count_column}" == "orders") {{
-    val origin = resultTable.currentSnapshot().parentId()
-    val rows = spark.read.format("iceberg").option("snapshot-id",origin.toString).load("ice_rest_mv.ns.{result}")
-      .select("region", "orders", "total", "_file", "_pos").collect().filter(_.getString(0) == "east")
-    require(rows.length == 1 && rows.head.getLong(1) == 2L && rows.head.getLong(2) == 30L)
-    val resultPath = rows.head.getString(3)
-    val resultPos = rows.head.getLong(4)
-    val files = resultTable.newScan().useSnapshot({result_snapshot}L).planFiles()
-    try {{
-      files.iterator().asScala.find(_.file().location() == resultPath).foreach {{ task =>
-        require(!task.deletes().isEmpty,"the surviving S file has no deletion")
-        val loader = new BaseDeleteLoader(new java.util.function.Function[DeleteFile, InputFile] {{
-          override def apply(file: DeleteFile): InputFile = resultTable.io().newInputFile(file)
-        }})
-        require(loader.loadPositionDeletes(task.deletes(),resultPath).isDeleted(resultPos),"S did not withdraw its own previous east position")
-      }}
-    }} finally {{ files.close() }}
-    println(s"NOVAROCKS_S_WITHDRAWN parent=$origin file=$resultPath position=$resultPos")
-  }}
-  val result = spark.read.format("iceberg").option("snapshot-id", "{result_snapshot}")
-    .load("ice_rest_mv.ns.{result}").select("region", "{count_column}", "total").orderBy("region").collect()
-  require(result.length == 2 && result(0).getString(0) == "east" && result(0).getLong(1) == {east_count}L && result(0).getLong(2) == {east_total}L &&
-    result(1).getString(0) == "{cold_key}" && result(1).getLong(1) == {west_count}L && result(1).getLong(2) == {west_total}L,
-    "Spark's independent pinned S bag differs")
-  println("NOVAROCKS_T_DV_S_BAG snapshot={result_snapshot} rows=2")
-}} catch {{ case error: Throwable => error.printStackTrace(); System.exit(1) }}
-"#
-        ),
-    )?;
-    let program =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-shell.sh");
-    let private = fixture.rest_fixture();
-    let env = private.runtime_env_file()?;
-    let workspace = private.workspace_root();
-    let mut command = ManagedCommand::new(&program);
-    command
-        .arg(&scala)
-        .env("NOVA_ENV_REST_ENV_FILE", &env)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
-        .observe_group_exit_until(context.deadline());
-    fs::write(
-        artifacts.join("oracle-command.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "program": program, "arguments": [scala], "environment_locators": {
-                "NOVA_ENV_REST_ENV_FILE": env, "NOVAROCKS_WORKSPACE_ROOT": workspace,
-            },
-        }))?,
-    )?;
-    let log = |name| {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(artifacts.join(name))
-    };
-    let out = capture_command_until(
-        command,
-        log("oracle.stdout")?,
-        log("oracle.stderr")?,
-        context.deadline(),
-    )?;
-    let prefix = format!("NOVAROCKS_T_DV_EXACT parent={compacted_state} applied={applied_state} ");
-    let stdout = String::from_utf8_lossy(&out.output.stdout);
-    let mut position_receipts = stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with(&prefix));
-    let position = position_receipts
-        .next()
-        .filter(|_| position_receipts.next().is_none())
-        .map(str::to_owned);
-    let bag_accepted = stdout
-        .lines()
-        .map(str::trim)
-        .any(|line| line == format!("NOVAROCKS_T_DV_S_BAG snapshot={result_snapshot} rows=2"));
-    fs::write(
-        artifacts.join("oracle-exit.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "exit": out.output.status.code(), "timed_out": out.timed_out,
-            "local_group_exited": out.group_exit_observed(), "failures": out.failures,
-            "position": position, "visible_bag_proved": bag_accepted,
-        }))?,
-    )?;
+    let table = tables.open(context, "ns", point.state)?;
+    table.require_window(applied_state, compacted_state)?;
+    if table.has_snapshot(old_state) {
+        let [east, _] = groups(&table, old_state, cold_key)?;
+        ensure!(
+            (&east.file, east.position) == (&original.file, original.position),
+            "retained T changed the sampled position"
+        );
+    }
+    let [east, survivor] = groups(&table, compacted_state, cold_key)?;
     ensure!(
-        out.output.status.success()
-            && !out.timed_out
-            && out.failures.is_empty()
-            && out.group_exit_observed()
-            && position.is_some()
-            && bag_accepted,
-        "independent Spark DV and pinned S oracle did not both complete"
+        original.file != east.file,
+        "the rewrite did not move the east group to a new data file"
     );
-    out.release_diagnostics()?;
-    position.context("Spark did not produce an exact DV receipt")
+    let (hash, survivor_hash) = (east.cells[1].as_long()?, survivor.cells[1].as_long()?);
+    ensure!(
+        format!("{hash:016x}") == "e5c9803a9df78bba"
+            && format!("{survivor_hash:016x}") == "931120c189c39246"
+            && iceberg_bucket(hash, 16) == 5
+            && iceberg_bucket(survivor_hash, 16) == 5,
+        "the compacted groups did not preserve the independent same-bucket hash vectors"
+    );
+    ensure!(
+        survivor.file == east.file && survivor.position != east.position,
+        "the compaction did not put both distinct groups into the same physical file"
+    );
+
+    // B withdraws east from the compacted file and adds its successor row.
+    let [_, retained] = groups(&table, applied_state, cold_key)?;
+    ensure!(
+        retained == survivor,
+        "B did not retain the unaffected group at the same compacted physical position"
+    );
+    let applied = table.files(applied_state)?;
+    let compacted_file = applied
+        .get(&east.file)
+        .context("B retired the compacted file that still holds the unaffected group")?;
+    let [vector] = compacted_file.deletes.as_slice() else {
+        anyhow::bail!("B did not publish one position proof for the compacted east file");
+    };
+    let vector = &vector.file;
+    let deleted = table.deleted_positions(compacted_file)?;
+    ensure!(
+        deleted.cardinality() == 1 && deleted.contains(east.position),
+        "B's actual DV does not delete exactly the compacted east position"
+    );
+    let position = format!(
+        "NOVAROCKS_T_DV_EXACT parent={compacted_state} applied={applied_state} file={} position={} survivor_position={} prior_file={} prior_position={} puffin={} offset={} length={}",
+        east.file,
+        east.position,
+        survivor.position,
+        original.file,
+        original.position,
+        vector.file_path(),
+        vector
+            .content_offset()
+            .context("B's Puffin has no blob offset")?,
+        vector
+            .content_size_in_bytes()
+            .context("B's Puffin has no blob length")?,
+    );
+
+    let result = tables.open(context, "ns", point.result)?;
+    result.require_head(result_snapshot)?;
+    let columns = ["region", count_column, "total"];
+    if count_column == "orders" {
+        let mut rows = result.rows(result.parent(result_snapshot)?, &columns)?;
+        rows.retain(|row| row.cells[0] == Cell::text("east"));
+        let [previous] = rows.as_slice() else {
+            anyhow::bail!("the previous S does not hold exactly one east row: {rows:?}");
+        };
+        ensure!(previous.cells[1..] == [Cell::Long(2), Cell::Long(30)]);
+        if let Some(file) = result.files(result_snapshot)?.get(&previous.file) {
+            ensure!(
+                result.deleted_positions(file)?.contains(previous.position),
+                "S did not withdraw its own previous east position"
+            );
+        }
+    }
+    let visible = result.bag(result_snapshot, &columns)?;
+    let row = |key, count, total| vec![Cell::text(key), Cell::Long(count), Cell::Long(total)];
+    ensure!(
+        visible
+            == [
+                row("east", point.east_count, point.east_total),
+                row(cold_key, point.west_count, point.west_total),
+            ],
+        "the independently pinned S bag differs: {visible:?}"
+    );
+    Ok(position)
 }
 
-#[cfg(not(unix))]
-pub(in crate::scenarios::mv_recovery) fn prove_positions(
-    _: &ScenarioContext,
-    _: &ManagedMvRestFixture,
-    _: CompactionOracle<'_>,
-    _: &Path,
-) -> Result<String> {
-    anyhow::bail!("independent Spark DV oracle requires the Unix fixture runner")
+/// The east row and the cold row, which must be the only two rows of T.
+fn groups(table: &PhysicalTable, snapshot: i64, cold_key: &str) -> Result<[Row; 2]> {
+    let mut rows = table.rows(snapshot, &["_mv_key_0", "_mv_group_hash"])?;
+    rows.sort();
+    let rows = <[Row; 2]>::try_from(rows).map_err(|rows| {
+        anyhow::anyhow!("T snapshot {snapshot} does not hold two groups: {rows:?}")
+    })?;
+    ensure!(
+        rows[0].cells[0] == Cell::text("east") && rows[1].cells[0] == Cell::text(cold_key),
+        "T snapshot {snapshot} did not contain exactly one of each expected group"
+    );
+    Ok(rows)
+}
+
+/// The Iceberg bucket transform of a BIGINT: 32-bit Murmur3 with seed zero over
+/// its little-endian bytes, without the sign bit, modulo the bucket count.
+fn iceberg_bucket(value: i64, buckets: i32) -> i32 {
+    let mut hash = 0_u32;
+    // The low word comes first in little-endian order.
+    let bits = value.cast_unsigned();
+    for word in [bits as u32, (bits >> 32) as u32] {
+        hash ^= word
+            .wrapping_mul(0xcc9e_2d51)
+            .rotate_left(15)
+            .wrapping_mul(0x1b87_3593);
+        hash = hash
+            .rotate_left(13)
+            .wrapping_mul(5)
+            .wrapping_add(0xe654_6b64);
+    }
+    hash ^= 8;
+    hash = (hash ^ (hash >> 16)).wrapping_mul(0x85eb_ca6b);
+    hash = (hash ^ (hash >> 13)).wrapping_mul(0xc2b2_ae35);
+    hash ^= hash >> 16;
+    (hash & 0x7fff_ffff).cast_signed() % buckets
 }

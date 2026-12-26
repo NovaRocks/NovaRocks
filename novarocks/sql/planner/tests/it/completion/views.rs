@@ -633,3 +633,62 @@ fn deep_view_definitions_compile_on_a_small_stack() {
         });
     }
 }
+
+#[test]
+fn captured_preparations_allow_fresh_mv_storage_only_for_current_tables_in_every_round() {
+    use novarocks_sql::compiler::CatalogLookupTarget;
+
+    // One current table, one historical read and one metadata table per round.
+    fn check(source: &SqlCapturedCatalogPreparation, allowed: bool) {
+        let needs = source.needs();
+        assert_eq!(needs.len(), 3);
+        for need in needs {
+            let current = need.version().is_none()
+                && matches!(need.target(), CatalogLookupTarget::Table { .. });
+            assert_eq!(need.allows_fresh_mv_storage(), allowed && current);
+        }
+        assert!(needs.iter().any(|need| need.version().is_some()));
+        assert!(
+            needs
+                .iter()
+                .any(|need| matches!(need.target(), CatalogLookupTarget::IcebergMetadata { .. }))
+        );
+    }
+
+    for allowed in [false, true] {
+        let mut source = SqlCapturedCatalogPreparation::try_new_definition_with_qualifications(
+            query(
+                "SELECT a.x FROM outer_view a CROSS JOIN history FOR VERSION AS OF 10 b CROSS JOIN \"orders$snapshots\" c",
+            ),
+            "ice",
+            "db",
+            None,
+            SqlCompileControl::unbounded(),
+            crate::table_changes::qualifications("iceberg"),
+        )
+        .unwrap();
+        if allowed {
+            source = source.allow_fresh_mv_storage();
+        }
+        check(&source, allowed);
+        let facts = source
+            .needs()
+            .iter()
+            .map(|need| {
+                if need.relation().table == "outer_view" {
+                    CatalogRelationFact::view(
+                        need,
+                        definition(
+                            need,
+                            "SELECT a.x FROM base a CROSS JOIN base FOR VERSION AS OF 20 b CROSS JOIN \"base$files\" c",
+                        ),
+                    )
+                } else {
+                    CatalogRelationFact::missing(need, "absent fixture relation")
+                }
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        check(&source.continue_catalog(facts.into()).unwrap(), allowed);
+    }
+}

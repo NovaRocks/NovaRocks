@@ -12,8 +12,10 @@ doctest = false
 
 [dependencies]
 novarocks-execution.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-numeric-functions.workspace = true
+novarocks-scalar-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

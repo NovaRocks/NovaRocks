@@ -89,7 +89,8 @@ pub struct FrozenAttemptPlan {
     pub statement_deadline: Option<MonotonicInstant>,
     pub transport: FrozenTransportLimits,
     pub retry: TaskUpdateRetryPolicy,
-    pub pumps: Box<[(PayloadRef, crate::effect::PumpKind)]>,
+    /// Identifies the feedback collector when the attempt has dynamic filters.
+    pub dynamic_filters: Option<PayloadRef>,
     /// The original result consumer needs a terminal status for each Task.
     pub require_all_task_terminals: bool,
 }

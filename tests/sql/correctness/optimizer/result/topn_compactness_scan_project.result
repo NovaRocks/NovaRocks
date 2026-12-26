@@ -6,10 +6,14 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [id, score] stats={rows=2}
-  1:PROJECT [id, score] stats={rows=2}
-    2:PROJECT [id, score] stats={rows=2}
-      3:TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS FIRST] stats={rows=2}
+0:PROJECT [id, score]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:PROJECT [id, score]
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    2:PROJECT [id, score]
+        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      3:TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
+          Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
         4:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
@@ -19,8 +23,10 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: UNPARTITIONED
-5:LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS FIRST] stats={rows=2}
-  6:SCAN ${case_db}.topn_compactness_project_src stats={rows=3}
+5:LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  6:SCAN ${case_db}.topn_compactness_project_src
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.topn_compactness_project_src
        connector-filter scan=cr0 disposition=not-offered
        columns: id, score
@@ -34,7 +40,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS FIRST] stats={rows=2}
+0:TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   1:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
@@ -44,11 +51,16 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS FIRST] stats={rows=2}
-  3:PROJECT [id, score] stats={rows=3}
-    4:PROJECT [id, score] stats={rows=3}
-      5:PROJECT [id, score] stats={rows=3}
-        6:SCAN ${case_db}.topn_compactness_project_src stats={rows=3}
+2:LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  3:PROJECT [id, score]
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    4:PROJECT [id, score]
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      5:PROJECT [id, score]
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        6:SCAN ${case_db}.topn_compactness_project_src
+            Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
              TABLE: ${case_db}.topn_compactness_project_src
              connector-filter scan=cr0 disposition=not-offered
              columns: id, score

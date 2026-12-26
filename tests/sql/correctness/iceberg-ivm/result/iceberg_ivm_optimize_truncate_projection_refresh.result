@@ -29,24 +29,24 @@ live_rows
 live_rows
 0
 
--- query 16
+-- query 17
 -- types	varchar	boolean	boolean
 operation	direct_child	applied_delete
 replace	true	true
 
--- query 20
+-- query 21
 -- types	varchar	bigint
 customer	amount
 A	10
 B	30
 B	30
 
--- query 27
+-- query 29
 -- types	varchar	varchar	boolean	boolean	boolean
 delete_operation	optimize_operation	directly_after_refresh	added_dv	applied_delete
 delete	replace	true	true	true
 
--- query 31
+-- query 33
 -- types	varchar	bigint
 customer	amount
 A	10

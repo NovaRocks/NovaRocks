@@ -18,7 +18,7 @@
 use super::*;
 use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::runtime::{
-    exchange::{ExchangeKey, ExecutionExchangeRegistry, online_unit},
+    exchange::{ExchangeReceiveEndpoint, endpoint::fixture, online_unit},
     runtime_state::RuntimeState,
 };
 use arrow::datatypes::DataType;
@@ -66,8 +66,7 @@ pub(crate) fn creator(state: &RuntimeState) -> Arc<dyn InputConstructionFactory>
 }
 pub(crate) struct IngressFixture {
     kind: SummaryKind,
-    pub(crate) registry: Arc<ExecutionExchangeRegistry>,
-    pub(crate) key: ExchangeKey,
+    pub(crate) endpoint: Arc<ExchangeReceiveEndpoint>,
     pub(crate) streams: Vec<ExchangeStreamIdentity>,
     pub(crate) layout: StaticLayout,
     pub(crate) schema: ChunkSchemaRef,
@@ -105,62 +104,27 @@ impl IngressFixture {
             .error_state()
             .task_identity()
             .expect("summary ingress fixture requires its original Task");
-        let registry = state
-            .execution_runtime()
-            .expect("summary ingress fixture requires its actual execution runtime")
-            .exchange_registry();
-        let key = ExchangeKey {
-            task: target,
-            node_id: match kind {
-                SummaryKind::WriteCounts => 31,
-                SummaryKind::DeleteVerification => 32,
-            },
+        let node = match kind {
+            SummaryKind::WriteCounts => 31,
+            SummaryKind::DeleteVerification => 32,
         };
         let layout = summary_layout_for(kind);
         let factory = creator(state);
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-        registry
-            .register_expected_chunk_schema(
-                key,
-                sources,
-                (schema.clone()).clone(),
-                schema.clone(),
-                factory.clone(),
-            )
-            .unwrap();
-        let streams: Vec<_> = (0..sources)
-            .map(|i| {
-                let source = novarocks_execution_types::TaskIdentity::new(
-                    target.query_execution_id(),
-                    novarocks_execution_types::StageId::new(99).unwrap(),
-                    novarocks_execution_types::TaskId::new(u32::try_from(i + 1).unwrap()).unwrap(),
-                    target.worker_process_id(),
-                );
-                ExchangeStreamIdentity::try_new(
-                    novarocks_execution_types::ExchangeSource::new(
-                        source,
-                        u32::try_from(i).unwrap(),
-                    ),
-                    target,
-                    novarocks_execution_types::FragmentNodeId::new(key.node_id),
-                )
-                .unwrap()
-            })
-            .collect();
-        registry
-            .bind_unit_receiver(
-                key,
-                streams.clone(),
-                state.error_state(),
-                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                    as u64,
-                None,
-            )
+        let (mut input, streams) = fixture::input(target, node, u32::try_from(sources).unwrap());
+        input.wire_schema = schema.clone();
+        input.local_schema = schema.clone();
+        input.creation_factory = factory.clone();
+        input.control = state.error_state();
+        let endpoint = state
+            .execution_runtime()
+            .expect("summary ingress fixture requires its actual execution runtime")
+            .exchange_endpoint_factory()
+            .create(input)
             .unwrap();
         Self {
             kind,
-            registry,
-            key,
+            endpoint,
             offsets: std::sync::Mutex::new(vec![0; streams.len()]),
             streams,
             layout,
@@ -174,9 +138,7 @@ impl IngressFixture {
     pub(crate) fn input(&self) -> SourceBoundSummaryInput {
         SourceBoundSummaryInput::new(
             self.kind,
-            self.registry
-                .get_receiver_pin(self.key, self.streams.len())
-                .unwrap(),
+            self.endpoint.consumer().unwrap(),
             self.streams
                 .iter()
                 .map(|s| s.source())
@@ -219,33 +181,33 @@ impl IngressFixture {
         let start_offset = offsets[source];
         if value.is_none() {
             assert!(eos, "an empty summary request is an explicit End");
-            self.registry
-                .register_unit_demand(
-                    self.key,
-                    ExchangeDemandEntry::test_end(stream, sequence, start_offset),
-                )
+            self.endpoint
+                .register(ExchangeDemandEntry::test_end(
+                    stream,
+                    sequence,
+                    start_offset,
+                ))
                 .unwrap();
             return;
         }
         let bytes = payload.len() as u64;
-        self.registry
-            .register_unit_demand(
-                self.key,
-                ExchangeDemandEntry::test_backlog(stream, sequence, start_offset, bytes),
-            )
+        self.endpoint
+            .register(ExchangeDemandEntry::test_backlog(
+                stream,
+                sequence,
+                start_offset,
+                bytes,
+            ))
             .unwrap();
-        self.registry
-            .receive_unit(
-                self.key,
-                ExchangeUnitReceiverFrame::test_single_unit(
-                    stream,
-                    u32::try_from(self.streams.len()).unwrap(),
-                    sequence,
-                    start_offset,
-                    bytes::Bytes::from(payload),
-                    eos,
-                ),
-            )
+        self.endpoint
+            .deliver(ExchangeUnitReceiverFrame::test_single_unit(
+                stream,
+                u32::try_from(self.streams.len()).unwrap(),
+                sequence,
+                start_offset,
+                bytes::Bytes::from(payload),
+                eos,
+            ))
             .unwrap();
         offsets[source] += bytes;
     }
@@ -773,17 +735,10 @@ fn logical_change_summary_wait_outlives_transport_deadline_and_real_data_end_com
     assert!(input.ready());
     assert!(matches!(input.poll(&mut ctx).unwrap(), SummaryRead::End));
     assert!(runtime.error().is_none());
-    assert!(
-        fixture
-            .registry
-            .stream_close_facts(fixture.key, &fixture.streams)
-            .unwrap()
-            .iter()
-            .all(|fact| matches!(
-                fact.disposition,
-                novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
-            ))
-    );
+    assert!(fixture.endpoint.stream_closes().iter().all(|fact| matches!(
+        fact.disposition,
+        novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
+    )));
 }
 
 #[test]
@@ -858,17 +813,10 @@ fn logical_change_summary_sources_are_receiver_bound_and_end_is_not_a_summary_ro
     );
     fixture.send(0, 2, None, true);
     assert!(matches!(input.poll(&mut ctx).unwrap(), SummaryRead::End));
-    assert!(
-        fixture
-            .registry
-            .stream_close_facts(fixture.key, &fixture.streams)
-            .unwrap()
-            .iter()
-            .all(|f| matches!(
-                f.disposition,
-                novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
-            ))
-    );
+    assert!(fixture.endpoint.stream_closes().iter().all(|f| matches!(
+        f.disposition,
+        novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
+    )));
 }
 #[test]
 fn logical_change_summary_exact_coverage_rejects_duplicate_foreign_missing_and_overflow() {

@@ -988,7 +988,7 @@ fn run_writer(
 }
 
 /// Run one finish over every writer relation chunk, each re-slotted to
-/// the finish's own receiver port as the exchange delivers it.
+/// the finish's own receive endpoint as the exchange delivers it.
 fn run_finish_typed(
     factory: &TableFinishOperatorFactory,
     relation: &crate::exec::chunk::ChunkSchemaRef,
@@ -1700,7 +1700,6 @@ fn a_compiled_statistics_insert_runs_end_to_end_through_pipelines() {
     let insert = Insert {
         writer: Arc::clone(&compiled.writer),
         finish: Arc::clone(&compiled.finish),
-        receiver: compiled.receiver,
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let chunks = run_insert(&insert, 1, &recorded).expect("the compiled insert runs");

@@ -35,8 +35,9 @@ use novarocks_coordination_types::{
     AttemptFailureClass, LogicalToAttempt, LogicalToAttemptBody, QueryFailureReason,
 };
 use novarocks_execution_types::{
-    ExchangeDeliveryRequirement::DemandDriven, SafeDetail, TaskFailure, TaskOutputFacts, TaskState,
-    TaskStatus, TaskStatusVersion, TerminationDetail, failure::FailureProjection,
+    AbortCause, ExchangeDeliveryRequirement::DemandDriven, SafeDetail, TaskFailure, TaskIdentity,
+    TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, TerminationDetail,
+    failure::FailureProjection,
 };
 
 pub(super) fn streams() -> (Run, [SubscriptionRequest; 3]) {
@@ -284,67 +285,195 @@ fn running() -> (
     (run, initial)
 }
 
-#[test]
-fn repeated_breaks_only_end_observation_after_the_error_window() {
-    let (mut run, (mut action, mut stream)) = running();
-    for _ in 0..2 {
-        let step = run.turn(frame(&run, &stream, ObservationEvent::Closed));
-        let effects = run.apply(step);
-        assert!(failure(&effects).is_none());
-        let step = run.turn(AttemptInput::Executor(ExecutorFact::SubscriptionExited {
-            effect: action,
-            node_execution: stream.node_execution,
-            generation: stream.generation,
-        }));
-        run.apply(step);
-        run.now = run.now.saturating_add(Duration::from_secs(10));
-        let step = run.turn(AttemptInput::Timer);
-        (action, stream) = opening(&run.apply(step));
-    }
-    let step = run.turn(frame(&run, &stream, ObservationEvent::Closed));
+/// Close this stream and open the next one after its backoff.
+fn reopen(
+    run: &mut Run,
+    action: novarocks_coordination_types::AttemptActionId,
+    stream: &SubscriptionRequest,
+) -> (
+    novarocks_coordination_types::AttemptActionId,
+    SubscriptionRequest,
+) {
+    let step = run.turn(frame(run, stream, ObservationEvent::Closed));
     let effects = run.apply(step);
+    assert!(failure(&effects).is_none());
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::SubscriptionExited {
+        effect: action,
+        node_execution: stream.node_execution,
+        generation: stream.generation,
+    }));
+    run.apply(step);
+    run.now = run.now.saturating_add(Duration::from_secs(10));
+    let step = run.turn(AttemptInput::Timer);
+    opening(&run.apply(step))
+}
+
+fn break_past_the_error_window(
+    run: &mut Run,
+    mut action: novarocks_coordination_types::AttemptActionId,
+    mut stream: SubscriptionRequest,
+) {
+    for _ in 0..2 {
+        (action, stream) = reopen(run, action, &stream);
+    }
+    let step = run.turn(frame(run, &stream, ObservationEvent::Closed));
+    let effects = run.apply(step);
+    let lost = stream.node_execution.worker_process_id();
     assert!(
         matches!(
             failure(&effects),
             Some(TaskExecutionError::NodeExecutionUnobservable {
                 state: Loss::Transport("eof"),
-                ..
-            })
+                backend,
+            }) if *backend == lost
         ),
         "{effects:?}"
     );
 }
 
 #[test]
-fn an_expired_root_wait_names_the_lost_stream_or_the_protocol_error() {
-    for lost in [false, true] {
-        let (mut run, (_, root)) = running();
-        let demand = AttemptInput::Port(LogicalToAttempt {
-            activation: run.activation,
-            body: LogicalToAttemptBody::TerminalControlDemand { root: run.task(0) },
-        });
-        let step = run.turn(demand);
-        run.apply(step);
-        if lost {
-            let step = run.turn(frame(&run, &root, ObservationEvent::Closed));
-            let effects = run.apply(step);
-            assert!(failure(&effects).is_none());
-        }
-        run.now = run.now.saturating_add(Duration::from_secs(30));
-        let step = run.turn(AttemptInput::Timer);
-        let effects = run.apply(step);
-        if lost {
-            assert!(
-                matches!(failure(&effects),Some(TaskExecutionError::NodeExecutionUnobservable{state:Loss::Transport("eof"),backend}) if *backend==run.task(0).worker_process_id()),
-                "{effects:?}"
-            );
-        } else {
-            assert!(
-                matches!(failure(&effects),Some(TaskExecutionError::Schedule(detail)) if detail.contains("required root terminal control")),
-                "{effects:?}"
-            );
-        }
+fn repeated_breaks_only_end_observation_after_the_error_window() {
+    let (mut run, (action, stream)) = running();
+    break_past_the_error_window(&mut run, action, stream);
+}
+
+fn demand(run: &Run) -> AttemptInput {
+    AttemptInput::Port(LogicalToAttempt {
+        activation: run.activation,
+        body: LogicalToAttemptBody::TerminalControlDemand { root: run.task(0) },
+    })
+}
+
+fn selected(effects: &[AttemptEffect]) -> Option<TaskIdentity> {
+    effects.iter().find_map(|effect| match &effect.body {
+        EffectBody::Port(port) => match &port.body {
+            Output::AttemptTerminal(AttemptTerminal::Failed(AttemptFailure::SelectedTask(
+                selected,
+            ))) => Some(selected.identity()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Every Task exists, so no send is left whose own window could expire.
+fn created_streams() -> (Run, [SubscriptionRequest; 3]) {
+    let (mut run, streams) = streams();
+    for n in 0..3 {
+        run.create(n, TaskStatus::created(run.task(n)));
     }
+    (run, streams)
+}
+
+/// Nothing may fail the attempt while its root can still name the cause.
+fn assert_waits(run: &mut Run, input: AttemptInput) {
+    let step = run.turn(input);
+    let effects = run.apply(step);
+    assert!(failure(&effects).is_none() && selected(&effects).is_none());
+    run.now = run.now.saturating_add(Duration::from_secs(3600));
+    let step = run.turn(AttemptInput::Timer);
+    let effects = run.apply(step);
+    assert!(
+        failure(&effects).is_none() && selected(&effects).is_none(),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn an_early_result_end_without_a_cause_fails_once_the_root_has_finished() {
+    for demand_first in [false, true] {
+        let (mut run, streams) = streams();
+        let mut pair = [status(&run, &streams, 0, TaskState::Finished), demand(&run)];
+        if demand_first {
+            pair.swap(0, 1);
+        }
+        for input in pair {
+            run.core.apply(run.now, input).unwrap();
+        }
+        let step = run.core.drive(run.now).unwrap();
+        let effects = run.apply(step);
+        let Some(TaskExecutionError::Execution(cause)) = failure(&effects) else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(
+            cause.fact,
+            QueryFailureReason::ResultProtocol.failure_fact()
+        );
+        assert_eq!(
+            cause.site,
+            AttemptFailureSite::RootRead { root: run.task(0) }
+        );
+    }
+}
+
+#[test]
+fn an_early_result_end_takes_the_cause_from_the_same_turn() {
+    for demand_first in [false, true] {
+        let (mut run, streams) = streams();
+        let mut pair = [status(&run, &streams, 0, TaskState::Failed), demand(&run)];
+        if demand_first {
+            pair.swap(0, 1);
+        }
+        for input in pair {
+            run.core.apply(run.now, input).unwrap();
+        }
+        let step = run.core.drive(run.now).unwrap();
+        assert_eq!(selected(&run.apply(step)), Some(run.task(0)));
+    }
+}
+
+#[test]
+fn an_early_result_end_waits_for_a_running_root_to_name_the_cause() {
+    let (mut run, streams) = created_streams();
+    let input = demand(&run);
+    assert_waits(&mut run, input);
+    let step = run.turn(status(&run, &streams, 0, TaskState::Failed));
+    assert_eq!(selected(&run.apply(step)), Some(run.task(0)));
+}
+
+#[test]
+fn an_early_result_end_waits_past_a_derived_failure_for_its_origin() {
+    let (mut run, streams) = created_streams();
+    let derived = TaskStatus::try_new_with_installed(
+        run.task(0),
+        TaskStatusVersion::new(4).unwrap(),
+        TaskState::Aborted,
+        Some(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)),
+        TaskOutputFacts::new(false),
+        true,
+    )
+    .unwrap();
+    let derived = frame(
+        &run,
+        &streams[0],
+        ObservationEvent::Fact {
+            source_revision: None,
+            fact: ObservationFact::Status(derived),
+        },
+    );
+    run.core.apply(run.now, derived).unwrap();
+    let input = demand(&run);
+    assert_waits(&mut run, input);
+    let step = run.turn(status(&run, &streams, 1, TaskState::Failed));
+    assert_eq!(selected(&run.apply(step)), Some(run.task(1)));
+}
+
+#[test]
+fn an_early_result_end_survives_a_reconnect_that_brings_the_cause() {
+    let (mut run, (action, stream)) = running();
+    let step = run.turn(demand(&run));
+    run.apply(step);
+    let (_, stream) = reopen(&mut run, action, &stream);
+    let step = run.turn(observe(&run, &stream, 0, TaskState::Failed));
+    assert_eq!(selected(&run.apply(step)), Some(run.task(0)));
+}
+
+#[test]
+fn an_early_result_end_on_a_lost_worker_reports_the_lost_worker() {
+    let (mut run, (action, stream)) = running();
+    let step = run.turn(demand(&run));
+    run.apply(step);
+    break_past_the_error_window(&mut run, action, stream);
 }
 
 #[derive(Clone, Copy, Debug)]

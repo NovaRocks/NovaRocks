@@ -16,14 +16,47 @@
 // under the License.
 
 use super::*;
+use crate::task_execution::profile_diagnostics::{ProfileDiagnosticMissing, ProfileTaskDiagnostic};
+
+/// The page waits for EXPLAIN, EXPLAIN for the snapshot and the snapshot for a
+/// stop that never comes. Only the cleanup deadline can end that chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_stop_that_never_arrives_ends_every_waiter_at_the_cleanup_deadline() {
+    let mut rig = Rig::new().await;
+    let (mut c, details) = rig.start_observed(None, true).await;
+    let (root, mut snapshot) = (c.root(), c.snapshot());
+    let execution = c.slot().activation.execution();
+    rig.worker(&c);
+    rig.peer.withhold_single_root_stop();
+    c.launch();
+    rig.drive(c.response()).await.unwrap();
+    let ready = Instant::now();
+    rig.drive(snapshot.changed()).await.unwrap();
+    // The rig allows five seconds for the remote cleanup.
+    assert!(ready.elapsed() >= Duration::from_secs(4));
+    let published = snapshot.published().expect("ready computation");
+    assert!(matches!(
+        published.tasks[..],
+        [(task, ProfileTaskDiagnostic::Missing(ProfileDiagnosticMissing::TaskNotTerminal))]
+            if task == root
+    ));
+    // The page may now close without another round of waiting.
+    rig.drive(details.writer().counter_observation_closed(execution))
+        .await;
+    rig.finish(c, Retired::ByWriter).await;
+    assert!(ready.elapsed() < Duration::from_secs(7));
+    assert!(rig.peer.original_final_task_info_reads().is_empty());
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
+    rig.drain(false).await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn shutdown_waits_for_the_original_read_seal_after_a_writer_failure() {
+async fn shutdown_waits_for_the_original_resource_release_after_a_writer_failure() {
     let mut rig = Rig::new().await;
     let mut c = rig.start(None).await;
-    let gate = Arc::new(crate::fixtures::recipe::ReadCloseGate::default());
+    let gate = Arc::new(crate::fixtures::recipe::HoldGate::default());
     let _release = gate.release_guard();
-    *c.logical.probe.read_close_gate.lock().unwrap() = Some(gate.clone());
+    *c.logical.probe.disposal_gate.lock().unwrap() = Some(gate.clone());
     rig.worker(&c);
     let slot = c.slot().slot.clone();
     slot.probe.statement_until.set(Instant::now()).unwrap();
@@ -38,7 +71,7 @@ async fn shutdown_waits_for_the_original_read_seal_after_a_writer_failure() {
         supervision.clone(),
     )
     .await;
-    let _ = c.outcome(&[Fault::Seal]).await;
+    let _ = c.outcome(&[Fault::BeforeRelease]).await;
     tokio::time::timeout(WAIT, async {
         while !gate.entered() {
             tokio::task::yield_now().await;
@@ -58,7 +91,7 @@ async fn shutdown_waits_for_the_original_read_seal_after_a_writer_failure() {
         .release_and_check(&supervision.failure().unwrap().unwrap())
         .await;
     gate.release();
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::BySupervisor).await;
     assert_eq!(gate.calls(), 1);
     tokio::time::timeout(WAIT, async {
         while !rig.process.reaper.cleanup_finished() {

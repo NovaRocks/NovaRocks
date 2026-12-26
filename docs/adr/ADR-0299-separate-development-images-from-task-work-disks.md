@@ -5,6 +5,10 @@ domain: [test-fixtures]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0405
+    scope: "Rules 2 and 3 for independent work disks. Retain the disk and launch the configured image without requiring a qualification report."
+    link: "ADR-0405-retain-development-work-disks-and-publish-verified-builds.md"
 date: 2026-12-04
 provenance:
   - "discussion: 2026-12-04 task-scoped ECS development and reusable system images"

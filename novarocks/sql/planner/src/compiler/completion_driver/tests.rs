@@ -139,10 +139,12 @@ fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode 
         stats: PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 0.0,
+            output_size_bytes: 0.0,
+            rows_known: true,
             row_count_confidence: PlannerConfidence::Fallback,
             column_statistics: Default::default(),
             cost_estimate: None,
-            broadcast_decision: None,
+            reorder_cost: None,
         },
         probe_runtime_filters: vec![],
     }
@@ -2324,16 +2326,33 @@ fn distinct_rows_topn_stages_candidate() {
     assert_distinct_rows_topn_stages();
 }
 
-pub(super) fn frozen_table_statistics(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {
+/// The frozen `Estimates` text of the nodes a test selects.
+pub(super) fn node_estimates(
+    plan: &novarocks_physical_plan::PhysicalPlan,
+    select: impl Fn(&NodeKind) -> bool,
+) -> Vec<&str> {
+    use novarocks_physical_plan::AnnotationSubject::Node;
     plan.annotations()
         .iter()
-        .filter_map(|annotation| {
-            (annotation.subject == novarocks_physical_plan::AnnotationSubject::Plan
-                && annotation.key.as_ref()
-                    == crate::optimizer::stats_input::TABLE_STATISTICS_ANNOTATION_KEY)
-                .then_some(annotation.value.as_ref())
+        .filter(|annotation| annotation.key.as_ref() == "optimizer.estimates")
+        .filter(|annotation| {
+            matches!(annotation.subject, Node(fragment, node)
+                if select(&plan.fragments()[&fragment].nodes()[&node].kind))
         })
+        .map(|annotation| annotation.value.as_ref())
         .collect()
+}
+
+fn scan_estimates(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {
+    node_estimates(plan, |kind| matches!(kind, NodeKind::Scan { .. }))
+}
+
+fn broadcast_estimates(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {
+    node_estimates(plan, |kind| {
+        matches!(kind, NodeKind::ExchangeSource { edge, .. }
+            if plan.edges()[edge].partitioning.destination
+                == novarocks_physical_plan::Distribution::Broadcast)
+    })
 }
 
 fn temporal_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
@@ -2401,7 +2420,7 @@ fn query_and_explain_read_temporal_bounds_before_optimization() {
     for intent in [
         SqlCompileIntent::Query,
         SqlCompileIntent::Explain {
-            level: crate::explain::ExplainLevel::Costs,
+            level: crate::explain::ExplainLevel::Verbose,
             analyze: false,
         },
     ] {
@@ -2426,7 +2445,7 @@ fn query_and_explain_read_temporal_bounds_before_optimization() {
     }
 }
 #[test]
-fn select_and_explain_retain_only_the_optimizer_consumed_statistics() {
+fn select_and_explain_estimate_scans_from_the_supplied_row_count() {
     for rows in [7, 13] {
         let query = complete_with_exact_statistics(
             installed![Identity],
@@ -2438,76 +2457,34 @@ fn select_and_explain_retain_only_the_optimizer_consumed_statistics() {
             installed![Identity],
             "select order_key from orders",
             SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Costs,
+                level: crate::explain::ExplainLevel::Verbose,
                 analyze: false,
             },
             rows,
         );
-        let expected = format!(
-            "TABLE STATS ref=0 table=iceberg.db.orders rows={rows} confidence=Exact source=IcebergManifest"
-        );
-        assert_eq!(
-            frozen_table_statistics(query.plan()),
-            vec![expected.as_str()]
-        );
-        assert_eq!(
-            frozen_table_statistics(explain.plan()),
-            vec![expected.as_str()]
-        );
+        let bytes = rows * 9;
+        let expected =
+            format!("{{rows: {rows} ({bytes}B), cpu: {bytes}, memory: 0B, network: 0B}}");
         for plan in [query.plan(), explain.plan()] {
-            // Exact source cardinality must have reached optimization as
-            // well as the final-plan provenance; a second display-only
-            // catalog lookup could not satisfy this relationship.
-            assert!(plan.annotations().iter().any(|annotation| {
-                annotation.key.as_ref() == "optimizer.statistics"
-                    && (annotation.value.as_ref() == format!("rows={rows}")
-                        || annotation.value.starts_with(&format!("rows={rows},")))
-            }));
-            let costs = crate::explain::completed_tree::render_completed_plan_tree(
-                plan,
-                crate::explain::ExplainLevel::Costs,
-                &SqlCompileControl::unbounded(),
-            )
-            .expect("costs text");
-            assert!(costs.iter().any(|line| line == &expected));
-            let contract = crate::explain::completed::render_completed_plan(
-                plan,
-                &[],
-                crate::explain::ExplainLevel::Contract,
-                None,
-                crate::explain::completed::ExplainRenderBudget::default(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .expect("contract text");
-            assert!(contract.iter().any(|line| line.contains(&expected)));
-            let normal = crate::explain::completed_tree::render_completed_plan_tree(
-                plan,
-                crate::explain::ExplainLevel::Normal,
-                &SqlCompileControl::unbounded(),
-            )
-            .expect("normal text");
-            assert!(!normal.iter().any(|line| line.starts_with("TABLE STATS")));
+            assert_eq!(scan_estimates(plan), [expected.as_str()]);
         }
     }
 }
 
 #[test]
-fn self_join_keeps_distinct_statistics_refs_and_relation_aliases() {
+fn self_join_estimates_each_scan_and_keeps_relation_aliases() {
     let completed = complete_with_exact_statistics(
         installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Explain {
-            level: crate::explain::ExplainLevel::Costs,
+            level: crate::explain::ExplainLevel::Verbose,
             analyze: false,
         },
         17,
     );
     assert_eq!(
-        frozen_table_statistics(completed.plan()),
-        vec![
-            "TABLE STATS ref=0 table=iceberg.db.orders rows=17 confidence=Exact source=IcebergManifest",
-            "TABLE STATS ref=1 table=iceberg.db.orders rows=17 confidence=Exact source=IcebergManifest",
-        ]
+        scan_estimates(completed.plan()),
+        ["{rows: 17 (153B), cpu: 153, memory: 0B, network: 0B}"; 2]
     );
     let names = completed
         .plan()
@@ -2521,7 +2498,7 @@ fn self_join_keeps_distinct_statistics_refs_and_relation_aliases() {
 }
 
 #[test]
-fn missing_and_source_free_statistics_are_never_fabricated() {
+fn a_missing_row_count_is_never_fabricated() {
     let catalog = incomplete(
         SqlCompiler::start(
             request(
@@ -2540,79 +2517,20 @@ fn missing_and_source_free_statistics_are_never_fabricated() {
     let completed = answer_connector(connector)
         .into_complete()
         .expect("completed");
-    let provenance = frozen_table_statistics(completed.plan());
-    assert_eq!(provenance.len(), 1);
-    assert!(provenance[0].contains("rows=missing"));
-    assert!(provenance[0].contains("test fixture has no statistics"));
-    assert!(!provenance[0].contains("source=IcebergManifest"));
-    let values = SqlCompiler::start(
-        request(installed![Identity], "select 1", SqlCompileIntent::Query)
-            .try_into_completion()
-            .expect("seed"),
-        &crate::compiler::SqlCompileControl::unbounded(),
-    )
-    .expect("values")
-    .into_complete()
-    .expect("complete");
-    assert!(frozen_table_statistics(values.plan()).is_empty());
+    assert_eq!(
+        scan_estimates(completed.plan()),
+        ["{rows: ? (?), cpu: ?, memory: 0B, network: 0B}"]
+    );
 }
 
 #[test]
-fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula() {
-    let compile_request = request(
-        installed![Value],
-        "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
-        SqlCompileIntent::Query,
-    );
-    let catalog = incomplete(
-        SqlCompiler::start(
-            compile_request.try_into_completion().expect("seed"),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("catalog"),
-    );
-    let statistics = incomplete(answer_catalog(catalog));
-    let connector = incomplete(answer_exact_statistics(statistics, 10));
-    let completed = answer_connector(connector)
-        .into_complete()
-        .expect("complete");
-    let provenance = frozen_table_statistics(completed.plan());
-    assert_eq!(provenance.len(), 2);
-    assert!(
-        provenance
-            .iter()
-            .all(|row| row.contains("rows=10 confidence=Exact source=IcebergManifest"))
-    );
-    let decision = completed
-        .plan()
-        .annotations()
-        .iter()
-        .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-        .expect("small exact build has a frozen broadcast decision");
-    let fields = decision
-        .value
-        .split(", ")
-        .map(|part| part.split_once('=').expect("field"))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let number = |name: &str| fields[name].parse::<f64>().expect("numeric decision fact");
-    assert_eq!(fields["verdict"], "feasible");
-    assert_eq!(fields["policy"], "AUTOMATIC");
-    assert_eq!(fields["build_side"], "right");
-    assert_eq!(number("costing_workers"), 3.);
-    assert_eq!(number("limit_bytes"), 104857600.);
-    assert_eq!(number("grounded_bytes"), 90.);
-    // Each BIGINT contributes eight payload bytes and one null flag.
-    assert_eq!(number("build_bytes"), 10.0 * 9.0);
-}
-
-#[test]
-fn final_broadcast_uses_fixed_carrier_size_and_keeps_exact_row_provenance() {
+fn a_broadcast_is_sized_by_its_fixed_carrier_not_by_file_widths() {
     for supplied_width in [None, Some(20.25), Some(42.5)] {
         let compile_request = request(
             installed![Value],
             "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
             SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Costs,
+                level: crate::explain::ExplainLevel::Verbose,
                 analyze: false,
             },
         );
@@ -2633,43 +2551,11 @@ fn final_broadcast_uses_fixed_carrier_size_and_keeps_exact_row_provenance() {
         let completed = answer_connector(connector)
             .into_complete()
             .expect("complete");
-        let provenance = frozen_table_statistics(completed.plan());
-        assert_eq!(provenance.len(), 2);
-        assert!(
-            provenance
-                .iter()
-                .all(|line| line.contains("rows=10 confidence=Exact source=IcebergManifest"))
-        );
-        let decision = completed
-            .plan()
-            .annotations()
-            .iter()
-            .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-            .expect("frozen broadcast decision");
-        let fields = decision
-            .value
-            .split(", ")
-            .map(|part| part.split_once('=').expect("decision field"))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let number = |name: &str| fields[name].parse::<f64>().expect("finite decision number");
-        // Compressed file widths cannot change the fixed-size payload.
-        let payload = 10.0 * (8.0 + 1.0);
-        assert_eq!(fields["verdict"], "feasible");
-        assert_eq!(fields["policy"], "AUTOMATIC");
-        assert_eq!(fields["build_side"], "right");
-        assert_eq!(number("costing_workers"), 3.);
-        assert_eq!(number("limit_bytes"), 104857600.);
-        assert_eq!(number("grounded_bytes"), 90.);
-        assert_eq!(number("build_bytes"), payload);
-        let text = crate::explain::completed_tree::render_completed_plan_tree(
-            completed.plan(),
-            crate::explain::ExplainLevel::Costs,
-            &SqlCompileControl::unbounded(),
-        )
-        .expect("completed costs");
-        assert!(
-            text.iter()
-                .any(|line| line.contains(decision.value.as_ref()))
+        // Each BIGINT has eight payload bytes and one null flag, and three
+        // workers receive a copy.
+        assert_eq!(
+            broadcast_estimates(completed.plan()),
+            ["{rows: 10 (90B), cpu: 16M, memory: 5B, network: 270B}"]
         );
     }
 }
@@ -2691,7 +2577,7 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
             installed![Numeric, Value, Aggregate],
             sql,
             SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Costs,
+                level: crate::explain::ExplainLevel::Verbose,
                 analyze: false,
             },
         );
@@ -2706,33 +2592,17 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
         .expect("source-free compilation")
         .into_complete()
         .expect("no catalog/statistics/connector needs");
-        assert!(frozen_table_statistics(completed.plan()).is_empty());
         let text = crate::explain::completed_tree::render_completed_plan_tree(
             completed.plan(),
-            crate::explain::ExplainLevel::Costs,
+            crate::explain::ExplainLevel::Verbose,
             &SqlCompileControl::unbounded(),
         )
         .expect("completed costs");
         if small_build {
-            let decision = completed
-                .plan()
-                .annotations()
-                .iter()
-                .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-                .expect("ten i64 keys permit broadcast");
-            let fields = decision
-                .value
-                .split(", ")
-                .map(|part| part.split_once('=').expect("decision field"))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            let number = |name: &str| fields[name].parse::<f64>().expect("number");
-            assert_eq!(fields["verdict"], "feasible");
-            assert_eq!(fields["policy"], "AUTOMATIC");
-            assert_eq!(fields["build_side"], "right");
-            assert_eq!(number("costing_workers"), 3.);
-            assert_eq!(number("limit_bytes"), 104857600.);
-            assert_eq!(number("grounded_bytes"), 90.);
-            assert_eq!(number("build_bytes"), 90.0);
+            assert_eq!(
+                broadcast_estimates(completed.plan()),
+                ["{rows: 10 (90B), cpu: 16M, memory: 5B, network: 270B}"]
+            );
             assert!(
                 text.iter()
                     .any(|line| line.contains("HASH JOIN (BROADCAST, INNER"))
@@ -2754,10 +2624,13 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
                 text.iter()
                     .any(|line| line.contains("GENERATE_SERIES(1, 100000000, 1)"))
             );
-            assert!(completed.plan().annotations().iter().any(|annotation| {
-                annotation.key.as_ref() == "optimizer.statistics"
-                    && annotation.value.starts_with("rows=100000000")
-            }));
+            assert!(
+                node_estimates(completed.plan(), |kind| {
+                    matches!(kind, NodeKind::GenerateSeries { .. })
+                })
+                .iter()
+                .any(|text| text.starts_with("{rows: 100000000 ("))
+            );
         }
     }
 }

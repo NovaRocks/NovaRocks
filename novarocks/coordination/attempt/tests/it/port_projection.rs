@@ -143,6 +143,34 @@ fn attempt_owner_failure_and_worker_owner_failure_keep_distinct_original_facts()
 }
 
 #[test]
+fn an_unexplained_result_end_keeps_its_public_kind_detail_and_root() {
+    use novarocks_attempt::failure::{AttemptFailureSite, ProtocolFailure};
+    let node = node_execution();
+    let root = TaskIdentity::new(
+        node.query_execution_id(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        node.worker_process_id(),
+    );
+    let detail = "the Worker released the query result before it was fully read";
+    let failure =
+        AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::Execution(ProtocolFailure {
+            fact: QueryFailureReason::ResultProtocol.failure_fact(),
+            detail: SafeDetail::truncating(detail),
+            site: AttemptFailureSite::RootRead { root },
+        })));
+    let projected = project_failure(&failure, &mut |_| None).unwrap();
+    assert_eq!(
+        projected.input(),
+        &ExecutionFailureInput::new(
+            QueryFailureReason::ResultProtocol.failure_fact(),
+            SafeDetail::truncating(detail),
+            ExecutionFailureSite::RootRead { root },
+        )
+    );
+}
+
+#[test]
 fn host_projection_requires_the_exact_original_reference_without_reclassification() {
     use novarocks_attempt::failure::{AttemptFailureSite, HostFailureKind, HostProjectedFailure};
     use novarocks_coordination_types::AttemptFailureClass;

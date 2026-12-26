@@ -323,7 +323,10 @@ fn ordered_children_and_display_and_frame_facts_participate_in_exact_interning()
         order_by: vec![],
         window_frame: Some(WindowFrame {
             frame_type: crate::common::WindowFrameType::Rows,
-            start: WindowBound::Preceding(frame),
+            start: WindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(
+                ScalarId(frame),
+            )),
+            exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
             end: WindowBound::CurrentRow,
         }),
         ignore_nulls: false,

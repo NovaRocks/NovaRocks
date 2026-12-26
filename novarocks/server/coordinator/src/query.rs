@@ -2428,7 +2428,6 @@ mod tests {
 
     #[tokio::test]
     async fn drop_view_runs_the_original_synchronous_ddl_on_the_dispatcher() {
-        use crate::catalog_application::query_catalog::new_query_catalog_service;
         use crate::query_execution::kernels::ViewExecutionKernel;
         use novarocks_query::cpu::DispatchExecutorOwner;
         use novarocks_query::session_control::ClientSessionKey;
@@ -2460,13 +2459,9 @@ mod tests {
         let sealed = crate::fixtures::functions::identity_only();
         let view = ViewCommandExecutor::new(ViewExecutionKernel::new(
             Arc::new(sealed.metadata().clone()),
-            Arc::new(new_query_catalog_service()),
-            None,
             Arc::new(novarocks_catalog::ConnectorControlHost::new()),
-            Arc::new(novarocks_access_control::NoUserGroups),
             Arc::new(QueryViewService::new()),
             crate::application::test_constant_policy(),
-            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
             sealed,
         ));
         let source = "DROP VIEW IF EXISTS dispatch_test";
@@ -2493,7 +2488,6 @@ mod tests {
                     },
                     request.session().current_catalog(),
                     request.session().current_database(),
-                    request.session().sql_semantics().statement_session(),
                     command.connector_context(),
                     request,
                 )
@@ -3058,6 +3052,39 @@ mod maintenance_failure_cause_tests {
                     disposition.do_not_retry()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn optimizer_timeout_keeps_its_complete_text_on_every_statement_path() {
+        use crate::dml::error::DmlExecutionError;
+        use crate::mv::command::mv_application_command_error;
+        use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError;
+        use novarocks_query::execution_error::optimizer_timeout_message;
+        use novarocks_sql::compiler::SqlCompileError;
+
+        let (cause, text) = crate::fixtures::facts::optimizer_timeout();
+        let compile = || SqlCompileError::CompilationSource(cause.clone());
+        let query =
+            routed_compiler_failure(CoordinatorQueryCompilerError::from_compile(compile()), "");
+        let dml = DmlExecutionError::from_compile(compile()).into_dml_error(None);
+        let refresh = mv_application_command_error(PreparationError::from(compile()).0);
+        for (path, routed) in [
+            ("query", query),
+            ("dml", dml_result::<()>(Err(dml)).unwrap_err()),
+            ("refresh", product_command_error(refresh)),
+        ] {
+            let service = routed_execution_service_error(routed);
+            assert_eq!(
+                service.execution_failure().unwrap().fact(),
+                cause.failure_fact(),
+                "{path}"
+            );
+            assert_eq!(
+                optimizer_timeout_message(&service).as_deref(),
+                Some(text.as_str()),
+                "{path}"
+            );
         }
     }
 

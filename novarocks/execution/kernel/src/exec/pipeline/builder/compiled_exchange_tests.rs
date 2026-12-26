@@ -30,6 +30,7 @@ use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::PureConnectorProgramCatalog;
+use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeInputOrder};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::SlotId;
@@ -46,26 +47,19 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 
 use crate::exec::chunk::{Chunk, ChunkSchema};
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory, partition_chunk_by_hash_arrays};
-use crate::exec::pipeline::binding::{ExchangeBinding, ExchangeBindings};
+use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::exchange::ExchangeKey;
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
+use crate::runtime::task::instance::{ExchangeInputAssignments, TaskSinkAssignment};
 use crate::runtime::task::io::NoopTaskEventSink;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use crate::runtime::task::sink::materialize_compiled_sink;
 
 use super::tests::exchange_support::{
-    FixtureControl, admission, assignments, compile, dop, int64, int64_column, options, run,
-    task_key,
+    FixtureControl, admission, compile, dop, int64, int64_column, options, run, task_key,
 };
 
 const PRODUCER_FINST: UniqueId = UniqueId::new(0x71, 0x01);
@@ -73,6 +67,7 @@ const CONSUMER_FINST: UniqueId = UniqueId::new(0x72, 0x02);
 /// Literal rows `(a, b)` authored by the producer's Values node.
 const ROWS: [(i64, i64); 3] = [(1, 10), (2, 20), (3, 30)];
 const CONSUMER_FINST_2: UniqueId = UniqueId::new(0x72, 0x03);
+const UPSTREAM_FINST: UniqueId = UniqueId::new(0x70, 0x01);
 const HASH_ROWS: [(i64, i64); 8] = [
     (1, 10),
     (2, 20),
@@ -411,23 +406,18 @@ fn stream_assignment(fixture: &Fixture) -> TaskSinkAssignment {
     }
 }
 
-fn receivers(programs: &Programs, fixture: &Fixture) -> CompiledExchangeReceivers {
-    receivers_at(programs, fixture, CONSUMER_FINST)
+fn receivers(programs: &Programs, fixture: &Fixture, instance: UniqueId) -> ExchangeBindings {
+    fixture.receivers(&programs.consumer, instance, |_| vec![PRODUCER_FINST])
 }
 
-fn receivers_at(
-    programs: &Programs,
-    fixture: &Fixture,
-    instance: UniqueId,
-) -> CompiledExchangeReceivers {
-    materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        Some(fixture.task(instance)),
-        &assignments(programs.receiver),
-        fixture.port.clone(),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers")
+/// The one input of `consumer`, fed by the producer.
+fn assignments(programs: &Programs, fixture: &Fixture) -> ExchangeInputAssignments {
+    let receiver = i32::try_from(programs.receiver.get()).unwrap();
+    fixture.assignments(&[(
+        receiver,
+        ExchangeDeliveryRequirement::DemandDriven,
+        &[PRODUCER_FINST],
+    )])
 }
 
 fn prepare_error(
@@ -523,16 +513,7 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
     );
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = receivers(&programs, &fixture);
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, &[PRODUCER_FINST]);
-    }
+    let bindings = receivers(&programs, &fixture, CONSUMER_FINST);
 
     let producer_sink = fixture
         .sink(
@@ -603,7 +584,6 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
 fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     let programs = programs();
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let result_sink = || -> Box<dyn OperatorFactory> {
         Box::new(ResultSinkFactory::new(ResultSinkBuffer::new()))
     };
@@ -618,13 +598,22 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     assert!(missing.contains("missing exchange binding"), "{missing}");
 
     let receiver = i32::try_from(programs.receiver.get()).unwrap();
-    let binding = |node_id: i32, instance: UniqueId| ExchangeBinding {
-        key: ExchangeKey {
+    let empty = crate::exec::chunk::typed_fixture::layout(
+        Arc::new(arrow::datatypes::Schema::empty()),
+        &[],
+        &[],
+    );
+    let binding = |node_id: i32, instance: UniqueId| {
+        let key = ExchangeKey {
             task: fixture.task(instance),
             node_id,
-        },
-        expected_senders: 1,
-        receiver_port: Arc::clone(&port),
+        };
+        fixture.receiver(
+            key,
+            &[UPSTREAM_FINST],
+            ExchangeInputOrder::Unordered,
+            &empty,
+        )
     };
 
     let mut extra = ExchangeBindings::default();
@@ -663,38 +652,25 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
 
     // The receiver projection itself refuses assignments that do not cover
     // exactly the compiled receivers.
-    let uncovered = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        Some(fixture.task(CONSUMER_FINST)),
-        &ExchangeInputAssignments::default(),
-        Arc::clone(&port),
-        Some(&crate::runtime::task::exchange::test_receiver_creation_factory()),
-    ) {
-        Ok(_) => panic!("a receiver without an assignment must be refused"),
-        Err(error) => error,
+    let creation = fixture.creation(CONSUMER_FINST);
+    let refused = |assignments: &ExchangeInputAssignments| {
+        fixture
+            .try_receivers(&programs.consumer, CONSUMER_FINST, assignments, &creation)
+            .expect_err("the assignments do not match the compiled receivers")
     };
+    let uncovered = refused(&ExchangeInputAssignments::default());
     assert!(
         uncovered.detail().contains("missing exchange assignment"),
         "{uncovered}"
     );
-    let mut surplus = BTreeMap::from([(
-        FragmentNodeId::new(receiver),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]);
-    surplus.insert(
-        FragmentNodeId::new(receiver + 97),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    );
-    let surplus = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        Some(fixture.task(CONSUMER_FINST)),
-        &ExchangeInputAssignments::new(surplus),
-        Arc::clone(&port),
-        Some(&crate::runtime::task::exchange::test_receiver_creation_factory()),
-    ) {
-        Ok(_) => panic!("an assignment without a receiver must be refused"),
-        Err(error) => error,
+    let roster = |node| {
+        (
+            node,
+            ExchangeDeliveryRequirement::DemandDriven,
+            &[PRODUCER_FINST][..],
+        )
     };
+    let surplus = refused(&fixture.assignments(&[roster(receiver), roster(receiver + 97)]));
     assert!(
         surplus.detail().contains("has no compiled exchange source"),
         "{surplus}"
@@ -836,20 +812,8 @@ fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {
     );
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let mut consumer_bindings = Vec::new();
-    for instance in [CONSUMER_FINST, CONSUMER_FINST_2] {
-        let CompiledExchangeReceivers {
-            registrations,
-            bindings,
-        } = receivers_at(&programs, &fixture, instance);
-        for registration in registrations {
-            let key = registration.key;
-            port.register(registration).expect("register receiver");
-            fixture.bind(key, &[PRODUCER_FINST]);
-        }
-        consumer_bindings.push((instance, bindings));
-    }
+    let consumer_bindings = [CONSUMER_FINST, CONSUMER_FINST_2]
+        .map(|instance| (instance, receivers(&programs, &fixture, instance)));
 
     let producer_sink = fixture
         .sink(
@@ -1223,39 +1187,21 @@ fn unknown_exchange_source_does_not_gain_project_placement() {
 
 #[test]
 fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit() {
-    use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::runtime::runtime_state::RuntimeErrorState;
     let programs = programs_with_widened_local_roots();
     let weak = Arc::downgrade(&programs.consumer);
-    let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let assignment = assignments(programs.receiver);
-    let missing = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        Some(fixture.task(CONSUMER_FINST)),
-        &assignment,
-        port.clone(),
-        None,
-    ) {
-        Ok(_) => panic!("receiver schema needs its actual creator"),
-        Err(cause) => cause,
-    };
-    assert!(matches!(missing, ConstructionFailure::MissingOwner));
     let tracker = LayoutProbe::new("compiled receiver independent schema");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(RuntimeErrorState::default()),
     );
-    let receivers = materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        Some(fixture.task(CONSUMER_FINST)),
-        &assignment,
-        port,
-        Some(&factory),
-    )
-    .unwrap();
-    let wire_schema = receivers.registrations[0].wire_chunk_schema.clone();
-    let schema = receivers.registrations[0].expected_chunk_schema.clone();
+    let (&id, input) = programs.consumer.exchange_inputs().iter().next().unwrap();
+    let wire_schema = factory
+        .create_compiled_chunk_schema(&input.wire_layout)
+        .unwrap();
+    let schema = factory
+        .create_compiled_chunk_schema(programs.consumer.graph().nodes()[id.index()].output_layout())
+        .unwrap();
     let wire_slot = wire_schema.slots()[0].clone();
     let slot = schema.slots()[0].clone();
     assert!(wire_schema.is_typed());
@@ -1272,7 +1218,6 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
             .iter()
             .all(|slot| slot.field_ref().metadata().as_arc().is_none())
     );
-    drop(receivers);
     drop(factory);
     drop(programs);
     assert!(weak.upgrade().is_none());
@@ -1292,7 +1237,6 @@ fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration
     use crate::runtime::runtime_state::RuntimeErrorState;
     let programs = programs();
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let tracker = LayoutProbe::new("compiled receiver first schema refusal");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -1301,16 +1245,10 @@ fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration
     let baseline = tracker.current();
     assert!(baseline > 0);
     tracker.reject_above(baseline + 1);
-    let error = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        Some(fixture.task(CONSUMER_FINST)),
-        &assignments(programs.receiver),
-        port,
-        Some(&factory),
-    ) {
-        Ok(_) => panic!("actual schema allocation crosses its installed tracker limit"),
-        Err(cause) => cause,
-    };
+    let assignments = assignments(&programs, &fixture);
+    let error = fixture
+        .try_receivers(&programs.consumer, CONSUMER_FINST, &assignments, &factory)
+        .expect_err("actual schema allocation crosses its installed tracker limit");
     assert!(matches!(error, ConstructionFailure::Memory(_)));
     assert_eq!(tracker.current(), baseline);
     drop(factory);

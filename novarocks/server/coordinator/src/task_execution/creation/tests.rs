@@ -42,6 +42,23 @@ thread_local! {
     static DEPLOYMENT_FREEZES: Cell<usize> = const { Cell::new(0) };
 }
 
+#[cfg(novarocks_dev_controls)]
+thread_local! {
+    static PRICING: Cell<Option<Arc<crate::fixtures::recipe::HoldGate>>> = const { Cell::new(None) };
+}
+
+#[cfg(novarocks_dev_controls)]
+pub(crate) fn pause_next_price(gate: Arc<crate::fixtures::recipe::HoldGate>) {
+    PRICING.set(Some(gate));
+}
+
+#[cfg(novarocks_dev_controls)]
+pub(super) fn pricing_started() {
+    if let Some(gate) = PRICING.take() {
+        gate.wait();
+    }
+}
+
 pub(super) fn record_deployment_freeze() {
     DEPLOYMENT_FREEZES.with(|count| count.set(count.get() + 1));
 }

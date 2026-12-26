@@ -30,5 +30,10 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         ValueLogicalType::Variant => ResultValueDomain::Variant,
         ValueLogicalType::Object => ResultValueDomain::Object,
         ValueLogicalType::Percentile => ResultValueDomain::Percentile,
+        ValueLogicalType::HyperLogLog => ResultValueDomain::HyperLogLog,
+        ValueLogicalType::QDigestBigint => ResultValueDomain::QDigestBigint,
+        ValueLogicalType::QDigestReal => ResultValueDomain::QDigestReal,
+        ValueLogicalType::QDigestDouble => ResultValueDomain::QDigestDouble,
+        ValueLogicalType::TDigest => ResultValueDomain::TDigest,
     }
 }

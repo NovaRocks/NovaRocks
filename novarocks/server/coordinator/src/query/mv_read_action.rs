@@ -32,6 +32,7 @@ use crate::query_execution::{
 };
 use crate::wake::StatusIntakeWake;
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
@@ -242,9 +243,6 @@ pub(crate) fn prepare(
     execution: QueryExecutionContext,
     family: novarocks_result_types::ClientPresentationFamily,
 ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
-    crate::mv::domain::iceberg_guard::check_mv_data_operation(
-        request.ports.connector_control_host(),
-    )?;
     let capacity = execution.result_capacity().ok_or_else(|| {
         CommandError::new(
             CommandErrorKind::Failed,
@@ -663,11 +661,13 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.state.poll_close(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.state
+            .poll_close(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }
 
 #[cfg(test)]
 #[path = "mv_read_action/tests.rs"]
-mod tests;
+pub(crate) mod tests;

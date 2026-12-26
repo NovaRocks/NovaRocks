@@ -16,7 +16,7 @@
 // under the License.
 
 //! Carrier-neutral frame vocabulary. Offset ownership belongs to the phase:
-//! planner expressions before compilation, immutable offsets after preparation.
+//! planner expressions before compilation, checked input roots after preparation.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowFrameUnits {
@@ -48,4 +48,36 @@ pub enum WindowFrameExclusion {
     CurrentRow,
     Group,
     Ties,
+}
+
+/// The projection supplies one BIGINT distance for ROWS/GROUPS. A RANGE
+/// boundary and its comparison key share one type, independently per end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowFrameOffset<R> {
+    Count(R),
+    Range { boundary: R, comparison_key: R },
+}
+
+impl<T> WindowBound<T> {
+    pub fn shape(&self) -> WindowBound<()> {
+        match self {
+            Self::UnboundedPreceding => WindowBound::UnboundedPreceding,
+            Self::Preceding(_) => WindowBound::Preceding(()),
+            Self::CurrentRow => WindowBound::CurrentRow,
+            Self::Following(_) => WindowBound::Following(()),
+            Self::UnboundedFollowing => WindowBound::UnboundedFollowing,
+        }
+    }
+}
+impl<T> WindowFrame<T> {
+    /// Specialization depends on the frame shape. The window operator owns
+    /// the actual offsets, which may differ across rows of one call.
+    pub fn shape(&self) -> WindowFrame<()> {
+        WindowFrame {
+            units: self.units,
+            start: self.start.shape(),
+            end: self.end.shape(),
+            exclusion: self.exclusion,
+        }
+    }
 }

@@ -191,7 +191,7 @@ class FakeCommands:
                 if self.diagnostic_error:
                     raise linux.EnvironmentFailure(self.diagnostic_error)
                 output = self.shared_services
-        elif command.endswith("provision.sh"):
+        elif command.endswith("provision.sh") or (command == "/bin/bash" and args[1].endswith("provision.sh")):
             output = "{}"
         else:
             raise AssertionError(f"unexpected command: {args}")
@@ -413,7 +413,8 @@ class EnvironmentTests(unittest.TestCase):
                                          commands=self.commands, system_root=self.system, oss_image_inputs=True)
         result = builder.prepare()
         self.assertEqual(result["fixture_store"], str(builder.fixture_store))
-        [(build_args, build_env)] = [call for call in self.commands.calls if call[0][0].endswith("/provision.sh")]
+        [(build_args, build_env)] = [call for call in self.commands.calls if call[0][0] == "/bin/bash"
+                                      and call[0][1].endswith("/provision.sh")]
         self.assertEqual(build_args[build_args.index("--consumer") + 1], "iceberg-rest-oss")
         self.assertEqual(build_args[build_args.index("--store") + 1], str(builder.fixture_store))
         self.assertEqual(build_env["HOME"], str(self.home))
@@ -426,10 +427,40 @@ class EnvironmentTests(unittest.TestCase):
         worker, _ = self.cloud_installer()
         worker.prepare()
         [start] = [args for args, _ in self.commands.calls if args[0].endswith("provision.sh")]
-        self.assertEqual(build_args[1:build_args.index("--result")], start[1:start.index("--compose-env")])
+        self.assertEqual(build_args[2:build_args.index("--result")], start[1:start.index("--compose-env")])
         self.assertTrue(worker.object_store_path.is_file())
         self.assertFalse(self.commands_matching("apt-get"))
         self.assertFalse(self.commands_matching("curl"))
+
+    def test_default_ci_image_and_worker_use_only_rest_inputs_and_pinned_checks(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu26-amd64.json")
+        self.commands.daemon_mirrors = self.profile["docker_registry_mirrors"]
+        image = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account, commands=self.commands,
+                                       system_root=self.system, oss_image_inputs=True, default_ci=True)
+        with patch.object(image, "ensure_executable") as install:
+            image.prepare()
+        self.assertEqual([c.args for c in install.call_args_list], [
+            ("nextest", "cargo-nextest"), ("cargo-deny", "cargo-deny"), ("cargo-machete", "cargo-machete")])
+        worker, _ = self.cloud_installer()
+        worker.default_ci = True
+        with patch.object(worker, "ensure_executable"):
+            worker.prepare()
+        provisions = [args for args, _ in self.commands.calls if any(arg.endswith("/provision.sh") for arg in args[:2])]
+        self.assertEqual(2, len(provisions))
+        for args in provisions:
+            self.assertIn("--without-spark", args)
+            self.assertFalse(any(arg.startswith("iceberg-spark-base=") for arg in args))
+        [compose] = [args for args, _ in self.commands.calls if "fixture-compose" in args]
+        self.assertEqual(compose[-2:], ["rest", "rest-mv"])
+        self.commands.shared_services = "rest\nrest-mv\n"
+        self.assertEqual(["rest", "rest-mv"], worker.fixture(prepare=False)["services"])
+        for missing in ("cargo-deny", "cargo-machete"):
+            with self.subTest(missing=missing), patch.object(
+                    worker, "executable_valid", side_effect=lambda name, tool: name != missing
+            ), self.assertRaisesRegex(linux.EnvironmentFailure, missing):
+                worker.check()
+        with patch.object(worker, "executable_valid", return_value=True):
+            self.assertEqual(["rest", "rest-mv"], worker.check()["fixture"]["services"])
 
     def test_image_inputs_reject_task_config_and_unrelated_profiles(self):
         for profile, config in ((self.profile, None),
@@ -811,13 +842,13 @@ class EnvironmentTests(unittest.TestCase):
         destination = self.home / ".cargo/bin/cargo-nextest"
         destination.parent.mkdir(parents=True)
         destination.write_bytes(b"wrong-content-with-same-version")
-        self.installer.ensure_nextest()
+        self.installer.ensure_executable("nextest", "cargo-nextest")
         self.assertEqual(destination.read_bytes(), b"nextest-executable")
         download, = self.commands_matching("curl")
         self.assertEqual(download[download.index("--retry") + 1], "2")
         self.assertIn("--retry-all-errors", download)
         self.commands.calls.clear()
-        self.installer.ensure_nextest()
+        self.installer.ensure_executable("nextest", "cargo-nextest")
         self.assertFalse(self.commands_matching("curl"))
 
     def test_archive_executable_hash_mismatch_preserves_existing_binary(self):
@@ -826,7 +857,7 @@ class EnvironmentTests(unittest.TestCase):
         destination.write_bytes(b"previous-executable")
         self.inputs["nextest"]["executable_sha256"] = "f" * 64
         with self.assertRaisesRegex(linux.EnvironmentFailure, "archive executable SHA-256"):
-            self.installer.ensure_nextest()
+            self.installer.ensure_executable("nextest", "cargo-nextest")
         self.assertEqual(destination.read_bytes(), b"previous-executable")
 
     def test_check_detects_missing_login_source_without_repairing_it(self):

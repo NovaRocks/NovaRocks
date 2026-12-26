@@ -181,6 +181,93 @@ fn source_column(expr: &TypedExpr) -> (&crate::column_id::ColumnId, &str) {
 }
 
 #[test]
+fn nth_value_uses_the_original_order_and_the_current_rows_offset() {
+    let query = analyze(
+        "SELECT nth_value(j,off) IGNORE NULLS OVER (ORDER BY v DESC NULLS FIRST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), \
+         nth_value(v,NULL) RESPECT NULLS OVER (), nth_value(v,1) OVER (), off FROM source",
+        &SourceCatalog { offset_nullable: true },
+        sql_catalog![Window, Conversion],
+    ).unwrap();
+    let expr = projection(&query, 0);
+    let ExprKind::WindowCall {
+        binding,
+        order_by,
+        window_frame,
+        ignore_nulls,
+        ..
+    } = &expr.kind
+    else {
+        panic!("expected nth_value")
+    };
+    assert_eq!(binding.function_id.as_str(), "builtin.window/nth_value/v1");
+    assert!(*ignore_nulls);
+    assert!(!order_by[0].asc && order_by[0].nulls_first);
+    let frame = window_frame.as_ref().unwrap();
+    assert_eq!(
+        frame.start.shape(),
+        novarocks_scalar_types::WindowBound::CurrentRow
+    );
+    assert_eq!(
+        frame.end.shape(),
+        novarocks_scalar_types::WindowBound::UnboundedFollowing
+    );
+    assert_eq!(expr.value_type.logical_type(), ValueLogicalType::Json);
+    assert!(expr.value_type.nullable());
+    let offset = &args(expr)[1];
+    assert_eq!(
+        offset.value_type,
+        FunctionValueType::new(DataType::Int64, true)
+    );
+    let ExprKind::Cast { expr: input, .. } = &offset.kind else {
+        panic!("expected implicit widening of the source offset")
+    };
+    assert_eq!(source_column(input), source_column(projection(&query, 3)));
+    for index in [1, 2] {
+        let expr = projection(&query, index);
+        assert!(matches!(
+            expr.kind,
+            ExprKind::WindowCall {
+                ignore_nulls: false,
+                ..
+            }
+        ));
+        assert_eq!(args(expr)[1].value_type.data_type(), &DataType::Int64);
+        assert_eq!(
+            expr.value_type,
+            FunctionValueType::new(DataType::Int64, true)
+        );
+    }
+}
+
+#[test]
+fn nth_value_requires_over_only_for_a_matching_signature() {
+    let source = SourceCatalog {
+        offset_nullable: true,
+    };
+    for (call, kind) in [
+        ("nth_value(v, off)", AnalyzeErrorKind::MissingOver),
+        ("row_number()", AnalyzeErrorKind::MissingOver),
+        ("nth_value(v)", AnalyzeErrorKind::UnknownFunction),
+        ("nth_value(v) OVER ()", AnalyzeErrorKind::UnknownFunction),
+        ("nth_value(v, text)", AnalyzeErrorKind::UnknownFunction),
+        (
+            "nth_value(v, text) OVER ()",
+            AnalyzeErrorKind::UnknownFunction,
+        ),
+        (
+            "nth_value(v,1,2) OVER ()",
+            AnalyzeErrorKind::UnknownFunction,
+        ),
+        ("nth_value(v,missing)", AnalyzeErrorKind::UnknownColumn),
+    ] {
+        let sql = format!("SELECT {call} FROM source");
+        let error = analyze(&sql, &source, sql_catalog![Window]).unwrap_err();
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        assert!(error.span().is_some());
+    }
+}
+
+#[test]
 fn window_canonical_lead_lag_offsets_preserve_original_sources_and_policy() {
     for nullable in [false, true] {
         for mode in ["32", "ERROR_IF_OVERFLOW"] {
@@ -275,7 +362,7 @@ fn window_canonical_default_parameter_keeps_common_domain_and_original_refusal()
         functions,
     )
     .unwrap_err();
-    assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction);
     assert!(error.span().is_some());
     assert_eq!(error.control_error(), None);
 }
@@ -323,70 +410,89 @@ fn window_canonical_arithmetic_default_retains_the_selected_shape_and_refusals()
 }
 
 #[test]
-fn window_frame_ast_const_i64_keeps_signed_literal_and_arithmetic_offsets() {
+fn window_frame_checks_precede_argument_resolution_and_preserve_bound_direction() {
+    use AnalyzeErrorKind::*;
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = sql_catalog![Window];
-    for (bound, expected) in [
+    let functions = sql_catalog![Window, Numeric, Conversion];
+    for (spec, expected) in [
+        ("ROWS 0 FOLLOWING", InvalidWindowFrame),
         (
-            "-9223372036854775808 PRECEDING",
-            WindowBound::Preceding(i64::MIN),
+            "ROWS BETWEEN CURRENT ROW AND 0 PRECEDING",
+            InvalidWindowFrame,
         ),
+        (
+            "ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING",
+            InvalidWindowFrame,
+        ),
+        ("GROUPS 1 PRECEDING", MissingOrderBy),
+        ("RANGE 1 PRECEDING", MissingOrderBy),
+        ("ORDER BY v,off RANGE 1 PRECEDING", InvalidOrderBy),
+        ("ORDER BY v GROUPS 1.5 PRECEDING", TypeMismatch),
+        ("ROWS NULL PRECEDING", TypeMismatch),
+        ("ORDER BY CAST(v AS NUMBER) RANGE 1 PRECEDING", TypeMismatch),
+    ] {
+        let sql = format!("SELECT nth_value(missing_argument) OVER ({spec}) FROM source");
+        let error = analyze(&sql, &source, functions).unwrap_err();
+        assert_eq!(error.kind(), expected, "{sql} {error}");
+    }
+    for spec in [
+        "GROUPS CURRENT ROW EXCLUDE TIES",
+        "ORDER BY v,off RANGE CURRENT ROW EXCLUDE GROUP",
+        "ORDER BY off ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING EXCLUDE CURRENT ROW",
+        "ORDER BY v GROUPS BETWEEN 0 FOLLOWING AND 1 FOLLOWING EXCLUDE NO OTHERS",
+    ] {
+        let sql = format!("SELECT nth_value(v,1) OVER ({spec}) FROM source");
+        analyze(&sql, &source, functions).unwrap_or_else(|e| panic!("{sql} {e}"));
+    }
+}
+
+#[test]
+fn frame_bounds_preserve_typed_inputs_for_checked_runtime_evaluation() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Window, Numeric, Conversion];
+    for (bound, preceding) in [
+        ("-9223372036854775808 PRECEDING", true),
         (
             "-9223372036854775808 + 9223372036854775807 + 2 FOLLOWING",
-            WindowBound::Following(1),
+            false,
         ),
+        ("1 / 0 PRECEDING", true),
+        ("CAST(1 AS BIGINT) FOLLOWING", false),
+        ("off PRECEDING", true),
     ] {
         let sql = format!(
             "SELECT first_value(v) OVER (ORDER BY v ROWS BETWEEN {bound} AND 3 FOLLOWING) FROM source"
         );
-        let query = analyze(&sql, &source, functions).unwrap();
+        let query = analyze(&sql, &source, functions).unwrap_or_else(|e| panic!("{sql} {e}"));
         let ExprKind::WindowCall {
             window_frame: Some(frame),
             ..
         } = &projection(&query, 0).kind
         else {
-            panic!("expected analyzed window frame");
+            panic!("expected window")
         };
-        assert_eq!(frame.start, expected);
-        assert_eq!(frame.end, WindowBound::Following(3));
+        assert_eq!(matches!(frame.start, WindowBound::Preceding(_)), preceding);
+        assert!(matches!(frame.end, WindowBound::Following(_)));
+        assert_eq!(frame.inputs().count(), 2);
+        for root in frame.inputs() {
+            assert!(
+                matches!(&root.kind,ExprKind::FunctionCall{binding,..} if binding.function_id.as_str()=="builtin.scalar/window_frame_distance/v1")
+            );
+        }
     }
 }
 
 #[test]
-fn window_frame_ast_const_i64_preserves_the_original_diagnostic() {
-    let source = SourceCatalog {
-        offset_nullable: false,
-    };
-    let functions = sql_catalog![Window];
-    for bound in [
-        "-(-9223372036854775808) PRECEDING",
-        "-9223372036854775808 / -1 FOLLOWING",
-        "1 / 0 PRECEDING",
-        "CAST(1 AS BIGINT) FOLLOWING",
-    ] {
-        let sql = format!(
-            "SELECT first_value(v) OVER (ORDER BY v ROWS BETWEEN {bound} AND 3 FOLLOWING) FROM source"
-        );
-        let error = analyze(&sql, &source, functions).unwrap_err();
-        assert_eq!(error.kind(), AnalyzeErrorKind::InvalidArgument);
-        assert_eq!(
-            error.message(),
-            "window frame offset must be a constant integer"
-        );
-        let span = error.span().expect("original frame bound span");
-        assert_eq!(&sql[span.start()..span.end()], bound);
-    }
-}
-
-#[test]
-fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
+fn window_first_last_preserve_the_original_order_frame_and_selected_result() {
     let query = analyze("SELECT first_value(j) IGNORE NULLS OVER (ORDER BY v ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), last_value(nested) OVER (ORDER BY v DESC NULLS FIRST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), nested FROM source",
         &SourceCatalog { offset_nullable: false }, sql_catalog![Conversion, Window]).unwrap();
     for (index, expected_name, expected_asc, expected_nulls) in [
-        (0, "last_value", false, true),
-        (1, "first_value", true, false),
+        (0, "first_value", true, false),
+        (1, "last_value", false, true),
     ] {
         let expr = projection(&query, index);
         let ExprKind::WindowCall {
@@ -411,8 +517,14 @@ fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
         assert_eq!(order_by[0].nulls_first, expected_nulls);
         let frame = window_frame.as_ref().unwrap();
         assert_eq!(frame.frame_type, WindowFrameType::Rows);
-        assert_eq!(frame.start, WindowBound::UnboundedPreceding);
-        assert_eq!(frame.end, WindowBound::CurrentRow);
+        assert_eq!(
+            frame.start.shape(),
+            novarocks_scalar_types::WindowBound::CurrentRow
+        );
+        assert_eq!(
+            frame.end.shape(),
+            novarocks_scalar_types::WindowBound::UnboundedFollowing
+        );
         let child = &args(expr)[0];
         if index == 0 {
             assert!(matches!(child.kind, ExprKind::ColumnRef { .. }));
@@ -553,7 +665,7 @@ fn window_canonical_sole_helper_keeps_success_and_ordinary_control_prefixes() {
             }
         } else {
             let error = result.unwrap_err();
-            assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
+            assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction);
             assert_eq!(error.span(), Some(novarocks_sql_parser::Span::new(7, 31)));
             assert!(
                 error
@@ -971,7 +1083,7 @@ fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
     let functions = test_metadata![Window].clone();
     let source = crate::planning::catalog::PlannerMemoryCatalog::default();
     let control = crate::compiler::SqlCompileControl::unbounded();
-    for profile in 0..11 {
+    for profile in 1..10 {
         let sql = if profile >= 8 {
             "SELECT row_number() OVER (ROWS CURRENT ROW)"
         } else {
@@ -1007,7 +1119,6 @@ fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
             } else {
                 let frame = specification.window_frame.as_mut().unwrap();
                 match profile {
-                    0 => frame.exclusion = WindowFrameExclusion::CurrentRow,
                     1 => {
                         frame.measures = vec![MeasureDefinition {
                             expression: build::identifier(ident("missing_measure")),
@@ -1046,7 +1157,7 @@ fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
                         .into()
                     }
                     7 => {}
-                    10 => frame.units = WindowFrameUnits::Groups,
+
                     _ => unreachable!("bounded metadata profiles"),
                 }
             }
@@ -1071,6 +1182,11 @@ fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
         )
         .map(|result| result.0)
         .unwrap_err();
+        if matches!(profile, 8 | 9) {
+            assert_eq!(error.kind(), AnalyzeErrorKind::InvalidWindowReference);
+            assert!(error.message().contains("Cannot resolve WINDOW name"));
+            continue;
+        }
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression,
@@ -1078,15 +1194,272 @@ fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
         );
         let message = error.to_string();
         let expected = match profile {
-            0 => "EXCLUDE",
             1..=6 => "pattern recognition",
             7 => "window operations",
-            8 | 9 => "named window references",
-            10 => "GROUPS",
+
             _ => unreachable!(),
         };
         assert!(message.contains(expected), "profile {profile}: {message}");
     }
+}
+
+#[test]
+fn named_windows_share_input_keys_but_each_call_has_its_own_frame() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let query = analyze(
+        r#"SELECT first_value(v) OVER framed,
+                   last_value(v) OVER ("W" ROWS CURRENT ROW),
+                   lead(v) OVER w, v AS off
+            FROM source
+            WINDOW p AS (PARTITION BY d), w AS (p ORDER BY off DESC NULLS LAST),
+                   framed AS (w ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+            ORDER BY row_number() OVER w"#,
+        &source,
+        sql_catalog![Window, Conversion],
+    )
+    .unwrap();
+    let crate::analysis::QuerySortKey::Computed(sort) = &query.order_by[0].key else {
+        panic!("computed window sort key")
+    };
+    for (expr, start) in [
+        (
+            projection(&query, 0),
+            Some(novarocks_scalar_types::WindowBound::Preceding(())),
+        ),
+        (
+            projection(&query, 1),
+            Some(novarocks_scalar_types::WindowBound::CurrentRow),
+        ),
+        (projection(&query, 2), None),
+        (sort, None),
+    ] {
+        let ExprKind::WindowCall {
+            partition_by,
+            order_by,
+            window_frame,
+            ..
+        } = &expr.kind
+        else {
+            panic!("window call")
+        };
+        assert_eq!(partition_by.len(), 1);
+        assert_eq!(source_column(&partition_by[0]).1, "d");
+        assert_eq!(order_by.len(), 1);
+        assert_eq!(source_column(&order_by[0].expr).1, "off");
+        assert_eq!(order_by[0].expr.value_type.data_type(), &DataType::Int32);
+        assert!(!order_by[0].asc && !order_by[0].nulls_first);
+        let Some(start) = start else {
+            assert!(window_frame.is_none());
+            continue;
+        };
+        let frame = window_frame.as_ref().unwrap();
+        assert_eq!(frame.frame_type, WindowFrameType::Rows);
+        assert_eq!(frame.start.shape(), start);
+        assert_eq!(
+            frame.end.shape(),
+            novarocks_scalar_types::WindowBound::CurrentRow
+        );
+    }
+}
+
+#[test]
+fn named_window_scope_and_inheritance_errors_are_local_to_each_select() {
+    use AnalyzeErrorKind::*;
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Window, Conversion];
+    for (sql, expected) in [
+        (
+            "SELECT 1 WINDOW w AS (later), later AS ()",
+            InvalidWindowReference,
+        ),
+        ("SELECT 1 WINDOW w AS (w)", InvalidWindowReference),
+        (
+            r#"SELECT row_number() OVER "w" WINDOW w AS ()"#,
+            InvalidWindowReference,
+        ),
+        (
+            "SELECT row_number() OVER (w PARTITION BY 1) WINDOW w AS ()",
+            InvalidPartitionBy,
+        ),
+        (
+            "SELECT 1 WINDOW w AS (ORDER BY 1 ROWS CURRENT ROW), x AS (w ORDER BY 1)",
+            InvalidOrderBy,
+        ),
+        (
+            "SELECT row_number() OVER (w) WINDOW w AS (ROWS CURRENT ROW)",
+            InvalidWindowReference,
+        ),
+        ("SELECT 1 WINDOW w AS (ORDER BY missing)", UnknownColumn),
+        (
+            "SELECT lead(v) OVER w FROM source WINDOW w AS ()",
+            MissingOrderBy,
+        ),
+        (
+            "SELECT lag(v) OVER w FROM source WINDOW w AS (ORDER BY v ROWS CURRENT ROW)",
+            InvalidWindowFrame,
+        ),
+        (
+            "SELECT 1 WINDOW w AS (ORDER BY row_number() OVER ())",
+            NestedWindow,
+        ),
+        (
+            "SELECT row_number() OVER (PARTITION BY row_number() OVER ())",
+            NestedWindow,
+        ),
+        (
+            "SELECT 1 WINDOW w AS (ROWS row_number() OVER () PRECEDING)",
+            NestedWindow,
+        ),
+        (
+            "SELECT 1 WINDOW w AS () UNION ALL SELECT row_number() OVER w",
+            InvalidWindowReference,
+        ),
+        (
+            "SELECT row_number() OVER w FROM (SELECT 1 AS v WINDOW w AS ()) t",
+            InvalidWindowReference,
+        ),
+        (
+            "SELECT (SELECT row_number() OVER w) WINDOW w AS ()",
+            InvalidWindowReference,
+        ),
+    ] {
+        let error = analyze(sql, &source, functions).expect_err(sql);
+        assert_eq!(error.kind(), expected, "{sql}: {error}");
+    }
+    let query = analyze(
+        "SELECT lead(v) OVER w FROM (SELECT first_value(v) OVER w AS v FROM source WINDOW w AS (ROWS CURRENT ROW)) t WINDOW w AS (ORDER BY v)",
+        &source, functions,
+    ).expect("the outer SELECT owns its own w");
+    assert!(matches!(
+        projection(&query, 0).kind,
+        ExprKind::WindowCall { .. }
+    ));
+}
+
+#[test]
+fn named_windows_apply_the_same_placement_rules_as_inline_windows() {
+    let source = SourceCatalog {
+        offset_nullable: true,
+    };
+    let functions = sql_catalog![Window, Aggregate, Conversion, Value];
+    for (sql, expected) in [
+        (
+            "SELECT row_number() OVER w WINDOW w AS (ROWS CURRENT ROW)",
+            AnalyzeErrorKind::InvalidWindowFrame,
+        ),
+        (
+            "SELECT rank() RESPECT NULLS OVER w WINDOW w AS (ORDER BY 1)",
+            AnalyzeErrorKind::NullTreatmentNotAllowed,
+        ),
+        (
+            "SELECT dense_rank() IGNORE NULLS OVER (ORDER BY 1)",
+            AnalyzeErrorKind::NullTreatmentNotAllowed,
+        ),
+        (
+            "SELECT 1 WHERE nth_value(true,1) OVER w WINDOW w AS ()",
+            AnalyzeErrorKind::ExpressionNotScalar,
+        ),
+        (
+            "SELECT 1 GROUP BY nth_value(1,1) OVER w WINDOW w AS ()",
+            AnalyzeErrorKind::ExpressionNotScalar,
+        ),
+        (
+            "SELECT nth_value(1,1) OVER w GROUP BY 1 WINDOW w AS ()",
+            AnalyzeErrorKind::ExpressionNotScalar,
+        ),
+        (
+            "SELECT 1 HAVING nth_value(true,1) OVER w WINDOW w AS ()",
+            AnalyzeErrorKind::NestedWindow,
+        ),
+        (
+            "SELECT nth_value(v,1) OVER w FROM source WINDOW w AS () ORDER BY sum(v)",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+        ),
+        (
+            "SELECT 1 FROM source WINDOW w AS () ORDER BY nth_value(v,1) OVER w, sum(v)",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+        ),
+    ] {
+        let error = analyze(sql, &source, functions).unwrap_err();
+        assert_eq!(error.kind(), expected, "{sql}: {error}");
+    }
+}
+
+#[test]
+fn named_windows_validate_all_inputs_but_only_used_aggregates_group_rows() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Window, Aggregate, Conversion];
+    for (value, grouped) in [
+        ("1", false),
+        ("row_number() OVER x", true),
+        ("first_value(1) OVER (x)", true),
+    ] {
+        let sql = format!("SELECT {value} FROM source WINDOW w AS (ORDER BY sum(v)), x AS (w)");
+        let query = analyze(&sql, &source, functions).unwrap();
+        let QueryBody::Select(select) = query.body else {
+            panic!("select")
+        };
+        assert_eq!(select.has_aggregation, grouped, "{sql}");
+    }
+    for sql in [
+        "SELECT sum(v) FROM source WINDOW w AS (ORDER BY off)",
+        "SELECT 1 FROM source GROUP BY d WINDOW w AS (PARTITION BY v)",
+        "SELECT sum(v) FROM source WINDOW w AS (ROWS off PRECEDING)",
+        "SELECT 1 FROM source WINDOW w AS (ORDER BY off) ORDER BY sum(v)",
+    ] {
+        let error = analyze(sql, &source, functions).expect_err(sql);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[test]
+fn named_window_subqueries_only_reach_apply_when_the_definition_is_used() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Window, Conversion];
+    for (values, expected) in [
+        ("1", 0),
+        ("row_number() OVER w, first_value(v) OVER (w)", 1),
+    ] {
+        let sql = format!(
+            "SELECT {values} FROM source WINDOW w AS (ORDER BY (SELECT row_number() OVER ()))"
+        );
+        let query = analyze(&sql, &source, functions).unwrap();
+        let QueryBody::Select(select) = query.body else {
+            panic!("select")
+        };
+        assert_eq!(select.apply_specs.len(), expected, "{sql}");
+        assert!(matches!(
+            select.from,
+            Some(crate::analysis::Relation::Scan(_))
+        ));
+        for item in &select.projection {
+            assert!(!super::super::contains_subquery_placeholder(&item.expr));
+        }
+    }
+}
+
+#[test]
+fn named_windows_use_the_same_canonical_names_for_validation_and_references() {
+    use novarocks_sql_parser::{ValidateError, parser::parse_statement, validate_statement};
+    let repeated = parse_statement(r#"SELECT 1 WINDOW w AS (), "W" AS ()"#).unwrap();
+    assert!(matches!(
+        validate_statement(&repeated),
+        Err(ValidateError::DuplicateWindowName { .. })
+    ));
+    let distinct = parse_statement(r#"SELECT 1 WINDOW w AS (), "w" AS ()"#).unwrap();
+    validate_statement(&distinct).unwrap();
 }
 
 #[test]
@@ -1182,8 +1555,14 @@ fn bitwise_window_keeps_suffix_ordering_and_row_domain() {
     assert!(order_by[0].asc);
     assert!(!order_by[0].nulls_first);
     let frame = window_frame.as_ref().unwrap();
-    assert_eq!(frame.start, WindowBound::CurrentRow);
-    assert_eq!(frame.end, WindowBound::UnboundedFollowing);
+    assert_eq!(
+        frame.start.shape(),
+        novarocks_scalar_types::WindowBound::CurrentRow
+    );
+    assert_eq!(
+        frame.end.shape(),
+        novarocks_scalar_types::WindowBound::UnboundedFollowing
+    );
 }
 
 #[test]
@@ -1191,7 +1570,7 @@ fn bitwise_window_grouping_checks_pruned_ordering_and_both_frame_offsets() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = sql_catalog![Aggregate, Conversion];
+    let functions = sql_catalog![Aggregate, Conversion, Window];
     for call in [
         "bitwise_or_agg(v ORDER BY off) OVER ()",
         "bitwise_or_agg(v) OVER (PARTITION BY off)",
@@ -1227,49 +1606,44 @@ fn bitwise_window_accepts_only_valid_grouping_masks_before_order_pruning() {
 }
 
 #[test]
-fn bitwise_window_dynamic_offsets_check_typed_dependencies_before_frame_support() {
+fn bitwise_window_dynamic_offsets_read_the_post_grouping_scope() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = sql_catalog![Aggregate, Conversion, Value, Numeric];
+    let functions = sql_catalog![Aggregate, Conversion, Value, Numeric, Window];
     for (start, end, group, expected) in [
         (
             "sum(v)",
             "off64",
             "",
-            AnalyzeErrorKind::ExpressionNotAggregate,
+            Some(AnalyzeErrorKind::ExpressionNotAggregate),
         ),
         (
             "source.off64",
             "sum(v)",
             "",
-            AnalyzeErrorKind::ExpressionNotAggregate,
+            Some(AnalyzeErrorKind::ExpressionNotAggregate),
         ),
         (
             "sum(v)",
             "off64 + 1",
             " GROUP BY v",
-            AnalyzeErrorKind::ExpressionNotAggregate,
+            Some(AnalyzeErrorKind::ExpressionNotAggregate),
         ),
-        (
-            "sum(v)",
-            "source.off64",
-            " GROUP BY off64",
-            AnalyzeErrorKind::InvalidArgument,
-        ),
-        (
-            "off64 + 1",
-            "sum(v)",
-            " GROUP BY off64 + 1",
-            AnalyzeErrorKind::InvalidArgument,
-        ),
+        ("sum(v)", "source.off64", " GROUP BY off64", None),
+        ("off64 + 1", "sum(v)", " GROUP BY off64 + 1", None),
     ] {
         let sql = format!(
             "SELECT bitwise_or_agg(BIGINT '1') OVER (
              ROWS BETWEEN {start} PRECEDING AND {end} FOLLOWING) FROM source{group}"
         );
-        let error = analyze(&sql, &source, functions).unwrap_err();
-        assert_eq!(error.kind(), expected, "{sql}: {error}");
+        let result = analyze(&sql, &source, functions);
+        assert_eq!(
+            result.as_ref().err().map(|e| e.kind()),
+            expected,
+            "{sql}: {:?}",
+            result.err()
+        );
     }
 }
 
@@ -1301,13 +1675,13 @@ fn bitwise_grouped_order_compares_original_column_before_bigint_widening() {
 fn statistical_windows_preserve_frame_direction_and_null_placement_after_pruning() {
     for (start, end, bounds) in [
         (
-            WindowBound::UnboundedPreceding,
-            WindowBound::CurrentRow,
+            novarocks_scalar_types::WindowBound::UnboundedPreceding,
+            novarocks_scalar_types::WindowBound::CurrentRow,
             "UNBOUNDED PRECEDING AND CURRENT ROW",
         ),
         (
-            WindowBound::CurrentRow,
-            WindowBound::UnboundedFollowing,
+            novarocks_scalar_types::WindowBound::CurrentRow,
+            novarocks_scalar_types::WindowBound::UnboundedFollowing,
             "CURRENT ROW AND UNBOUNDED FOLLOWING",
         ),
     ] {
@@ -1343,8 +1717,8 @@ fn statistical_windows_preserve_frame_direction_and_null_placement_after_pruning
         assert!(order_by[0].asc);
         assert!(!order_by[0].nulls_first);
         let frame = window_frame.as_ref().unwrap();
-        assert_eq!(frame.start, start);
-        assert_eq!(frame.end, end);
+        assert_eq!(frame.start.shape(), start);
+        assert_eq!(frame.end.shape(), end);
     }
 }
 
@@ -1384,7 +1758,13 @@ fn map_aggregate_windows_only_retain_multimap_order_channels() {
         );
         assert!(order_by[0].asc && !order_by[0].nulls_first);
         let frame = window_frame.as_ref().unwrap();
-        assert_eq!(frame.start, WindowBound::CurrentRow);
-        assert_eq!(frame.end, WindowBound::UnboundedFollowing);
+        assert_eq!(
+            frame.start.shape(),
+            novarocks_scalar_types::WindowBound::CurrentRow
+        );
+        assert_eq!(
+            frame.end.shape(),
+            novarocks_scalar_types::WindowBound::UnboundedFollowing
+        );
     }
 }

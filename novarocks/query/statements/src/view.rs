@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::DropPolicy;
+use novarocks_sql::compiler::SqlCapturedCatalogPreparation;
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast::{ObjectName, Query, TrinoCreateView, TrinoDropView};
 
@@ -38,7 +39,6 @@ pub use crate::view_service::{LocalViewSnapshot, QueryViewService};
 pub struct ViewRequestContext<'a> {
     pub current_catalog: Option<&'a str>,
     pub current_database: &'a str,
-    pub statement_session: Option<&'a novarocks_sql::sql_mode::StatementSessionEnvironment>,
     /// Query-owned context used by connector reads and external view mutations.
     pub connector_context: Option<&'a ConnectorRequestContext>,
 }
@@ -54,9 +54,14 @@ pub struct PreparedViewTransfer {
 #[derive(Clone, Debug)]
 pub enum ViewStatementResult {
     PreparedTransfer(Box<PreparedViewTransfer>),
-    PreparedCreate(Box<PreparedViewCreation>),
+    /// The target and definition text are fixed; the definition still needs its
+    /// catalog facts and analysis.
+    PendingCreate(Box<PendingViewCreation>),
     Ok,
-    Definition { name: String, ddl: String },
+    Definition {
+        name: String,
+        ddl: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -74,13 +79,58 @@ impl ViewTarget {
 
 pub use novarocks_sql::planning::catalog::SqlViewColumn as ViewColumnDefinition;
 
-pub struct ViewDefinitionAnalysisRequest<'a> {
-    pub catalog: &'a str,
-    pub database: &'a str,
-    pub target: &'a ViewTarget,
-    pub query: &'a Query,
-    pub local_views: &'a LocalViewSnapshot,
-    pub statement_session: Option<&'a novarocks_sql::sql_mode::StatementSessionEnvironment>,
+/// A creation admitted before its definition is analyzed. Name resolution and
+/// publication use the local view snapshot captured with the existence check.
+#[derive(Clone, Debug)]
+pub struct PendingViewCreation {
+    pub(crate) execution_mode: novarocks_connector_types::ViewExecutionMode,
+    pub(crate) target: ViewTarget,
+    pub(crate) definition: PersistedQueryDefinition,
+    pub(crate) query: Query,
+    pub(crate) local_views: LocalViewSnapshot,
+    pub(crate) comment: Option<String>,
+    pub(crate) span: Span,
+    pub(crate) or_replace: bool,
+    pub(crate) if_not_exists: bool,
+}
+
+impl PendingViewCreation {
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
+
+    pub fn default_catalog(&self) -> &str {
+        &self.definition.resolution.default_catalog
+    }
+
+    pub fn default_database(&self) -> &str {
+        &self.definition.resolution.default_database
+    }
+
+    pub fn local_views(&self) -> &LocalViewSnapshot {
+        &self.local_views
+    }
+
+    /// Begin resolving the definition in its saved namespace. The target is
+    /// bound here so a replacement that reaches itself is reported as recursive.
+    pub fn capture_definition(
+        &self,
+        control: novarocks_sql::compiler::SqlCompileControl,
+        qualifications: novarocks_sql::compiler::CatalogQualifications,
+    ) -> Result<SqlCapturedCatalogPreparation, novarocks_sql::compiler::SqlCompileError> {
+        SqlCapturedCatalogPreparation::try_new_definition_with_qualifications(
+            self.query.clone(),
+            self.default_catalog(),
+            self.default_database(),
+            Some(novarocks_catalog_types::naming::TableIdentity::new(
+                &self.target.catalog,
+                &self.target.database,
+                &self.target.view,
+            )),
+            control,
+            qualifications,
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +263,16 @@ pub trait ViewService: Send + Sync {
         context: ViewRequestContext<'_>,
     ) -> Result<ViewStatementResult, crate::api::CommandError>;
 
+    /// Analyze a pending creation after every relation of its definition has
+    /// been resolved. The preparation must come from the same pending creation.
+    fn analyze_create(
+        &self,
+        engine: &dyn ViewEngine,
+        pending: PendingViewCreation,
+        preparation: SqlCapturedCatalogPreparation,
+        statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
+    ) -> Result<PreparedViewCreation, crate::api::CommandError>;
+
     fn publish_create(
         &self,
         engine: &dyn ViewEngine,
@@ -284,10 +344,12 @@ pub trait ViewEngine: Send + Sync {
         context: &ConnectorRequestContext,
     ) -> Result<Option<ResolvedExternalView>, crate::api::CommandError>;
 
+    /// Analyze a definition whose catalog facts are already complete. This
+    /// performs no catalog lookup.
     fn analyze_view_definition(
         &self,
-        request: ViewDefinitionAnalysisRequest<'_>,
-        context: &ConnectorRequestContext,
+        preparation: SqlCapturedCatalogPreparation,
+        statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
     ) -> Result<ViewAnalysis, novarocks_sql::compiler::SqlCompileError>;
 }
 

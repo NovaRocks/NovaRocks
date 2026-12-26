@@ -37,7 +37,7 @@ CREATE TABLE ${case_db}.t_col_int (
 INSERT INTO ${case_db}.t_col_int (col_1, col_2, col_3) VALUES
     ROW(1, 1, 11), ROW(2, 2, 22), ROW(3, 3, 33), ROW(4, NULL, 44), ROW(5, 5, 55), ROW(6, 6, 66);
 
--- INT col with VARCHAR default (type mismatch → FE error)
+-- No lag overload accepts an INT value and a VARCHAR default.
 CREATE TABLE ${case_db}.t_col_varchar_default (
     col_1 INT,
     col_2 INT,
@@ -120,8 +120,8 @@ SELECT col_1, col_2, LEAD(col_2 , 2, col_3) IGNORE NULLS OVER (ORDER BY col_1) A
 FROM ${case_db}.t_col_int ORDER BY col_1;
 
 -- query 7
--- VARCHAR default for INT column is rejected by FE (type mismatch)
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+-- Trino 484 rejects the incompatible default during overload resolution.
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT col_1, col_2, LAG(col_2, 2, col_3) OVER (ORDER BY col_1) AS lag_result
 FROM ${case_db}.t_col_varchar_default;
 

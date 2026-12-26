@@ -4704,6 +4704,7 @@ mod tests {
             "select lead(k1) from ice.ns.orders",
             "select first_value(k1) from ice.ns.orders",
             "select last_value(k1) from ice.ns.orders",
+            "select nth_value(k1, 1) from ice.ns.orders",
         ] {
             assert_rejects_with(sql_catalog![Window], sql, "projection/filter");
         }

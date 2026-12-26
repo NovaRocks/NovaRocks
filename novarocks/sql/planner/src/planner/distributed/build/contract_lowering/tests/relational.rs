@@ -99,10 +99,13 @@ fn completed_plan_freezes_costs_as_node_annotations() {
     let output = column(1, "number", DataType::Int64, false);
     let mut plan = values(vec![output], vec![vec![literal_int(7)]]);
     plan.stats.output_row_count = 3.0;
+    plan.stats.output_size_bytes = 27.0;
+    plan.stats.rows_known = true;
     plan.stats.cost_estimate = Some(PlannerCostEstimate {
         cpu_cost: 1.0,
         memory_cost: 2.0,
         network_cost: 4.0,
+        known: crate::optimizer::statistics::KnownCosts::ALL,
     });
 
     let final_plan = finish_for_test(&plan).unwrap();
@@ -119,10 +122,10 @@ fn completed_plan_freezes_costs_as_node_annotations() {
         })
         .expect("root cost annotation");
 
-    assert_eq!(annotation.key.as_ref(), "optimizer.statistics");
+    assert_eq!(annotation.key.as_ref(), "optimizer.estimates");
     assert_eq!(
         annotation.value.as_ref(),
-        "rows=3, cpu=1, memory=2, network=4"
+        "{rows: 3 (27B), cpu: 1, memory: 2B, network: 4B}"
     );
 }
 
@@ -453,6 +456,7 @@ fn window_preserves_exact_function_order_and_frame() {
                 partition_by: Vec::new(),
                 order_by: vec![sort_item(&input, false, true)],
                 window_frame: Some(crate::analysis::WindowFrame {
+                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
                     frame_type: crate::analysis::WindowFrameType::Rows,
                     start: crate::analysis::WindowBound::UnboundedPreceding,
                     end: crate::analysis::WindowBound::CurrentRow,
@@ -464,7 +468,11 @@ fn window_preserves_exact_function_order_and_frame() {
             }],
             output_columns: vec![input.clone(), result.clone()],
         }),
-        children: vec![values(vec![input], vec![vec![literal_int(9)]])],
+        children: vec![super::fixtures::sorted_input(
+            values(vec![input.clone()], vec![vec![literal_int(9)]]),
+            vec![],
+            vec![sort_item(&input, false, true)],
+        )],
         output_columns: vec![column(1, "k", DataType::Int64, false), result],
         stats: stats(),
         probe_runtime_filters: Vec::new(),

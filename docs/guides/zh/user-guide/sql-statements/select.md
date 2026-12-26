@@ -51,7 +51,7 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 
 `*` 展开当前范围的列，`t.*` 限定来源，也可以写 `expression AS name`。省略 FROM 能计算一行常量。默认 ALL 保留重复行，DISTINCT 比较完整的输出行。WHERE 在分组之前筛行。分组后的普通输出列必须来自分组键或聚合。HAVING 用于筛选组。输出别名不能用在同一层的其他输出项、WHERE、GROUP BY 或 HAVING 中，否则返回 `COLUMN_NOT_FOUND`。需要引用时重写表达式，GROUP BY 也可以写输出位置，或者先用子查询命名。要同时得到明细分组和小计，参见[多级汇总](query-forms.md#按商品地区和全表汇总)。
 
-窗口在分组后的输入上工作，保留当前行数。把 PARTITION BY、窗口内的 ORDER BY 和帧写在 OVER 括号里。引用命名窗口 `OVER w` 会被拒绝。窗口内排序不承诺最终展示顺序。按排名筛选时把带窗口的查询放到子查询里，外层用 WHERE。
+窗口在分组后的输入上工作，保留当前行数。把 PARTITION BY、窗口内的 ORDER BY 和帧写在 OVER 括号里，或用 [WINDOW 子句](../functions/window.md#nth_value) 定义命名窗口。`OVER w` 使用完整定义。`OVER (w ...)` 只能引用没有显式帧的定义，不能再指定 PARTITION BY，也不能重复指定 ORDER BY。窗口内排序不承诺最终展示顺序。按排名筛选时把带窗口的查询放到子查询里，外层用 WHERE。
 
 ```sql
 SELECT x,count(*) FROM (VALUES 1,2,2) t(x) GROUP BY 1 HAVING count(*)>1 ORDER BY x;
@@ -63,7 +63,7 @@ FROM (VALUES 2,1) t(x) ORDER BY x;
 
 ### ORDER BY、OFFSET 和 LIMIT
 
-可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。显式给出 NULLS FIRST 或 NULLS LAST，避免[默认空值位置](../migration/README.md)影响分页。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。FETCH FIRST 目前不可用。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
+可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。FETCH FIRST 目前不可用。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
 
 ## 先看输入行
 
@@ -145,7 +145,7 @@ LIMIT 2;
 
 `DESC` 从大到小排列金额。金额相同时，`id ASC` 让编号较小的交易在前。只写 `LIMIT 2` 不能保证选中金额最大的两笔。要在**每个地区**分别取前几笔，请用[窗口函数分组排名](../functions/window.md#每个地区只取一笔)。
 
-排序列允许空值时显式写 `NULLS FIRST` 或 `NULLS LAST`。当前升序默认的空值位置与 Trino 484 有差异，见[三行复现](../migration/README.md#先复现一个结果差异)。
+金额为空的交易默认排在非空交易之后。即使把金额改成升序，空值也仍在最后，见[三行示例](../migration/README.md#用三行核对空值位置)。
 
 ## 去重与合并
 

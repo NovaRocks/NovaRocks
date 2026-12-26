@@ -425,7 +425,7 @@ impl ExchangeSenderGroup {
             Err(error) => Err(sender_error(error)),
         }
     }
-    /// Local work only: a stop notice still travelling to a peer never counts.
+    /// Local work only: what a peer still has to do never counts.
     pub(crate) fn is_idle(&self) -> bool {
         self.entries().iter().all(|entry| {
             let snapshot = entry.sender.snapshot();
@@ -598,7 +598,7 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
     fn deliver_unit(
         &self,
         frame: super::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: super::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDeliveryCallback,
     ) {
@@ -658,19 +658,12 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         &self,
         destination: crate::runtime::endpoint::RuntimeEndpoint,
         entries: Vec<super::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDemandCallback,
     ) {
         self.inner
             .register_unit_demands(destination, entries, stop, activity, done);
-    }
-    fn notify_sender_stopped(
-        &self,
-        destination: &crate::runtime::endpoint::RuntimeEndpoint,
-        stream: ExchangeStreamIdentity,
-    ) {
-        self.inner.notify_sender_stopped(destination, stream);
     }
     fn watch_unit_facts(
         &self,

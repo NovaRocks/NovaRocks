@@ -36,14 +36,10 @@ use novarocks_sql::planning::catalog::SqlViewDefinition;
 
 use super::CoordinatorCatalogFacts;
 
-pub(crate) mod authorization;
-use authorization::{MvReadAccess, MvReadAuthorization};
-
 #[derive(Clone)]
 pub(super) struct ViewReadFunctions {
     pub(super) catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     pub(super) policy: novarocks_functions::ConstantValidation,
-    pub(super) authorization: Option<Arc<dyn MvReadAuthorization>>,
 }
 
 use novarocks_mv::rewrite_index::RewriteHit;
@@ -124,13 +120,7 @@ impl CoordinatorCatalogFacts {
                 return Ok(fact);
             }
             let Some(storage) = self
-                .qualify_view_storage(
-                    materializer,
-                    view,
-                    ViewStorageUse::NamedRead,
-                    &self.mv_access(),
-                    active,
-                )
+                .qualify_view_storage(materializer, view, ViewStorageUse::NamedRead, active)
                 .await?
             else {
                 return Ok(fact);
@@ -146,15 +136,9 @@ impl CoordinatorCatalogFacts {
         need: &'a CatalogRelationNeed,
         complete_first: bool,
         children: &'a HashMap<TableIdentity, MvHistoricalRead>,
-        access: &'a MvReadAccess,
         active: &'a mut HashSet<TableIdentity>,
     ) -> BoxFuture<'a, Result<Option<CatalogRelationFact>, SqlCompileError>> {
         Box::pin(async move {
-            access.authorize_select(
-                self.mv_authorization(),
-                need.relation(),
-                &self.scope.connector_context,
-            )?;
             let fact = materializer
                 .resolve_relation_fact_with_coverage(need, complete_first)
                 .await?;
@@ -180,7 +164,6 @@ impl CoordinatorCatalogFacts {
                     materializer,
                     view,
                     ViewStorageUse::Historical(expected.clone()),
-                    access,
                     active,
                 )
                 .await?
@@ -218,7 +201,6 @@ impl CoordinatorCatalogFacts {
             &materializer,
             view,
             ViewStorageUse::Inventory,
-            &self.mv_access(),
             &mut HashSet::new(),
         )
         .await
@@ -279,7 +261,6 @@ impl CoordinatorCatalogFacts {
                 &materializer,
                 view,
                 ViewStorageUse::Rewrite(hit, physical),
-                &self.mv_access(),
                 &mut HashSet::new(),
             )
             .await?;
@@ -291,7 +272,6 @@ impl CoordinatorCatalogFacts {
         materializer: &CatalogServiceMaterializer<'_>,
         view: ConnectorQueryViewMaterialization,
         usage: ViewStorageUse<'_>,
-        access: &MvReadAccess,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
         let key = view.definition.identity.clone();
@@ -299,16 +279,10 @@ impl CoordinatorCatalogFacts {
         let control = context.original_operation_control();
         control.check_active().map_err(connector_error)?;
         let bindings = &self.scope.bindings;
-        if !matches!(usage, ViewStorageUse::Historical(_)) {
-            access.authorize_select(self.mv_authorization(), &key, context)?;
-        }
         let cached = match &usage {
-            ViewStorageUse::Historical(edge) => bindings
-                .mv_historical_reads
-                .lock()
-                .await
-                .get(&(edge.clone(), access.clone()))
-                .cloned(),
+            ViewStorageUse::Historical(edge) => {
+                bindings.mv_historical_reads.lock().await.get(edge).cloned()
+            }
             ViewStorageUse::NamedRead => bindings.mv_view_reads.lock().await.get(&key).cloned(),
             ViewStorageUse::Rewrite(..) => None,
             ViewStorageUse::Inventory => {
@@ -330,7 +304,7 @@ impl CoordinatorCatalogFacts {
             ));
         }
         let result = self
-            .prove_view_storage(materializer, &view, &usage, access, active)
+            .prove_view_storage(materializer, &view, &usage, active)
             .await;
         active.remove(&key);
         control.check_active().map_err(connector_error)?;
@@ -341,7 +315,7 @@ impl CoordinatorCatalogFacts {
                     .mv_historical_reads
                     .lock()
                     .await
-                    .insert((edge, access.clone()), qualified.clone());
+                    .insert(edge, qualified.clone());
             }
             ViewStorageUse::NamedRead => {
                 bindings
@@ -367,7 +341,6 @@ impl CoordinatorCatalogFacts {
         materializer: &CatalogServiceMaterializer<'_>,
         view: &ConnectorQueryViewMaterialization,
         usage: &ViewStorageUse<'_>,
-        access: &MvReadAccess,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<QualifiedMvStorageRead>, SqlCompileError> {
         let Some(functions) = &self.owners.view_read_functions else {
@@ -406,19 +379,9 @@ impl CoordinatorCatalogFacts {
             }
         };
         let definition = &view.definition;
-        let admitted = match (
-            candidate.current.servable_publication(),
-            candidate.current.scan_snapshot,
-        ) {
-            (Some(publication), Some(_)) => access.admit_publication(
-                self.mv_authorization(),
-                &candidate.current.public_view,
-                publication,
-                context,
-            )?,
-            _ => None,
-        };
-        let Some(definition_access) = admitted else {
+        if candidate.current.servable_publication().is_none()
+            || candidate.current.scan_snapshot.is_none()
+        {
             if matches!(usage, ViewStorageUse::NamedRead) {
                 self.apply_named_policy(
                     &definition.identity,
@@ -460,14 +423,7 @@ impl CoordinatorCatalogFacts {
                     request.version().is_some() && request.relation() == need.relation()
                 });
                 let Some(fact) = self
-                    .resolve_historical_dependency(
-                        materializer,
-                        need,
-                        complete,
-                        &children,
-                        &definition_access,
-                        active,
-                    )
+                    .resolve_historical_dependency(materializer, need, complete, &children, active)
                     .await?
                 else {
                     if matches!(usage, ViewStorageUse::NamedRead) {
@@ -521,11 +477,15 @@ impl CoordinatorCatalogFacts {
                 .map_err(in_definition)?;
         }
         let captured = preparation.capture(&[]).map_err(in_definition)?;
+        // This only decides whether the stored data still matches the current
+        // definition. The caller's own access to the materialized view is
+        // checked by the query, so the definition's access records are unused.
         let analysis = match analyze_mv_select_with_captured_catalog(
             catalog,
             &captured,
             database,
             &query,
+            novarocks_sql::compiler::CheckSubject::Statement,
             functions.catalog.as_ref(),
             self.owners.required_constants.sealed_functions(),
             functions.policy,
@@ -592,23 +552,6 @@ impl CoordinatorCatalogFacts {
         candidate
             .bind(storage, bindings, None, revisions, context.clone())
             .map(Some)
-    }
-
-    fn mv_access(&self) -> MvReadAccess {
-        let caller = self.scope.query_observer_principal.clone();
-        MvReadAccess {
-            statement_start: self.scope.statement_start,
-            principal: caller.clone(),
-            caller,
-        }
-    }
-
-    fn mv_authorization(&self) -> Option<&dyn MvReadAuthorization> {
-        self.owners
-            .view_read_functions
-            .as_ref()?
-            .authorization
-            .as_deref()
     }
 
     fn apply_named_policy(

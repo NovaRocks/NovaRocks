@@ -27,7 +27,7 @@
 use crate::binding_control;
 mod pattern;
 mod typed;
-pub use pattern::Conversion;
+pub use pattern::{Conversion, SketchDomain};
 
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 use std::sync::Arc;
@@ -249,6 +249,17 @@ fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueTy
             && Conversion::temporal(source, target, safe) == Some(id);
     }
     match id {
+        Conversion::BinaryToSketch(_)
+        | Conversion::TryBinaryToSketch(_)
+        | Conversion::SketchToBinary(_)
+        | Conversion::TrySketchToBinary(_) => {
+            let safe = matches!(
+                id,
+                Conversion::TryBinaryToSketch(_) | Conversion::TrySketchToBinary(_)
+            );
+            (target.nullable() || (!safe && !source.nullable()))
+                && Conversion::sketch(source, target, safe) == Some(id)
+        }
         Conversion::OpaqueBinary => typed::same_shape_pair(source, target, &mut || Ok(()))
             .ok()
             .flatten()

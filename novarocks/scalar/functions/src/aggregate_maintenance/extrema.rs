@@ -203,7 +203,11 @@ impl<'rows> AggregateExtremumDelta<'rows> {
     ) -> Result<Ordering, KernelFailure> {
         let order = match (left.comparison, right.comparison) {
             (ComparisonValue::Bytes(left), ComparisonValue::Bytes(right)) => {
-                compare_bytes(left, right, work)?
+                let ty = self
+                    .contract
+                    .input()
+                    .ok_or_else(|| invalid("extremum comparison lacks its bound input"))?;
+                compare_bytes(left, right, ty, work)?
             }
             (ComparisonValue::Fixed(left), ComparisonValue::Fixed(right)) => compare_extrema(
                 left,

@@ -18,7 +18,12 @@
 //! Input routing, ordered publications and the original execution decision.
 use super::*;
 
-use novarocks_coordination_types::LogicalToAttempt;
+use crate::{
+    failure::{AttemptFailureSite, ProtocolFailure},
+    root_control::{FailureReadiness, RootCompletion},
+};
+use novarocks_coordination_types::{LogicalToAttempt, QueryFailureReason};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 impl AttemptCore for Core {
     fn new(
@@ -37,14 +42,11 @@ impl AttemptCore for Core {
                 .dynamic_feedback_deadline()
                 .filter(|_| !self.closed_business && !self.terminal.has_pending_decision()),
             self.subscriptions.next_deadline(),
-            self.execution.diagnostics().deadline(),
             self.convergence.end.filter(|_| {
-                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
+                !self.convergence.reported
+                    || (!self.expired && !self.convergence.observations_closing)
             }),
             self.terminal.next_deadline(),
-            self.execution
-                .result_terminal_control_recovery_deadline()
-                .filter(|_| !self.closed_business),
         ]
         .into_iter()
         .flatten()
@@ -59,17 +61,6 @@ impl Core {
         }
         self.execution.set_now(now)?;
         self.now = now;
-        if self.lifecycle_diagnostics
-            && self.lifecycle_snapshot.is_none()
-            && self.convergence.end.is_some_and(|end| now >= end)
-        {
-            self.lifecycle_snapshot =
-                Some(Arc::new(self.execution.diagnostic_sources.snapshot(now)));
-        }
-        let cancelling = self.terminal.stop_reason().is_some()
-            || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body,Command::Stop{..}));
-        self.execution
-            .with_diagnostics(|c, s| c.before_input(now, cancelling, s));
         self.wake = match (&input, self.wake) {
             (AttemptInput::Port(msg), _) if matches!(msg.body, Command::Stop { .. }) => {
                 TerminalWake::Cancellation
@@ -172,7 +163,6 @@ impl Core {
             // StartProtocol. Settle only the original observers and local
             // resources. No protocol publication or business work can start.
             self.drive_observation()?;
-            self.drive_diagnostics()?;
             self.drive_convergence()?;
         }
         Ok(AttemptStep {
@@ -219,26 +209,7 @@ impl Core {
             Command::BeginConvergence {
                 mode,
                 remote_deadline,
-                computation_ready,
-                retain_diagnostics,
             } => {
-                if let Some(ready) = computation_ready {
-                    if ready.activation != self.activation
-                        || ready.root != self.execution.graph().root_identity()
-                    {
-                        return Err(schedule("foreign computation cut"));
-                    }
-                    if retain_diagnostics {
-                        let now = self.now;
-                        self.execution.with_diagnostics(|c, s| {
-                            c.begin(ready)?;
-                            c.before_input(now, self.terminal.stop_reason().is_some(), s);
-                            Ok::<_, Error>(())
-                        })?;
-                    }
-                } else {
-                    self.execution.with_diagnostics(|c, _| c.stop_starting());
-                }
                 self.closing = Some(mode);
                 self.begin_convergence(remote_deadline)?;
                 match mode {
@@ -309,77 +280,8 @@ impl Core {
                 }
                 self.convergence.local_exited = true;
             }
-            F::ActualExit { effect } => {
-                self.info_flights.remove(&effect);
-                if let Some((id, request)) = self.diagnostic_read
-                    && id == effect
-                {
-                    self.execution
-                        .with_diagnostics(|c, _| c.actual_exit(request))?;
-                    self.diagnostic_read = None;
-                }
-            }
-            F::NodeExecutionInfoFinished {
-                request,
-                node_execution,
-                result,
-            } => {
-                if self.info_requests.get(&node_execution) != Some(&request) {
-                    return Err(Error::UnknownOperation);
-                }
-                match result {
-                    Ok(payload) => self.execution.diagnostic_sources.observe_info(
-                        node_execution,
-                        true,
-                        Some(payload),
-                    )?,
-                    Err(_) => self
-                        .execution
-                        .diagnostic_sources
-                        .unavailable(node_execution)?,
-                }
-            }
-            F::DiagnosticsFinished {
-                request,
-                task,
-                result,
-            } => {
-                let dispose = match self
-                    .execution
-                    .with_diagnostics(|c, _| c.result(request, task, result))
-                {
-                    Ok(d) => d,
-                    Err(rejected) => {
-                        let (err, d) = rejected.into_parts();
-                        self.diagnostic_failure.get_or_insert(protocol(err));
-                        d
-                    }
-                };
-                if let Some(d) = dispose {
-                    self.emit(EffectClass::Cleanup, d.into_effect())?;
-                }
-            }
-            F::PumpTaskUpdate {
-                pump,
-                delivery,
-                task,
-                domain,
-            } => self
-                .execution
-                .accept_split_delivery(pump, delivery, task, domain)?,
-            F::PumpFailed { pump, failure } if self.execution.is_split_pump(pump) => {
-                self.fail(failure)
-            }
-            F::PumpFinished { pump, result } if self.execution.is_split_pump(pump) => {
-                if self.execution.finish_split_pump(pump)
-                    && let Err(failure) = result
-                {
-                    self.fail(failure);
-                }
-            }
-            F::SplitProfile { pump, observation } if self.execution.is_split_pump(pump) => {
-                self.execution.observe_split_diagnostic(pump, observation)?
-            }
+            F::SplitSubmitted(submission) => self.execution.submit_split(submission)?,
+            F::SplitAssignmentFailed { failure } => self.fail(failure),
             F::DynamicFiltersRead {
                 request,
                 task,
@@ -401,7 +303,6 @@ impl Core {
                     self.fail(failure);
                 }
             }
-            _ => return Err(Error::UnknownOperation),
         }
         Ok(())
     }
@@ -410,23 +311,6 @@ impl Core {
         effect: Action,
         result: Result<PublicationApplied, AttemptFailure>,
     ) -> Result<(), Error> {
-        if self.diagnostic_publication == Some(effect) {
-            self.diagnostic_publication = None;
-            match result {
-                Ok(PublicationApplied::Diagnostics) => {
-                    self.port(Output::DiagnosticsPublished)?;
-                }
-                Ok(_) => {
-                    self.diagnostic_failure.get_or_insert_with(|| {
-                        protocol(schedule("wrong diagnostic publication kind"))
-                    });
-                }
-                Err(failure) => {
-                    self.diagnostic_failure.get_or_insert(failure);
-                }
-            }
-            return Ok(());
-        }
         // Only the protocol batch can fail the current round. Other
         // publications report diagnostic failures independently.
         if !self.publication.is_applying(effect) {
@@ -549,6 +433,26 @@ impl Core {
         }
         Ok(())
     }
+    /// The Worker ended the result early. Its root Task normally names the
+    /// cause. A root that already finished without one never will, while a
+    /// derived failure still waits for the Task that really failed.
+    fn refuse_unexplained_result_end(&mut self) {
+        let facts = self.execution.root_seal_facts(false);
+        if !facts.terminal_control_required
+            || facts.root == RootCompletion::Pending
+            || facts.failure != FailureReadiness::Empty
+        {
+            return;
+        }
+        let root = self.execution.graph().root_identity();
+        self.fail(protocol(Error::Execution(ProtocolFailure {
+            fact: QueryFailureReason::ResultProtocol.failure_fact(),
+            detail: SafeDetail::truncating(
+                "the Worker released the query result before it was fully read",
+            ),
+            site: AttemptFailureSite::RootRead { root },
+        })));
+    }
     fn advance(&mut self, wake: TerminalWake) -> Result<(), Error> {
         if !self.closed_business {
             self.execution.propagate_demand()?;
@@ -558,25 +462,7 @@ impl Core {
         self.tick_sends()?;
         if !self.closed_business {
             self.execution.try_begin_normal_drain();
-            if self
-                .execution
-                .result_terminal_control_recovery_deadline()
-                .is_some_and(|end| end <= self.now)
-            {
-                let backend = self.execution.graph().root_identity().worker_process_id();
-                let loss = self
-                    .execution
-                    .graph()
-                    .node_execution_on_backend(backend)
-                    .and_then(|node| self.subscriptions.take_failure(node));
-                let cause = match loss {
-                    Some(state) => Error::NodeExecutionUnobservable { backend, state },
-                    None => schedule(
-                        "required root terminal control did not arrive before its original deadline",
-                    ),
-                };
-                self.fail(protocol(cause));
-            }
+            self.refuse_unexplained_result_end();
         }
         self.evaluate_root()?;
         if self.publish()? {
@@ -605,17 +491,7 @@ impl Core {
         if running || self.closed_business {
             self.drive_dirty()?;
         }
-        // Send the initial queue snapshot with StartPump, and settle outstanding
-        // deliveries before stopping the pump.
-        if running && let Some(body) = self.execution.split_pump_lifecycle(true) {
-            self.emit(EffectClass::Settlement, body)?;
-        }
-        while let Some(body) = self.execution.take_split_notice() {
-            self.emit(EffectClass::Settlement, body)?;
-        }
-        if !running && let Some(body) = self.execution.split_pump_lifecycle(false) {
-            self.emit(EffectClass::Cleanup, body)?;
-        }
+        self.execution.permit_split_supply(running);
         while self.execution.has_dynamic_feedback_work(running) {
             let (id, token) = self.issue()?;
             if let Some(effect) = self.execution.advance_dynamic_feedback(running, id, token) {
@@ -625,7 +501,6 @@ impl Core {
             }
         }
         self.drive_observation()?;
-        self.drive_diagnostics()?;
         self.drive_convergence()?;
         Ok(())
     }

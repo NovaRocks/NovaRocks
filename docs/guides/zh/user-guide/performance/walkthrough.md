@@ -61,7 +61,7 @@ ORDER BY l.k;
 
 | 同一次运行的观察 | 可以得出的结论 | 还缺什么证据 |
 |---|---|---|
-| `TABLE STATS` 各给出 3 行 | 此时优化器使用的两张基表规模 | 多列相关性与过滤后的真实行数。`stats={rows=...}` 可以是小数 |
+| 两个 `SCAN` 的 `Estimates` 各为 3 行 | 此时优化器估算的两份扫描输出 | 多列相关性与过滤后的真实行数 |
 | `ConnectorFilesConsidered=2`、`ConnectorWholeFilesPruned=0` | FE 考虑两文件，未整文件排除 | 文件内部还可能跳过行组或页 |
 | `ConnectorSplitsEmitted=2`、`ConnectorSplitsRead=2`、`ConnectorFileRowGroupsRead=2` | 本次发出、读取的分片数和读取的行组数 | 分片、文件和行组通常没有一一对应关系 |
 | `RuntimeFilterApply: input_rows=3 output_rows=2` | 本次到达过滤位置的三行留下两行 | 不能据此宣称文件少读了三分之一 |

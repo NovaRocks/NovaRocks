@@ -19,6 +19,9 @@ object LargeReadFixture {
   import DeleteApplicabilityFixture._
 
   def run(group: String): Unit = {
+    // Iceberg reads delete files on four threads per processor. On a large
+    // machine they exhaust the 50 connections of the S3 client and time out.
+    System.setProperty("iceberg.worker.delete-num-threads", "16")
     if (group != "replay") staticRead()
     if (group == "default") {
       dynamic("single", 1, 127, 49)

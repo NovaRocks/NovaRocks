@@ -161,7 +161,13 @@ class WorkbenchSSH:
     def sessions(self, timeout=None):
         result = subprocess.run([*self.cli, '-o', 'json', 'session', 'list'], capture_output=True,
                                 check=True, timeout=self.timeout() if timeout is None else timeout)
-        return json.loads(result.stdout)
+        rows = json.loads(result.stdout)
+        # The CLI prints JSON null when the last session has closed.
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            raise ValueError('invalid Workbench session inventory')
+        return rows
 
     def check_session(self, sid):
         rows = [r for r in self.sessions() if r.get('session_id') == sid]

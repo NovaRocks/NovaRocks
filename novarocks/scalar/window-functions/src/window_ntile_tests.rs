@@ -224,7 +224,7 @@ impl Fixture {
         }
     }
 }
-fn options(frame: Option<WindowFrame<u64>>, ignore: bool) -> WindowCallOptions {
+fn options(frame: Option<WindowFrame<()>>, ignore: bool) -> WindowCallOptions {
     WindowCallOptions::try_new(frame, ignore, &CompileControl::default()).unwrap()
 }
 fn geometry<'a>(

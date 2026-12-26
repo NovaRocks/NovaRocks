@@ -660,7 +660,6 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
     if !m.result_contains.is_empty()
         || !m.result_not_contains.is_empty()
         || !m.result_contains_any.is_empty()
-        || m.query_stats_contract.is_some()
         || m.result_rows_count.is_some()
         || !m.result_rows_expect.is_empty()
     {

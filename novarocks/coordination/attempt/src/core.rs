@@ -25,7 +25,6 @@ mod turn;
 use crate::{
     AttemptCore,
     config::FrozenTransportLimits,
-    diagnostics::controller::DiagnosticCollector,
     dispatch::{Dispatch, Geometry},
     effect::*,
     error::TaskExecutionError as Error,
@@ -40,6 +39,7 @@ use crate::{
         protocol_cursor::{ProtocolPublicationCursor, PublicationApplyDisposition},
     },
     root_control::{RootControl, RootSealRefusal},
+    split_delivery::{SplitOutcome, TaskSplitSnapshot},
     start::*,
     terminal::{TerminalController, TerminalDirective, TerminalFacts, TerminalWake},
 };
@@ -57,7 +57,6 @@ use novarocks_execution_types::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
-    sync::Arc,
     time::Duration,
 };
 use subscriptions::{SubscriptionStep, Subscriptions};
@@ -80,6 +79,16 @@ pub struct AttemptStep {
 struct Header {
     material: FrozenHeader,
     pending: BTreeSet<Task>,
+}
+/// Who still reads what this attempt observes. Frozen at activation.
+#[derive(Clone, Copy, Debug)]
+struct ObservationDemand {
+    /// EXPLAIN ANALYZE renders the plan of a successful execution.
+    profile: bool,
+    /// Retained statement details accept counters after a failure too.
+    details: bool,
+    /// The development rollup reads every node, whatever the outcome.
+    rollup: bool,
 }
 #[derive(Debug)]
 pub struct Core {
@@ -108,16 +117,12 @@ pub struct Core {
     closing: Option<Mode>,
     expected_sent: bool,
     counters_closed: bool,
-    failure_counters: bool,
-    diagnostic_publication: Option<Action>,
-    lifecycle_snapshot: Option<Arc<crate::publication::RuntimeFilterDiagnostic>>,
     convergence: crate::convergence::RemoteConvergence,
-    diagnostic_read: Option<(Action, Token)>,
-    info_requests: BTreeMap<Part, Token>,
-    info_flights: BTreeSet<Action>,
+    demand: ObservationDemand,
+    /// The cleanup deadline ended every remaining observation.
+    expired: bool,
+    settled_nodes: BTreeSet<Part>,
     info_candidates: BTreeSet<Part>,
-    lifecycle_diagnostics: bool,
-    observation_windows: (Option<Time>, Option<Time>),
     effects: Vec<AttemptEffect>,
     observation_losses: Vec<subscriptions::SubscriptionExhaustion>,
     diagnostic_failure: Option<AttemptFailure>,
@@ -132,16 +137,6 @@ impl Core {
         &self,
     ) -> Option<&novarocks_coordination_types::SelectedTaskTermination> {
         self.execution.selected_task_failure()
-    }
-
-    /// Observe the demand latch and its live recovery deadline in a fixture.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn terminal_control_state_for_test(&self) -> (bool, Option<Time>) {
-        (
-            self.execution.result_terminal_control_required(),
-            self.execution.result_terminal_control_recovery_deadline(),
-        )
     }
 
     /// The latest time this core has decided at. No later input may precede it.
@@ -168,7 +163,7 @@ impl Core {
             statement_deadline,
             transport,
             retry,
-            pumps,
+            dynamic_filters,
             require_all_task_terminals,
         } = plan;
         let graph = TaskGraph::from_frozen(graph)?;
@@ -183,24 +178,6 @@ impl Core {
                 "registration differs from the frozen attempt plan",
             ));
         }
-        let mut split_sources = pumps.iter().filter_map(|(source, kind)| {
-            matches!(kind, crate::effect::PumpKind::SplitAssignment).then_some(*source)
-        });
-        let split_source = split_sources.next();
-        if split_sources.next().is_some() {
-            return Err(schedule("more than one original split profile Source"));
-        }
-        let mut dynamic_sources = pumps.iter().filter_map(|(source, kind)| {
-            matches!(kind, crate::effect::PumpKind::DynamicFilters).then_some(*source)
-        });
-        let dynamic_source = dynamic_sources.next();
-        if dynamic_sources.next().is_some()
-            || dynamic_source.is_some() && dynamic_source == split_source
-        {
-            return Err(schedule(
-                "dynamic filter feedback differs from its original Source",
-            ));
-        }
         let root = RootControl::new(activation.identity, &graph)?;
         let publication = ProtocolPublicationCursor::new(
             &graph,
@@ -209,13 +186,11 @@ impl Core {
                 summary_sources,
             },
         )?;
-        let diagnostics = DiagnosticCollector::with_details(
-            activation.identity,
-            graph.root_identity(),
-            activation.policy.retain_diagnostics,
-            activation.policy.observe_task_summaries,
-            graph.tasks().map(|task| task.identity()),
-        );
+        let demand = ObservationDemand {
+            profile: activation.policy.retain_diagnostics,
+            details: activation.policy.observe_task_summaries,
+            rollup: observe_lifecycle_diagnostics,
+        };
         let subscriptions =
             Subscriptions::new(graph.node_executions().copied(), ids, max_error_duration);
         let convergence = crate::convergence::RemoteConvergence::new(&graph);
@@ -224,7 +199,6 @@ impl Core {
             initial_now,
             OperationIds::new(ids),
             wait_caps,
-            split_source,
             transport
                 .ordinary_request_max_bytes
                 .checked_sub(transport.ordinary_response_limit_field_bytes)
@@ -233,9 +207,7 @@ impl Core {
         if require_all_task_terminals {
             execution.require_all_task_terminals();
         }
-        execution.bind_diagnostic_collector(diagnostics);
-        execution.bind_split_pump(split_source);
-        execution.bind_dynamic_feedback(dynamic_source, retry);
+        execution.bind_dynamic_feedback(dynamic_filters, retry);
         let mut projected = BTreeMap::new();
         for (p, material) in headers {
             let pending = execution
@@ -245,9 +217,6 @@ impl Core {
                 .collect::<BTreeSet<_>>();
             if pending.is_empty() {
                 return Err(schedule("creation header has no original tasks"));
-            }
-            if !material.has_runtime_filter {
-                execution.diagnostic_sources.observe_info(p, true, None)?;
             }
             projected.insert(p, Header { material, pending });
         }
@@ -277,16 +246,11 @@ impl Core {
             closing: None,
             expected_sent: false,
             counters_closed: false,
-            failure_counters: false,
-            diagnostic_publication: None,
-            lifecycle_snapshot: None,
             convergence,
-            diagnostic_read: None,
-            info_requests: BTreeMap::new(),
-            info_flights: BTreeSet::new(),
+            demand,
+            expired: false,
+            settled_nodes: BTreeSet::new(),
             info_candidates: BTreeSet::new(),
-            lifecycle_diagnostics: observe_lifecycle_diagnostics,
-            observation_windows: (None, None),
             effects: Vec::new(),
             observation_losses: Vec::new(),
             diagnostic_failure: None,
@@ -294,6 +258,31 @@ impl Core {
             wake: TerminalWake::Continuation,
         })
     }
+    /// Whether splits may be fetched and submitted. False before the attempt
+    /// runs, while a failure is being decided and for good once it stops.
+    pub fn split_supply_allowed(&self) -> bool {
+        self.execution.split_supply_allowed()
+    }
+
+    /// The next final verdict of a submitted split update, in decision order.
+    pub fn next_split_outcome(&mut self) -> Option<SplitOutcome> {
+        self.execution.next_split_outcome()
+    }
+
+    /// The next Task whose queue facts changed since they were last taken.
+    pub fn next_split_progress(&mut self) -> Option<TaskSplitSnapshot> {
+        self.execution.next_split_progress()
+    }
+
+    /// An identity for a cause the host is about to register. It comes from
+    /// the action numbers, so no other registered cause can have it.
+    pub fn issue_failure(&mut self) -> Result<crate::failure::HostFailureRef, Error> {
+        let (id, _) = self.issue()?;
+        Ok(crate::failure::HostFailureRef(
+            NonZeroU64::new(id.get()).expect("positive action"),
+        ))
+    }
+
     fn issue(&mut self) -> Result<(Action, Token), Error> {
         self.next = self
             .next

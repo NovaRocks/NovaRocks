@@ -324,7 +324,7 @@ fn delivered(programs: &[Arc<LocalProgram>; 2], slice: Duration) -> Vec<RecordBa
     let [sender, receiver] = programs;
     let runtime = test_execution_runtime_with_slice(slice);
     let fixture = Fixture::with_runtime(runtime.clone());
-    let bindings = register(&fixture, receiver, DESTINATION, &[SOURCE], &fixture.port);
+    let bindings = register(&fixture, receiver, DESTINATION, &[SOURCE]);
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
     let output = DeliveryBuffer::default();
     let state = Arc::new(Arc::unwrap_or_clone(fixture.state(DESTINATION)).with_test_query_memory());

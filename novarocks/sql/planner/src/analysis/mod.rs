@@ -375,6 +375,14 @@ impl AggregateOccurrence {
     }
 }
 
+/// Each named key list belongs to the definition that introduced it.
+/// Inheritance can share PARTITION BY while introducing a new ORDER BY.
+#[derive(Clone, Debug, Default)]
+pub struct WindowKeySources {
+    pub(crate) partition: Option<std::sync::Arc<()>>,
+    pub(crate) order: Option<std::sync::Arc<()>>,
+}
+
 #[derive(Debug)]
 pub struct TypedExpr {
     pub kind: ExprKind,
@@ -457,59 +465,28 @@ pub(crate) fn function_argument(
 }
 
 /// Inputs read from the current grouping scope, including a call's original
-/// ordering until it is pruned. Fixed frame bounds contain no expressions.
+/// ordering until it is pruned. Frame projections read the same post-grouping scope.
 pub(crate) fn window_group_inputs<'a>(
     args: &'a [TypedExpr],
     function_order_by: &'a [SortItem],
     partition_by: &'a [TypedExpr],
     order_by: &'a [SortItem],
+    frame: Option<&'a WindowFrame>,
 ) -> impl Iterator<Item = &'a TypedExpr> {
-    args.iter().chain(partition_by).chain(
-        function_order_by
-            .iter()
-            .chain(order_by)
-            .map(|sort| &sort.expr),
-    )
-}
-
-fn converse_window_bound(bound: &WindowBound) -> WindowBound {
-    match bound {
-        WindowBound::UnboundedPreceding => WindowBound::UnboundedFollowing,
-        WindowBound::UnboundedFollowing => WindowBound::UnboundedPreceding,
-        WindowBound::Preceding(value) => WindowBound::Following(*value),
-        WindowBound::Following(value) => WindowBound::Preceding(*value),
-        WindowBound::CurrentRow => WindowBound::CurrentRow,
-    }
-}
-
-/// Only the selected first/last pair has a proven converse. The caller
-/// binds the returned operation together with the reversed frame.
-pub(crate) fn normalize_window_for_execution(
-    binding: &crate::binding::SqlFunctionBinding,
-    order_by: &mut [SortItem],
-    window_frame: &mut Option<WindowFrame>,
-) -> Option<&'static str> {
-    let frame = window_frame.as_mut()?;
-    if order_by.is_empty()
-        || !matches!(frame.end, WindowBound::UnboundedFollowing)
-        || matches!(frame.start, WindowBound::UnboundedPreceding)
-    {
-        return None;
-    }
-    let converse = match binding.function_id.as_str() {
-        "builtin.window/first_value/v1" => "last_value",
-        "builtin.window/last_value/v1" => "first_value",
-        _ => return None,
-    };
-    for item in order_by {
-        item.asc = !item.asc;
-        item.nulls_first = !item.nulls_first;
-    }
-    (frame.start, frame.end) = (
-        converse_window_bound(&frame.end),
-        converse_window_bound(&frame.start),
-    );
-    Some(converse)
+    args.iter()
+        .chain(partition_by)
+        .chain(
+            function_order_by
+                .iter()
+                .chain(order_by)
+                .map(|sort| &sort.expr),
+        )
+        .chain(
+            frame
+                .into_iter()
+                .flat_map(WindowFrame::inputs)
+                .map(|e| &**e),
+        )
 }
 
 pub(crate) fn select_scalar_function(
@@ -717,6 +694,7 @@ pub enum ExprKind {
     Nested(AstBox<TypedExpr>),
     /// Window function call: `func(...) OVER (PARTITION BY ... ORDER BY ... frame)`.
     WindowCall {
+        key_sources: WindowKeySources,
         name: String,
         args: AstVec<TypedExpr>,
         distinct: bool,
@@ -730,8 +708,8 @@ pub enum ExprKind {
         aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
         partition_by: AstVec<TypedExpr>,
         order_by: AstVec<SortItem>,
-        window_frame: Option<WindowFrame>,
-        /// `IGNORE NULLS` modifier (for first_value/last_value/lead/lag).
+        window_frame: Option<AstBox<WindowFrame>>,
+        /// `IGNORE NULLS` modifier for value window functions.
         /// `false` means default (RESPECT NULLS).
         ignore_nulls: bool,
     },
@@ -895,3 +873,10 @@ pub(crate) struct SubqueryInfo {
 
 #[cfg(test)]
 mod tests;
+
+impl TypedExpr {
+    /// Only a value already computed without reading the input is proof.
+    pub(crate) fn is_constant_value(&self) -> bool {
+        matches!(self.kind, ExprKind::Literal(_) | ExprKind::Constant(_))
+    }
+}

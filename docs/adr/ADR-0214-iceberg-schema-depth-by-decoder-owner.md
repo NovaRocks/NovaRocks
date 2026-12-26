@@ -15,7 +15,7 @@ code-anchors:
   - "novarocks/connector/iceberg/src/rest_protocol/json.rs (iterative JSON scanner)"
   - "novarocks/connector/iceberg/src/schema_capability.rs (DDL admission and manifest preflight)"
   - "novarocks/connector/iceberg/src/manifest.rs (decode_manifest)"
-  - "tests/sql/fixtures/iceberg-read-policy/fixture.scala (MetadataHistoryFixture)"
+  - "tests/sql/correctness/iceberg/sql/novarocks_full_metadata_depth64.sql"
 ---
 
 ## 问题

@@ -20,7 +20,6 @@
 
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRootProjection, AttemptStopReason,
-    RuntimeFilterDiagnostic,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,7 +42,6 @@ pub struct AttemptToLogical<F> {
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody<F> {
-    DiagnosticsPublished,
     HeadersReady,
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
@@ -56,6 +54,5 @@ pub enum AttemptToLogicalBody<F> {
     ConvergenceProgress {
         local_exited: bool,
         closure: Option<std::sync::Arc<AttemptConvergenceClosure>>,
-        lifecycle_runtime_filters: Option<std::sync::Arc<RuntimeFilterDiagnostic>>,
     },
 }

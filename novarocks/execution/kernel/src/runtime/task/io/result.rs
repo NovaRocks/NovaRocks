@@ -24,6 +24,12 @@ pub trait RootResultWriter: Send {
     /// Whether another batch may be taken. Ask only while no batch is held.
     fn gate(&mut self) -> ExecutionResult<RootInputGate>;
     fn accept(&mut self, input: Chunk) -> ExecutionResult<()>;
+    #[cfg(novarocks_dev_controls)]
+    fn observe_input(
+        &mut self,
+        _observation: Arc<dyn crate::runtime::memory_test_control::RootInputObservation>,
+    ) {
+    }
     /// Run one bounded encoding step, or publish End after `finish`.
     fn advance(&mut self) -> ExecutionResult<RootWriterStep>;
     /// No batch will follow. Later steps publish the last segment and End.

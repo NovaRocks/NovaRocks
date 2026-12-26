@@ -102,6 +102,116 @@ impl RowWork<'_> {
     }
 }
 
+/// A decoded, row-scoped public value. Consumers cannot retain the host or
+/// read the execution clock independently of the operation that needs it.
+pub struct RowQDigest<'row, 'control> {
+    digest: crate::public_qdigest::PublicQDigest,
+    work: &'row RowWork<'control>,
+}
+
+impl<'control> RowWork<'control> {
+    fn digest_operation<T>(
+        &self,
+        operation: impl FnOnce(&dyn crate::KernelEvaluationControl) -> Result<T, KernelFailure>,
+    ) -> Result<T, RowFailure> {
+        self.checkpoints.borrow_mut().flush()?;
+        let control = self.checkpoints.borrow().control();
+        match operation(control) {
+            Err(error)
+                if matches!(
+                    error.failure_fact().reason(),
+                    kernel_reason::INVALID_QDIGEST
+                        | kernel_reason::INVALID_QDIGEST_QUANTILE
+                        | kernel_reason::INVALID_TDIGEST
+                        | kernel_reason::INVALID_TDIGEST_QUANTILE
+                        | novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
+                ) =>
+            {
+                self.checkpoints.borrow_mut().flush()?;
+                Err(RowFailure::data(error))
+            }
+            Err(error) => Err(RowFailure::Call(
+                self.checkpoints.borrow_mut().refuse(error),
+            )),
+            Ok(value) => Ok(value),
+        }
+    }
+
+    /// TDigest decodes on CAST. Only malformed input makes TRY_CAST null.
+    pub fn tdigest_prefix<'a>(
+        &self,
+        bytes: &'a [u8],
+        safe: bool,
+    ) -> Result<Option<&'a [u8]>, RowFailure> {
+        self.digest_operation(
+            |control| match crate::public_tdigest::PublicTDigest::canonical_bytes(bytes, control) {
+                Err(error)
+                    if safe && error.failure_fact().reason() == kernel_reason::INVALID_TDIGEST =>
+                {
+                    Ok(None)
+                }
+                result => result.map(Some),
+            },
+        )
+    }
+
+    fn read_tdigest(
+        &self,
+        bytes: &[u8],
+    ) -> Result<crate::public_tdigest::PublicTDigest, RowFailure> {
+        let host = self
+            .host
+            .cloned()
+            .ok_or_else(|| crate::kernel_control::invalid("TDigest requires an allocation host"))?;
+        self.digest_operation(|control| {
+            crate::public_tdigest::PublicTDigest::from_bytes(bytes, host, control)
+        })
+    }
+
+    pub fn tdigest_value_at(&self, bytes: &[u8], q: f64) -> Result<f64, RowFailure> {
+        let digest = self.read_tdigest(bytes)?;
+        self.digest_operation(|control| digest.value_at(q, control))
+    }
+
+    /// Validate and interpolate the complete row before exposing any results.
+    /// Both scratch buffers stay under the row's allocator and lifetime.
+    pub fn tdigest_values_at(
+        &self,
+        bytes: &[u8],
+        quantiles: impl ExactSizeIterator<Item = Result<f64, KernelFailure>>,
+        mut emit: impl FnMut(f64) -> Result<(), RowFailure>,
+    ) -> Result<(), RowFailure> {
+        let digest = self.read_tdigest(bytes)?;
+        let values = self.digest_operation(|control| digest.values_at_iter(quantiles, control))?;
+        for &value in values.as_slice() {
+            emit(value)?;
+        }
+        Ok(())
+    }
+
+    pub fn read_qdigest(&self, bytes: &[u8]) -> Result<RowQDigest<'_, 'control>, RowFailure> {
+        let host = self
+            .host
+            .cloned()
+            .ok_or_else(|| crate::kernel_control::invalid("QDigest requires an allocation host"))?;
+        let digest = self.digest_operation(|control| {
+            crate::public_qdigest::PublicQDigest::from_bytes(bytes, host, control)
+        })?;
+        Ok(RowQDigest { digest, work: self })
+    }
+}
+
+impl RowQDigest<'_, '_> {
+    pub fn value_at(&self, quantile: f64) -> Result<i64, RowFailure> {
+        self.work
+            .digest_operation(|control| self.digest.value_at(quantile, control))
+    }
+    pub fn quantile_at(&self, value: i64) -> Result<Option<f64>, RowFailure> {
+        self.work
+            .digest_operation(|control| self.digest.quantile_at(value, control))
+    }
+}
+
 pub enum RowResult<T> {
     Value(T),
     Null,
@@ -179,8 +289,10 @@ pub use values::{
 };
 
 pub use bytes::{
-    ByteRegion, ByteValue, ByteWriter, JsonPathWriter, JsonWriter, TextRegion, TextValue,
-    TextWriter, Variant, VariantWriter,
+    ByteRegion, ByteValue, ByteWriter, HyperLogLog, HyperLogLogWriter, JsonPathWriter, JsonWriter,
+    QDigestBigint, QDigestBigintWriter, QDigestDouble, QDigestDoubleWriter, QDigestReal,
+    QDigestRealWriter, TDigest, TDigestWriter, TextRegion, TextValue, TextWriter, Variant,
+    VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.
@@ -215,6 +327,9 @@ pub trait RowFunction: Send + Sync + 'static {
     type Output: RowOutput + runtime::Output;
     type State: Send + Sync + 'static;
 
+    /// Request an accounted allocator for private, row-local scratch state
+    /// even when the output itself has fixed width.
+    const REQUIRES_SCRATCH_HOST: bool = false;
     const ARRAY_PREFLIGHT: ArrayPreflight = ArrayPreflight::None;
 
     /// Use a preflight only for results whose original layout needs it.

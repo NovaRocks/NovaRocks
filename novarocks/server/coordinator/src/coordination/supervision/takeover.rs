@@ -18,7 +18,10 @@
 //! Drain the original queue and join sets without calling a failed core.
 
 use super::*;
-use crate::task_execution::{activation::ActivatedMaterial, send::report::SendFailures};
+use crate::{
+    coordination::writer::splits::SplitSupply,
+    task_execution::{activation::ActivatedMaterial, send::report::SendFailures},
+};
 use novarocks_coordination_runtime::JobExit;
 use tokio::task::JoinError;
 
@@ -30,6 +33,8 @@ struct Recovery {
     remote: Option<oneshot::Sender<bool>>,
     settle: Option<oneshot::Receiver<bool>>,
     application: Option<oneshot::Receiver<Result>>,
+    /// Only collects sources from the jobs that still have one, and closes them.
+    splits: Option<SplitSupply>,
     started: bool,
     finalizing: bool,
     error: Option<QueryExecutionError>,
@@ -47,9 +52,12 @@ pub(super) async fn run(
     writer.slot.probe.stop_at(super::probe::Fault::Supervisor);
     reject_pending(writer);
     writer.counter = None;
+    writer.collector = None;
     if let Some(active) = &mut writer.active {
         active.roster.tighten(end);
         stop(active);
+        state.splits = active.split.take();
+        state.close_splits(writer);
     }
     writer.reception.close_all();
     for (id, send) in &writer.jobs.sends {
@@ -111,7 +119,7 @@ pub(super) async fn run(
         }
         if state.started
             && writer.jobs.attempt_exited()
-            && let Err(cause) = writer.schedule_release()
+            && let Err(cause) = writer.schedule_release(None)
         {
             state.error.get_or_insert(cause);
         }
@@ -151,9 +159,9 @@ pub(super) async fn run(
     }
 }
 
-pub(super) fn stop(active: &ActivatedMaterial) {
-    if let Some(split) = &active.split {
-        split.request_stop();
+pub(super) fn stop(active: &mut ActivatedMaterial) {
+    if let Some(splits) = &mut active.split {
+        splits.stop();
     }
     if let Some(filters) = &active.filters {
         filters.close();
@@ -170,13 +178,12 @@ impl Recovery {
             .or_else(|| writer.slot.take_material().map(Box::new));
         let mut branches = Vec::new();
         if let Some(mut active) = active {
-            stop(&active);
-            active.roster.tighten(end);
-            if !writer.awaiting_release {
-                active
-                    .diagnostics
-                    .detach_lifecycle(active.publications.observation());
+            stop(&mut active);
+            if let Some(splits) = active.split.take() {
+                self.splits = Some(splits);
+                self.close_splits(writer);
             }
+            active.roster.tighten(end);
             let ActivatedMaterial {
                 core,
                 roster,
@@ -185,9 +192,8 @@ impl Recovery {
                 payloads,
                 members,
                 initial_membership,
-                split,
                 filters,
-                diagnostics,
+                collection,
                 publications,
                 statement,
                 ..
@@ -216,9 +222,8 @@ impl Recovery {
                     payloads,
                     members,
                     initial_membership,
-                    split,
                     filters,
-                    diagnostics,
+                    collection,
                     publications,
                     statement,
                 ))
@@ -230,6 +235,20 @@ impl Recovery {
         let (tx, rx) = oneshot::channel();
         self.remote = Some(tx);
         self.settle = Some(rx);
+    }
+
+    fn close_splits(&mut self, writer: &mut Writer) {
+        if let Some(splits) = &mut self.splits {
+            splits.start_jobs(
+                writer.now,
+                &mut writer.jobs.split,
+                &mut writer.output.jobs,
+                &writer.inbox.sender,
+            );
+            if let Some(discarded) = splits.take_discarded() {
+                writer.dispose(move || drop(discarded));
+            }
+        }
     }
 
     fn application_job(
@@ -264,13 +283,14 @@ impl Recovery {
             }
             Message::Subscription(SubscriptionEvent::Content(frame)) => release_frame(*frame),
             Message::Released(report) => writer.jobs.release = Some(report),
-            Message::Supply(id, SplitEvent::Fact(result))
-                if matches!(result.fact, ExecutorFact::PumpFinished { .. }) =>
-            {
-                writer.jobs.attempt.get_mut(&id).unwrap().reported = true;
-            }
-            Message::Supply(_, SplitEvent::Unresolved(_)) => {
-                writer.unproven = Some(unproven("split source close failed"))
+            Message::Split(id, result) => {
+                let job = writer.jobs.split.get_mut(&id).unwrap();
+                job.reported = true;
+                if let Some(splits) = &mut self.splits {
+                    // A stopped assignment has no failure left to report.
+                    let _ = splits.finish(id, job.kind, *result);
+                }
+                self.close_splits(writer);
             }
             _ => {}
         }
@@ -286,12 +306,16 @@ impl Recovery {
                         let panicked = result.as_ref().is_err_and(JoinError::is_panic);
                         let _ = state.missing(&mut self.failures, writer::job_failure(panicked));
                     }
-                    AttemptJob::Split(_) if !job.reported || result.is_err() => {
-                        writer.unproven =
-                            Some(unproven("split assignment did not return normally"));
-                    }
                     AttemptJob::Reader(key) => writer.reception.retire(key),
                     _ => {}
+                }
+            }
+            JobKey::Split(id) => {
+                let job = writer.jobs.split.remove(&id).unwrap();
+                if !job.reported
+                    && let Some(splits) = &mut self.splits
+                {
+                    splits.lost(job.kind);
                 }
             }
             JobKey::Statement(action) => {
@@ -306,6 +330,7 @@ impl Recovery {
                 writer.jobs.disposals -= 1;
                 result.map_err(|_| infrastructure("attempt disposal failed"))?;
             }
+            JobKey::Diagnostics => writer.collector_exit(result),
             JobKey::Close(node) => {
                 let (request, mut reply) = self.closes.remove(&node).unwrap();
                 match (result, reply.try_recv()) {

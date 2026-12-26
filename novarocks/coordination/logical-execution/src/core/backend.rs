@@ -53,7 +53,6 @@ impl LogicalExecutionCore {
                 }
                 let attempt = self.attempt_mut(activation)?;
                 attempt.activated = true;
-                attempt.read_owner = root.is_some();
                 if let Some(root) = root {
                     if root.query_execution_id() != activation.execution() {
                         return Err(CoreFault::ForeignExecution);
@@ -107,20 +106,13 @@ impl LogicalExecutionCore {
                     .observe_resource_result(action, Ok(()))
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
-            (BackendAction::SealRead(activation), BackendFact::Applied) => {
-                let attempt = self.attempt_mut(activation)?;
-                if !attempt.read_seal_issued {
-                    return Err(CoreFault::UnexpectedInput);
-                }
-                attempt.read_sealed = true;
-            }
             (BackendAction::RecordReady(activation), BackendFact::Applied) => {
                 self.attempt_mut(activation)?.ready_cut_recorded = true
             }
             (BackendAction::RetirePreparation, BackendFact::Applied) => {
                 self.preparation_retired = true
             }
-            (BackendAction::RecordCut | BackendAction::RecordSuccess, BackendFact::Applied) => {}
+            (BackendAction::RecordCut, BackendFact::Applied) => {}
             (kind, BackendFact::Failed { execution, failure }) => match kind {
                 BackendAction::Run(activation) => {
                     if activation.execution() != execution {
@@ -145,15 +137,8 @@ impl LogicalExecutionCore {
                     }
                     self.accept_attempt_failure(activation, failure)?;
                 }
-                BackendAction::SealRead(activation) => {
-                    if activation.execution() != execution {
-                        return Err(CoreFault::ForeignExecution);
-                    }
-                    self.report_supervision_failure(failure.error);
-                }
                 BackendAction::RecordReady(_)
                 | BackendAction::RecordCut
-                | BackendAction::RecordSuccess
                 | BackendAction::RetirePreparation => {
                     self.report_supervision_failure(failure.error)
                 }

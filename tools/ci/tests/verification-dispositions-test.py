@@ -87,7 +87,7 @@ class Disposition(unittest.TestCase):
     def test_primary_code_cannot_dispose_an_actual_failed_oracle(self):
         policy = self.parse(self.entry())
         for kind, step in [('expected_error',1),('be_log',1),('result_set',1),
-                           ('text_assertions',2),('query_stats_contract',3)]:
+                           ('text_assertions',2)]:
             with self.subTest(kind=kind,step=step):
                 observation = self.observation()
                 observation.failure['statement_index'] = 1

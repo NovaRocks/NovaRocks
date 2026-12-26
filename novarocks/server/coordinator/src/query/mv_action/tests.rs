@@ -278,7 +278,6 @@ async fn run(case: Shortage) {
         &runtime.1,
         peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
         Some(&mut cpu),
-        Duration::from_secs(1),
         Duration::from_secs(5),
     );
     let launcher = Arc::new(Launch {
@@ -520,15 +519,17 @@ async fn cluster_memory_after_launch_preserves_committed_effect_without_restarti
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restricted_refresh_checks_the_caller_before_refusing_computation() {
+async fn refresh_checks_the_caller_before_reading_the_view_or_its_owner() {
     use crate::query::trino_statement::tests::{execute, request};
     use novarocks_access_control::{AccessError, CatalogAction};
-    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_access_control_testkit::{Call, TestPolicy, TestUserGroups};
     use novarocks_query::session::QuerySession;
     let policy = Arc::new(TestPolicy::default());
+    let groups = Arc::new(TestUserGroups::default());
     let host = Arc::new(
         novarocks_catalog::ConnectorControlHost::new()
-            .with_system_policies(vec![policy.clone()], true)
+            .with_user_groups(groups.clone())
+            .with_system_policies(vec![policy.clone()])
             .unwrap(),
     );
     crate::server::with_statement_service_and_control(
@@ -559,25 +560,14 @@ async fn restricted_refresh_checks_the_caller_before_refusing_computation() {
                     workload.wait_until_no_root_responsibilities().await;
                     let error = result.unwrap_err();
                     assert_eq!(workload.snapshot().admitted_queries, 0);
-                    if denied {
-                        assert_eq!(
-                            error.kind(),
-                            QueryServiceErrorKind::PermissionDenied,
-                            "{sql}: {error:?}"
-                        );
-                    } else {
-                        assert_eq!(
-                            error.user_error().unwrap().code().as_str(),
-                            "sql.analyze.unsupported_query_shape",
-                            "{sql}: {error:?}"
-                        );
-                        assert!(
-                            error
-                                .to_string()
-                                .contains(crate::mv::domain::iceberg_guard::MV_DATA_UNAVAILABLE),
-                            "{sql}: {error:?}"
-                        );
-                    }
+                    // No catalog is installed, so an admitted caller fails
+                    // only when the statement reaches the view.
+                    assert_eq!(
+                        error.kind() == QueryServiceErrorKind::PermissionDenied,
+                        denied,
+                        "{sql}: {error:?}"
+                    );
+                    assert!(groups.calls.lock().unwrap().is_empty(), "{sql}");
                 }
             }
         },

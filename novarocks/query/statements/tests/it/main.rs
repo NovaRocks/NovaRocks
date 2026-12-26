@@ -23,6 +23,7 @@ mod property_evaluation;
 
 mod kill_query;
 mod logical_admission;
+mod optimizer_rules;
 mod serving_admission;
 mod statement_decision;
 mod statement_environment;

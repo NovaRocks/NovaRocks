@@ -376,6 +376,16 @@ pub(in crate::planner::distributed::build) fn table_fixture(
     };
     (source, binding)
 }
+fn ordered_window_input(child: PhysicalPlanNode) -> PhysicalPlanNode {
+    let input = &child.output_columns[0];
+    let partition = vec![reference(input)];
+    let items = vec![
+        super::fixtures::sort_item(input, true, true),
+        super::fixtures::sort_item(input, true, false),
+    ];
+    super::fixtures::sorted_input(child, partition, items)
+}
+
 pub(in crate::planner::distributed::build) fn window_fixture(
     args: Vec<TypedExpr>,
     function_order_by: Vec<SortItem>,
@@ -436,7 +446,10 @@ pub(in crate::planner::distributed::build) fn window_fixture(
         }],
         window_frame: Some(WindowFrame {
             frame_type: WindowFrameType::Rows,
-            start: WindowBound::Preceding(2),
+            exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+            start: WindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(
+                novarocks_sql_parser::ast::AstBox::new(integer(2)),
+            )),
             end: WindowBound::CurrentRow,
         }),
         result_type: result.data_type().clone(),
@@ -450,7 +463,10 @@ pub(in crate::planner::distributed::build) fn window_fixture(
                 window_exprs: vec![window],
                 output_columns: vec![input.clone(), output.clone()],
             }),
-            children: vec![values(vec![input.clone()], vec![vec![integer(9)]])],
+            children: vec![ordered_window_input(values(
+                vec![input.clone()],
+                vec![vec![integer(9)]],
+            ))],
             output_columns: vec![input, output],
             stats: stats(),
             probe_runtime_filters: vec![],
@@ -650,13 +666,16 @@ fn window_journal_orders_only_logical_and_function_order_channels_with_original_
             ));
         }
         let Some(ContractWindowFrame {
-            start: ContractWindowBound::Preceding(offset),
+            start:
+                ContractWindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(root)),
             ..
         }) = frame
         else {
             panic!("frame offset")
         };
-        assert!(receipt.arguments().iter().all(|id| !matches!(receipt.definitions().definition(*id).unwrap().kind, ContractExprKind::Constant(reference) if reference == *offset)));
+        let offset_def = receipt.definitions().root_definition(*root).unwrap();
+        assert!(!receipt.arguments().contains(&offset_def.id));
+        assert!(matches!(offset_def.kind, ContractExprKind::Constant(_)));
         let node = unit_node;
         let NodeKind::Window(spec) = &node.kind else {
             unreachable!()

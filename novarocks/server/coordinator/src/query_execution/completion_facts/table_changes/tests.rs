@@ -248,7 +248,7 @@ async fn view_checks_project_the_subject_and_delegation_for_both_actions() {
             target,
             span,
             context: CheckContext {
-                subject: CheckSubject::Owner(owner.clone()),
+                subject: CheckSubject::Explicit(owner.clone()),
                 delegated,
             },
         };

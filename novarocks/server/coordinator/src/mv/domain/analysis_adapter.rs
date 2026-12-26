@@ -31,6 +31,7 @@ pub fn analyze_mv_select_with_connector(
     connector: &dyn novarocks_sql::planning::catalog::PlannerTableProvider,
     current_database: &str,
     query: &novarocks_sql_parser::ast::Query,
+    subject: novarocks_sql::compiler::CheckSubject,
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
@@ -42,6 +43,7 @@ pub fn analyze_mv_select_with_connector(
         &catalog,
         current_database,
         query,
+        subject,
         functions,
         sealed_functions,
         constant_policy,
@@ -56,6 +58,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
     catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
     current_database: &str,
     query: &novarocks_sql_parser::ast::Query,
+    subject: novarocks_sql::compiler::CheckSubject,
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
@@ -63,7 +66,10 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
 ) -> Result<MvAnalysis, novarocks_sql::compiler::SqlCompileError> {
     let prepared =
         prepare_mv_select_for_catalog_connector(query, current_catalog, current_database)?;
-    let refresh_input = novarocks_sql::compiler::analyze_mv_refresh_input(
+    let novarocks_sql::compiler::SqlMvDefinitionAnalysis {
+        refresh_input,
+        access,
+    } = novarocks_sql::compiler::analyze_mv_refresh_input(
         novarocks_sql::compiler::SqlMvRefreshAnalysisContext {
             query: Box::new(prepared.query_for_analysis().clone()),
             current_database: current_database.to_string(),
@@ -72,6 +78,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
             sealed_functions,
             constant_policy,
             control,
+            subject,
         },
     )?;
     let output_columns = refresh_input.analysis_facts().output_columns;
@@ -79,6 +86,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
         resolved_refs: prepared.resolved_refs().to_vec(),
         output_columns,
         refresh_input,
+        access,
     })
 }
 
@@ -131,6 +139,7 @@ mod compile_control_tests {
                 &connector,
                 "default_db",
                 &query,
+                novarocks_sql::compiler::CheckSubject::Statement,
                 sealed.metadata(),
                 sealed.clone(),
                 crate::application::test_constant_policy(),
@@ -206,6 +215,7 @@ mod captured_create_analysis_tests {
             &captured,
             "sales",
             &query,
+            novarocks_sql::compiler::CheckSubject::Statement,
             sealed.metadata(),
             sealed.clone(),
             crate::application::test_constant_policy(),

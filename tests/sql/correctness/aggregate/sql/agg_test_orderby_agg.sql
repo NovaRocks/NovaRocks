@@ -66,3 +66,12 @@ select round(count(v1) * 100.0 / min(v2), 4) as potential_customer_rate, min(v2)
 -- query 10
 USE ${case_db};
 select round(count(v1) * 100.0 / min(v2), 4) as potential_customer_rate, min(v2) v2 from t0 group by v4 order by round(count(v1) * 100.0 / min(t0.v2), 4), abs(v2);
+
+-- query 11
+SELECT array_agg(tag ORDER BY k ASC NULLS FIRST) AS v1,
+       array_agg(tag ORDER BY k ASC NULLS LAST) AS v2,
+       array_agg(tag ORDER BY k DESC NULLS FIRST) AS v3,
+       array_agg(tag ORDER BY k DESC NULLS LAST) AS v4,
+       array_agg(tag ORDER BY k ASC) AS v5,
+       array_agg(tag ORDER BY k DESC) AS v6
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k);

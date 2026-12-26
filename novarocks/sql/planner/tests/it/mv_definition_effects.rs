@@ -24,9 +24,10 @@ use novarocks_scalar_types::{
 };
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use novarocks_sql::compiler::{
-    SqlAnalyzeRequest, SqlCancellationObservation, SqlCompileControl, SqlCompileError,
-    SqlCompileIntent, SqlCompiler, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
-    SqlPlanningEnvironment, SqlStatementInput, analyze_mv_refresh_input,
+    CheckContext, CheckSubject, SqlAnalyzeRequest, SqlCancellationObservation, SqlCompileControl,
+    SqlCompileError, SqlCompileIntent, SqlCompiler, SqlMvDefinitionAnalysis,
+    SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot, SqlPlanningEnvironment,
+    SqlStatementInput, analyze_mv_refresh_input,
 };
 use novarocks_sql::planning::catalog::{
     PlannerMemoryCatalog, PlannerTableProvider, ResolvedAnalyzerTable, SqlViewColumn,
@@ -50,6 +51,17 @@ fn analyze(
     catalog: &dyn PlannerTableProvider,
     control: SqlCompileControl,
 ) -> Result<SqlResolvedMvRefreshInput, SqlCompileError> {
+    analyze_as(CheckSubject::Statement, authors, sql, catalog, control)
+        .map(|analysis| analysis.refresh_input)
+}
+
+fn analyze_as(
+    subject: CheckSubject,
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    catalog: &dyn PlannerTableProvider,
+    control: SqlCompileControl,
+) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> {
     let catalog = SqlPlannerTableSnapshot::new(catalog);
     analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
         query: parse_query(sql),
@@ -59,6 +71,7 @@ fn analyze(
         sealed_functions: authors.clone(),
         constant_policy: sql_fixture_constant_policy(),
         control,
+        subject,
     })
 }
 
@@ -264,6 +277,55 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn starting_subject_is_recorded_without_supplying_a_session_value() {
+    let etl = CheckSubject::Explicit(
+        novarocks_connector_types::ConnectorIdentity::new("7", vec!["writers".into()]).unwrap(),
+    );
+    let literal = StoredViewCatalog::new(
+        "SELECT 1 AS x",
+        FunctionValueType::new(DataType::Int32, false),
+    );
+    let analysis = analyze_as(
+        etl.clone(),
+        crate::fixtures::without_builtins(),
+        "SELECT x FROM v",
+        &literal,
+        SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let [read] = &*analysis.access else {
+        panic!("expected the stored view read: {:?}", analysis.access);
+    };
+    let relation = read.relation().expect("stored view relation");
+    assert_eq!(relation.relation, literal.0.identity);
+    assert!(relation.columns.iter().eq(["x"]));
+    assert_eq!(
+        read.context,
+        CheckContext {
+            subject: etl.clone(),
+            delegated: false,
+        }
+    );
+
+    // View arguments are evaluated with the subject's identity. An MV
+    // definition must refuse them before that user name becomes a value.
+    let sql = "SELECT sequential_number AS x FROM TABLE(sequence(1, CAST(CURRENT_USER AS BIGINT)))";
+    let view = StoredViewCatalog::new(sql, FunctionValueType::new(DataType::Int64, false));
+    let error = assert_effect(
+        analyze_as(
+            etl,
+            installed![Conversion, Numeric, Value],
+            "SELECT x FROM v",
+            &view,
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap_err(),
+        CALLER_SESSION,
+    );
+    assert_eq!(error.stored_view_definition_source(), Some(sql));
 }
 
 #[test]

@@ -29,7 +29,7 @@ use novarocks_query::system_tables::{
 use novarocks_scalar_types::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
 };
-use novarocks_sql::system_table::SystemTableKeyValues;
+use novarocks_sql::{compiler::SqlRuleRecord, system_table::SystemTableKeyValues};
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 use std::{
     sync::Arc,
@@ -159,6 +159,63 @@ impl CoordinatorRuntimeMetadata {
         }
         Ok(())
     }
+
+    pub(super) async fn optimizer_rules(
+        &self,
+        batches: &mut Batches<'_>,
+        request: &SystemTableRequest<'_>,
+    ) -> Result<(), SystemTableError> {
+        let totals = self
+            .queries
+            .optimizer_rule_totals()
+            .map_err(|_| SystemTableError::Internal("query control unavailable".into()))?
+            .snapshot();
+        for (rule, record) in &totals {
+            request
+                .context
+                .original_operation_control()
+                .check_active()?;
+            if !request.key_constraint.allows(0, rule) {
+                continue;
+            }
+            let distribution = if request.requires(5) {
+                time_distribution(record)
+            } else {
+                Vec::new()
+            };
+            batches
+                .push_values(&[
+                    V::Utf8(rule),
+                    count(record.executions)?,
+                    count(record.matches)?,
+                    count(record.failures)?,
+                    V::Float64(average_micros(record)),
+                    V::Float64Map(&distribution),
+                ])
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// NaN before the first execution, as in Trino.
+fn average_micros(record: &SqlRuleRecord) -> f64 {
+    record.execution_nanos as f64 / record.executions as f64 / 1_000.0
+}
+
+/// The quantiles 0.0 to 0.99 in nanoseconds, all NaN before the first
+/// execution.
+fn time_distribution(record: &SqlRuleRecord) -> Vec<(f64, f64)> {
+    let quantiles: [f64; 100] = std::array::from_fn(|percent| percent as f64 / 100.0);
+    let times = (record.execution_times.quantiles(&quantiles))
+        .unwrap_or_else(|| vec![f64::NAN; quantiles.len()]);
+    quantiles.into_iter().zip(times).collect()
+}
+
+fn count(value: u64) -> Result<V<'static>, SystemTableError> {
+    i64::try_from(value)
+        .map(V::Int64)
+        .map_err(|_| SystemTableError::Internal("optimizer rule count exceeds bigint".into()))
 }
 
 struct WorkerNode {
@@ -318,4 +375,36 @@ async fn emit_query(
             row.error.map(|error| error.name).into(),
         ])
         .await
+}
+
+/// White-box because the process adds up measured times, so no public entry
+/// can report a chosen one.
+#[cfg(test)]
+mod tests {
+    use super::{average_micros, time_distribution};
+    use novarocks_sql::compiler::SqlRuleRecord;
+
+    #[test]
+    fn rule_times_average_in_micros_and_distribute_in_nanos() {
+        let mut record = SqlRuleRecord::default();
+        assert!(average_micros(&record).is_nan());
+        let empty = time_distribution(&record);
+        assert_eq!(empty.len(), 100);
+        assert!(empty.iter().all(|(_, nanos)| nanos.is_nan()));
+
+        for micros in 1..=101 {
+            record.executions += 1;
+            record.execution_nanos += micros * 1_000;
+            record.execution_times.add(micros * 1_000);
+        }
+        assert_eq!(average_micros(&record), 51.0);
+        let times = time_distribution(&record);
+        let keys: Vec<_> = times.iter().map(|(quantile, _)| *quantile).collect();
+        assert_eq!(
+            (keys.len(), keys[0], keys[50], keys[99]),
+            (100, 0.0, 0.5, 0.99)
+        );
+        assert!(times.is_sorted_by(|left, right| left.0 < right.0 && left.1 <= right.1));
+        assert!((49_000.0..=53_000.0).contains(&times[50].1), "{times:?}");
+    }
 }

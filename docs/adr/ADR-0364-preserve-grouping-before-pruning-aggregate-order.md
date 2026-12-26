@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0406
+    scope: "Rule 3 and moving-frame cost. Keep original calls and allow exact retraction."
+    link: "ADR-0406-share-typed-ordering-and-preserve-window-frames.md"
 partially-supersedes:
   - id: ADR-0274
     scope: "Rule 1 only. A window aggregate may discard independent ordering keys after validation when the selected overload ignores input order."
@@ -14,7 +18,7 @@ provenance:
   - "Discussion: 2026-12-21, Trino 484 aggregate ordering and window input cardinality"
 code-anchors:
   - "novarocks/sql/planner/src/analyzer/resolve_expr.rs (resolve_aggregate_function_call_with_order)"
-  - "novarocks/sql/planner/src/analysis/mod.rs (normalize_window_for_execution)"
+  - "novarocks/sql/planner/src/planner/logical/build/window.rs (build_groups)"
   - "novarocks/scalar/functions/src/aggregate_maintenance.rs (AggregateSemantics)"
   - "novarocks/sql/planner/src/agg_mergeability.rs (scalar_aggregate_mergeability)"
 ---

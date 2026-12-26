@@ -8,6 +8,7 @@ pub mod exchange_slots;
 pub mod exec_env;
 pub mod execution_runtime;
 pub mod execution_services;
+pub(crate) mod host_clock;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod layout_probe;
@@ -41,3 +42,5 @@ pub mod function_set;
 
 #[cfg(novarocks_dev_controls)]
 pub mod join_test_control;
+#[cfg(novarocks_dev_controls)]
+pub mod memory_test_control;

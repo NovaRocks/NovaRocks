@@ -97,6 +97,7 @@ pub(super) async fn reset_to_current_view(
         &resolution.default_namespace,
         &canonical,
         Some(&current.versions.binding_document),
+        Some(&public),
         context,
     )
     .await

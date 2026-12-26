@@ -16,46 +16,19 @@
 // under the License.
 
 use super::*;
-use novarocks_execution::runtime::task::io::{
-    ExchangeReceiverKey, ExchangeReceiverPort,
-    exchange_receiver::ExecutionRuntimeExchangeReceiverPort,
-};
 
-pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes: [i32; 2]) {
+/// The program has one receiver per node. The Task's topology names only the
+/// first, so the second cannot be built after the first already was.
+pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, node: i32) {
     let query = 91_219;
-    let mut port = None;
-    let fixture = OwnerFixture::with_host(query, 1, false, |host| {
-        let receiver = Arc::new(RetirementPort {
-            inner: Arc::new(ExecutionRuntimeExchangeReceiverPort::new(
-                host.execution_runtime.clone(),
-            )),
-            removed: AtomicUsize::new(0),
-            cancelled: AtomicUsize::new(0),
-            expected_schema: Mutex::new(None),
-            task_scope: None,
-            bind_attempts: Some(AtomicUsize::new(0)),
-        });
-        host.exchange_receiver_port = receiver.clone();
-        port = Some(receiver);
-    });
-    let port = port.unwrap();
+    let fixture = OwnerFixture::new(query);
     let task = fixture.identity(1);
-    let topology = ExchangeTopology::try_new(
-        vec![],
-        nodes
-            .into_iter()
-            .map(|id| {
-                ExchangeInbound::try_new(
-                    FragmentNodeId::new(id),
-                    vec![ExchangeSource::new(identity(query, id as u32, 1), 0)],
-                    novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                )
-                .unwrap()
-            })
-            .collect(),
-    )
-    .unwrap();
-    let descriptor = descriptor_with(task, 1, topology);
+    let source = ExchangeSource::new(identity(query, node as u32, 1), 0);
+    let descriptor = descriptor_with(
+        task,
+        1,
+        inbound_topology(FragmentNodeId::new(node), vec![source]),
+    );
     let accepted = fixture.create(&descriptor, body);
     assert_eq!(accepted.outcome(), OperationOutcome::Accepted);
     let status =
@@ -73,15 +46,6 @@ pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes
         failure.phase(),
         novarocks_execution_types::TaskFailurePhase::Preparation
     );
-    use novarocks_execution_types::failure::FailureProjection;
-    assert_eq!(
-        failure.fact(),
-        novarocks_functions::KernelFailure::ResourceExhausted.failure_fact()
-    );
-    assert_eq!(
-        port.bind_attempts.as_ref().unwrap().load(Ordering::SeqCst),
-        2
-    );
     let host = fixture.host.clone();
     let manager = fixture.manager.clone();
     drop(fixture);
@@ -91,17 +55,5 @@ pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes
         manager.rpc_execution_resource_snapshot().active_fragments,
         0
     );
-    assert_eq!(
-        port.removed.load(Ordering::SeqCst) + port.cancelled.load(Ordering::SeqCst),
-        2
-    );
-    for node_id in nodes {
-        assert!(
-            port.snapshot(ExchangeReceiverKey {
-                task: descriptor.identity(),
-                node_id
-            })
-            .is_none()
-        );
-    }
+    assert_eq!(live_endpoints(&host.inner.execution_runtime), 0);
 }

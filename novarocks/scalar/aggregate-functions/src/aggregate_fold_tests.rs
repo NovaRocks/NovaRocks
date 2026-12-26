@@ -59,13 +59,23 @@ pub(crate) fn prepare_arguments(
     distinct: bool,
     window: bool,
 ) -> PreparedPureKernel {
+    prepare_ordered(name, args, distinct, window, Arc::from([]))
+}
+
+pub(crate) fn prepare_ordered(
+    name: &str,
+    args: &[FunctionArgument],
+    distinct: bool,
+    window: bool,
+    order_keys: Arc<[AggregateOrderKey]>,
+) -> PreparedPureKernel {
     let catalog = crate::catalogue::builtin_engine_function_catalog();
     let uses = (0..args.len())
         .map(|i| Some(ExpressionUseId::new((i + 1) as u32)))
         .collect::<Vec<_>>();
     let request = FunctionBindingRequest {
         arguments: args,
-        logical_argument_count: args.len(),
+        logical_argument_count: args.len() - order_keys.len(),
         expected_result_type: None,
     };
     let bound = catalog
@@ -78,7 +88,7 @@ pub(crate) fn prepare_arguments(
         state_interpretation: None,
         phase: AggregateKernelPhase::Single,
         distinct,
-        order_keys: Arc::from([]),
+        order_keys,
         state_input_type: None,
     };
     let preparation = if window {
@@ -176,3 +186,6 @@ pub(crate) fn run_columns(kernel: &PreparedAggregateHandle, columns: &[ArrayRef]
     clean(&host);
     result
 }
+
+#[path = "aggregate_public_qdigest/tests.rs"]
+mod qdigest;

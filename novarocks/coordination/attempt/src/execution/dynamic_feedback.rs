@@ -20,7 +20,7 @@
 use super::QueryTaskExecution;
 use crate::config::TaskUpdateRetryPolicy;
 use crate::{
-    effect::{AttemptEffect, EffectBody, EffectClass, PumpKind},
+    effect::{AttemptEffect, EffectBody, EffectClass},
     error::TaskExecutionError,
     failure::AttemptFailure,
     input::DynamicFilterRead,
@@ -86,7 +86,7 @@ enum Action {
     },
 }
 
-// Design: ADR-0396 (docs/adr/ADR-0396-deliver-runtime-filter-feedback-by-original-task.md)
+// Design: ADR-0410 (docs/adr/ADR-0410-deliver-runtime-filter-feedback-by-original-task.md)
 #[derive(Debug, Default)]
 pub(super) struct DynamicFeedback {
     source: Option<PayloadRef>,
@@ -218,13 +218,7 @@ impl QueryTaskExecution {
         let (body, class) = match action {
             Action::Start(pump) => {
                 feedback.lifecycle = Lifecycle::Open;
-                (
-                    EffectBody::StartPump {
-                        pump,
-                        kind: PumpKind::DynamicFilters,
-                    },
-                    EffectClass::Settlement,
-                )
+                (EffectBody::StartPump { pump }, EffectClass::Settlement)
             }
             Action::Stop(pump) => {
                 feedback.lifecycle = Lifecycle::Closed;

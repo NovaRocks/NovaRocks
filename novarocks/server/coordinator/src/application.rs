@@ -1666,6 +1666,10 @@ impl CoordinatorApplicationHost {
             limits,
             self.memory_policy,
             telemetry,
+            #[cfg(novarocks_dev_controls)]
+            self.test_session
+                .as_mut()
+                .and_then(|s| s.memory_probes.take()),
         ));
         self.execution_runtime_owner.statement_control_installed = true;
         Ok(())
@@ -1863,6 +1867,7 @@ impl CoordinatorApplicationHost {
             topology as novarocks_query::api::WorkerProcessObservationService,
             self.data_runtime.clone(),
             self.execution_process(),
+            self.dispatch_executor(),
             config.task_update_retry_policy,
             config.split_initial_wait_cap,
             self.execution_runtime_owner.lifecycle_diagnostics(),
@@ -2405,27 +2410,21 @@ mod tests {
         let responsibility =
             ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
                 .unwrap();
-        let pin = responsibility.join_pin();
         let (release, held) = std::sync::mpsc::channel();
         let (started, entered) = tokio::sync::oneshot::channel();
         let (returned, exited) = tokio::sync::oneshot::channel();
         let mut job = host
             .connector_blocking_io_supervisor()
-            .prepare_split_enumeration(
-                vec![pin],
-                (responsibility, Some(started), held, Some(returned)),
-                |input, _| {
-                    let _ = input.1.take().unwrap().send(());
-                    input.2.recv().expect("release original Connector call");
-                    let _ = input.3.take().unwrap().send(());
-                    Some(())
+            .start(
+                &mut Some((responsibility, started, held, returned)),
+                |(responsibility, started, held, returned)| {
+                    let _ = started.send(());
+                    held.recv().expect("release original Connector call");
+                    drop(responsibility);
+                    let _ = returned.send(());
                 },
-            );
-        std::future::poll_fn(|cx| {
-            let _ = job.poll_progress(cx);
-            std::task::Poll::Ready(())
-        })
-        .await;
+            )
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), entered)
             .await
             .unwrap()
@@ -2443,10 +2442,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let mut outcome = None;
-        job.finish_in(&mut outcome).await;
-        assert!(matches!(outcome, Some(Ok(()))));
-        drop(job);
+        job.finish().await.unwrap();
         let retry = host
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await;

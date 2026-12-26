@@ -22,6 +22,7 @@ mod input;
 mod requests;
 use super::{
     directory::{Address, Routes},
+    endpoints::EndpointCustody,
     execution_job::{Execution, ExecutionFault, ExecutionService},
     jobs::NodeJob,
     message::{Inbox, NodeMessage, NodeRequest, Reply, RequestKind, RequestReply, StreamEvent},
@@ -84,6 +85,7 @@ pub(crate) struct Board {
     pub final_info: watch::Sender<Option<publication::FinalNodeExecutionResult>>,
     pub tasks: RwLock<BTreeMap<TaskIdentity, Arc<TaskReadBinding>>>,
     pub roots: Arc<RootCustody>,
+    pub endpoints: Arc<EndpointCustody>,
     pub applying: Mutex<BTreeMap<NodeJob, Instant>>,
 }
 impl Board {
@@ -195,6 +197,7 @@ impl NodeTask {
             final_info: watch::channel(None).0,
             tasks: RwLock::default(),
             roots: Arc::default(),
+            endpoints: Arc::default(),
             applying: Mutex::default(),
         });
         let route = Arc::new(Address {

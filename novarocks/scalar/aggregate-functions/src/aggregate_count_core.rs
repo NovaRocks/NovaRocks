@@ -146,14 +146,14 @@ pub fn build_state_array_observed<E>(
     observe(CountObservation::OpaqueBoundary)?;
     Ok(output)
 }
-/// Original analytic count for one partition. The host supplies original frame
+/// Original analytic count for one partition. The host supplies retained frame
 /// ranges and already-evaluated source addressing; this core looks up no tree.
 /// The original frame iterator zip truncation and ordinary subtraction remain.
-pub fn window_partition_observed<'a, E>(
+pub fn window_partition_observed<'a, E, Ranges: IntoIterator<Item = (usize, usize)>>(
     source: Option<&dyn Fn(usize) -> CountValue<'a>>,
     start: usize,
     end: usize,
-    frames: impl Iterator<Item = (usize, usize)>,
+    frames: impl Iterator<Item = Ranges>,
     emit: &mut dyn FnMut(i64) -> Result<(), E>,
     observe: &mut dyn FnMut(CountObservation) -> Result<(), E>,
 ) -> Result<(), CountVisitError<E>> {
@@ -175,14 +175,18 @@ pub fn window_partition_observed<'a, E>(
             observe(CountObservation::Step)?;
         }
     }
-    for (_row, (frame_start, frame_end)) in (start..end).zip(frames) {
-        let count = if source.is_none() {
-            (frame_end as i64) - (frame_start as i64)
-        } else {
-            let s = frame_start - start;
-            let e = frame_end - start;
-            prefix_non_null[e] - prefix_non_null[s]
-        };
+    for (_row, segments) in (start..end).zip(frames) {
+        let mut count = 0;
+        for (frame_start, frame_end) in segments {
+            let contribution = if source.is_none() {
+                (frame_end as i64) - (frame_start as i64)
+            } else {
+                let s = frame_start - start;
+                let e = frame_end - start;
+                prefix_non_null[e] - prefix_non_null[s]
+            };
+            add_original(&mut count, contribution);
+        }
         observe(CountObservation::Step)?;
         emit(count)?;
         observe(CountObservation::Step)?;

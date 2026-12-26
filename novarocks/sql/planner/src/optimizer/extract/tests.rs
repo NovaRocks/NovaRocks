@@ -85,7 +85,7 @@ fn winner_for_test(
         expr_index,
         total_cost,
         &cost_options,
-        enforcer,
+        enforcer.into_iter().collect(),
         output,
         alt_kind,
         child_props,
@@ -739,6 +739,7 @@ fn make_enforced_limit_winner_for_test() -> (
             0,
             3.0,
             Some(EnforcerInfo {
+                cost_estimate: Default::default(),
                 kind: EnforcerKind::Distribution(required.distribution.clone()),
                 child_props: pre_enforcer_output.clone(),
             }),
@@ -1151,12 +1152,14 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
         cpu_cost: 11.0,
         memory_cost: 2.0,
         network_cost: 0.0,
+        ..Default::default()
     };
-    winner.enforcer_cost_estimate = Some(crate::optimizer::statistics::CostEstimate {
+    winner.enforcers[0].cost_estimate = crate::optimizer::statistics::CostEstimate {
         cpu_cost: 0.0,
         memory_cost: 0.0,
         network_cost: 7.0,
-    });
+        ..Default::default()
+    };
 
     let plan = extract_best(
         &mut memo,
@@ -1175,7 +1178,6 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
             .network_cost,
         7.0
     );
-    assert!(plan.explain_stats.broadcast_decision.is_none());
     assert_eq!(
         plan.children[0]
             .explain_stats
@@ -1592,4 +1594,83 @@ fn extraction_reports_unmatched_comparisons_and_missing_replacements_at_the_key_
     let err =
         bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap_err();
     assert!(err.to_string().contains("comparison for partition key 0"));
+}
+
+#[test]
+fn window_extraction_sorts_the_full_prefix_after_the_exchange() {
+    let (mut memo, root, mut winners, gather, original) = make_enforced_limit_winner_for_test();
+    let mut winner = winners.remove(&(root, gather)).unwrap();
+    let exchanged = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
+        ordering: OrderingSpec::Any,
+    };
+    let required = PhysicalPropertySet {
+        ordering: OrderingSpec::Required(
+            [9, 10, 11]
+                .map(|id| crate::optimizer::property::SortKey {
+                    column: ColumnId(id),
+                    asc: true,
+                    nulls_first: id != 11,
+                })
+                .to_vec(),
+        ),
+        distribution: exchanged.distribution.clone(),
+    };
+    for group in &mut memo.groups {
+        group.logical_props = Some(crate::optimizer::memo::LogicalProperties::new(
+            [9, 10, 11]
+                .map(|id| output_column_for_test(id, "key", true))
+                .to_vec(),
+            1.0,
+        ));
+    }
+    winner.enforcers[0].kind = EnforcerKind::Distribution(exchanged.distribution.clone());
+    winner.enforcers[0].cost_estimate.network_cost = 19.;
+    winner.enforcers.push(EnforcerInfo {
+        child_props: exchanged.clone(),
+        kind: EnforcerKind::Sort(required.ordering.clone()),
+        cost_estimate: crate::optimizer::statistics::CostEstimate {
+            cpu_cost: 7.,
+            ..Default::default()
+        },
+    });
+    winner.output = required.clone();
+    winners.insert((root, required.clone()), winner);
+    let sort = extract_group(
+        &mut memo,
+        root,
+        &required,
+        &winners,
+        crate::optimizer::test_optimizer_control(),
+        false,
+        2,
+    )
+    .unwrap();
+    let Operator::PhysicalSort(op) = &sort.op else {
+        panic!("expected sort")
+    };
+    assert_eq!(op.items.len(), 3);
+    assert_eq!(op.analytic_partition_exprs.len(), 2);
+    assert_eq!(sort.execution_props.output_property, required);
+    assert_eq!(
+        sort.execution_props.child_output_properties,
+        std::slice::from_ref(&exchanged)
+    );
+    assert_eq!(
+        sort.explain_stats.cost_estimate.as_ref().unwrap().cpu_cost,
+        7.
+    );
+    let exchange = &sort.children[0];
+    assert!(matches!(exchange.op, Operator::PhysicalDistribution(_)));
+    assert_eq!(exchange.execution_props.output_property, exchanged);
+    assert_eq!(exchange.execution_props.child_output_properties, [original]);
+    assert_eq!(
+        exchange
+            .explain_stats
+            .cost_estimate
+            .as_ref()
+            .unwrap()
+            .network_cost,
+        19.
+    );
 }

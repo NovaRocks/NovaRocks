@@ -378,21 +378,26 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         .await?;
                 }
             }
-            (SystemTableBinding::System, "runtime", "nodes" | "queries") => {
+            (
+                SystemTableBinding::System,
+                "runtime",
+                "nodes" | "queries" | "optimizer_rule_stats",
+            ) => {
                 let observation = self.source.runtime_metadata().ok_or_else(|| {
                     SystemTableError::Internal("runtime observation owner is not installed".into())
                 })?;
-                if request.declaration.table == "nodes" {
-                    observation
-                        .metadata
-                        .nodes(&mut batches, request, observation.capacity)
-                        .await?;
-                } else {
-                    let access = batches.access.clone();
-                    observation
-                        .metadata
-                        .queries(&mut batches, request, &access)
-                        .await?;
+                let metadata = observation.metadata;
+                match &*request.declaration.table {
+                    "nodes" => {
+                        metadata
+                            .nodes(&mut batches, request, observation.capacity)
+                            .await?
+                    }
+                    "queries" => {
+                        let access = batches.access.clone();
+                        metadata.queries(&mut batches, request, &access).await?
+                    }
+                    _ => metadata.optimizer_rules(&mut batches, request).await?,
                 }
             }
             (_, "information_schema", _) | (SystemTableBinding::System, "jdbc", _) => {

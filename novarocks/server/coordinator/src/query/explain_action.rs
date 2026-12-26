@@ -55,8 +55,39 @@ type PreparationFuture = Pin<
             > + Send,
     >,
 >;
-type DiagnosticFuture =
-    Pin<Box<dyn Future<Output = Result<Vec<String>, QueryServiceError>> + Send>>;
+type RenderProfile = Box<dyn FnOnce() -> Result<Vec<String>, QueryServiceError> + Send>;
+
+/// Waits for the diagnostic snapshot until the statement is cancelled. Dropping
+/// it drops the snapshot receiver, which stops further diagnostic retries.
+struct SnapshotWait {
+    cancelled: Pin<Box<dyn Future<Output = QueryCancellationReason> + Send>>,
+    snapshot: Pin<Box<dyn Future<Output = RenderProfile> + Send>>,
+}
+impl SnapshotWait {
+    fn new(
+        cancellation: QueryCancellationView,
+        snapshot: impl Future<Output = RenderProfile> + Send + 'static,
+    ) -> Self {
+        Self {
+            cancelled: Box::pin(async move { cancellation.cancelled().await }),
+            snapshot: Box::pin(snapshot),
+        }
+    }
+    fn poll(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<RenderProfile, QueryCancellationReason>> {
+        if let Poll::Ready(reason) = self.cancelled.as_mut().poll(cx) {
+            return Poll::Ready(Err(reason));
+        }
+        let render = std::task::ready!(self.snapshot.as_mut().poll(cx));
+        // Rendering needs the statement scope, so check once more before it.
+        Poll::Ready(match self.cancelled.as_mut().poll(cx) {
+            Poll::Ready(reason) => Err(reason),
+            Poll::Pending => Ok(render),
+        })
+    }
+}
 
 use super::{
     compiler::ExplainInput,
@@ -380,14 +411,14 @@ struct ProfileDiagnosticInput {
     ready: crate::query_execution::internal_consumer::profile::ReadyProfileComputation,
     completion: crate::query_execution::completion::PreparedQueryCompletion,
 }
-async fn make_profile_diagnostics(
-    mut input: ProfileDiagnosticInput,
-) -> Result<Vec<String>, QueryServiceError> {
+async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfile {
     let snapshot = input.ready.wait_diagnostics().await;
-    input
-        .completion
-        .complete_profile_observation(&input.ready, snapshot.as_deref().map_err(|e| *e))
-        .map_err(internal_error)
+    Box::new(move || {
+        input
+            .completion
+            .complete_profile_observation(&input.ready, snapshot.as_deref().map_err(|e| *e))
+            .map_err(internal_error)
+    })
 }
 
 struct ExplainStatementAction {
@@ -410,7 +441,10 @@ struct ExplainStatementAction {
     capacity: Option<QueryResultCapacityBinding>,
     original: OriginalComputationStart,
     execution: Option<Result<ExecutionOutputObligation, QueryExecutionError>>,
-    diagnostics: Option<DiagnosticFuture>,
+    diagnostics: Option<SnapshotWait>,
+    /// Cancelled while waiting for the snapshot. The launched read retires in
+    /// the background.
+    abandoned: bool,
     raw_result: Option<Result<Vec<String>, QueryServiceError>>,
     local: Option<OwnedLocalResult>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
@@ -677,20 +711,26 @@ impl ExplainStatementAction {
                     };
                     if let Some(ready) = ready {
                         let profile = *self.profile.take().expect("same ready Profile");
-                        self.diagnostics =
-                            Some(Box::pin(make_profile_diagnostics(ProfileDiagnosticInput {
+                        self.diagnostics = Some(SnapshotWait::new(
+                            owner.query_cancellation(),
+                            wait_profile_snapshot(ProfileDiagnosticInput {
                                 ready,
                                 completion: profile.completion,
-                            })));
+                            }),
+                        ));
                     }
                     drop(execution);
                 }
             }
         }
-        if let Some(future) = self.diagnostics.as_mut() {
-            match future.as_mut().poll(cx) {
+        if let Some(wait) = self.diagnostics.as_mut() {
+            match wait.poll(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(value) => self.raw_result = Some(value),
+                Poll::Ready(Ok(render)) => self.raw_result = Some(render()),
+                Poll::Ready(Err(reason)) => {
+                    self.abandoned = true;
+                    self.error.get_or_insert_with(|| cancellation_error(reason));
+                }
             }
             drop(self.diagnostics.take());
         }
@@ -732,7 +772,8 @@ impl ExplainStatementAction {
                 drop(self.capacity.take());
                 // A launched profile hands the same read tail to residual cleanup.
                 // Its final counter window can depend on publication of this result.
-                if self.error.is_some() || !tail.read_stage.is_launched() {
+                let launched = tail.read_stage.is_launched();
+                if !launched || (self.error.is_some() && !self.abandoned) {
                     match tail.poll_business_exit(cx) {
                         Poll::Pending | Poll::Ready(Err(_)) => return Poll::Pending,
                         Poll::Ready(Ok(())) => {}
@@ -779,7 +820,6 @@ pub(super) fn build_explain_action(
         observation,
         #[cfg(novarocks_dev_controls)]
             statement_token: _,
-        principal: _,
     } = inputs;
     let prepared_scope = scope.clone();
     #[cfg(novarocks_dev_controls)]
@@ -970,8 +1010,11 @@ async fn make_delete_explain_preparation(
                 )));
             };
             let prepared = (|| {
-                let query = delete::absorption::predicate_query(&target, statement.selection)
-                    .map_err(internal_error)?;
+                let query = delete::absorption::predicate_query(
+                    &target,
+                    statement.selection.map(Arc::unwrap_or_clone),
+                )
+                .map_err(internal_error)?;
                 let overlay = delete::absorption::original_target_explain_overlay(
                     &target, &original, reference,
                 )
@@ -1116,6 +1159,7 @@ fn build_scoped_explain(
         original: OriginalComputationStart::default(),
         execution: None,
         diagnostics: None,
+        abandoned: false,
         raw_result: None,
         local: None,
         launcher: Arc::clone(&environment.launcher),
@@ -1195,12 +1239,16 @@ mod tests {
             panic!("Local EXPLAIN cannot start backend work")
         }
     }
-    async fn statement() -> (
+    type Statement = (
         WorkloadControl,
         ResultCapacityHandle,
         GovernedQueryStatementOwner,
         novarocks_query::session_control::QuerySessionLease,
-    ) {
+    );
+    async fn statement() -> Statement {
+        statement_until(None).await
+    }
+    async fn statement_until(deadline: Option<tokio::time::Instant>) -> Statement {
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control);
         let session = service
@@ -1224,7 +1272,7 @@ mod tests {
             .begin_queued_governed_query_statement_with_result(
                 session.token(),
                 &workload.root_admission(),
-                None,
+                deadline,
                 None,
                 None,
                 ResultWindowClass::Local,
@@ -1266,6 +1314,7 @@ mod tests {
             original: OriginalComputationStart::default(),
             execution: None,
             diagnostics: None,
+            abandoned: false,
             raw_result: None,
             local: None,
             launcher: Arc::new(NoLaunch),
@@ -1380,4 +1429,6 @@ mod tests {
             novarocks_query::session_control::GovernedStatementFinishOutcome::Completed
         );
     }
+
+    mod snapshot_wait;
 }

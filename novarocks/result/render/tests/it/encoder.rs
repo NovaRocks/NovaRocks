@@ -136,6 +136,72 @@ fn single_entry_map(keys: ArrayRef, values: ArrayRef) -> ArrayRef {
 }
 
 #[test]
+fn qdigest_preserves_undecoded_bytes_and_nulls_in_scalar_and_nested_results() {
+    // CAST(X'00' AS qdigest(T)) is valid until a digest operation reads the payload.
+    for ty in [N::QDigestBigint, N::QDigestReal, N::QDigestDouble] {
+        let values: ArrayRef = Arc::new(BinaryArray::from(vec![Some([0u8].as_slice()), None]));
+        let list = ListArray::new(
+            Arc::new(Field::new("item", DataType::Binary, true)),
+            OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 2])),
+            values.clone(),
+            None,
+        );
+        let digest = field(ty, P::TrinoValue, true);
+        let fields = vec![
+            digest.clone(),
+            field(N::List(Box::new(digest)), P::TrinoValue, true),
+        ];
+        let batch = input(vec![values, Arc::new(list)]);
+        let expected = [row(br#"["AA==",["AA==",null]]"#), row(br#"[null,[]]"#)].concat();
+        assert_eq!(encode(encoder(batch, fields), 7).0, expected);
+    }
+}
+
+#[test]
+fn hyperloglog_preserves_binary_bytes_and_nulls_in_scalar_and_nested_results() {
+    // Trino 484 approx_set(BIGINT '7'). Presentation does not decode the sketch.
+    let sketch = b"\x02\x0c\x01\x00\x81\x29\xe1\x30".as_slice();
+    check_binary_sketch(N::HyperLogLog, sketch, "AgwBAIEp4TA=");
+}
+
+#[test]
+fn tdigest_preserves_public_bytes_and_nulls_in_scalar_and_nested_results() {
+    // Trino 484 tdigest_agg(7e0).
+    let mut sketch = vec![0];
+    for value in [7.0_f64, 7.0, 100.0, 1.0] {
+        sketch.extend_from_slice(&value.to_le_bytes());
+    }
+    sketch.extend_from_slice(&1_i32.to_le_bytes());
+    sketch.extend_from_slice(&7.0_f64.to_le_bytes());
+    sketch.extend_from_slice(&1.0_f64.to_le_bytes());
+    check_binary_sketch(
+        N::TDigest,
+        &sketch,
+        "AAAAAAAAABxAAAAAAAAAHEAAAAAAAABZQAAAAAAAAPA/AQAAAAAAAAAAABxAAAAAAAAA8D8=",
+    );
+}
+
+fn check_binary_sketch(ty: N, sketch: &[u8], base64: &str) {
+    let values: ArrayRef = Arc::new(BinaryArray::from(vec![Some(sketch), None]));
+    let list = ListArray::new(
+        Arc::new(Field::new("item", DataType::Binary, true)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 2])),
+        values.clone(),
+        None,
+    );
+    let digest = field(ty, P::TrinoValue, true);
+    let fields = vec![
+        digest.clone(),
+        field(N::Binary, P::TrinoValue, true),
+        field(N::List(Box::new(digest)), P::TrinoValue, true),
+    ];
+    let batch = input(vec![values.clone(), values, Arc::new(list)]);
+    let first = format!(r#"["{base64}","{base64}",["{base64}",null]]"#);
+    let expected = [row(first.as_bytes()), row(br#"[null,null,[]]"#)].concat();
+    assert_eq!(encode(encoder(batch, fields), 7).0, expected);
+}
+
+#[test]
 fn bounded_varchar_values_write_the_evaluated_text_in_nested_json() {
     let text = format!("-1{}", "0".repeat(63));
     let values: ArrayRef = Arc::new(StringViewArray::from(vec![text.as_str()]));

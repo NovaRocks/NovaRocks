@@ -167,7 +167,6 @@ impl NodeExecutionCore {
             record.output = output;
         }
         record.outcome_received = true;
-        record.normal_close_validated = outcome.normal_close_validated;
         if let Some(memory) = outcome.final_memory {
             record.resources = record.resources.with_memory_report(memory);
         }
@@ -374,19 +373,17 @@ impl TaskRecord {
         Ok(())
     }
 
+    /// A Task that was never installed has no input that anyone could reach.
     fn retirement(&self, aborting: bool) -> TaskIngressRetirement {
-        match self.published.state() {
-            TaskState::Failed if self.installed => TaskIngressRetirement::PreserveFailureStop,
-            state
-                if self.installed
-                    && self.normal_close_validated
-                    && !aborting
-                    && (state == TaskState::Finished
-                        || (state == TaskState::Canceled && !self.must_drain)) =>
-            {
-                TaskIngressRetirement::PreserveNormalClose
-            }
-            _ => TaskIngressRetirement::Remove,
+        let ended_normally = match self.published.state() {
+            TaskState::Finished => true,
+            TaskState::Canceled => !self.must_drain,
+            _ => false,
+        };
+        if self.installed && !aborting && ended_normally {
+            TaskIngressRetirement::NormalClose
+        } else {
+            TaskIngressRetirement::FailureStop
         }
     }
 }

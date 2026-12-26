@@ -528,7 +528,6 @@ pub enum ValidatedPositionSource {
 
 #[derive(Clone, Debug)]
 pub struct ValidatedClosure {
-    pub domain: Arc<ReadDomain>,
     pub position: ValidatedPositionSource,
     pub equality: Vec<Arc<DeleteFact>>,
 }
@@ -538,19 +537,12 @@ pub struct ValidatedClosure {
 /// repairs a mixed closure, re-plans statistics, or silently drops a member
 /// that fails scope/sequence/target binding. Exact normalized recall is safe.
 pub fn validate_normalized_closure(
-    expected_domain: &ReadDomain,
-    received_domain: Arc<ReadDomain>,
+    domain: &ReadDomain,
     data: &DataFileFact,
     members: impl IntoIterator<Item = Arc<DeleteFact>>,
 ) -> Result<ValidatedClosure> {
-    if expected_domain != received_domain.as_ref() {
-        return Err(Error::new(
-            Kind::DomainMismatch,
-            "delete closure does not belong to the pinned read domain",
-        ));
-    }
-    let schema = received_domain.endpoint().schema()?;
-    let partition_bindings = received_domain.endpoint().bind_partition_specs()?;
+    let schema = domain.endpoint().schema()?;
+    let partition_bindings = domain.endpoint().bind_partition_specs()?;
     validate_partition_binding(&partition_bindings, data.partition())?;
     let mut seen = HashSet::new();
     let mut validated_groups = HashSet::new();
@@ -597,9 +589,5 @@ pub fn validate_normalized_closure(
         (None, false) => ValidatedPositionSource::Files(positions),
         (None, true) => ValidatedPositionSource::None,
     };
-    Ok(ValidatedClosure {
-        domain: received_domain,
-        position,
-        equality,
-    })
+    Ok(ValidatedClosure { position, equality })
 }

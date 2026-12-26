@@ -2090,6 +2090,7 @@ mod original_stage_tests {
                 &captured,
                 current_database,
                 &query,
+                novarocks_sql::compiler::CheckSubject::Statement,
                 sealed.metadata(),
                 sealed.clone(),
                 crate::application::test_constant_policy(),

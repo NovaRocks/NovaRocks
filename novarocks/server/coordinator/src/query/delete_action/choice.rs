@@ -231,7 +231,7 @@ impl DeleteChoice {
                 let mut completed = None;
                 let _ = job.take_completed_value_in(&mut completed);
                 let closed = if job.actual_exit_observed() {
-                    !job.source_drop_unproven() && !job.input_or_value_retained()
+                    !job.input_or_value_retained()
                 } else {
                     job.withdraw_unpublished()
                 };
@@ -363,6 +363,10 @@ impl GovernedStatementAction for DeleteChoice {
                 self.facts_closed = true;
             }
             let choice = self.chosen.take().expect("DELETE prefix produced a choice");
+            let choice = choice.and_then(|decision| match owner.query_cancellation().reason() {
+                Some(reason) => Err(cancellation_error(reason)),
+                None => Ok(decision),
+            });
             match choice {
                 Err(error) => self.answer = Some(Err(error)),
                 Ok((_, DeletePath::Empty)) => {

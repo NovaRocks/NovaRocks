@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_scalar_types::FunctionValueType;
+use crate::analysis::expr_identity::{expression_can_share_evaluation, typed_expr_semantically_eq};
+use crate::compiler::SqlCompileError;
+use novarocks_scalar_types::{FunctionValueType, PureCompileControl};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::*;
@@ -27,70 +30,30 @@ use crate::planner::payload::*;
 
 use super::output::plan_output_columns;
 
-/// Check if an expression contains any WindowCall.
 /// Build Window + Project nodes if the projection contains window functions,
 /// otherwise just a Project node.
 pub(super) fn build_window_and_project(
     input: LogicalPlanNode,
     project_items: Vec<ProjectItem>,
     factory: &mut ColumnRefFactory,
-) -> Result<LogicalPlanNode, String> {
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
     let project_items = dedup_project_item_output_ids(project_items, factory)?;
     let has_window = project_items.iter().any(|item| has_window_call(&item.expr));
     if has_window {
         let mut output_columns = plan_output_columns(&input)?;
-        let (window_exprs, rewritten_items) =
+        let input_width = output_columns.len();
+        let (mut window_exprs, rewritten_items) =
             extract_window_calls(&project_items, &mut output_columns, factory);
-        // The analytic operator requires input sorted by (partition_by, order_by).
-        // Insert a Sort node before the Window node using the first window
-        // function's sort keys.  When window functions have different
-        // partition/order signatures, `build_distributed_plan` splits them into
-        // separate Sort + Analytic nodes in planner/distributed/build/lowering.rs.
-        let first_win = &window_exprs[0];
-        let mut sort_items = Vec::new();
-        for p in &first_win.partition_by {
-            sort_items.push(SortItem {
-                expr: p.clone(),
-                asc: true,
-                nulls_first: true,
-            });
-        }
-        for ob in &first_win.order_by {
-            sort_items.push(ob.clone());
-        }
-        // Tag the Sort with the window's partition columns so the optimizer
-        // can require Hash(partition_by) distribution from the child instead
-        // of forcing Gather — letting the sort run locally per analytic
-        // partition. This mirrors StarRocks's
-        // `TSortNode.analytic_partition_exprs` mechanism.
-        let analytic_partition_by = first_win.partition_by.clone();
-        let input_already_ordered =
-            logical_plan_satisfies_window_ordering(&input, &sort_items, &analytic_partition_by);
-        let sorted_input = if sort_items.is_empty() || input_already_ordered {
-            input
-        } else {
-            LogicalPlanNode::new(
-                LogicalPlanKind::Sort(PlanSortNode {
-                    items: sort_items,
-                    analytic_partition_by,
-                    output_columns: vec![],
-                    offset: None,
-                    partition_limit: None,
-                    topn_type: None,
-                }),
-                vec![input],
-                None,
-            )
-        };
-
-        let windowed = LogicalPlanNode::new(
-            LogicalPlanKind::Window(PlanWindowNode {
-                window_exprs,
-                output_columns,
-            }),
-            vec![sorted_input],
-            None,
-        );
+        let input = project_window_inputs(
+            input,
+            &mut window_exprs,
+            &mut output_columns,
+            input_width,
+            factory,
+            control,
+        )?;
+        let windowed = build_groups(input, window_exprs, output_columns)?;
         Ok(LogicalPlanNode::new(
             LogicalPlanKind::Project(PlanProjectNode {
                 items: rewritten_items,
@@ -113,6 +76,104 @@ pub(super) fn build_window_and_project(
     }
 }
 
+/// Column ordinals are local to this SELECT and assigned before reordering.
+/// A frame belongs to a call, so it cannot split calls sharing one row order.
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct WindowGroup {
+    singleton: bool,
+    partition: Vec<usize>,
+    order: Vec<(usize, bool, bool)>,
+}
+
+// Design: ADR-0406 (docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)
+fn build_groups(
+    mut input: LogicalPlanNode,
+    calls: Vec<(WindowExpr, WindowKeySources)>,
+    mut columns: Vec<OutputColumn>,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let outputs = columns.split_off(columns.len() - calls.len());
+    let constants: std::collections::HashSet<_> = match &input.kind {
+        LogicalPlanKind::Project(project) => project
+            .items
+            .iter()
+            .filter(|item| item.expr.is_constant_value())
+            .map(|item| item.output_column_id)
+            .collect(),
+        _ => Default::default(),
+    };
+    let mut ordinals = HashMap::new();
+    let mut ordinal = |expr: &TypedExpr| -> Result<usize, SqlCompileError> {
+        let ExprKind::ColumnRef { column_id, .. } = &expr.kind else {
+            return Err("window key is missing its projected input".into());
+        };
+        let next = ordinals.len();
+        Ok(*ordinals.entry(*column_id).or_insert(next))
+    };
+    let mut groups = BTreeMap::new();
+    for ((call, _), output) in calls.into_iter().zip(outputs) {
+        let group = WindowGroup {
+            singleton: call
+                .partition_by
+                .iter()
+                .all(|key| matches!(key.value_type.data_type(), arrow::datatypes::DataType::Null) || matches!(key.kind, ExprKind::ColumnRef { column_id, .. } if constants.contains(&column_id))),
+            partition: call
+                .partition_by
+                .iter()
+                .map(&mut ordinal)
+                .collect::<Result<_, _>>()?,
+            order: call
+                .order_by
+                .iter()
+                .map(|key| {
+                    Ok::<_, SqlCompileError>((ordinal(&key.expr)?, key.asc, key.nulls_first))
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        groups
+            .entry(group)
+            .or_insert_with(Vec::new)
+            .push((call, output));
+    }
+    for group in groups.into_values() {
+        let (window_exprs, results): (Vec<_>, Vec<_>) = group.into_iter().unzip();
+        let first = &window_exprs[0];
+        let partition = &first.partition_by;
+        let items = partition
+            .iter()
+            .map(|expr| SortItem {
+                expr: expr.clone(),
+                asc: true,
+                nulls_first: true,
+            })
+            .chain(first.order_by.iter().cloned())
+            .collect::<Vec<_>>();
+        if !items.is_empty() && !logical_plan_satisfies_window_ordering(&input, &items, partition) {
+            input = LogicalPlanNode::new(
+                LogicalPlanKind::Sort(PlanSortNode {
+                    items,
+                    analytic_partition_by: partition.clone(),
+                    output_columns: vec![],
+                    offset: None,
+                    partition_limit: None,
+                    topn_type: None,
+                }),
+                vec![input],
+                None,
+            );
+        }
+        columns.extend(results);
+        input = LogicalPlanNode::new(
+            LogicalPlanKind::Window(PlanWindowNode {
+                window_exprs,
+                output_columns: columns.clone(),
+            }),
+            vec![input],
+            None,
+        );
+    }
+    Ok(input)
+}
+
 fn dedup_project_item_output_ids(
     mut project_items: Vec<ProjectItem>,
     factory: &mut ColumnRefFactory,
@@ -133,6 +194,162 @@ fn dedup_project_item_output_ids(
         seen.insert(item.output_column_id);
     }
     Ok(project_items)
+}
+
+/// Sort, peer detection and RANGE arithmetic must all read the same
+/// evaluation, even for a volatile named key.
+fn project_window_inputs(
+    input: LogicalPlanNode,
+    windows: &mut [(WindowExpr, WindowKeySources)],
+    output: &mut Vec<OutputColumn>,
+    input_width: usize,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let mut computed: Vec<ProjectItem> = Vec::new();
+    // Named keys are the same occurrence even when volatile. Independent
+    // occurrences additionally require a shareable evaluation in this scope.
+    let mut named = HashMap::<(_, usize), usize>::new();
+    let mut reusable = Vec::<usize>::new();
+    let mut project_input = |key: &mut TypedExpr,
+                             label: &str,
+                             source: Option<(&std::sync::Arc<()>, usize)>|
+     -> Result<(), SqlCompileError> {
+        let source = source.map(|(id, index)| (std::sync::Arc::as_ptr(id), index));
+        let mut existing = source.and_then(|id| named.get(&id).copied());
+        if existing.is_none() && label == "key" && expression_can_share_evaluation(key, control)? {
+            for &index in &reusable {
+                if typed_expr_semantically_eq(&computed[index].expr, key, control)? {
+                    existing = Some(index);
+                    break;
+                }
+            }
+            if existing.is_none() {
+                reusable.push(computed.len());
+            }
+        }
+        if let Some(id) = source {
+            named.insert(id, existing.unwrap_or(computed.len()));
+        }
+        if let Some(index) = existing {
+            let item = &computed[index];
+            key.kind = ExprKind::ColumnRef {
+                column_id: item.output_column_id,
+                qualifier: None,
+                column: item.output_name.clone(),
+            };
+            return Ok(());
+        }
+        let name = format!("__window_{label}_{}", computed.len());
+        let column_id = factory.create(None, name.clone(), key.value_type.clone());
+        let projected = TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id,
+                qualifier: None,
+                column: name.clone(),
+            },
+            value_type: key.value_type.clone(),
+        };
+        computed.push(ProjectItem {
+            expr: std::mem::replace(key, projected),
+            output_name: name,
+            output_column_id: column_id,
+        });
+        Ok(())
+    };
+    for (window, sources) in windows {
+        for (i, key) in window.partition_by.iter_mut().enumerate() {
+            if !matches!(key.kind, ExprKind::ColumnRef { .. }) {
+                project_input(key, "key", sources.partition.as_ref().map(|s| (s, i)))?;
+            }
+        }
+        for (i, item) in window.order_by.iter_mut().enumerate() {
+            if !matches!(item.expr.kind, ExprKind::ColumnRef { .. }) {
+                project_input(
+                    &mut item.expr,
+                    "key",
+                    sources.order.as_ref().map(|s| (s, i)),
+                )?;
+            }
+        }
+        if let Some(frame) = &mut window.window_frame {
+            for bound in [&mut frame.start, &mut frame.end] {
+                let (WindowBound::Preceding(offset) | WindowBound::Following(offset)) = bound
+                else {
+                    continue;
+                };
+                if let novarocks_scalar_types::WindowFrameOffset::Range {
+                    boundary,
+                    comparison_key,
+                } = offset
+                {
+                    let [key] = window.order_by.as_slice() else {
+                        return Err("missing RANGE key".into());
+                    };
+                    let ExprKind::FunctionCall { args, .. } = &mut boundary.kind else {
+                        return Err("missing RANGE arithmetic".into());
+                    };
+                    let [left, distance] = &mut args[..] else {
+                        return Err("expected two RANGE operands".into());
+                    };
+                    // A strict arithmetic call can skip its second argument when
+                    // the sort key is NULL. Validate the offset independently so
+                    // even a NULL peer group observes invalid frame distances.
+                    project_input(distance, "distance", None)?;
+                    replace_range_key(left, &key.expr)?;
+                    replace_range_key(comparison_key, &key.expr)?;
+                }
+            }
+        }
+    }
+    if computed.is_empty() {
+        return Ok(input);
+    }
+    let mut items = output[..input_width]
+        .iter()
+        .map(|column| ProjectItem {
+            expr: TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: column.column_id,
+                    qualifier: None,
+                    column: column.name.clone(),
+                },
+                value_type: column.value_type.clone(),
+            },
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+        })
+        .collect::<Vec<_>>();
+    output.splice(
+        input_width..input_width,
+        computed.iter().map(|item| OutputColumn {
+            column_id: item.output_column_id,
+            name: item.output_name.clone(),
+            value_type: item.expr.value_type.clone(),
+            is_internal: true,
+        }),
+    );
+    items.extend(computed);
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items,
+            output_qualifier: None,
+        }),
+        vec![input],
+        None,
+    ))
+}
+
+/// Preserve the independently selected coercion of each key use.
+fn replace_range_key(mut operand: &mut TypedExpr, key: &TypedExpr) -> Result<(), String> {
+    while operand.value_type != key.value_type {
+        let ExprKind::Cast { expr, .. } = &mut operand.kind else {
+            return Err("unexpected RANGE key coercion".into());
+        };
+        operand = expr;
+    }
+    *operand = key.clone();
+    Ok(())
 }
 
 fn logical_plan_satisfies_window_ordering(
@@ -217,7 +434,7 @@ fn extract_window_calls(
     items: &[ProjectItem],
     output_columns: &mut Vec<OutputColumn>,
     factory: &mut ColumnRefFactory,
-) -> (Vec<WindowExpr>, Vec<ProjectItem>) {
+) -> (Vec<(WindowExpr, WindowKeySources)>, Vec<ProjectItem>) {
     let mut window_exprs = Vec::new();
     let mut rewritten = Vec::new();
 
@@ -296,11 +513,12 @@ fn rewrite_window_calls(
     expr: &TypedExpr,
     base_name: &str,
     output_ids: &mut WindowOutputIdAllocator<'_>,
-    window_exprs: &mut Vec<WindowExpr>,
+    window_exprs: &mut Vec<(WindowExpr, WindowKeySources)>,
     counter: &mut usize,
 ) -> TypedExpr {
     match &expr.kind {
         ExprKind::WindowCall {
+            key_sources,
             name,
             args,
             distinct,
@@ -331,21 +549,24 @@ fn rewrite_window_calls(
             };
             let output_column_id = output_ids.allocate(&win_output_name, &expr.value_type);
 
-            window_exprs.push(WindowExpr {
-                name: name.clone(),
-                args: args.clone().into_inner(),
-                distinct: *distinct,
-                binding: binding.clone(),
-                function_order_by,
-                aggregate_binding: aggregate_binding.clone(),
-                partition_by: partition_by.clone().into_inner(),
-                order_by: order_by.clone().into_inner(),
-                window_frame: window_frame.clone(),
-                result_type: expr.value_type.data_type().clone(),
-                output_name: win_output_name.clone(),
-                output_column_id,
-                ignore_nulls: *ignore_nulls,
-            });
+            window_exprs.push((
+                WindowExpr {
+                    name: name.clone(),
+                    args: args.clone().into_inner(),
+                    distinct: *distinct,
+                    binding: binding.clone(),
+                    function_order_by,
+                    aggregate_binding: aggregate_binding.clone(),
+                    partition_by: partition_by.clone().into_inner(),
+                    order_by: order_by.clone().into_inner(),
+                    window_frame: window_frame.as_deref().cloned(),
+                    result_type: expr.value_type.data_type().clone(),
+                    output_name: win_output_name.clone(),
+                    output_column_id,
+                    ignore_nulls: *ignore_nulls,
+                },
+                key_sources.clone(),
+            ));
             TypedExpr {
                 kind: ExprKind::ColumnRef {
                     column_id: output_column_id,

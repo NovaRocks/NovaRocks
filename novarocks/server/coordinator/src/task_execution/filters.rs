@@ -21,7 +21,10 @@ use crate::{
     rpc::task_result_transport::{
         DynamicFilterRead as HostRead, DynamicFilterReadError, RpcTaskResultTransport,
     },
-    runtime_filter::feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
+    runtime_filter::{
+        feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
+        scan_inquiry::{ScanAnswer, ScanInquiry},
+    },
     task_execution::error::{TaskExecutionError, project_task_error},
 };
 use novarocks_attempt::{
@@ -44,6 +47,8 @@ use std::{
 pub(crate) struct FilterResult {
     pub(crate) fact: ExecutorFact,
     pub(crate) cause: Option<(HostFailureRef, TaskExecutionError)>,
+    /// What the admission changed for scans that still asked.
+    pub(crate) answers: Vec<ScanAnswer>,
 }
 
 struct Ready {
@@ -190,6 +195,7 @@ impl DynamicFilters {
                 result,
             },
             cause,
+            answers: Vec::new(),
         }
     }
 
@@ -202,6 +208,7 @@ impl DynamicFilters {
         task: TaskIdentity,
         version: DomainVersion,
         payload: PayloadRef,
+        inquiries: &[ScanInquiry],
     ) -> FilterResult {
         let ready = {
             let mut held = self.ready.lock().expect("dynamic filter payload");
@@ -234,6 +241,13 @@ impl DynamicFilters {
                 request,
                 task,
                 result,
+            },
+            answers: match admitted {
+                Ok(()) => inquiries
+                    .iter()
+                    .map(|inquiry| inquiry.answer(&self.feedback))
+                    .collect(),
+                Err(_) => Vec::new(),
             },
             cause: admitted.err().map(|error| (failure, error)),
         }

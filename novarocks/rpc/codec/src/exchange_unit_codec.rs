@@ -108,7 +108,6 @@ pub enum DecodedExchangeDeliveryOutcome {
 pub enum ExchangeDemandOperation {
     Backlog(ExchangeBacklog),
     TerminalEnd(ExchangeEnd),
-    StopSender,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -526,7 +525,6 @@ pub fn decode_stream_state(
             custody_through: value.custody_through,
             credit_end_offset: value.credit_end_offset,
             observed_end_sequence,
-            sender_stopped: value.sender_stopped,
             receiver_closed,
         },
     })
@@ -541,7 +539,6 @@ pub fn encode_stream_state(value: DecodedExchangeStreamState) -> wire::ExchangeS
             .facts
             .observed_end_sequence
             .map(ExchangeUnitSequence::get),
-        sender_stopped: value.facts.sender_stopped,
         receiver_closed: value.facts.receiver_closed.map(encode_receiver_close),
     }
 }
@@ -679,9 +676,6 @@ pub fn decode_demand_request(
                     entry_path.field("terminal_end"),
                 )?)
             }
-            wire::exchange_demand_entry::Operation::StopSender(_) => {
-                ExchangeDemandOperation::StopSender
-            }
         };
         entries.push(DecodedExchangeDemandEntry { stream, operation });
     }
@@ -706,11 +700,6 @@ pub fn encode_demand_request(
                     }
                     ExchangeDemandOperation::TerminalEnd(end) => {
                         wire::exchange_demand_entry::Operation::TerminalEnd(encode_end(*end))
-                    }
-                    ExchangeDemandOperation::StopSender => {
-                        wire::exchange_demand_entry::Operation::StopSender(
-                            wire::StopExchangeSender {},
-                        )
                     }
                 }),
             })

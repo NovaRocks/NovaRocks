@@ -11,14 +11,15 @@ partially-supersedes:
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 related:
   - "ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md"
+  - "ADR-0399-let-the-execution-writer-own-split-assignment.md"
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-24 split placement, queue window size and independent target sealing"
   - "reference: Trino 2162c006a71, UniformNodeSelector, SourcePartitionedScheduler, HttpRemoteTask, NodeSchedulerConfig"
 code-anchors:
-  - "novarocks/server/coordinator/src/query_execution/split_assignment/scheduler.rs (SplitAssignmentScheduler::drive_delivery, place_suffixes, send_updates, can_fetch)"
+  - "novarocks/server/coordinator/src/query_execution/split_assignment/scheduler.rs (SplitAssignmentScheduler::advance, place_suffixes, issue_updates, can_fetch)"
   - "novarocks/server/coordinator/src/query_execution/split_assignment/scheduler/target.rs (TargetScan)"
-  - "novarocks/server/coordinator/src/query_execution/split_assignment_round.rs (SplitAssignmentPump)"
+  - "novarocks/server/coordinator/src/coordination/writer/splits.rs (SplitSupply::advance)"
 ---
 
 ## 问题

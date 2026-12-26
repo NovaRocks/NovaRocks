@@ -18,9 +18,8 @@
 //! Passive messages exchanged by the logical execution and attempt cores.
 
 use crate::{
-    AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceMode,
-    AttemptRootProjection, AttemptStopReason, ExecutionFailure, MonotonicInstant,
-    RuntimeFilterDiagnostic,
+    AttemptActivationIdentity, AttemptConvergenceMode, AttemptRootProjection, AttemptStopReason,
+    ExecutionFailure, MonotonicInstant,
 };
 use novarocks_execution_types::{AbortCause, NodeExecutionState, TaskIdentity};
 
@@ -90,8 +89,6 @@ pub enum LogicalToAttemptBody {
     BeginConvergence {
         mode: AttemptConvergenceMode,
         remote_deadline: MonotonicInstant,
-        computation_ready: Option<AttemptComputationCut>,
-        retain_diagnostics: bool,
     },
 }
 
@@ -112,12 +109,8 @@ pub enum AttemptToLogicalBody {
         result: Result<(), ExecutionFailure>,
     },
     AttemptTerminal(AttemptTerminal),
-    /// The original computation profile has been published. Lifecycle RF
-    /// telemetry has its own observers and is not this acknowledgement.
-    DiagnosticsPublished,
     ConvergenceProgress {
         local_exited: bool,
         closure: Option<RemoteClosure>,
-        lifecycle_runtime_filters: Option<std::sync::Arc<RuntimeFilterDiagnostic>>,
     },
 }

@@ -9,6 +9,12 @@ partially-superseded-by:
   - id: ADR-0383
     scope: "Default keepalive values in decision 3 and subscription expansion in decision 4. Keep liveness per node execution, grouped connections, withdrawable waits and the pre-submission check."
     link: "ADR-0383-keep-status-subscriptions-on-fixed-connections.md"
+  - id: ADR-0396
+    scope: "The sealed Root read in rule 5 as a condition of normal Release. Keep the other release conditions and edge withdrawal."
+    link: "ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md"
+  - id: ADR-0401
+    scope: "Only the diagnostic window and the single send of GetFinalNodeExecutionInfo in decision 6. Keep when a node can be read, the shared contribution and independent delivery."
+    link: "ADR-0401-collect-final-statistics-in-one-job-per-execution.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."

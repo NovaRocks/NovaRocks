@@ -150,7 +150,6 @@ impl Preparation {
             observe(&installation)?;
         }
         let installation = installation?;
-        host.capabilities.install(descriptor.clone())?;
         let runtime = self.endpoints.runtime();
         #[cfg(novarocks_dev_controls)]
         let injected = host.claim_execution_failure(descriptor.identity(), &runtime)?;
@@ -178,7 +177,7 @@ struct Rollback {
 }
 
 impl Rollback {
-    /// Stop the runtime and withdraw the receiver before anything is destroyed.
+    /// Stop the runtime and its inputs before anything is destroyed.
     fn begin(preparation: &Preparation, child: &PreparedResources) -> ResourceRollback {
         let Endpoints { host, descriptor } = preparation.endpoints.as_ref();
         if let Some(runtime) = host.task_runtime(descriptor.identity()) {
@@ -188,11 +187,7 @@ impl Rollback {
                     novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted,
                 );
             }
-            // Revoke peer admission before disposing any receiver.
-            if let Err(error) = host.retire_task_receiver(descriptor, TaskIngressRetirement::Remove)
-            {
-                tracing::warn!(task=%descriptor.identity(), %error, "Task rollback failed to retire its receiver");
-            }
+            host.close_task_inputs(descriptor, EndpointClose::FailureStop);
         }
         child.begin_rollback()
     }
@@ -276,21 +271,6 @@ impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
             #[cfg(any(test, novarocks_dev_controls))]
             None,
         )
-    }
-    fn close_node_execution_admission(&self, node: NodeExecutionRef) {
-        self.capabilities.close_node_execution(node);
-    }
-
-    fn abort_node_execution_admission(&self, node: NodeExecutionRef) {
-        self.capabilities.abort_node_execution(node);
-    }
-
-    fn forget_node_execution_admission(&self, node: NodeExecutionRef) {
-        self.capabilities.forget_node_execution(node);
-    }
-
-    fn retains_normal_close(&self, node: NodeExecutionRef) -> bool {
-        self.capabilities.retains_normal_close(node)
     }
 }
 
@@ -422,20 +402,16 @@ impl PreparedTask for Prepared {
             TerminationDetail::Canceled(_) => None,
         };
         if let Some(source) = source
-            && let Some(receiver) = runtime
-                .exchange_retirement
-                .lock()
-                .expect(DORMANT_LOCK)
-                .as_ref()
+            && let Some(exchange) = runtime.exchange.lock().expect(DORMANT_LOCK).as_ref()
         {
-            receiver.stop_construction(source);
+            exchange.stop_construction(source);
         }
         runtime.stop.request_stop();
         self.control.stop_observable().notify_observers();
     }
 
     fn retire_execution(&self, stopped: StoppedExecution) -> ExecutionOutcome {
-        let Endpoints { host, descriptor } = self.endpoints.as_ref();
+        let host = &self.endpoints.host;
         let runtime = self.endpoints.runtime();
         runtime.preparation.observe(|| {
             let kernel = self
@@ -445,7 +421,11 @@ impl PreparedTask for Prepared {
                 .take()
                 .expect("one execution retirement");
             let fact = kernel.retire(stopped);
-            let close = record_receiver_terminal(&host.capabilities, &runtime, descriptor, &fact);
+            if let LocalTaskOutcome::Failed(error) = fact.outcome()
+                && let Some(exchange) = runtime.exchange.lock().expect(DORMANT_LOCK).as_ref()
+            {
+                exchange.stop_construction(error.cause().clone());
+            }
             host.split_queues.close_attempt(runtime.attempt);
             let finalizer = runtime
                 .final_statistics
@@ -456,17 +436,9 @@ impl PreparedTask for Prepared {
             let (final_statistics, final_memory, final_split_progress) =
                 finalizer.seal_with_profile_diagnostics(fact.profile());
             runtime.execution_counter_sink.stop_sampling();
-            let mut intent = self.production(&runtime, &fact);
-            let normal_close_validated = close.is_ok();
-            if let Err(error) = close
-                && matches!(intent, TaskTerminalIntent::SuccessfulProduction { .. })
-            {
-                self.control.report_failure(error.into_failure());
-                intent = TaskTerminalIntent::FinishExistingTermination { output: None };
-            }
+            let intent = self.production(&runtime, &fact);
             ExecutionOutcome {
                 intent,
-                normal_close_validated,
                 final_memory,
                 final_split_progress,
                 final_statistics,
@@ -474,9 +446,12 @@ impl PreparedTask for Prepared {
         })
     }
 
-    fn retire_receiver(&self, mode: TaskIngressRetirement) -> Result<(), HostRejection> {
-        self.endpoints
-            .host
-            .retire_task_receiver(&self.endpoints.descriptor, mode)
+    fn retire_receiver(&self, mode: TaskIngressRetirement) {
+        let how = match mode {
+            TaskIngressRetirement::NormalClose => EndpointClose::Normal,
+            TaskIngressRetirement::FailureStop => EndpointClose::FailureStop,
+        };
+        let Endpoints { host, descriptor } = self.endpoints.as_ref();
+        host.close_task_inputs(descriptor, how);
     }
 }

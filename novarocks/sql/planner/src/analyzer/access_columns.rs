@@ -33,7 +33,8 @@ use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 pub enum CheckSubject {
     #[default]
     Statement,
-    Owner(novarocks_access_control::AccessSubject),
+    /// A definition starts with its caller or enters a definer with resolved groups.
+    Explicit(novarocks_access_control::AccessSubject),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -60,7 +61,7 @@ impl CheckSubject {
                         view.identity.fqn()
                     ))
                 })?;
-                Ok(Some(Self::Owner(identity.clone())))
+                Ok(Some(Self::Explicit(identity.clone())))
             }
         }
     }
@@ -73,7 +74,7 @@ impl CheckSubject {
             Self::Statement => settings
                 .statement_session()
                 .map(StatementSessionEnvironment::connector_identity),
-            Self::Owner(owner) => Some(owner),
+            Self::Explicit(subject) => Some(subject),
         }
     }
 
@@ -166,6 +167,8 @@ pub(crate) struct AccessColumns {
     generated_targets: Vec<usize>,
     views: Vec<ViewFrame>,
     ordinary_table: bool,
+    /// The identity in effect outside every view body.
+    root: CheckContext,
 }
 
 impl AccessColumns {
@@ -177,6 +180,18 @@ impl AccessColumns {
 
     pub(crate) fn reads_ordinary_table(&self) -> bool {
         self.ordinary_table
+    }
+
+    /// Records outside view bodies carry `subject`. They are not delegated:
+    /// the subject reads its own query.
+    pub(super) fn starting_as(subject: CheckSubject) -> Self {
+        Self {
+            root: CheckContext {
+                subject,
+                delegated: false,
+            },
+            ..Self::default()
+        }
     }
 
     pub(super) fn bind<'a>(
@@ -217,8 +232,8 @@ impl AccessColumns {
     pub(super) fn context(&self) -> CheckContext {
         self.views
             .last()
-            .map(|frame| frame.context.clone())
-            .unwrap_or_default()
+            .map_or(&self.root, |frame| &frame.context)
+            .clone()
     }
 
     pub(super) fn argument_settings(&self) -> Option<&SqlSemanticSettings> {

@@ -51,6 +51,11 @@ pub(crate) fn sql_logical_projection(
         V::Uuid => Some(S::Uuid),
         V::Object => Some(S::Object),
         V::Percentile => Some(S::Percentile),
+        V::HyperLogLog => Some(S::HyperLogLog),
+        V::QDigestBigint => Some(S::QDigestBigint),
+        V::QDigestReal => Some(S::QDigestReal),
+        V::QDigestDouble => Some(S::QDigestDouble),
+        V::TDigest => Some(S::TDigest),
         V::Physical => None,
     }
 }
@@ -867,46 +872,33 @@ fn is_constant_expr(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(_))
 }
 
-/// Freeze execution flags using the original NULL placement rule. Undefined
-/// remains an AST fact; this conversion does not rewrite it to a default enum.
+/// NULL placement defaults to LAST for every SQL ORDER BY, in either direction.
 pub(super) fn sort_item_flags(item: &ast::SortItem) -> (bool, bool) {
-    let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
-    let nulls_first = sort_item_explicit_nulls(item).unwrap_or(ascending);
-    (ascending, nulls_first)
-}
-
-/// A Trino window orders NULLs last in either direction unless stated explicitly.
-pub(super) fn window_sort_item_flags(item: &ast::SortItem) -> (bool, bool) {
-    let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
-    (ascending, sort_item_explicit_nulls(item).unwrap_or(false))
-}
-
-fn sort_item_explicit_nulls(item: &ast::SortItem) -> Option<bool> {
-    match item.null_ordering {
-        ast::NullOrdering::First => Some(true),
-        ast::NullOrdering::Last => Some(false),
-        ast::NullOrdering::Undefined => None,
-    }
+    (
+        matches!(item.ordering, ast::SortOrdering::Ascending),
+        matches!(item.null_ordering, ast::NullOrdering::First),
+    )
 }
 
 fn write_ordering(item: &ast::SortItem, out: &mut DisplayOutput<'_, '_>) -> Display {
     let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
     out.append(if ascending { " ASC" } else { " DESC" })?;
-    match sort_item_explicit_nulls(item) {
-        Some(true) if !ascending => out.append(" NULLS FIRST"),
-        Some(false) if ascending => out.append(" NULLS LAST"),
-        _ => Ok(()),
+    if sort_item_flags(item).1 {
+        out.append(" NULLS FIRST")?;
     }
+    Ok(())
 }
 
 fn write_window(over: &ast::WindowSpecification, out: &mut DisplayOutput<'_, '_>) -> Display {
-    if let Some(name) = &over.existing_window_name {
-        return out.append(&name.value);
-    }
     let start = out.len();
     out.append("(")?;
     let mut separator = "";
+    if let Some(name) = &over.existing_window_name {
+        out.append(&name.value)?;
+        separator = " ";
+    }
     if !over.partition_by.is_empty() {
+        out.append(separator)?;
         out.append("PARTITION BY ")?;
         write_list(&over.partition_by, write_name, out)?;
         separator = " ";
@@ -940,13 +932,20 @@ fn write_window_frame(frame: &ast::WindowFrame, out: &mut DisplayOutput<'_, '_>)
         ast::WindowFrameUnits::Range => "RANGE ",
         ast::WindowFrameUnits::Groups => "GROUPS ",
     })?;
-    let Some(end) = &frame.end_bound else {
-        return write_window_bound(&frame.start_bound, out);
-    };
-    out.append("BETWEEN ")?;
-    write_window_bound(&frame.start_bound, out)?;
-    out.append(" AND ")?;
-    write_window_bound(end, out)
+    if let Some(end) = &frame.end_bound {
+        out.append("BETWEEN ")?;
+        write_window_bound(&frame.start_bound, out)?;
+        out.append(" AND ")?;
+        write_window_bound(end, out)?;
+    } else {
+        write_window_bound(&frame.start_bound, out)?;
+    }
+    out.append(match frame.exclusion {
+        ast::WindowFrameExclusion::NoOthers => "",
+        ast::WindowFrameExclusion::Group => " EXCLUDE GROUP",
+        ast::WindowFrameExclusion::CurrentRow => " EXCLUDE CURRENT ROW",
+        ast::WindowFrameExclusion::Ties => " EXCLUDE TIES",
+    })
 }
 
 fn write_window_bound(bound: &ast::WindowFrameBound, out: &mut DisplayOutput<'_, '_>) -> Display {

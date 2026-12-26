@@ -102,7 +102,6 @@ impl HandoffCase {
             &data,
             descriptor,
             None,
-            Duration::from_secs(1),
             Duration::from_secs(5),
         );
         let root = workload

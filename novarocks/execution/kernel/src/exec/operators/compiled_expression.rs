@@ -74,6 +74,8 @@ pub(crate) struct RuntimeKernelControl {
     #[cfg(novarocks_dev_controls)]
     task_protocol_observation: Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
     #[cfg(novarocks_dev_controls)]
+    memory_test_control: Option<Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
+    #[cfg(novarocks_dev_controls)]
     regexp_search_observed: std::sync::OnceLock<()>,
     #[cfg(test)]
     input_adapter_observer: Option<Arc<InputAdapterObserver>>,
@@ -89,6 +91,8 @@ impl RuntimeKernelControl {
             construction: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
             #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -114,6 +118,8 @@ impl RuntimeKernelControl {
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: self.memory_test_control.clone(),
+            #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: self.input_adapter_observer.clone(),
@@ -126,6 +132,7 @@ impl RuntimeKernelControl {
         #[cfg(novarocks_dev_controls)]
         {
             self.task_protocol_observation = state.task_protocol_observation.clone();
+            self.memory_test_control = state.memory_test_control.clone();
         }
     }
 
@@ -204,13 +211,17 @@ impl RuntimeKernelControl {
     }
     #[cfg(novarocks_dev_controls)]
     fn observe_regexp(&self, marker: &str, offset: usize) {
+        self.observe_regexp_boundary(marker, offset, "");
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn observe_regexp_boundary(&self, marker: &str, offset: usize, detail: &str) {
         if let Some(facts) = &self.task_protocol_observation
             && facts.observer.is_active()
         {
             let execution = facts.execution;
             let task = facts.task_key;
             facts.observer.observe(&format!(
-                "{marker} execution_id={}:{}:{} task_key={:x}:{:x} offset={offset}",
+                "{marker} execution_id={}:{}:{} task_key={:x}:{:x} offset={offset}{detail}",
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -250,6 +261,35 @@ impl KernelEvaluationControl for RuntimeKernelControl {
         Ok(())
     }
     #[cfg(novarocks_dev_controls)]
+    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+        let Some(control) = &self.memory_test_control else {
+            return false;
+        };
+        let held = std::cell::Cell::new(false);
+        control.before_search_flush(
+            offset,
+            &|| {
+                held.set(true);
+                self.observe_regexp(
+                    novarocks_observation_markers::REGEXP_SEARCH_BEFORE_FLUSH,
+                    offset,
+                );
+            },
+            &|| self.error.is_stopped(),
+        );
+        held.get()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+        self.observe_regexp_boundary(
+            novarocks_observation_markers::REGEXP_SEARCH_FLUSH_REFUSED,
+            offset,
+            &format!(" pending={pending}"),
+        );
+    }
+
+    #[cfg(novarocks_dev_controls)]
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         if self.regexp_search_observed.get().is_none()
             && self
@@ -269,6 +309,11 @@ impl KernelEvaluationControl for RuntimeKernelControl {
     #[cfg(novarocks_dev_controls)]
     fn regexp_search_stopped(&self, offset: usize) {
         self.observe_regexp(novarocks_observation_markers::REGEXP_SEARCH_STOPPED, offset);
+    }
+
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.checkpoint(0)?;
+        crate::runtime::host_clock::monotonic_seconds()
     }
 
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure> {
@@ -661,7 +706,7 @@ fn borrowed_project_root_value_type(
     }
 }
 
-fn project_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
+pub(super) fn direct_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
     let unit = program.unit(site.unit)?;
     let root = unit.root(site.root)?;
     if !matches!(
@@ -774,7 +819,7 @@ impl ProjectOperatorFactory {
                     .iter()
                     .zip(expr_slot_ids)
                     .map(|(expr, output)| {
-                        let source = project_input_ordinal(&program, *expr).and_then(|ordinal| {
+                        let source = direct_input_ordinal(&program, *expr).and_then(|ordinal| {
                             program
                                 .graph()
                                 .nodes()
@@ -984,6 +1029,22 @@ impl InputEncodingPolicy for ProjectOperator {
     }
 }
 impl TransformKernel for ProjectOperator {
+    #[cfg(novarocks_dev_controls)]
+    fn admission(
+        &self,
+        ctx: &mut DriverStep<'_>,
+        input: &crate::exec::pipeline::input::RawInput,
+    ) -> ExecutionResult<Option<crate::exec::pipeline::step::AdmissionNext>> {
+        if input.rows() == 0 {
+            return Ok(None);
+        }
+        Ok(ctx
+            .hold_memory_position(crate::runtime::memory_test_control::Position::Input(
+                input.rows(),
+            ))?
+            .map(crate::exec::pipeline::step::AdmissionNext::Wait))
+    }
+
     fn end_input(
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -1494,6 +1555,24 @@ mod controlled_wait_tests {
 #[cfg(test)]
 mod runtime_stop_source_tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn host_clock_reads_observe_the_runtime_stop_cause() {
+        let state = Arc::new(RuntimeErrorState::default());
+        let control = RuntimeKernelControl::new(state.clone());
+        let first = control.monotonic_host_seconds().unwrap();
+        assert!(control.monotonic_host_seconds().unwrap() >= first);
+        let original = ExecutionFailure::from(KernelFailure::ResourceExhausted);
+        state.set_error(original.clone());
+        let signal = control.monotonic_host_seconds().unwrap_err();
+        assert_eq!(signal, KernelFailure::Cancelled);
+        assert!(
+            control
+                .project_required_failure(signal.into())
+                .same_occurrence(&original)
+        );
+    }
 
     #[test]
     fn required_stop_projection_keeps_only_the_cause_observed_by_its_control_port() {

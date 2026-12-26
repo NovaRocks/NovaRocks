@@ -44,7 +44,9 @@ mod numeric_operators;
 mod prepared_binding;
 mod prepared_description;
 mod public_contract;
+mod public_qdigest;
 mod root_render_type;
+mod rule_statistics;
 mod set_operations;
 mod system_relation_visibility;
 mod table_changes;
@@ -56,5 +58,6 @@ mod connector_predicates;
 mod installed_domains;
 mod join_distribution;
 mod join_reordering;
+mod ordered_window;
 
 mod explain;

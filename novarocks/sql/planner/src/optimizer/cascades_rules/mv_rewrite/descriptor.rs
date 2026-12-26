@@ -1047,7 +1047,10 @@ pub(crate) fn substitute_scalar(
                 .iter()
                 .map(|key| substitute_sort_key(arena, key, defs, control))
                 .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?,
-            window_frame,
+            window_frame: window_frame
+                .as_ref()
+                .map(|frame| frame.try_map(|root| substitute_scalar(arena, *root, defs, control)))
+                .transpose()?,
             ignore_nulls,
         },
         ScalarNode::LambdaFunction { params, body } => ScalarNode::LambdaFunction {

@@ -55,7 +55,7 @@ fn install(host: &ConnectorControlHost, name: &CatalogName, id: u8, policy: Arc<
 #[tokio::test]
 async fn catalog_policy_follows_the_published_instance() {
     let host = ConnectorControlHost::new()
-        .with_system_policies(vec![Arc::new(DefaultSystemAccessControl)], true)
+        .with_system_policies(vec![Arc::new(DefaultSystemAccessControl)])
         .unwrap();
     let name = CatalogName::parse("lake").unwrap();
     let first = Arc::new(TestPolicy::default());
@@ -98,7 +98,7 @@ async fn owner_group_source_is_shared_with_the_configured_host() {
     let source = Arc::new(TestUserGroups::default());
     let host = ConnectorControlHost::new()
         .with_user_groups(source.clone())
-        .with_system_policies(vec![Arc::new(DefaultSystemAccessControl)], true)
+        .with_system_policies(vec![Arc::new(DefaultSystemAccessControl)])
         .unwrap();
     let groups = host.user_groups();
     for group in ["loaders", "sales"] {

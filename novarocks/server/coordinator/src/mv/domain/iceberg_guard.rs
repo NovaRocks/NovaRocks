@@ -29,53 +29,6 @@ use std::sync::Arc;
 
 use crate::catalog_application::resolver::ResolvedTableTarget;
 
-/// Remove this transition when owner-authorized MV execution is available.
-/// The role's configured modes cover all catalogs, including unrelated ones.
-pub(crate) const MV_DATA_UNAVAILABLE: &str =
-    "Materialized view data operations are not supported with restrictive access control";
-
-pub(crate) fn check_mv_data_operation(
-    host: &novarocks_catalog::ConnectorControlHost,
-) -> Result<(), novarocks_query::api::CommandError> {
-    if host.restrict_materialized_views() {
-        return Err(novarocks_sql::compiler::SqlCompileError::access(
-            novarocks_access_control::AccessError::NotSupported(MV_DATA_UNAVAILABLE.into()),
-            novarocks_sql_parser::SYNTHETIC,
-        )
-        .into());
-    }
-    Ok(())
-}
-
-/// Inspect only the table already retained by relation resolution. In
-/// particular a private-looking name alone does not identify managed storage.
-pub(crate) fn is_managed_storage(
-    pin: &ConnectorControlPlanningPin,
-    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
-    context: ConnectorRequestContext,
-) -> Result<bool, novarocks_sql::compiler::SqlCompileError> {
-    use super::view_read::connector_error;
-    use novarocks_connector_api::connector::document_storage::KeyedDocumentReadError;
-    if pin.binding().descriptor().connector_name.as_str() != "iceberg" {
-        return Ok(false);
-    }
-    let documents = pin
-        .derive_document_storage_lease()
-        .map_err(connector_error)?;
-    let observed = documents
-        .project_keyed_documents_from_observed(metadata, context)
-        .map_err(|error| match error {
-            KeyedDocumentReadError::Invalid(error) => connector_error(error),
-            other => novarocks_sql::compiler::SqlCompileError::CompilationSource(
-                novarocks_failure_types::SharedFailureCause::new(other),
-            ),
-        })?;
-    Ok(is_materialized_view_documents(&observed)
-        || novarocks_connector_api::connector::aggregate_state_storage_owner(&observed.slots)
-            .map_err(connector_error)?
-            .is_some())
-}
-
 /// Read-only classification from the document owner's actual managed facts.
 pub(crate) fn is_materialized_view_documents(
     view: &novarocks_connector_api::connector::KeyedDocumentView,

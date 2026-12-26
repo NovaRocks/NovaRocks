@@ -22,7 +22,8 @@ use std::sync::{Arc, OnceLock};
 mod decision;
 mod planning;
 pub use decision::{
-    FirstFailure, PublicationOperation, StatementCut, StatementDecision, StatementFailure,
+    CommandReturn, FirstFailure, PublicationOperation, StatementCut, StatementDecision,
+    StatementFailure,
 };
 
 #[derive(Default)]
@@ -159,6 +160,15 @@ impl QueryCancellationView {
 
     pub fn decision(&self) -> Option<&Arc<StatementDecision>> {
         self.decision.as_ref()
+    }
+
+    /// Internal work without a registered statement reports to nobody.
+    pub fn rule_statistics_observer(
+        &self,
+    ) -> Option<Arc<novarocks_sql::compiler::SqlRuleStatisticsObserver>> {
+        self.decision
+            .as_ref()
+            .map(StatementDecision::rule_statistics_observer)
     }
 
     /// Only registered SQL contexts carry an original publication authority.

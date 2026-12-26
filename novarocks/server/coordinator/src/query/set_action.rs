@@ -31,6 +31,7 @@ use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use crate::query_execution::planning::sql_cancellation_observation;
 use crate::query_execution::required_constant_eval::RequiredConstantInterpreter;
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
     GovernedStatementResidual, GovernedStatementVisibilitySealOutcome, StatementActionValue,
@@ -146,7 +147,7 @@ impl GovernedStatementResidual for SetTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
@@ -154,7 +155,7 @@ impl GovernedStatementResidual for SetTail {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
-        closed.map(|()| Ok(()))
+        closed.map(|()| Ok(ResidualDisposition::Retired))
     }
 }
 

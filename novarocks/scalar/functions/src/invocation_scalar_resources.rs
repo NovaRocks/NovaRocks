@@ -380,6 +380,13 @@ impl KernelEvaluationControl for GeometryControl<'_> {
         }
         result
     }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        let result = self.original.monotonic_host_seconds();
+        if result.is_err() {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        result
+    }
 }
 
 /// One bounded original diagnostic can be constructed by NULL addressing in

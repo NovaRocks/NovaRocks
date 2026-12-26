@@ -245,11 +245,12 @@ impl History {
                     end_slot_ready = true;
                 }
                 Event::LogicalSuccessPromised => {
-                    assert!(protocol_seal && end_slot_ready && !logical_success);
+                    assert!(queued_end.is_some() && !logical_success);
                     logical_success = true;
                 }
                 Event::EndQueued { receipt } => {
-                    assert!(logical_success && queued_end.replace(receipt).is_none());
+                    assert!(protocol_seal && end_slot_ready && !logical_success);
+                    assert!(queued_end.replace(receipt).is_none());
                     assert_eq!(receipts.get(&receipt), Some(&ReceiptKind::End));
                 }
                 Event::ClientEndReceived { receipt } => {
@@ -591,9 +592,10 @@ impl ResultPort {
                 LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
             )
         });
-        self.history.0.push(Event::LogicalSuccessPromised);
         let receipt = self.reserve(ReceiptKind::End, outcome, Some(effect.action));
         self.history.0.push(Event::EndQueued { receipt });
+        f.hand_off_end(effect.action);
+        self.history.0.push(Event::LogicalSuccessPromised);
         self.reply(f, token, |r| matches!(r, RelayResponse::Applied));
     }
     pub(crate) fn cancel(&mut self, f: &mut Fixture) {

@@ -29,7 +29,6 @@ INSERT INTO ${case_db}.oq8_build_big
 ANALYZE ${case_db}.oq8_probe_big;
 ANALYZE ${case_db}.oq8_build_big;
 SET SESSION cost_estimation_worker_count = 7;
--- @explain_contains=bcast_verdict=feasible
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT(*) AS cnt
 FROM ${case_db}.oq8_probe_big p
@@ -45,7 +44,6 @@ FROM ${case_db}.oq8_probe_big p
 INNER JOIN ${case_db}.oq8_build_big b ON p.k = b.k;
 
 SET SESSION cost_estimation_worker_count = 3;
--- @explain_contains=bcast_verdict=feasible
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT(*) AS cnt
 FROM ${case_db}.oq8_probe_big p

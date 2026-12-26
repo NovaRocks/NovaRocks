@@ -16,6 +16,7 @@
 // under the License.
 
 mod carrier_kind;
+mod read_retry;
 
 use super::*;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
@@ -128,7 +129,7 @@ async fn stop_latch_is_level_triggered_before_and_after_subscription() {
 fn typed_fetch_failure_preserves_original_attempt_failure() {
     let original = protocol("original root transport failure");
     let input = original.execution_failure().unwrap().clone();
-    let projected = fetch_report(RootResultFetchFailure::from_input(input.clone()));
+    let projected = fetch_report(RootResultFetchFailure::fatal(input.clone()));
     assert_eq!(projected.error, original);
     assert_eq!(projected.original_attempt_failure.as_deref(), Some(&input));
 }
@@ -136,7 +137,9 @@ fn typed_fetch_failure_preserves_original_attempt_failure() {
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_execution_types::{
     TaskIdentity,
-    root_result::{RootReadOutcome, RootReadResponse, RootResultData, RootResultReply},
+    root_result::{
+        RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData, RootResultReply,
+    },
 };
 use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileId, RootProfileV1};
 use novarocks_workload_control::{
@@ -217,8 +220,16 @@ async fn original_consumer(kind: RootOutputKind) -> (ConsumerExecutor, QueryResu
     stream.begin_schema().unwrap().complete();
     (owner, stream)
 }
+/// What one read gets instead of the next outcome.
+enum Scripted {
+    Outcome,
+    Defer,
+    Fail(RootResultFetchFailure),
+    Refuse(novarocks_execution_types::failure::FailureFact),
+}
 struct Port {
-    defer: std::sync::atomic::AtomicBool,
+    /// Consumed one per read. Reads past its end take the next outcome.
+    script: Mutex<VecDeque<Scripted>>,
     hold_second: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     requests: Mutex<Vec<(Option<u64>, u64)>>,
     outcomes: Mutex<VecDeque<RootReadOutcome>>,
@@ -226,11 +237,14 @@ struct Port {
 impl Port {
     fn new(outcomes: Vec<RootReadOutcome>) -> Arc<Self> {
         Arc::new(Self {
-            defer: false.into(),
+            script: Mutex::new(VecDeque::new()),
             hold_second: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
             outcomes: Mutex::new(outcomes.into()),
         })
+    }
+    fn script(&self, answers: impl IntoIterator<Item = Scripted>) {
+        self.script.lock().unwrap().extend(answers);
     }
     fn requests(&self) -> Vec<(Option<u64>, u64)> {
         self.requests.lock().unwrap().clone()
@@ -246,38 +260,49 @@ impl BoundedRootReadPort for Port {
             .lock()
             .unwrap()
             .push((request.wanted().map(|n| n.get()), request.consumed()));
-        let outcome = self
-            .outcomes
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(RootReadOutcome::NotReady);
+        let scripted = self.script.lock().unwrap().pop_front();
+        let outcome = || {
+            self.outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(RootReadOutcome::NotReady)
+        };
         let gate = if request.wanted() == NonZeroU64::new(2) {
             self.hold_second.lock().unwrap().take()
         } else {
             None
         };
-        let response = if self.defer.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            use novarocks_execution_types::root_result::{RootReadDeferral, RootReadDeferred};
-            RootReadResponse::Deferred(RootReadDeferred::for_request(
-                &request,
-                RootReadDeferral::Preparing,
-            ))
-        } else {
-            RootReadResponse::Reply(RootResultReply {
+        let response = match scripted {
+            Some(Scripted::Fail(failure)) => return Box::pin(std::future::ready(Err(failure))),
+            Some(Scripted::Defer) => {
+                use novarocks_execution_types::root_result::{RootReadDeferral, RootReadDeferred};
+                RootReadResponse::Deferred(RootReadDeferred::for_request(
+                    &request,
+                    RootReadDeferral::Preparing,
+                ))
+            }
+            Some(Scripted::Refuse(fact)) => {
+                RootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
+                    &request,
+                    fact,
+                    novarocks_execution_types::SafeDetail::truncating("the Worker's own refusal"),
+                )))
+            }
+            Some(Scripted::Outcome) | None => RootReadResponse::Reply(RootResultReply {
                 root_task: request.root_task(),
                 profile: request.profile(),
                 kind: request.kind(),
                 accepted_consumed: request.consumed(),
-                outcome,
-            })
+                outcome: outcome(),
+            }),
         };
         Box::pin(async move {
             if let Some(gate) = gate {
                 gate.await.unwrap();
             }
             RetainedRootReply::try_new(response, physical_guard, 64 * 1024).map_err(|_| {
-                RootResultFetchFailure::from_input(
+                RootResultFetchFailure::fatal(
                     protocol("test reply retention failed")
                         .execution_failure()
                         .unwrap()
@@ -285,12 +310,6 @@ impl BoundedRootReadPort for Port {
                 )
             })
         })
-    }
-    fn seal(
-        &self,
-        _: novarocks_execution_types::root_lifetime::RootReadSealed,
-    ) -> Result<(), QueryExecutionError> {
-        Ok(())
     }
 }
 struct Source {
@@ -357,6 +376,7 @@ fn binding(window: &OriginalWindow, port: Arc<Port>, kind: RootOutputKind) -> Ro
         .unwrap(),
         window: window.window.retain_alias(),
         max_wait: Duration::from_millis(1),
+        error_window: Duration::from_secs(60),
     }
 }
 fn rows(sequence: u64, body: &'static [u8], end: Option<(u64, u64)>) -> RootReadOutcome {
@@ -950,7 +970,7 @@ fn failure_wrapper_preserves_unsupported_task_site_and_stop_observation() {
             phase: TaskFailurePhase::Preparation,
         },
     );
-    let projected = fetch_report(RootResultFetchFailure::from_input(original.clone()));
+    let projected = fetch_report(RootResultFetchFailure::fatal(original.clone()));
     assert_eq!(
         projected.original_attempt_failure.as_deref(),
         Some(&original)
@@ -961,7 +981,7 @@ fn failure_wrapper_preserves_unsupported_task_site_and_stop_observation() {
         novarocks_execution_types::SafeDetail::truncating("original authority stopped"),
         ExecutionFailureSite::Coordinator,
     );
-    let projected = fetch_report(RootResultFetchFailure::from_input(observed.clone()));
+    let projected = fetch_report(RootResultFetchFailure::fatal(observed.clone()));
     assert_eq!(projected.error.execution_failure(), Some(&observed));
     assert_eq!(
         projected
@@ -1073,8 +1093,9 @@ async fn timer_only_retry_obeys_deadline_and_stop_for_not_ready_and_deferred() {
         let window = original_window(kind);
         let (consumer, _stream) = original_consumer(kind).await;
         let port = Port::new(vec![]);
-        port.defer
-            .store(deferred, std::sync::atomic::Ordering::SeqCst);
+        if deferred {
+            port.script([Scripted::Defer]);
+        }
         let (state, mut source) = state_and_source();
         let (stop, mut stopped) = watch::channel(false);
         let mut original = binding(&window, port.clone(), kind);

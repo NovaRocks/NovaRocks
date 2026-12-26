@@ -126,13 +126,14 @@ pub enum ConsumerFact {
     Applied,
     SchemaWritten,
     EndSlotReady,
-    EndEnqueued,
+    /// The writer found the query failed, cancelled or stopped before it could
+    /// deliver End. The original action ends without touching the client.
+    EndWithheld,
     /// The original End receipt completed, failed or was dropped; actual job
     /// exit is still reported separately by the carrier.
     EndSettled,
     OutputExposed,
     ReadyHandedOff,
-    DiagnosticsPublished,
     ConvergencePublished,
     Failed(QueryExecutionError),
 }
@@ -201,6 +202,11 @@ pub enum LogicalInput {
     ActionResult {
         action: LogicalActionId,
         result: ActionResult,
+    },
+    /// The client queue accepted End for this action. It is separate from the
+    /// action result, which arrives when the client has settled the receipt.
+    EndHandedOff {
+        action: LogicalActionId,
     },
     /// Authored only after the original work and captures actually exited.
     ActionExited {

@@ -26,6 +26,7 @@ use novarocks_functions::{
     },
 };
 
+mod frame_offset;
 mod window_default;
 mod window_ntile;
 mod window_ntile_owner;
@@ -45,6 +46,7 @@ impl FunctionBundleContributor for WindowFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        frame_offset::register(builder)?;
         window_ranking_owner::register(builder)?;
         window_ntile_owner::register(builder)?;
         window_offset_owner::register(builder)?;

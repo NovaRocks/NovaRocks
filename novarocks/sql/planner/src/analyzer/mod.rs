@@ -81,7 +81,7 @@ mod mv_sketch_accuracy;
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast;
 
-use crate::analyze_error::AnalyzeError;
+use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::catalog::PlannerTableProvider;
 use crate::column_id::ColumnId;
 
@@ -207,22 +207,30 @@ impl AdmittedMvDefinition {
     ) {
         (self.0, self.1, self.2, self.3)
     }
+
+    pub(crate) fn take_access(&mut self) -> Vec<access_columns::AccessRecord> {
+        self.2.access.take()
+    }
 }
 
 /// Analyze the defining query of a materialized view with its binding diagnostics.
+/// Reads outside view bodies are recorded for `subject`.
 pub(crate) fn analyze_mv_definition(
     query: &ast::Query,
     catalog: &dyn PlannerTableProvider,
     current_database: &str,
+    subject: access_columns::CheckSubject,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<AdmittedMvDefinition, AnalyzeError> {
+    let mut factory = crate::column_id::ColumnRefFactory::new();
+    factory.access = Box::new(access_columns::AccessColumns::starting_as(subject));
     analyze_mv_definition_with_factory(
         query,
         catalog,
         current_database,
-        crate::column_id::ColumnRefFactory::new(),
+        factory,
         function_catalog,
         constant_policy,
         control,
@@ -679,7 +687,7 @@ struct GroupingAnalysis {
     from_scope: std::cell::RefCell<Option<AnalyzerScope>>,
     resolved_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
     grouped: std::cell::Cell<bool>,
-    frame_offsets: std::cell::RefCell<Vec<window_inputs::DeferredOffset>>,
+    windows: std::cell::RefCell<std::collections::HashMap<String, resolve_expr::ResolvedWindow>>,
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
@@ -861,7 +869,7 @@ impl<'a> AnalyzerContext<'a> {
         let state = select
             .map(|select| -> Result<_, AnalyzeError> {
                 let repeat = self.extract_repeat_from_group_by(select)?;
-                let keys = if let Some(spec) = &repeat {
+                let keys: Vec<_> = if let Some(spec) = &repeat {
                     spec.all_group_by_exprs
                         .iter()
                         .map(|expr| (*expr).clone())
@@ -873,6 +881,21 @@ impl<'a> AnalyzerContext<'a> {
                         .cloned()
                         .collect()
                 };
+                self.reject_windows(
+                    select.selection.iter(),
+                    AnalyzeErrorKind::ExpressionNotScalar,
+                    "WHERE clause cannot contain window functions",
+                )?;
+                self.reject_windows(
+                    keys.iter(),
+                    AnalyzeErrorKind::ExpressionNotScalar,
+                    "GROUP BY clause cannot contain window functions",
+                )?;
+                self.reject_windows(
+                    select.having.iter(),
+                    AnalyzeErrorKind::NestedWindow,
+                    "HAVING clause cannot contain window functions",
+                )?;
                 Ok(std::rc::Rc::new(GroupingAnalysis {
                     select,
                     keys,
@@ -882,7 +905,7 @@ impl<'a> AnalyzerContext<'a> {
                     from_scope: std::cell::RefCell::new(None),
                     resolved_keys: std::cell::RefCell::new(None),
                     grouped: std::cell::Cell::new(false),
-                    frame_offsets: std::cell::RefCell::new(Vec::new()),
+                    windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
                     select_items: std::cell::RefCell::new(None),
@@ -1018,7 +1041,6 @@ impl<'a> AnalyzerContext<'a> {
             *state.resolved_keys.borrow_mut() = Some(keys.clone());
             keys
         };
-        self.check_frame_offsets(&state.frame_offsets.borrow(), &keys)?;
         let mut calls = state.calls.borrow().clone();
         for call in &mut calls {
             call.columns.clear();
@@ -1521,11 +1543,11 @@ impl<'a> AnalyzerContext<'a> {
                 &rc.value_type,
                 self.control,
             )?;
-            if value_type.value_type().contains_json_path_leaf()
+            if let Some(leaf) = value_type.value_type().non_comparable_leaf()
                 && (operator != ast::SetOperator::Union || distinct)
             {
                 return Err(AnalyzeError::type_mismatch(
-                    "Set comparison cannot use a non-comparable JsonPath key",
+                    format!("Set comparison cannot use a non-comparable {leaf} key"),
                     span,
                 ));
             }
@@ -1753,6 +1775,29 @@ impl<'a> AnalyzerContext<'a> {
         self.analyze_select_after_from(select, from, scope, group_by_override)
     }
 
+    /// Definitions use input columns, even if the only reference appears in
+    /// ORDER BY where SELECT aliases are also visible. Only referenced
+    /// windows can introduce implicit grouping.
+    fn analyze_select_inputs(
+        &self,
+        select: &ast::Select,
+        scope: &AnalyzerScope,
+        has_group_by: bool,
+    ) -> Result<bool, AnalyzeError> {
+        let state = self.grouping_scope.borrow().clone().expect("SELECT scope");
+        *state.from_scope.borrow_mut() = Some(scope.clone());
+        state.enabled.set(true);
+        self.analyze_window_definitions(&select.windows, scope)?;
+        let grouped = has_group_by
+            || self.select_has_aggregate_functions(&select.projection)
+            || select
+                .having
+                .as_ref()
+                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+        state.grouped.set(grouped);
+        Ok(grouped)
+    }
+
     #[inline(never)]
     fn analyze_select_after_from(
         &self,
@@ -1779,20 +1824,8 @@ impl<'a> AnalyzerContext<'a> {
                 )
             })?,
         };
-        // --- Detect aggregation ---
-        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
-        let has_aggregation = !group_by_exprs.is_empty()
-            || has_agg_in_select
-            || select
-                .having
-                .as_ref()
-                .is_some_and(|expr| self.expr_contains_aggregate(expr));
-
-        if let Some(state) = self.grouping_scope.borrow().as_ref() {
-            *state.from_scope.borrow_mut() = Some(scope.clone());
-            state.grouped.set(has_aggregation);
-            state.enabled.set(true);
-        }
+        let has_aggregation =
+            self.analyze_select_inputs(select, &scope, !group_by_exprs.is_empty())?;
         // --- SELECT list (before GROUP BY so ordinals can reuse its items) ---
         let (projection, mut output_columns) =
             self.analyze_projection(&select.projection, &scope)?;
@@ -1847,6 +1880,11 @@ impl<'a> AnalyzerContext<'a> {
                         ));
                     }
                 };
+                self.reject_windows(
+                    std::iter::once(select_expr),
+                    AnalyzeErrorKind::ExpressionNotScalar,
+                    "GROUP BY clause cannot contain window functions",
+                )?;
                 if self.expr_contains_aggregate(select_expr) {
                     return Err(AnalyzeError::invalid_argument(
                         format!("GROUP BY position {pos} cannot reference an aggregate expression"),
@@ -1873,9 +1911,9 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         for (ordinal, gb) in group_by.iter().enumerate() {
-            if gb.value_type.value_type().contains_json_path_leaf() {
+            if let Some(leaf) = gb.value_type.value_type().non_comparable_leaf() {
                 return Err(AnalyzeError::type_mismatch(
-                    "GROUP BY cannot use a non-comparable JsonPath key",
+                    format!("GROUP BY cannot use a non-comparable {leaf} key"),
                     select.span,
                 ));
             }
@@ -1890,6 +1928,7 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         if has_aggregation {
+            self.check_grouped_window_definitions(&select.windows, &group_by)?;
             for item in &projection {
                 self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
             }
@@ -1915,9 +1954,9 @@ impl<'a> AnalyzerContext<'a> {
         if distinct {
             for (ordinal, item) in projection.iter().enumerate() {
                 let ty = &item.expr.value_type;
-                if ty.value_type().contains_json_path_leaf() {
+                if let Some(leaf) = ty.value_type().non_comparable_leaf() {
                     return Err(AnalyzeError::type_mismatch(
-                        "SELECT DISTINCT cannot use a non-comparable JsonPath key",
+                        format!("SELECT DISTINCT cannot use a non-comparable {leaf} key"),
                         select.span,
                     ));
                 }

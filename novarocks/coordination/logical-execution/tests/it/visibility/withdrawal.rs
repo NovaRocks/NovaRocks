@@ -70,25 +70,13 @@ fn no_end(r: &AttemptFixture) {
     )));
 }
 fn commit_end(r: &mut AttemptFixture) {
-    let slot = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
     assert_eq!(r.f.core.facts().conclusion(), None);
-    r.f.ack(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
+    let enqueue = r.f.end_slot_ready();
+    r.f.hand_off_end(enqueue);
     assert_eq!(
         r.f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
-    assert!(r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-    )));
     assert!(!r.f.core.facts().protocol_join_ready());
 }
 
@@ -126,19 +114,6 @@ fn late_refusal_for_withdrawn_peer_cannot_hide_an_original_protocol_fault() {
         }
     }
 }
-fn published_result_errors(
-    r: &AttemptFixture,
-) -> Vec<novarocks_coordination_types::QueryExecutionError> {
-    r.f.effects
-        .iter()
-        .filter_map(|effect| match &effect.body {
-            LogicalEffectBody::Consumer(ConsumerEffect::PublishFailure(error)) => {
-                Some(error.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
 fn mandatory_failure() -> novarocks_coordination_types::QueryExecutionError {
     novarocks_logical_execution::failure::query_failure(
         novarocks_coordination_types::QueryFailureReason::PreparationProtocol,
@@ -146,109 +121,47 @@ fn mandatory_failure() -> novarocks_coordination_types::QueryExecutionError {
     )
 }
 #[test]
-fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obligation() {
-    let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-    r.f.port(AttemptToLogicalBody::HeadersReady);
-    let status = TaskStatus::try_new(
-        root(1),
-        TaskStatusVersion::new(6).unwrap(),
-        TaskState::Finished,
-        None,
-        TaskOutputFacts::new(true),
-    )
-    .unwrap();
-    r.send_port(
-        activation(1),
-        AttemptToLogicalBody::RootStatus(Box::new(
-            novarocks_coordination_types::AttemptRootProjection {
-                status,
-                failure: novarocks_coordination_types::AttemptRootFailure::None,
-            },
-        )),
-    );
-    r.relay(
-        activation(1),
-        RelayRequest::OpenDelivery {
-            root: root(1),
-            carrier: carrier(false),
-        },
-    );
-    let schema = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::WriteSchema { .. })
-        )
-    });
-    r.f.ack(
-        schema.action,
-        ActionResult::Consumer(ConsumerFact::SchemaWritten),
-    );
-    r.relay(
-        activation(1),
-        RelayRequest::EndConsumed {
+fn a_supervision_failure_withholds_only_an_end_that_was_not_handed_off() {
+    for handed_off in [false, true] {
+        let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+        let expose = f.begin_unexposed().unwrap();
+        f.port(AttemptToLogicalBody::HeadersReady);
+        f.finished_root();
+        f.open(false);
+        f.relay(RelayRequest::EndConsumed {
             root: root(1),
             end: end(0, 0),
             accepted_packets: 0,
             delivered_through: None,
-        },
-    );
-    let seal=r.f.take(|b|matches!(b,LogicalEffectBody::AttemptPort(message)if matches!(message.body,LogicalToAttemptBody::SealRequest)));
-    let LogicalEffectBody::AttemptPort(message) = seal.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::SealRequest = message.body else {
-        unreachable!()
-    };
-    r.send_port(
-        activation(1),
-        AttemptToLogicalBody::SealResult { result: Ok(()) },
-    );
-    let slot = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    r.f.result(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Succeeded)
-    );
-    let record = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Backend(BackendEffect::RecordStreamingSuccess { .. })
-        )
-    });
-    let error = mandatory_failure();
-    r.f.ack(
-        record.action,
-        ActionResult::Backend(BackendFact::Failed {
-            execution: activation(1).execution(),
-            failure: FailureReport {
-                error: error.clone(),
-                original_attempt_failure: None,
-            },
-        }),
-    );
-    let enqueue=r.f.take(|b|matches!(b,LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd{activation:a})if *a==activation(1)));
-    r.f.ack(
-        enqueue.action,
-        ActionResult::Consumer(ConsumerFact::EndSettled),
-    );
-    r.f.exit(slot.action);
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Succeeded)
-    );
-    assert!(r.f.core.facts().failure().is_none());
-    assert_eq!(r.f.core.facts().supervision_failure(), Some(&error));
-    assert!(published_result_errors(&r).is_empty());
-    assert!(!r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-    )));
+        });
+        f.seal();
+        let enqueue = f.end_slot_ready();
+        if handed_off {
+            f.hand_off_end(enqueue);
+        }
+        let error = mandatory_failure();
+        f.ack(
+            expose,
+            ActionResult::Consumer(ConsumerFact::Failed(error.clone())),
+        );
+        assert!(!f.core.end_deliverable(activation(1)));
+        f.ack(
+            enqueue,
+            ActionResult::Consumer(if handed_off {
+                ConsumerFact::EndSettled
+            } else {
+                ConsumerFact::EndWithheld
+            }),
+        );
+        assert_eq!(
+            f.core.facts().conclusion(),
+            handed_off.then_some(LogicalConclusion::Succeeded)
+        );
+        assert!(f.core.facts().failure().is_none());
+        assert_eq!(f.core.facts().supervision_failure(), Some(&error));
+        assert!(!f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Consumer(ConsumerEffect::PublishFailure(_))
+        )));
+    }
 }

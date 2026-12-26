@@ -427,7 +427,7 @@ pub(super) fn activated(
                 control_response_limit_field_bytes: response_field(true),
             },
             retry: Default::default(),
-            pumps: Box::new([]),
+            dynamic_filters: None,
             require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),

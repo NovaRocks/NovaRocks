@@ -42,10 +42,8 @@ pub(crate) mod operation;
 pub(crate) mod profile_diagnostics;
 pub(crate) mod protocol_facts;
 pub(crate) mod publish;
-pub(crate) mod pump_health;
 pub(crate) mod send;
 pub(crate) mod sources;
-pub(crate) mod split;
 pub(crate) mod statement;
 pub(crate) mod subscription;
 

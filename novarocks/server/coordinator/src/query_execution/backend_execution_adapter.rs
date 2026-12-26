@@ -18,6 +18,9 @@
 //! Coordinator implementation of the process-wide Query Application backend-open
 //! boundary.
 
+mod activation_cpu;
+
+use novarocks_query::cpu::DispatchExecutor;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -28,6 +31,7 @@ pub(crate) mod original_install_fixture;
 
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
+#[cfg(all(test, novarocks_dev_controls))]
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
@@ -43,7 +47,6 @@ use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_rpc_codec::lifecycle::QueryOptions as ProtocolQueryOptions;
 use novarocks_workload_control::WorkOwner;
 
 use crate::query_execution::artifact::{
@@ -58,24 +61,19 @@ use crate::query_execution::contract::{DistributedQueryError, ResolvedQueryOptio
 use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffProducer, AttemptHandoffReserveView, AttemptHandoffResources,
 };
-use crate::query_execution::lifecycle_plan::QueryInitOptions;
 use crate::query_execution::logical_execution::{
     ComputationDiagnostics, InitialComputationCredentials, LogicalExecutionLauncher,
     PreparedLogicalComputation, validate_initial_computation_start,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::rpc::fragment_encoder::instance::encode_query_options;
-use crate::rpc::fragment_encoder::submission::encode_rpc_submission;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
-use crate::runtime_filter::compiler::compile_scheduled_runtime_filter_deployment;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
-use crate::task_execution::manifest_projection::{
-    AttemptPlanPolicy, ManifestAttemptInputs, PreparedManifestAttempt,
+use crate::task_execution::manifest_projection::{AttemptPlanPolicy, PreparedManifestAttempt};
+use crate::task_execution::profile_diagnostics::{
+    ProfileDiagnosticObserver, ProfileDiagnosticSnapshot,
 };
-use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
-use crate::task_execution::sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans};
 use crate::task_execution::{
     activation::{Activation, release::BackendOriginals},
     manifest_projection::AttemptActivationInputs,
@@ -124,6 +122,7 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     process_observation: WorkerProcessObservationService,
     data_runtime: CoordinatorDataRuntime,
     attempt_runtime: Weak<crate::coordination::install::Process>,
+    dispatcher: DispatchExecutor,
     transport_budget: TransportBudget,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
@@ -151,7 +150,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
     }
     fn logical_composition(
         &self,
-        retain_profile: bool,
     ) -> Result<
         (
             Arc<super::logical_binding::LogicalAttemptBindingCell>,
@@ -168,7 +166,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             .clone()
         })?;
         let binding = super::logical_binding::LogicalAttemptBindingCell::new(
-            retain_profile,
             self.lifecycle_diagnostics.clone(),
         );
         let installer = binding.writer_installer(&process);
@@ -183,7 +180,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             Arc::new(installer),
             binding.clone(),
             Some(binding.clone()),
-            retain_profile,
         );
         Ok((binding, composition))
     }
@@ -219,6 +215,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         process_observation: WorkerProcessObservationService,
         data_runtime: CoordinatorDataRuntime,
         attempt_runtime: Arc<crate::coordination::install::Process>,
+        dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
         lifecycle_diagnostics: Arc<
@@ -243,6 +240,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             process_observation,
             data_runtime,
             attempt_runtime: Arc::downgrade(&attempt_runtime),
+            dispatcher,
             transport_budget,
             task_update_retry_policy,
             split_initial_wait_cap,
@@ -321,7 +319,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 carrier,
                 Some(capacity.window_alias()),
             )?);
-            let (logical_binding, composition) = self.runtime.logical_composition(false)?;
+            let (logical_binding, composition) = self.runtime.logical_composition()?;
             let identity = original
                 .operation_identity
                 .clone()
@@ -461,10 +459,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             })?;
             let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))?;
             drop(delivery);
-            let (logical_binding, composition) = self.runtime.logical_composition(matches!(
-                prepared.diagnostics,
-                ComputationDiagnostics::Profile
-            ))?;
+            let (logical_binding, composition) = self.runtime.logical_composition()?;
             let identity = original
                 .operation_identity
                 .clone()
@@ -689,7 +684,7 @@ pub(crate) trait CoordinatorManifestAttemptProjection:
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
-        manifest: &'a TaskManifestBinding,
+        manifest: &'a Arc<TaskManifestBinding>,
         cancellation: CancellationView,
     ) -> std::pin::Pin<
         Box<
@@ -713,7 +708,7 @@ pub(crate) struct ProjectedManifestAttempt {
     _credential_storage:
         Option<Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
     handoff: Option<AttemptHandoffProducer>,
-    profile_observer: Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>,
+    profile_observer: Option<ProfileDiagnosticObserver>,
 }
 
 struct DormantManifest {
@@ -724,15 +719,13 @@ struct DormantManifest {
     runtime: CoordinatorBackendLogicalExecutionRuntime,
     prepared: Option<PreparedManifestAttempt>,
     ready: Option<AttemptReady>,
-    creation_header: AttemptCreationHeaderFacts,
+    cancellation: CancellationView,
     creation_header_preparation: CreationHeaderMaterialPreparation,
-    node_executions: Box<[NodeExecutionRef]>,
     result_transport: Arc<RpcTaskResultTransport>,
-    profile: Option<TaskFinalInfoCollector>,
+    profile: Option<tokio::sync::watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
     dynamic: Option<Arc<RuntimeFilterFeedbackState>>,
     #[cfg(novarocks_dev_controls)]
     filter_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    retain_diagnostics: bool,
 }
 
 impl DormantManifest {
@@ -754,7 +747,7 @@ impl DormantManifest {
         &mut self,
     ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
         match self.ready.as_mut() {
-            Some(original) => original.close().await,
+            Some(original) => original.close_unstarted().await,
             // Once transferred, only the joined release job can prove exit.
             None => {
                 novarocks_query::api::BackendInstalledAttemptPort::resources_exited(
@@ -809,19 +802,7 @@ impl ProjectedManifestAttempt {
         let slot = &binding.slot;
         let request = slot.request;
         let initial_now = host.runtime.clock.now();
-        host.creation_header_preparation
-            .freeze(
-                &host.creation_header,
-                host.node_executions.iter().copied(),
-                request
-                    .wait_caps
-                    .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
-            )
-            .map_err(|error| {
-                AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
-                    error.preparation_input(),
-                ))
-            })?;
+        activation_cpu::check_stop(&host.cancellation)?;
         if let Some(handoff) = self.handoff.as_mut() {
             handoff
                 .bind(activation)
@@ -837,6 +818,9 @@ impl ProjectedManifestAttempt {
                 .map_err(|error| projection_message(error.to_string()))?,
             None => false,
         };
+        if observed && let Some(observation) = &host.statement {
+            assert!(slot.details.set(observation.writer.clone()).is_ok());
+        }
         let prepared = host.prepared.take().unwrap();
         #[cfg(novarocks_dev_controls)]
         let root_observer = host
@@ -855,7 +839,7 @@ impl ProjectedManifestAttempt {
                 initial_now,
                 lifecycle: AttemptLifecyclePolicy {
                     completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
-                    retain_diagnostics: host.retain_diagnostics,
+                    retain_diagnostics: host.profile.is_some(),
                     observe_task_summaries: observed,
                 },
                 observe_dev_root,
@@ -881,9 +865,7 @@ impl ProjectedManifestAttempt {
             rpc: host.result_transport.clone(),
             feedback: host.dynamic.take(),
             profile: host.profile.take(),
-            observation: host
-                .logical_binding
-                .bind_writer_observation(activation, observe_dev_root),
+            observation: host.logical_binding.bind_writer_observation(activation),
             #[cfg(novarocks_dev_controls)]
             root_observer,
             #[cfg(novarocks_dev_controls)]
@@ -1046,7 +1028,7 @@ impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjectio
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
-        manifest: &'a TaskManifestBinding,
+        manifest: &'a Arc<TaskManifestBinding>,
         cancellation: CancellationView,
     ) -> std::pin::Pin<
         Box<
@@ -1115,7 +1097,7 @@ impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjectio
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
-        manifest: &'a TaskManifestBinding,
+        manifest: &'a Arc<TaskManifestBinding>,
         cancellation: CancellationView,
     ) -> std::pin::Pin<
         Box<
@@ -1138,7 +1120,7 @@ impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjectio
                 drop(self.pending_projected.take());
             }
             if let Some(ready) = self.pending_ready.as_mut() {
-                ready.close().await?;
+                ready.close_unstarted().await?;
             }
             if let Some(initializing) = self.pending_initializer.as_mut() {
                 initializing.close().await?;
@@ -1159,7 +1141,7 @@ impl ProductionManifestAttemptProjection {
         &mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
-        manifest: &TaskManifestBinding,
+        manifest: &Arc<TaskManifestBinding>,
         cancellation: CancellationView,
     ) -> Result<ProjectedManifestAttempt, AttemptActivationFailure> {
         if activation_identity.execution() != manifest.execution() {
@@ -1296,7 +1278,7 @@ impl ProductionManifestAttemptProjection {
             Arc::clone(&feedback),
             self.runtime.split_initial_wait_cap,
             connector_context,
-            cancellation,
+            cancellation.clone(),
             self.runtime.data_runtime.clone(),
             metadata_preparation,
             &mut self.pending_credential_source,
@@ -1343,7 +1325,8 @@ impl ProductionManifestAttemptProjection {
             .await
             .map_err(projection_failure)?;
         initializing.take_ready_in(&mut self.pending_ready);
-        let (ready_execution, artifacts, schedule, ready_feedback, credential_leases) = self
+        activation_cpu::check_stop(&cancellation)?;
+        let (ready_execution, artifacts, schedule, ready_feedback, descriptors) = self
             .pending_ready
             .as_mut()
             .unwrap()
@@ -1364,112 +1347,48 @@ impl ProductionManifestAttemptProjection {
                 "query deadline elapsed before Runtime filter deployment",
             )));
         }
-        let deployment = compile_scheduled_runtime_filter_deployment(
-            scheduled
-                .runtime_filter_scheduled_view()
-                .map_err(projection_failure)?,
-        )
-        .map_err(projection_failure)?;
-        let feedback_declaration = deployment.feedback_declaration().clone();
-        let tasks_by_key = manifest
-            .tasks()
-            .iter()
-            .map(|task| (task.task_key(), task.identity()))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        feedback
-            .configure(feedback_declaration.clone(), |key| {
-                tasks_by_key.get(&key).copied()
-            })
-            .map_err(projection_message)?;
-        let deployment = scheduled
-            .seal_runtime_filter_deployment(deployment.contributions())
-            .map_err(projection_failure)?;
-        let ready = scheduled
-            .attach_runtime_filter_deployment(deployment)
-            .map_err(projection_failure)?;
-
-        let live_backends = manifest
-            .node_executions()
-            .iter()
-            .map(|node_execution| node_execution.backend().target().clone())
-            .collect::<Vec<_>>();
-        let options = QueryInitOptions::new(
-            execution,
-            live_backends,
-            &self.options,
-            ProtocolQueryOptions::from_proto(encode_query_options(self.options.runtime_options())),
-        )
-        .map_err(projection_failure)?
-        .with_credential_leases(credential_leases);
-        // The frozen writer handle must resolve against the same generation
-        // as its original session, including writes with no connector reads.
-        let catalog_mode = manifest.catalog_management_mode().ok_or_else(|| {
-            projection_message("backend placement has no catalog management mode")
-        })?;
-        let options = match (catalog_mode, write_session.as_ref()) {
-            (novarocks_execution_types::CatalogManagementMode::Static, _) => options,
-            (_, Some(session)) => {
-                let catalogs = crate::query_execution::artifact::merge_write_session_catalog(
-                    options.catalog_set(),
-                    session,
-                )
-                .map_err(projection_failure)?;
-                options.with_catalog_set(catalogs)
-            }
-            (_, None) => options,
+        let request = self
+            .logical_binding
+            .writer_binding()
+            .filter(|bound| bound.activation == activation_identity)
+            .ok_or_else(|| projection_message("original writer has no matching activation"))?
+            .slot
+            .request;
+        let work = activation_cpu::ActivationWork {
+            scheduled,
+            catalog_mode: manifest.catalog_management_mode().ok_or_else(|| {
+                projection_message("backend placement has no catalog management mode")
+            })?,
+            manifest: Arc::clone(manifest),
+            options: self.options.clone(),
+            identity: self.identity.clone(),
+            descriptors,
+            writer: write_session
+                .as_ref()
+                .map(|session| session.catalog_properties().clone()),
+            transport: self.runtime.transport_budget(),
+            wait_caps: request.wait_caps,
+            query_deadline,
+            statement_detail_nodes,
+            #[cfg(all(test, novarocks_dev_controls))]
+            probe: None,
         };
-        let mut task_prepared = ready
-            .prepare_task_execution(options, Some(catalog_mode))
-            .map_err(projection_failure)?;
-        let submission = encode_rpc_submission(
-            &task_prepared
-                .submission_view()
-                .map_err(projection_failure)?,
-        )
-        .map_err(projection_message)?;
-        let (submissions, root_fetch) = task_prepared
-            .seal_task_submission(submission)
-            .map_err(projection_failure)?
-            .into_parts();
-        if !root_fetch.uses_result_buffer() {
-            return Err(projection_message(
-                "logical execution root does not own a Result buffer",
-            ));
-        }
-
-        let mut runtime_filters = Vec::with_capacity(manifest.node_executions().len());
-        let compiled_filters = task_prepared.runtime_filter_contributions();
-        for node_execution in manifest.node_executions() {
-            let backend = node_execution.backend();
-            let contribution = match compiled_filters.get(&backend.worker_index()) {
-                Some(contribution) => contribution.clone(),
-                None if compiled_filters.is_empty() => Default::default(),
-                None => {
-                    return Err(projection_message(format!(
-                        "runtime filter deployment omits manifest backend {}",
-                        backend.process_id()
-                    )));
-                }
-            };
-            runtime_filters.push((backend.process_id(), contribution));
-        }
-        let query_options = *task_prepared.init_options().query_options().as_proto();
-        let leases = task_prepared.init_options().credential_leases();
-        let creation_header = AttemptCreationHeaderFacts::freeze_managed(
-            catalog_mode,
-            manifest.node_execution_catalogs(),
-            task_prepared.catalog_set(),
-            runtime_filters,
-            query_options,
-            leases.leases().iter().map(|lease| lease.descriptor()),
-            self.identity.clone(),
-        )
-        .map_err(|error| projection_message(error.to_string()))?
-        .with_query_deadline(query_deadline);
+        let (
+            activation_cpu::ComputedActivation {
+                task_prepared,
+                inputs,
+                prices,
+                creation_header_preparation,
+            },
+            has_feedback,
+        ) = work
+            .dispatch(&self.runtime.dispatcher, &cancellation, &feedback)
+            .await?;
+        let dynamic = has_feedback.then_some(feedback);
         // Preserve the original capability beyond projection. Its planning
         // route and material remain attached to this exact attempt until the
         // domain result transfers them to its publication owner.
-        let storage = task_prepared.take_terminal_storage();
+        let storage = self.pending_ready.as_mut().unwrap().take_terminal_storage();
         if let Some(credentials) = &self.credential_anchor {
             credentials
                 .verify_storage(&storage)
@@ -1477,13 +1396,8 @@ impl ProductionManifestAttemptProjection {
         }
         // Even an empty table carries the original collector's transfer fact.
         let credential_storage = Some(storage);
-        let mut inputs = {
-            let mut plans = SubmissionTaskPlans::index_manifest(submissions, manifest)
-                .map_err(|error| projection_message(error.to_string()))?;
-            ManifestAttemptInputs::freeze(manifest, &mut plans, self.runtime.transport_budget())
-                .map_err(|error| projection_message(error.to_string()))?
-                .bind_process_observations(self.runtime.process_observation.as_ref())
-        };
+        let mut inputs =
+            inputs.bind_process_observations(self.runtime.process_observation.as_ref());
         // The statistics consumer checks the entire original Task set after
         // decoding EOF. A final counter can arrive before its terminal status.
         inputs.require_all_task_terminals = matches!(
@@ -1497,15 +1411,8 @@ impl ProductionManifestAttemptProjection {
         );
         if self.statement.is_some() {
             inputs.statement_analyzed = matches!(self.diagnostics, ComputationDiagnostics::Profile);
-            inputs.statement_detail = statement_detail_nodes
-                .and_then(|plan_nodes| inputs.graph.statement_detail_plan(&plan_nodes));
         }
         let root = inputs.graph.root_identity();
-        let node_executions = inputs
-            .graph
-            .node_executions()
-            .copied()
-            .collect::<Box<[_]>>();
         let result_runtime = self.runtime.data_runtime.clone();
         #[cfg(novarocks_dev_controls)]
         let result_runtime = result_runtime.for_observation(execution);
@@ -1517,11 +1424,6 @@ impl ProductionManifestAttemptProjection {
             )
             .map_err(projection_message)?,
         );
-        let dynamic = feedback_declaration
-            .channels()
-            .next()
-            .is_some()
-            .then_some(feedback);
         #[cfg(all(test, novarocks_dev_controls))]
         let original_root_port;
         let root_binding = match &self.delivery {
@@ -1554,21 +1456,16 @@ impl ProductionManifestAttemptProjection {
                     frontier,
                     window: window.clone(),
                     max_wait: Duration::from_millis(250),
+                    error_window: request.max_error_duration,
                 }
             }
         };
-        let retain_diagnostics = matches!(self.diagnostics, ComputationDiagnostics::Profile);
-        let (profile, profile_observer) = if retain_diagnostics {
-            let mut original = TaskFinalInfoCollector::for_profile(&inputs.graph);
-            let observer = original
-                .enable_profile_observation()
-                .map_err(|error| projection_message(error.to_string()))?;
-            (Some(original), Some(observer))
-        } else {
-            (None, None)
-        };
+        let (profile, profile_observer) =
+            matches!(self.diagnostics, ComputationDiagnostics::Profile)
+                .then(ProfileDiagnosticObserver::channel)
+                .unzip();
         let prepared = inputs
-            .prepare_publications()
+            .prepare_publications(prices)
             .map_err(|error| projection_message(error.to_string()))?;
         self.pending_projected = Some(ProjectedManifestAttempt {
             #[cfg(all(test, novarocks_dev_controls))]
@@ -1581,13 +1478,11 @@ impl ProductionManifestAttemptProjection {
                 runtime: self.runtime.clone(),
                 prepared: Some(prepared),
                 ready: Some(self.pending_ready.take().expect("original opened Sources")),
-                creation_header,
-                creation_header_preparation: CreationHeaderMaterialPreparation::new(),
-                node_executions,
+                cancellation,
+                creation_header_preparation,
                 result_transport,
                 profile,
                 dynamic,
-                retain_diagnostics,
                 #[cfg(novarocks_dev_controls)]
                 filter_observer: self.attempt_observation.clone(),
             },
@@ -2228,6 +2123,8 @@ fn attempt_runtime_failure(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(novarocks_dev_controls)]
+    pub(super) mod activation;
     fn unit_activation_identity() -> novarocks_coordination_types::AttemptActivationIdentity {
         novarocks_coordination_types::AttemptActivationIdentity::from_parts(
             91,

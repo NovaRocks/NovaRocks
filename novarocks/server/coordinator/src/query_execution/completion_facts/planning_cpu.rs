@@ -21,9 +21,7 @@ use crate::query_execution::{
     connector_read_facts::FrozenConnectorReadAccess, package_freeze::CompiledPackageCarrier,
     physical_encoding::PreparedStaticPlan,
 };
-use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoError, ConnectorOperationJob, ConnectorSourceCloseResult,
-};
+use crate::task_execution::blocking_io::{ConnectorBlockingIoError, ConnectorOperationJob};
 use async_trait::async_trait;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
@@ -132,6 +130,7 @@ enum ReadPreparedKind {
         options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
     },
     Profile {
+        level: ExplainLevel,
         parts: crate::query_execution::internal_consumer::profile::PreparedProfileComputationParts,
         plan: Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
@@ -287,7 +286,13 @@ impl TableChangesArgumentsInput {
     }
 }
 
+pub(super) type WriteEncoding = Result<
+    crate::query_execution::compiler::PreparedDmlWriteAssembly,
+    crate::dml::error::DmlExecutionError,
+>;
+pub(crate) type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 enum PlanningCpuInput {
+    EncodeWrite(EncodeWrite),
     QueryContexts(Box<crate::query::session_property_computation::QueryContextsCpuInput>),
     PreparedDescription(
         Box<crate::query::trino_statement::prepared_description::DescriptionCpuInput>,
@@ -334,6 +339,7 @@ enum PlanningCpuInput {
 }
 
 enum PlanningCpuOutput {
+    Write(Box<WriteEncoding>),
     PreparedDescription(
         Box<crate::query::trino_statement::prepared_description::DescriptionCpuResult>,
     ),
@@ -496,6 +502,7 @@ impl PlanningCpuOriginal {
         body.started = true;
         let input = body.input.take().expect("original planning input");
         let output = match input {
+            PlanningCpuInput::EncodeWrite(work) => PlanningCpuOutput::Write(Box::new(work())),
             PlanningCpuInput::PreparedDescription(input) => {
                 PlanningCpuOutput::PreparedDescription(Box::new(input.run()))
             }
@@ -677,7 +684,13 @@ impl PlanningCpuOriginal {
             .freeze_root_output(root_output)
             .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
         let profile = matches!(input.purpose, ReadEncodingPurpose::Profile(_)).then(|| {
+            let novarocks_sql::compiler::SqlDisplayIntent::Explain { level, .. } =
+                candidate.display_intent()
+            else {
+                unreachable!("a profiled plan was compiled for EXPLAIN ANALYZE")
+            };
             (
+                level,
                 Arc::clone(candidate.plan()),
                 candidate.display_annotations().to_vec().into(),
             )
@@ -763,8 +776,9 @@ impl PlanningCpuOriginal {
                 let parts = crate::query_execution::internal_consumer::profile::prepare_profile_computation_parts(
                     description, novarocks_query::api::PlanSeal::Version(input.version), options,
                 ).map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let (plan, annotations) = profile.expect("original Profile snapshot");
+                let (level, plan, annotations) = profile.expect("original Profile snapshot");
                 ReadPreparedKind::Profile {
+                    level,
                     parts,
                     plan,
                     annotations,
@@ -781,6 +795,12 @@ impl PlanningCpuOriginal {
     }
 }
 struct PlanningSubmissionFailure(novarocks_failure_types::SharedFailureCause);
+
+impl From<PlanningSubmissionFailure> for crate::dml::error::DmlExecutionError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::Compilation(error.0)
+    }
+}
 
 impl From<PlanningSubmissionFailure> for SqlCompileError {
     fn from(error: PlanningSubmissionFailure) -> Self {
@@ -836,10 +856,7 @@ impl Drop for PlanningDriverLoan<'_> {
         *target = self.body.take();
     }
 }
-fn run_planning_original(
-    original: &mut Arc<PlanningCpuOriginal>,
-    _: &ConnectorSourceCloseResult<'_>,
-) -> Option<()> {
+fn run_planning_original(original: &mut Arc<PlanningCpuOriginal>) -> Option<()> {
     original.run_once();
     Some(())
 }
@@ -1099,6 +1116,17 @@ impl CoordinatorPlanningCpuSource {
         self.retire_received();
         Ok(unpack(output))
     }
+    pub(super) async fn encode_write(
+        &self,
+        work: EncodeWrite,
+    ) -> Result<WriteEncoding, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::EncodeWrite(work));
+        self.receive(|output| match output {
+            PlanningCpuOutput::Write(result) => *result,
+            _ => panic!("write encoding returned another phase"),
+        })
+        .await
+    }
     pub(crate) async fn prepare_read_in(
         &self,
     ) -> Result<Result<(), CoordinatorQueryCompilerError>, StatementBackendHealthFailure> {
@@ -1186,6 +1214,7 @@ impl CoordinatorPlanningCpuSource {
             Err(error) => Err(error),
             Ok(parts) => {
                 let ReadPreparedKind::Profile {
+                    level,
                     parts: profile_parts,
                     plan,
                     annotations,
@@ -1215,7 +1244,7 @@ impl CoordinatorPlanningCpuSource {
                     Err(error) => Err(CoordinatorQueryCompilerError::Engine(error.to_string())),
                     Ok(()) => {
                         let (computation, output) = body.profile_received.take().unwrap();
-                        let completion = crate::query_execution::completion::PreparedQueryCompletion::completed_profile(plan, annotations, planning_started_at.elapsed(), std::time::Instant::now(), control);
+                        let completion = crate::query_execution::completion::PreparedQueryCompletion::completed_profile(level, plan, annotations, planning_started_at.elapsed(), std::time::Instant::now(), control);
                         body.ready_profile = Some(Box::new(crate::query::compiler::PreparedAsyncProfile { computation: Some(computation), output, completion }));
                         Ok(())
                     }
@@ -1952,10 +1981,7 @@ mod map64_planning_worker_tests {
         )
     }
 
-    fn verify_on_original_cpu(
-        input: &mut Option<SqlCompileProgress>,
-        _: &ConnectorSourceCloseResult<'_>,
-    ) -> Option<()> {
+    fn verify_on_original_cpu(input: &mut Option<SqlCompileProgress>) -> Option<()> {
         assert!(
             std::thread::current()
                 .name()

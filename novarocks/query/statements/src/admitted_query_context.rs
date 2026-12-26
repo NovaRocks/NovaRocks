@@ -25,7 +25,9 @@ use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
 use crate::statement_workers::StatementWorkers;
 use novarocks_cluster_types::ClusterRole;
-use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
+use novarocks_sql::compiler::{
+    SessionOptimizerSettings, SqlFoldDependencyObserver, SqlRuleStatisticsObserver,
+};
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 
 /// All inputs accepted at the coordinator statement-admission boundary.
@@ -595,6 +597,7 @@ pub struct QueryExecutionContext {
     optimizer_settings: SessionOptimizerSettings,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
+    rule_statistics_observer: Option<Arc<SqlRuleStatisticsObserver>>,
 }
 
 type OwnerSubjects = std::collections::HashMap<Arc<str>, novarocks_access_control::AccessSubject>;
@@ -667,6 +670,7 @@ impl QueryExecutionContext {
             role,
             workers,
             deadline,
+            rule_statistics_observer: cancellation.rule_statistics_observer(),
             cancellation,
             optimizer_settings,
             sql_semantics,
@@ -686,6 +690,16 @@ impl QueryExecutionContext {
     /// Borrow the same query-owned observer; absence preserves the original path.
     pub fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
         self.fold_dependency_observer.as_ref()
+    }
+
+    /// For a computation whose own cancellation does not know the statement.
+    pub fn with_rule_statistics_of(mut self, statement: &Self) -> Self {
+        self.rule_statistics_observer = statement.rule_statistics_observer.clone();
+        self
+    }
+
+    pub fn rule_statistics_observer(&self) -> Option<&Arc<SqlRuleStatisticsObserver>> {
+        self.rule_statistics_observer.as_ref()
     }
 
     pub fn with_result_capacity(

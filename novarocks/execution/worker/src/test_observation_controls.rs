@@ -175,6 +175,7 @@ impl WorkerObservationControls {
                     grant: authorized.grant.clone(),
                     process: self.process,
                     max_events: authorized.max_events,
+                    memory_events_only: authorized.memory_events_only,
                     state: Mutex::new(ObservationState::default()),
                     task_output,
                     execution,
@@ -281,6 +282,7 @@ pub(crate) struct GrantedObservation {
     process: ProcessBinding,
     execution: QueryExecutionId,
     max_events: usize,
+    memory_events_only: bool,
     state: Mutex<ObservationState>,
     writer_fragment_path_digest: Option<WriterFragmentPathDigest>,
 }
@@ -292,6 +294,37 @@ impl std::fmt::Debug for GrantedObservation {
             .finish()
     }
 }
+// Select evidence before spending the original finite grant. A runnable
+// Driver can park and wake arbitrarily often before the last build input.
+fn memory_event(line: &str) -> bool {
+    use novarocks_observation_markers::{
+        EXCHANGE_CREDIT_ADVANCED, EXCHANGE_CUSTODY_COMMITTED, EXCHANGE_GRANT_ONLY_PROBE,
+        EXCHANGE_SNAPSHOT, EXCHANGE_UNIT_APPLIED, EXCHANGE_WINDOW_OPENED, WRITER_DIAGNOSTIC,
+    };
+    let mut fields = line.split_ascii_whitespace();
+    let marker = fields.next();
+    let event = fields.next().and_then(|field| field.strip_prefix("event="));
+    matches!(
+        (marker, event),
+        (
+            Some(WRITER_DIAGNOSTIC),
+            Some("inner_join_build_keys_retained")
+        ) | (Some(EXCHANGE_GRANT_ONLY_PROBE), Some("before_demand_head"))
+            | (
+                Some(EXCHANGE_SNAPSHOT),
+                Some(
+                    EXCHANGE_CREDIT_ADVANCED
+                        | EXCHANGE_CUSTODY_COMMITTED
+                        | EXCHANGE_UNIT_APPLIED
+                        | EXCHANGE_WINDOW_OPENED
+                        | "growth_park"
+                        | "growth_allowed"
+                        | "growth_abandoned"
+                )
+            )
+    )
+}
+
 impl TestEventObserver for GrantedObservation {
     fn is_active(&self) -> bool {
         self.grant.cancellation().is_active()
@@ -305,6 +338,9 @@ impl TestEventObserver for GrantedObservation {
     }
 
     fn observe(&self, event: &str) {
+        if self.memory_events_only && !memory_event(event) {
+            return;
+        }
         let _ = self.record(Some(event), None);
     }
 }
@@ -804,6 +840,38 @@ mod tests {
         );
         assert!(!controls.catalog_failure(execution(1)).unwrap());
         assert!(session.role.scope().observations().is_empty());
+    }
+
+    #[test]
+    fn memory_test_control_ignores_unrelated_activity_before_counting_events() {
+        use novarocks_observation_markers::{EXCHANGE_SNAPSHOT, WRITER_DIAGNOSTIC};
+        let action = ObservationAction::ExchangeSnapshot.as_str();
+        let mut selected = grant(action);
+        selected["memory_events_only"] = json!(true);
+        let session = Session::new(vec![selected], SessionRole::Worker);
+        let controls = session.controls().unwrap();
+        session.bind(action, execution(1), session.process());
+        let sink = controls
+            .observation_for(action, execution(1))
+            .unwrap()
+            .unwrap();
+        for event in ["driver_park", "driver_wake", "source_batch_published"] {
+            sink.observe(&format!("{EXCHANGE_SNAPSHOT} event={event}"));
+        }
+        assert!(session.role.scope().observations().is_empty());
+        sink.observe(&format!("{EXCHANGE_SNAPSHOT} event=growth_park"));
+        assert!(sink.is_active());
+        sink.observe(&format!(
+            "{WRITER_DIAGNOSTIC} event=inner_join_build_keys_retained"
+        ));
+        assert!(!sink.is_active());
+        let mut foreign = grant("reader-marker");
+        foreign["memory_events_only"] = json!(true);
+        assert!(
+            Session::new(vec![foreign], SessionRole::Worker)
+                .controls()
+                .is_err()
+        );
     }
 
     #[test]

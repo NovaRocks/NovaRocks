@@ -6,8 +6,10 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [k ASC NULLS FIRST] stats={rows=4}
-  1:GATHER stats={rows=4}
+0:SORT BY [k ASC NULLS LAST]
+    Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:GATHER
+      Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
@@ -16,10 +18,13 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:PROJECT [k, sum(v)] stats={rows=4}
-  3:HASH AGGREGATE (GLOBAL, group by: [k]) stats={rows=4}
+2:PROJECT [k, sum(v)]
+    Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  3:HASH AGGREGATE (GLOBAL, group by: [k])
+      Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: sum(v)
-    4:HASH EXCHANGE stats={rows=4}
+    4:HASH EXCHANGE
+        Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -28,9 +33,11 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: HASH_PARTITIONED (k)
-5:HASH AGGREGATE (LOCAL, group by: [k]) stats={rows=4}
+5:HASH AGGREGATE (LOCAL, group by: [k])
+    Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: sum(v)
-  6:SCAN ${case_db}.t_split_agg_grouped stats={rows=1000}
+  6:SCAN ${case_db}.t_split_agg_grouped
+      Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.t_split_agg_grouped
        connector-filter scan=cr0 disposition=not-offered
        columns: k, v

@@ -19,11 +19,15 @@
 //! fresh roles against the same private lake, within the same scenario clock.
 use super::{
     declarations::{DOCKER_ENVIRONMENT, EXPLICIT_DISTRIBUTED},
+    mv_recovery::control_plan::{self, FeLaunchIntent},
     mv_uea7::{ManagedMvRestFixture, install_role_local_catalogs, role_local_rest_catalog},
     trino_protocol::query_observation,
 };
 use crate::{
-    actors::trino_protocol::TrinoClient,
+    actors::{
+        sql::{SqlSession, StatementFailure},
+        trino_protocol::TrinoClient,
+    },
     scenario::{
         Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
         ScenarioLaunchConfig,
@@ -32,10 +36,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     CrossProcessCluster, CrossProcessClusterOptions, PrimaryFixture, RoleFile, RoleTarget,
-    RpcTrustFixture,
+    RpcTrustFixture, TestClusterOwner,
     reference_inputs::ReferenceInput,
     resource_registration::{Registration, register},
+    test_sessions::ClusterTestSessionPlan,
 };
+use novarocks_observation_markers::MV_RECOVERY_PHASE;
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker, capture_command_until};
 use serde_json::json;
@@ -44,12 +50,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
 const SRC: &str = "tests/system-test-runner/src/scenarios";
-const CASES: [(&str, &str, &[&str]); 9] = [
+const CASES: [(&str, &str, &[&str]); 12] = [
     (
         "auth-g2/rule-lifecycle",
         "role.configuration",
@@ -87,7 +94,122 @@ const CASES: [(&str, &str, &[&str]); 9] = [
         "catalog.view",
         &["view-ddl", "view-restart"],
     ),
+    (
+        "auth-g3/mv-refresh",
+        "mv.refresh",
+        &["view-mv-holds", "view-mv-refresh"],
+    ),
+    (
+        "auth-g3/mv-read",
+        "mv.storage",
+        &["view-mv-read", "view-mv-catalog"],
+    ),
+    (
+        "auth-g3/mv-ownership",
+        "mv.lifecycle",
+        &["view-mv-ownership"],
+    ),
 ];
+
+/// A refresh paused after its computation, and the statement another session
+/// completes before the refresh may publish. `mv_refresh.py` prepares the views
+/// and rules, and checks the lake afterwards.
+struct HeldRefresh {
+    view: &'static str,
+    phase: &'static str,
+    user: &'static str,
+    interruption: &'static str,
+    must_succeed: bool,
+}
+
+const HELD_REFRESHES: [HeldRefresh; 3] = [
+    HeldRefresh {
+        view: "held_rows",
+        phase: "data-prepared",
+        user: "etl",
+        interruption: "ALTER MATERIALIZED VIEW lake.g3_held.held_rows SET AUTHORIZATION dana",
+        must_succeed: true,
+    },
+    HeldRefresh {
+        view: "held_totals",
+        phase: "aggregate-state-committed",
+        user: "etl",
+        interruption: "ALTER MATERIALIZED VIEW lake.g3_held.held_totals SET AUTHORIZATION dana",
+        must_succeed: true,
+    },
+    // The replaced definition may win or lose against the old refresh.
+    HeldRefresh {
+        view: "held_swap",
+        phase: "data-prepared",
+        user: "carol",
+        interruption: "CREATE OR REPLACE MATERIALIZED VIEW lake.g3_held.held_swap \
+             GRACE PERIOD INTERVAL '0' SECOND AS \
+             SELECT id, region, amount * 10 AS amount FROM lake.g3_held.held_orders",
+        must_succeed: false,
+    },
+];
+
+impl HeldRefresh {
+    fn directory(&self, scenario_root: &Path) -> PathBuf {
+        scenario_root.join(format!("hold-{}", self.view))
+    }
+
+    /// The view name also serves as the token of its single grant.
+    fn run(&self, cx: &mut ScenarioContext) -> Result<serde_json::Value> {
+        let (port, deadline) = (cx.trino_port(), cx.deadline());
+        let mut scheduler = SqlSession::new("scheduler", port, deadline)?;
+        let mut other = SqlSession::new(self.user, port, deadline)?;
+        let directory = self.directory(cx.scenario_root());
+        let trigger = directory.join(format!("mv-refresh-at-{}.trigger", self.phase));
+        fs::create_dir(&directory)?;
+        fs::write(&trigger, format!("token={}\n", self.view))?;
+        let sql = format!("REFRESH MATERIALIZED VIEW lake.g3_held.{}", self.view);
+        let refresh = thread::spawn(move || scheduler.execute(sql).map(drop));
+        let interrupted = self
+            .wait_until_held(cx, &refresh)
+            .and_then(|()| other.execute("USE lake.g3_held").map_err(Into::into))
+            .and_then(|_| other.execute(self.interruption).map_err(Into::into))
+            .and_then(|_| {
+                ensure!(
+                    !refresh.is_finished(),
+                    "the refresh of {} did not wait for its interruption",
+                    self.view
+                );
+                Ok(())
+            });
+        // Always release and join. The statement deadline bounds the join.
+        let released = fs::remove_file(&trigger);
+        let outcome = refresh.join();
+        interrupted.with_context(|| format!("interrupt the held refresh of {}", self.view))?;
+        released.with_context(|| format!("release the held refresh of {}", self.view))?;
+        let error = match outcome {
+            Ok(Ok(())) => None,
+            Ok(Err(StatementFailure::Trino(error))) if !self.must_succeed => Some(error),
+            Ok(Err(error)) => {
+                return Err(error).with_context(|| format!("held refresh of {}", self.view));
+            }
+            Err(_) => anyhow::bail!("the refresh thread of {} panicked", self.view),
+        };
+        Ok(json!({
+            "view":self.view,"phase":self.phase,"refresh":error.as_ref().map(|error| &error.error_name),
+            "message":error.as_ref().map(|error| &error.message),
+            "trigger_removed":!trigger.exists(),"refresh_joined":true,
+        }))
+    }
+
+    fn wait_until_held<T>(&self, cx: &mut ScenarioContext, refresh: &JoinHandle<T>) -> Result<()> {
+        let marker = format!(
+            "{MV_RECOVERY_PHASE} phase={} token={}",
+            self.phase, self.view
+        );
+        while !cx.handle().fe_log_contents()?.contains(&marker) {
+            ensure!(!refresh.is_finished(), "the refresh ended before its hold");
+            cx.remaining("wait for a held refresh")?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+}
 
 struct AuthorizationScenario {
     name: &'static str,
@@ -122,6 +244,13 @@ impl AuthorizationScenario {
     fn case(&self) -> &str {
         self.name.split_once('/').unwrap().1
     }
+
+    fn needs_spark(&self) -> bool {
+        matches!(
+            self.case(),
+            "actions" | "metadata" | "change-window" | "view-functions"
+        )
+    }
 }
 
 impl Scenario for AuthorizationScenario {
@@ -147,6 +276,14 @@ impl Scenario for AuthorizationScenario {
                 "view-access" => &["trino.interop", "iceberg.dml", "catalog.listing"],
                 "view-functions" => &["catalog.view", "trino.interop"],
                 "view-commands" => &["iceberg.rest", "sql.syntax"],
+                "mv-refresh" => &["mv.aggregate", "mv.publication"],
+                "mv-read" => &[
+                    "mv.rewrite",
+                    "catalog.view",
+                    "sql.prepared",
+                    "trino.interop",
+                ],
+                "mv-ownership" => &["iceberg.rest", "sql.syntax", "trino.interop"],
                 _ => unreachable!("unknown authorization scenario"),
             },
         }
@@ -160,16 +297,11 @@ impl Scenario for AuthorizationScenario {
             .with_programs(&["python3", "openssl"])
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_fixture(
-                if matches!(
-                    self.case(),
-                    "actions" | "metadata" | "change-window" | "view-functions"
-                ) {
-                    ScenarioFixture::PrivateRestWithSpark
-                } else {
-                    ScenarioFixture::PrivateRest
-                },
-            );
+            .with_fixture(if self.needs_spark() {
+                ScenarioFixture::PrivateRestWithSpark
+            } else {
+                ScenarioFixture::PrivateRest
+            });
         // Every mv-transition phase uses only the candidate deployment.
         if self.case() != "mv-transition" {
             d = d.with_references(&[ReferenceInput::TrinoImage]);
@@ -192,6 +324,12 @@ impl Scenario for AuthorizationScenario {
             path: format!("{SRC}/auth_g2/{}.py", self.case().replace('-', "_")),
             kind: InputKind::Member,
         });
+        if self.name.starts_with("auth-g3/mv-") {
+            d.owned_inputs.push(shared("auth_g2/mvs.py"));
+        }
+        if self.case() == "mv-refresh" {
+            d.owned_inputs.push(shared("mv_control_plan.rs"));
+        }
         if self.case() == "query-visibility" {
             d = d
                 .with_programs(&["java"])
@@ -235,19 +373,27 @@ impl Scenario for AuthorizationScenario {
             server: None,
         });
         fixture.files = Some(tempfile::tempdir()?);
-        fixture.rest = Some(ManagedMvRestFixture::start_unbound(root, deadline)?);
+        fixture.rest = Some(if self.needs_spark() {
+            ManagedMvRestFixture::start_with_spark_unbound(root, deadline)?
+        } else {
+            ManagedMvRestFixture::start_unbound(root, deadline)?
+        });
         let rest = fixture.rest.as_ref().unwrap();
         let private = fixture.files.as_ref().unwrap().path().canonicalize()?;
         let lake = rest.rest_fixture();
         let endpoints = lake.endpoints();
         let identity = lake.static_s3_identity();
+        let spark = self
+            .needs_spark()
+            .then(|| lake.runtime_env_file())
+            .transpose()?;
         fs::write(
             private.join("fixture.json"),
             serde_json::to_vec(&json!({
                 "network":format!("{}_iceberg_net",endpoints.compose_project),
                 "warehouse":endpoints.rest_mv_warehouse,"rest":rest.rest_uri(),
                 "s3":rest.object_store_endpoint(),"access":identity.access_key_id,
-                "secret":identity.secret_access_key,"spark":lake.runtime_env_file()?,
+                "secret":identity.secret_access_key,"spark":spark,
                 "case":self.case(),
             }))?,
         )?;
@@ -269,6 +415,35 @@ impl Scenario for AuthorizationScenario {
             )?);
         }
         fixture.launch(self.stages[0])
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        // Only the roles launched by the runner can carry these grants.
+        if self.case() != "mv-refresh" {
+            return Ok(None);
+        }
+        let grants = HELD_REFRESHES
+            .iter()
+            .map(|held| {
+                control_plan::recovery(
+                    held.view,
+                    "lake",
+                    "g3_held",
+                    held.view,
+                    held.phase,
+                    held.view,
+                    &held.directory(scenario_root),
+                )
+            })
+            .collect::<Result<_>>()?;
+        let launches = vec![FeLaunchIntent::MvActions(grants)];
+        control_plan::plan(cluster_size, deadline, launches).map(Some)
     }
 
     fn run(&self, cx: &mut ScenarioContext) -> Result<()> {
@@ -308,6 +483,19 @@ impl Scenario for AuthorizationScenario {
         }
         fixture.run(self.stages[0], cx.handle(), deadline)?;
         cx.action(format!("Verified {} on original roles", self.stages[0]));
+        if self.case() == "mv-refresh" {
+            let mut receipts = Vec::new();
+            for held in &HELD_REFRESHES {
+                receipts.push(held.run(cx)?);
+                cx.action(format!("Interrupted and released {}", held.view));
+                fs::write(
+                    cx.scenario_root().join("mv-refresh-holds.json"),
+                    serde_json::to_vec_pretty(&receipts)?,
+                )?;
+            }
+            fixture.run("view-mv-held", cx.handle(), deadline)?;
+            cx.action("Verified held refreshes on original roles");
+        }
         for &stage in &self.stages[1..] {
             let config = fixture.launch(stage)?;
             let runtime_root = cx.scenario_root().join(stage);
@@ -464,6 +652,7 @@ impl Fixture {
                         | "changes"
                         | "view-catalog"
                         | "view-changes"
+                        | "view-mv-catalog"
                 )
             };
             if file {
@@ -559,8 +748,8 @@ impl Fixture {
             }
             let source = match stage {
                 "read-only" => Some(path("readonly.properties")),
-                "connector" | "catalog-only" | "view-catalog" | "default" | "seed" | "mv-seed"
-                | "other-file" | "other-read-only" => None,
+                "connector" | "catalog-only" | "view-catalog" | "view-mv-catalog" | "default"
+                | "seed" | "mv-seed" | "other-file" | "other-read-only" => None,
                 "sources" => Some(format!(
                     "{},{}",
                     path("http.properties"),
@@ -601,7 +790,7 @@ impl Fixture {
 #[test]
 fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
     let cases = scenarios();
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 12);
     for case in cases {
         let d = case.declaration();
         assert!(d.check_fixed_inputs(1).is_err());
@@ -623,4 +812,32 @@ fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
             .count(),
         1
     );
+}
+
+#[test]
+fn only_mv_refresh_requests_three_finite_holds() {
+    let root = tempfile::tempdir().unwrap();
+    for case in scenarios() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let plan = case
+            .test_session_plan(&ScenarioLaunchConfig::default(), root.path(), 3, deadline)
+            .unwrap();
+        if case.name() != "auth-g3/mv-refresh" {
+            assert!(plan.is_none(), "{} requested a control", case.name());
+            continue;
+        }
+        let launches = plan.unwrap().planned_launch_summaries();
+        let grants = |launch: &serde_json::Value| {
+            launch["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|grant| grant["action"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for launch in launches.as_array().unwrap() {
+            let expected = if launch["role"] == "fe" { 3 } else { 0 };
+            assert_eq!(grants(launch), vec!["recovery-hold"; expected]);
+        }
+    }
 }

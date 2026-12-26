@@ -63,7 +63,7 @@ services:
         condition: service_healthy
       rest-mv:
         condition: service_healthy
-    image: ${SPARK_IMAGE:?verified image required}
+    image: ${SPARK_IMAGE:-spark-image-not-provisioned}
     pull_policy: never
     environment:
       <<: *cloud-environment

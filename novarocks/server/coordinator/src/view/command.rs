@@ -24,7 +24,8 @@ use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewStatementResult
 
 pub(crate) enum ViewExecution {
     Complete(Box<StatementResult>),
-    Create(Box<novarocks_query::view::PreparedViewCreation>),
+    /// The definition still needs its catalog facts and analysis.
+    Create(Box<novarocks_query::view::PendingViewCreation>),
     Transfer(Box<novarocks_query::view::PreparedViewTransfer>),
 }
 
@@ -43,7 +44,6 @@ impl ViewCommandExecutor {
         command: ViewCommand<'_>,
         current_catalog: Option<&str>,
         current_database: &str,
-        statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
         connector_context: &ConnectorRequestContext,
         request: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<ViewExecution, novarocks_query::api::CommandError> {
@@ -59,14 +59,11 @@ impl ViewCommandExecutor {
                 ViewRequestContext {
                     current_catalog,
                     current_database,
-                    statement_session,
                     connector_context: Some(connector_context),
                 },
             )
             .and_then(|result| match result {
-                ViewStatementResult::PreparedCreate(prepared) => {
-                    Ok(ViewExecution::Create(prepared))
-                }
+                ViewStatementResult::PendingCreate(pending) => Ok(ViewExecution::Create(pending)),
                 ViewStatementResult::PreparedTransfer(prepared) => {
                     Ok(ViewExecution::Transfer(prepared))
                 }
@@ -96,6 +93,22 @@ impl ViewCommandExecutor {
             context,
         )?;
         Ok(StatementResult::Ok)
+    }
+
+    /// Analyze a definition whose catalog facts the coordinator has resolved.
+    pub(crate) fn analyze_create(
+        &self,
+        pending: novarocks_query::view::PendingViewCreation,
+        preparation: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
+    ) -> Result<novarocks_query::view::PreparedViewCreation, novarocks_query::api::CommandError>
+    {
+        self.kernel.view_service().analyze_create(
+            &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
+            pending,
+            preparation,
+            statement_session,
+        )
     }
 
     pub(crate) fn publish_create(

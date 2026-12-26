@@ -23,7 +23,7 @@ async fn selected_release_is_reused_instead_of_switching_to_abort() {
     let mut c = rig.start(None).await;
     rig.worker(&c);
     let _ = c.outcome(&[Fault::ReleaseRegistered]).await;
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::BySupervisor).await;
     assert!(rig.peer.single_root_release_observed());
     assert!(!rig.peer.single_root_abort_observed());
     rig.drain(false).await;

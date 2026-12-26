@@ -52,8 +52,29 @@ pub const INVALID_ARGUMENTS: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(60).unwrap());
 pub const UNSUPPORTED_TEMPORAL: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(61).unwrap());
+pub const INVALID_WINDOW_FRAME: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(63).unwrap());
 pub const TEMPORAL_INTERNAL: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(62).unwrap());
+/// A public HyperLogLog payload failed decoding or has incompatible precision.
+pub const INVALID_HYPER_LOG_LOG: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(64).unwrap());
+/// A public QDigest payload, merge or rank failed in an evaluated row.
+/// Preserve the Trino internal error code, even under TRY.
+pub const INVALID_QDIGEST: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(65).unwrap());
+/// A QDigest rank was outside [0, 1], including NaN.
+pub const INVALID_QDIGEST_QUANTILE: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(66).unwrap());
+/// A public TDigest value cannot be decoded.
+pub const INVALID_TDIGEST: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(67).unwrap());
+/// A TDigest quantile is outside the closed unit interval.
+pub const INVALID_TDIGEST_QUANTILE: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(68).unwrap());
+/// A TDigest observation is not finite.
+pub const INVALID_TDIGEST_SAMPLE: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(69).unwrap());
 
 pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(54).unwrap());

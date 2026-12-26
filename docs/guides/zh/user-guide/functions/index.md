@@ -50,6 +50,9 @@
 | [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, double` | `real` |
 | [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, double, array(double)` | `array(real)` |
 | [`approx_percentile`](statistics.md#approx_percentile) | aggregate | `real, double, double` | `real` |
+| [`approx_set`](statistics.md#approx_set) | aggregate | `bigint` | `HyperLogLog` |
+| [`approx_set`](statistics.md#approx_set) | aggregate | `double` | `HyperLogLog` |
+| [`approx_set`](statistics.md#approx_set) | aggregate | `varchar(x)` | `HyperLogLog` |
 | [`array_agg`](aggregate.md#array_agg) | aggregate | `T` | `array(T)` |
 | [`array_distinct`](collections.md#array_distinct) | scalar | `array(T)` | `array(T)` |
 | [`array_except`](collections.md#array_except) | scalar | `array(E), array(E)` | `array(E)` |
@@ -111,6 +114,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`cardinality`](collections.md#cardinality) | scalar | `HyperLogLog` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `array(T)` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `map(K,V)` | `bigint` |
 | [`cbrt`](math.md#cbrt) | scalar | `double` | `double` |
@@ -216,6 +220,7 @@
 | [`element_at`](collections.md#element_at) | scalar | `array(T), bigint` | `T` |
 | [`element_at`](collections.md#element_at) | scalar | `map(K,V), K` | `V` |
 | [`element_at`](collections.md#element_at) | scalar | `map(unknown,V), any` | `V` |
+| [`empty_approx_set`](statistics.md#empty_approx_set) | scalar | — | `HyperLogLog` |
 | [`ends_with`](strings.md#ends_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
 | [`euclidean_distance`](collections.md#euclidean_distance) | scalar | `array(double), array(double)` | `double` |
 | [`exp`](math.md#exp) | scalar | `double` | `double` |
@@ -408,6 +413,9 @@
 | [`max`](aggregate.md#max) | aggregate | `T, bigint` | `array(T)` |
 | [`max_by`](aggregate.md#max_by) | aggregate | `V, K` | `V` |
 | [`md5`](binary.md#md5) | scalar | `varbinary` | `varbinary` |
+| [`merge`](statistics.md#merge) | aggregate | `HyperLogLog` | `HyperLogLog` |
+| [`merge`](statistics.md#merge) | aggregate | `qdigest(V)` | `qdigest(V)` |
+| [`merge`](statistics.md#merge) | aggregate | `tdigest` | `tdigest` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `interval day to second` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p)` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p) with time zone` | `bigint` |
@@ -446,6 +454,7 @@
 | [`normal_cdf`](math.md#normal_cdf) | scalar | `double, double, double` | `double` |
 | [`normalize`](strings.md#normalize) | scalar | `varchar(x), varchar(y)` | `varchar` |
 | [`now`](datetime.md#now) | scalar | — | `timestamp(3) with time zone` |
+| [`nth_value`](window.md#nth_value) | window | `T, bigint` | `T` |
 | [`ntile`](window.md#ntile) | window | `bigint` | `bigint` |
 | [`nullif`](../sql-language/predicates.md#nullif) | scalar | `T, T` | `T` |
 
@@ -466,6 +475,18 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `bigint` | `qdigest(bigint)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `bigint, bigint` | `qdigest(bigint)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `bigint, bigint, double` | `qdigest(bigint)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `double` | `qdigest(double)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `double, bigint` | `qdigest(double)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `double, bigint, double` | `qdigest(double)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `real` | `qdigest(real)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `real, bigint` | `qdigest(real)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `real, bigint, double` | `qdigest(real)` |
+| [`quantile_at_value`](statistics.md#quantile_at_value) | scalar | `qdigest(bigint), bigint` | `double` |
+| [`quantile_at_value`](statistics.md#quantile_at_value) | scalar | `qdigest(double), double` | `double` |
+| [`quantile_at_value`](statistics.md#quantile_at_value) | scalar | `qdigest(real), real` | `double` |
 | [`quarter`](datetime.md#quarter) | scalar | `date` | `bigint` |
 | [`quarter`](datetime.md#quarter) | scalar | `timestamp(p)` | `bigint` |
 | [`quarter`](datetime.md#quarter) | scalar | `timestamp(p) with time zone` | `bigint` |
@@ -597,6 +618,8 @@
 | [`t_cdf`](math.md#t_cdf) | scalar | `double, double` | `double` |
 | [`t_pdf`](math.md#t_pdf) | scalar | `double, double` | `double` |
 | [`tan`](math.md#tan) | scalar | `double` | `double` |
+| [`tdigest_agg`](statistics.md#tdigest_agg) | aggregate | `double` | `tdigest` |
+| [`tdigest_agg`](statistics.md#tdigest_agg) | aggregate | `double, double` | `tdigest` |
 | [`timezone`](datetime.md#timezone) | scalar | `time(p) with time zone` | `varchar` |
 | [`timezone`](datetime.md#timezone) | scalar | `timestamp(p) with time zone` | `varchar` |
 | [`timezone_hour`](datetime.md#timezone_hour) | scalar | `time(p) with time zone` | `bigint` |
@@ -657,6 +680,14 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(bigint), double` | `bigint` |
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(double), double` | `double` |
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(real), double` | `real` |
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `tdigest, double` | `double` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(bigint), array(double)` | `array(bigint)` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(double), array(double)` | `array(double)` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(real), array(double)` | `array(real)` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `tdigest, array(double)` | `array(double)` |
 | [`var_pop`](statistics.md#var_pop) | aggregate | `double` | `double` |
 | [`var_samp`](statistics.md#var_samp) | aggregate | `double` | `double` |
 | [`variance`](statistics.md#variance) | aggregate | `double` | `double` |

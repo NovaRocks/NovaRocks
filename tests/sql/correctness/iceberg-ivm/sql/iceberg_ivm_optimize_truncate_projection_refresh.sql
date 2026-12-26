@@ -112,26 +112,24 @@ print("MV_MAINTENANCE_PREDECESSOR")
 ' "$checkpoint"
 
 -- query 15
--- @result_contains=RWM10A_SCHEMA_AND_REPLACE_OK
--- Spark compacts the existing files under the evolved schema and applies the old DV.
-shell: set -eu
-sql_file="$(mktemp "${TMPDIR:-/tmp}/novarocks-rwm10a-replace-XXXXXX.sql")"
-trap 'rm -f "$sql_file"' EXIT
-cat > "$sql_file" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.orders ADD COLUMN optional_note STRING;
-CALL ice_rest.system.rewrite_data_files(table => 'ns_${uuid0}.orders', options => map('rewrite-all', 'true'));
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$sql_file"
-printf 'RWM10A_SCHEMA_AND_REPLACE_OK\n'
+-- Compact the existing files and apply the old DV.
+-- @skip_result_check=true
+ALTER TABLE orders EXECUTE optimize;
 
 -- query 16
+-- Another engine adds a column that the MV does not read. The compaction comes first, because
+-- OPTIMIZE fails while the current snapshot has an older schema than the table.
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'orders' add-column optional_note string
+
+-- query 17
 SELECT s.operation, s.parent_id = p.snapshot_id AS direct_child,
        CAST(element_at(s.summary, 'total-records') AS BIGINT) < p.total_records AS applied_delete
 FROM "orders$snapshots" AS s JOIN "orders$refs" AS r ON s.snapshot_id = r.snapshot_id
 CROSS JOIN refresh_checkpoints AS p
 WHERE r.name = 'main' AND p.phase = 'a8_source_before';
 
--- query 17
+-- query 18
 -- @skip_result_check=true
 INSERT INTO refresh_checkpoints
 SELECT 'a8_source_to', s.snapshot_id, CAST(element_at(s.summary, 'total-records') AS BIGINT), CAST(NULL AS VARCHAR)
@@ -139,11 +137,11 @@ FROM "orders$snapshots" AS s JOIN "orders$refs" AS r ON s.snapshot_id = r.snapsh
 WHERE r.name = 'main';
 SET SESSION novarocks_explain_detail = 'VERBOSE';
 
--- query 18
+-- query 19
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_maintenance_mv;
 
--- query 19
+-- query 20
 -- @result_contains=MV_METADATA_ONLY_PUBLICATION_CHAIN
 shell: set -eu
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_maintenance_mv)"
@@ -170,15 +168,21 @@ assert all(int(summary.get(key, 0)) == 0 for key in changes)
 print("MV_METADATA_ONLY_PUBLICATION_CHAIN")
 ' "$checkpoint"
 
--- query 20
+-- query 21
 -- @imv_equivalence_check=orders_maintenance_mv
 SELECT customer, amount FROM orders_maintenance_mv ORDER BY customer, amount;
 
--- query 21
+-- query 22
+-- The MV filter hides this row. The refresh moves the MV to a source snapshot with the new column.
+-- @skip_result_check=true
+INSERT INTO orders (id, customer, amount) VALUES ROW(19, 'A', 1);
+REFRESH MATERIALIZED VIEW orders_maintenance_mv;
+
+-- query 23
 -- @skip_result_check=true
 INSERT INTO orders (id, customer, amount) VALUES ROW(16, 'A', 10), ROW(17, 'B', 30);
 
--- query 22
+-- query 24
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 -- @result_contains=MV optimizer cost AppendOnly:
@@ -187,7 +191,7 @@ INSERT INTO orders (id, customer, amount) VALUES ROW(16, 'A', 10), ROW(17, 'B', 
 -- @result_contains=complete source manifests
 EXPLAIN REFRESH MATERIALIZED VIEW orders_maintenance_mv;
 
--- query 23
+-- query 25
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_maintenance_mv;
 INSERT INTO refresh_checkpoints
@@ -195,7 +199,7 @@ SELECT 'a9_source_before', s.snapshot_id, CAST(element_at(s.summary, 'total-reco
 FROM "orders$snapshots" AS s JOIN "orders$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 24
+-- query 26
 -- @result_contains=MV_MAINTENANCE_PREDECESSOR
 shell: set -eu
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_maintenance_mv)"
@@ -211,16 +215,16 @@ assert current["summary"]["novarocks.doc.v2.record.novarocks.mv~publication"]
 print("MV_MAINTENANCE_PREDECESSOR")
 ' "$checkpoint"
 
--- query 25
+-- query 27
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM orders WHERE id = 13;
 
--- query 26
+-- query 28
 -- @skip_result_check=true
 ALTER TABLE orders EXECUTE optimize;
 
--- query 27
+-- query 29
 SELECT d.operation AS delete_operation, s.operation AS optimize_operation,
        d.parent_id = p.snapshot_id AS directly_after_refresh,
        COALESCE(CAST(element_at(d.summary, 'added-position-delete-files') AS BIGINT), 0) > 0 AS added_dv,
@@ -230,7 +234,7 @@ JOIN "orders$snapshots" AS d ON s.parent_id = d.snapshot_id
 CROSS JOIN refresh_checkpoints AS p
 WHERE r.name = 'main' AND p.phase = 'a9_source_before';
 
--- query 28
+-- query 30
 -- @skip_result_check=true
 -- @result_contains_any=MV refresh: ContentLocate
 -- @result_contains_any=MV refresh: FullReplace
@@ -240,11 +244,11 @@ WHERE r.name = 'main' AND p.phase = 'a9_source_before';
 -- @result_contains=complete source manifests
 EXPLAIN REFRESH MATERIALIZED VIEW orders_maintenance_mv;
 
--- query 29
+-- query 31
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_maintenance_mv;
 
--- query 30
+-- query 32
 -- @result_contains=MV_DATA_PUBLICATION_CHAIN
 shell: set -eu
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_maintenance_mv)"
@@ -289,11 +293,11 @@ assert any(int(summary.get(key, 0)) > 0 for key in changes)
 print("MV_DATA_PUBLICATION_CHAIN")
 ' "$checkpoint"
 
--- query 31
+-- query 33
 -- @imv_equivalence_check=orders_maintenance_mv
 SELECT customer, amount FROM orders_maintenance_mv ORDER BY customer, amount;
 
--- query 32
+-- query 34
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_maintenance_mv;
@@ -301,7 +305,7 @@ DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.refresh_checkpoints;
 DROP TABLE ice_rest.ns_${uuid0}.orders;
 DROP SCHEMA ice_rest.ns_${uuid0};
 
--- query 33
+-- query 35
 -- @cleanup=true
 -- @skip_result_check=true
 shell: rm -f "${TMPDIR:-/tmp}/novarocks-a8-result-${uuid0}.json" "${TMPDIR:-/tmp}/novarocks-a9-result-${uuid0}.json"

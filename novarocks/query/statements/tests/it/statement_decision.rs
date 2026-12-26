@@ -185,6 +185,54 @@ async fn freeze_retains_original_operation_evidence_and_rejects_late_handoffs() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn unknown_cleanup_batch_allows_next_send_and_keeps_confirmed_publication() {
+    use novarocks_query::{api::PublicationFacts, api::StatementExternalEffectDisposition::*};
+    let (control, service, workload) = governed_control();
+    let session = register(&control, "root");
+    let owner = service
+        .begin_queued_governed_query_statement(
+            session,
+            &workload.root_admission(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let decision = owner.decision().clone();
+    assert_eq!(decision.facts(), PublicationFacts::default());
+    let publication = owner.query_cancellation().publication().unwrap();
+    let a = publication.operation().unwrap();
+    let b = publication.operation().unwrap();
+    assert!(a.authorize());
+    let committed = PublicationFacts {
+        disposition: Some(KnownCommitted),
+        confirmed_deletion: false,
+    };
+    a.observe(committed, true);
+    assert!(b.authorize());
+    b.observe(
+        PublicationFacts {
+            disposition: Some(CommitUnknown),
+            confirmed_deletion: false,
+        },
+        false,
+    );
+    assert_eq!(decision.facts(), committed);
+    assert!(b.authorize());
+    b.observe(
+        PublicationFacts {
+            confirmed_deletion: true,
+            ..committed
+        },
+        true,
+    );
+    assert_eq!(decision.facts().disposition, Some(KnownCommitted));
+    assert!(decision.facts().confirmed_deletion);
+    owner.protocol_fail();
+}
+
+#[tokio::test(start_paused = true)]
 async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan() {
     let (control, service, workload) = governed_control();
     let session = register(&control, "root");

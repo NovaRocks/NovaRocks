@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg join aggregate MV refresh treats one-side base partition evolution as transparent when schema contract remains compatible.
--- Method: Create unpartitioned fact/dim bases, refresh join aggregate MV, evolve fact partition spec through Spark, write new fact rows, refresh, and compare with base query.
+-- Method: Create unpartitioned fact/dim bases, refresh join aggregate MV, evolve fact partition spec through the REST catalog, write new fact rows, refresh, and compare with base query.
 -- Scope: Iceberg target MV, join aggregate, base partition evolution.
 
 -- query 1
@@ -49,15 +49,10 @@ REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 SELECT region, c, s FROM join_agg_mv_${uuid0} ORDER BY region;
 
 -- query 4
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-join-part-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.fact ADD PARTITION FIELD bucket(4, dim_id);
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'fact' add-partition-field 'bucket[4](dim_id)'
 
 -- query 5
 -- @skip_result_check=true

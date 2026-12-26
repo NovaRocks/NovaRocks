@@ -216,6 +216,37 @@ else: sys.exit(13)
     def test_owned_check_sigint_settles_custody(self):
         self.check_signal_settles_custody(signal.SIGINT)
 
+    def test_without_spark_prepares_and_publishes_every_other_image(self):
+        for consumer, images in provision._COMPOSE_IMAGES.items():
+            spark = images['SPARK_IMAGE']
+            prepared = []
+            builder = provision.InputBuilder.__new__(provision.InputBuilder)
+            builder.inputs, builder.outputs, builder.store = {'platform': 'p'}, {}, Path('store')
+            builder.image = lambda kind, name: prepared.append((kind, name))
+            builder.python = lambda name: prepared.append(('python_environments', name))
+            builder.prepare(consumer, frozenset({spark}))
+            self.assertEqual(prepared, [root for root in provision.CONSUMER_INPUT_ROOTS[consumer] if root != spark])
+            result = {'python_environments': {'oss-sdk': {'path': '/python'}}}
+            for kind, name in images.values():
+                if (kind, name) != spark:
+                    result.setdefault(kind, {})[name] = {'alias': name}
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'compose.env'
+                provision.write_compose_env(path, result, consumer, frozenset({spark}))
+                self.assertNotIn('SPARK_IMAGE', path.read_text())
+                self.assertIn('REST_MV_IMAGE', path.read_text())
+
+    def test_oss_rest_uses_only_the_v2_adapter_while_spark_also_builds_hadoop_s3a(self):
+        selected = inputs.load_inputs(ROOT / 'versions.json', platform='linux/amd64', consumer='iceberg-rest-oss')
+        for name in ('iceberg-rest-oss', 'rest-mv-oss', 'iceberg-spark-oss'):
+            with self.subTest(name=name):
+                recipe = selected['derived_images'][name]
+                spark = name == 'iceberg-spark-oss'
+                self.assertEqual(recipe['build_args']['SERVICE_KIND'], 'spark' if spark else 'rest')
+                jars = recipe['artifacts']
+                self.assertTrue(any(j.startswith('iceberg-aws-bundle-') for j in jars))
+                self.assertEqual(any(j.startswith('aws-java-sdk-bundle-') for j in jars), spark)
+
     def test_result_file_is_complete_despite_cold_pull_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);recipe=root/'versions.json';recipe.write_text(json.dumps(self.trino_recipe()))

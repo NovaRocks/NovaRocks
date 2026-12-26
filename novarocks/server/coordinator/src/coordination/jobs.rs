@@ -19,13 +19,13 @@
 
 pub(super) mod scopes;
 
+use crate::query_execution::split_assignment::ScanNodeKey;
 use crate::task_execution::{
     send::job::SendJob,
     subscription::{read_record::StreamKey, reader::Reader},
 };
-use novarocks_attempt::start::PayloadRef;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
-use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
+use novarocks_execution_types::TaskIdentity;
 use novarocks_logical_execution::LogicalActionId;
 use novarocks_query::api::LogicalFuture;
 
@@ -42,22 +42,39 @@ pub(super) enum StatementJob {
 pub(super) enum AttemptJob {
     Send { closing: bool },
     Reader(StreamKey),
-    Split(PayloadRef),
     ReadFilter(AttemptRequestToken, TaskIdentity),
     AdmitFilter(AttemptRequestToken, TaskIdentity),
-    NodeInfo(AttemptRequestToken, NodeExecutionRef),
-    TaskInfo(AttemptRequestToken, TaskIdentity),
-    Profile,
+}
+
+/// Counted by the split assignment, apart from the core's actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SplitJobId(pub(crate) u64);
+
+#[derive(Clone, Copy)]
+pub(super) enum SplitJob {
+    Open,
+    Fetch,
+    /// Carries why the source is closed, for the log.
+    Close(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SplitJobKind {
+    pub(super) scan: ScanNodeKey,
+    pub(super) job: SplitJob,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum JobKey {
     Statement(LogicalActionId),
     Attempt(AttemptActionId),
+    Split(SplitJobId),
     Release,
     Tail(novarocks_query::coordination::executor::OriginalTailKind),
     RetireProducer,
     Dispose,
+    /// The one job that reads and publishes final statistics.
+    Diagnostics,
     Close(novarocks_execution_types::NodeExecutionRef),
     RecoverApplication,
 }

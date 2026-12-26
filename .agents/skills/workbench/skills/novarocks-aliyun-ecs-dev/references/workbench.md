@@ -2,7 +2,7 @@
 
 ## 找到正确的机器
 
-托管任务先用 `dev-status --task` 找回原实例和轮次。用户手动创建的 ECS 按创建回执取 `region`、`instance_id`、`login_user` 和 `login_home`。如果本次只需要独立 shell，也可以在已授权额度内从控制台按开发模板的当前默认版本申请一台，选择本地域的镜像、空工作盘与 `novarocks-ecs` 角色，设置自动释放时间并保存实际模板版本和创建回执。手动实例没有 `dev-run` 任务记录；再次发起一个新任务会分配另一台机。
+托管任务先用 `dev-status --task` 找回原实例和轮次。用户手动创建的 ECS 按创建回执取 `region`、`instance_id`、`login_user` 和 `login_home`。如果本次只需要独立 shell，也可以在已授权额度内从控制台按获准的模板 ID 和数字版本申请一台，选择本地域的镜像、空工作盘与 `novarocks-ecs` 角色，设置自动释放时间并保存实际模板版本和创建回执。手动实例没有 `dev-run` 任务记录；再次发起一个新任务会分配另一台机。
 
 在本机 Bash 中将 `wb_profile` 设为部署选择的 Workbench profile，例如 `novarocks-ci-audit`。首次使用先按[控制端认证](controller.md)配置 `ALIBABA_CLOUD_PROFILE`。使用创建回执中的实例 ID 核对账号、实际规格、ImageId、状态和 `AutoReleaseTime`。Workbench 接入单实例，ECS API 负责资源生命周期。[官方 Workbench CLI](https://help.aliyun.com/zh/ecs/user-guide/connect-to-an-instance-through-workbench-cli/)
 
@@ -18,7 +18,7 @@ workbench connect "${wb[@]}"
 
 ## 在手动实例交付代码
 
-托管实例已自动交付源码，准确 checkout 和日志目录见该轮 `request.json` 的 `checkout`、`round_dir`。以下步骤用于手动实例。先用 `findmnt -T "$HOME/.novarocks-dev"` 与 `lsblk -o NAME,SIZE,SERIAL,FSTYPE,MOUNTPOINTS` 对照工作盘。标准布局把 `$HOME/.novarocks-dev` 绑定到 `/srv/novarocks-dev` 的工作盘，同时在系统盘保留 Rust 工具及 Docker 层。新申请的空盘尚未绑定时，按[手动实例的首次工作盘初始化](manual-disk.md)操作；已有挂载核对原文件系统和 UUID 后直接使用。
+独立盘任务在 `$HOME/.novarocks-dev/build/checkout` 复用代码和 target，证据在 `$HOME/.novarocks-dev/<task>/<attempt>/rounds/<round>`。抢占后先在本地执行 `dev-resume` 并核对原盘、UUID、HEAD 和工作树。托管实例已自动交付源码，准确 checkout 和日志目录见该轮 `request.json` 的 `checkout`、`round_dir`。以下步骤用于手动实例。先用 `findmnt -T "$HOME/.novarocks-dev"` 与 `lsblk -o NAME,SIZE,SERIAL,FSTYPE,MOUNTPOINTS` 对照工作盘。标准布局把 `$HOME/.novarocks-dev` 绑定到 `/srv/novarocks-dev` 的工作盘，同时在系统盘保留 Rust 工具及 Docker 层。新申请的空盘尚未绑定时，按[手动实例的首次工作盘初始化](manual-disk.md)操作；已有挂载核对原文件系统和 UUID 后直接使用。
 
 在 ECS 上设置和本机相同的 `task`，用开发账户创建 `mkdir -p "$HOME/.novarocks-dev/manual-$task/incoming"`。在本地干净的候选 worktree 打包并上传。这里的 `login_home` 是已核实的远端开发账户 home。
 
@@ -40,12 +40,15 @@ workbench connect "${wb[@]}"
 在 ECS 的 Bash 中设置 `sha` 为上一步打印的完整 SHA。需要 `git` 的全新 Ubuntu 可从系统包管理器安装。首次导入和后续更新均使用同一目录，保留 `target/`。
 
 ```bash
-checkout="$HOME/.novarocks-dev/manual-$task/checkout"
+checkout="$HOME/.novarocks-dev/build/checkout"
 (
   set -eu
+  exec 8<"$HOME"
+  flock -nx 8
+  test ! -e "/run/novarocks-dev-publishing-$(id -u).json"
   bundle="$HOME/.novarocks-dev/manual-$task/incoming/$sha.bundle"
   if [ ! -d "$checkout/.git" ]; then
-    mkdir "$checkout"
+    mkdir -p "$checkout"
     git -C "$checkout" init -q
   fi
   test -z "$(git -C "$checkout" status --porcelain)"
@@ -111,3 +114,18 @@ workbench exec "${wb[@]}" --output json --command '
 ```
 
 手动实例的结果用 `workbench download <远端文件> <本机路径>` 加原连接参数取回，记录候选 SHA、退出码和原生日志。托管与手动清理均按[取回结果并释放](../SKILL.md#取回结果并释放)核对磁盘保留设置与授权。受托释放手动实例时，在 ECS 控制台或 API 按原实例 ID 操作，用 `DescribeInstances` 核实该 ID 已消失，再按原磁盘 ID 核对保留或释放结果。保留机外证据和任务前缀的清理回执。
+
+## 手动构建回执
+
+只有已核对的标准工作盘和固定 checkout 可以用于跨机复用。确认当前账户、盘 ID、计算实例、路径和工具版本，停止工作区内的其他写者。开发账户在 ECS 上使用独立的可信准备提交执行以下命令，`jobs` 取本次环境核定的编译并发数。回执目录须为新路径。
+
+```bash
+checkout="$HOME/.novarocks-dev/build/checkout"
+output="$HOME/.novarocks-dev/manual-$task/receipts/$request_id"
+python3 -IB "$prep_root/tools/ci/aliyun_ci/instance/dev_build.py" manual \
+  --checkout "$checkout" --output "$output" --instance-id "$instance_id" \
+  --disk-id "$disk_id" --jobs "$jobs"
+printf '%s\n' "$output/build.json"
+```
+
+把打印的绝对路径作为本地的 `remote_record`，使用[控制端发布流程](controller.md#镜像资格与编译快照)。准备版本由本机配置的 `preparation_sha` 固定。来源机和开发账户保持可连接，原盘保留到回执核对完成。发布期间不要手动切换分支、修改源码、编译、卸载或关机。

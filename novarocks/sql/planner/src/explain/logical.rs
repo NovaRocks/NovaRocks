@@ -82,10 +82,7 @@ fn visit(
         ));
     }
     let pad = Indent(depth);
-    let verbose = matches!(
-        level,
-        ExplainLevel::Verbose | ExplainLevel::Costs | ExplainLevel::Analyze
-    );
+    let verbose = matches!(level, ExplainLevel::Verbose | ExplainLevel::Analyze { .. });
     macro_rules! line {
         ($($arguments:tt)*) => {
             output.push(format_args!($($arguments)*))?

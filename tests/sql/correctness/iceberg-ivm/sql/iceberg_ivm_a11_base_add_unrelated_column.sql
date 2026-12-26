@@ -22,7 +22,7 @@
 -- the A11 contract guard sees all referenced fields intact and refresh succeeds.
 -- The new column does not appear in the MV (schema was frozen at CREATE time).
 --
--- The MV selects `id` and `amount`. Spark adds `category` (unrelated).
+-- The MV selects `id` and `amount`. Another engine adds `category` (unrelated).
 
 -- query 1
 -- @skip_result_check=true
@@ -50,16 +50,11 @@ REFRESH MATERIALIZED VIEW mv_${uuid0};
 SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 
 -- query 5
--- Spark: ADD COLUMN `category` (unrelated to MV).
--- @result_contains=SPARK_SQL_OK
+-- External engine: ADD COLUMN `category` (unrelated to MV).
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-add-col-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.base_${uuid0} ADD COLUMN category STRING;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'base_${uuid0}' add-column category string
 
 -- query 6
 -- @skip_result_check=true

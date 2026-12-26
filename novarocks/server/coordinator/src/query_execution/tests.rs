@@ -60,15 +60,27 @@ pub(super) fn complete_dependency_fixture(
     sql: &str,
     optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    complete_observed_fixture(
+        bundles,
+        sql,
+        optimizer_settings,
+        novarocks_sql::compiler::SqlCompileControl::unbounded(),
+    )
+}
+
+pub(super) fn complete_observed_fixture(
+    bundles: &[&dyn novarocks_functions::FunctionBundleContributor],
+    sql: &str,
+    optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
+    control: novarocks_sql::compiler::SqlCompileControl,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
     use novarocks_sql::compiler::{
-        DEFAULT_COMPLETION_LIMITS, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
-        SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-        SqlStatementInput,
+        DEFAULT_COMPLETION_LIMITS, SqlCompileIntent, SqlCompileProgress, SqlCompiler,
+        SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
     };
 
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-    let control = SqlCompileControl::unbounded();
     let sealed = novarocks_functions::testkit::installed_bundles(bundles);
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([83; 16]).unwrap(),

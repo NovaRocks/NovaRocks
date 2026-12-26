@@ -129,3 +129,36 @@ fn actual_preparation_refusal_keeps_original_source_through_client_projection() 
 }
 
 mod empty_write;
+
+#[test]
+fn mutation_failure_keeps_the_complete_text_of_an_optimizer_timeout() {
+    let (cause, text) = crate::fixtures::facts::optimizer_timeout();
+    let error = DmlExecutionError::from_compile(
+        novarocks_sql::compiler::SqlCompileError::CompilationSource(cause),
+    );
+    assert_eq!(
+        novarocks_query::execution_error::optimizer_timeout_message(&project_failure(&error, "")),
+        Some(text)
+    );
+}
+
+#[test]
+fn residual_retires_after_an_ordinary_io_refusal() {
+    crate::query_execution::maintenance::io_admission::fixtures::refused_statement_io(|io| {
+        Box::new(MutationResidual {
+            local_pending: false,
+            inline_tail: None,
+            session: None,
+            publication: None,
+            io: Some(io),
+            continuation_error: None,
+            cleanup_refusal: None,
+            failure: None,
+            health: StatementBackendHealthFailure::actual_exit_unproven(
+                "component mutation health cause",
+                Arc::new(WorkError::Conflict),
+            ),
+            busy: false,
+        })
+    });
+}

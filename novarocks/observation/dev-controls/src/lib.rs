@@ -33,6 +33,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 #[cfg(all(unix, feature = "typed"))]
 pub mod liveness;
+pub mod memory;
 #[cfg(novarocks_dev_controls)]
 pub mod scope;
 pub mod session;
@@ -61,6 +62,7 @@ pub enum QueryLifecycleFaultKind {
     TaskUpdateTerminalAckDrop,
     /// The selected system scenario can hold only its first nonempty scan queue.
     SplitConsumptionHold,
+    TaskMemoryHold,
     /// Drop one positive output row produced by the MV content author.
     MvContentApplyDropInsert,
     /// Drops the acknowledgement of one `NodeExecutionCreationHeader` after the
@@ -207,13 +209,14 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
         Self::RuntimeFilterFeedbackUnavailable,
         Self::TaskUpdateTerminalAckDrop,
         Self::SplitConsumptionHold,
+        Self::TaskMemoryHold,
         Self::MvContentApplyDropInsert,
         Self::NodeExecutionCreationHeaderAckDrop,
         Self::CreateTaskAckDrop,
@@ -261,6 +264,7 @@ impl QueryLifecycleFaultKind {
                 "runtime-filter-feedback-contract-digest-corrupt"
             }
             Self::RuntimeFilterFeedbackUnavailable => "runtime-filter-feedback-unavailable",
+            Self::TaskMemoryHold => "task-memory-hold",
             Self::SplitConsumptionHold => "split-consumption-hold",
             Self::TaskUpdateTerminalAckDrop => "task-update-terminal-ack-drop",
             Self::MvContentApplyDropInsert => "mv-content-apply-drop-insert",

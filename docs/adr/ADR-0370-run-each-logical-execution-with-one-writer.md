@@ -12,6 +12,12 @@ partially-superseded-by:
   - id: ADR-0392
     scope: "Only preparation by the statement supervisor and stopping installation first at shutdown. Keep one writer, receive order, takeover and effective deadlines."
     link: "ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md"
+  - id: ADR-0399
+    scope: "Only the sentence of decision 4 about a panicking fetch loop. The source is dropped with its job and nothing is retained for it."
+    link: "ADR-0399-let-the-execution-writer-own-split-assignment.md"
+  - id: ADR-0406
+    scope: "Only the synchronous construction work in rule 1 moves to the dispatch executor. Keep activation custody, online installation and writer supervision."
+    link: "ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md"
 partially-supersedes:
   - id: ADR-0211
     scope: "Only the plan to run FE logical executions on the common control runtime. Worker scheduling, settlement and custody remain unchanged."

@@ -52,7 +52,8 @@ SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以�
 
 预检与正式运行共用选中成员的输入检查。用相同的 `--config`、选集和拓扑追加 `--check-run-inputs`，检查成功也不生成用例结果。只读列举不查询 Docker。
 
-- 直接或间接调用 Spark 的成员声明 `spark = true`。按该批次重载环境后检查 Compose 项目、网络、端点、defaults 和附加文件。HMS 另核对两份 defaults、回执的名称对、仓库和准备环境。主机的 `127.0.0.1:28005` 与容器的 `hms:9083` 可由同一项目映射。
+- 默认范围不使用 Spark。需要其他写入方才能产生的输入，先用 [`iceberg_table.py`](fixtures/iceberg_table.py) 经 REST 建表或改元数据，用 [`object_store.py`](fixtures/object_store.py) 放置已提交的文件。只有由 Spark 或 Iceberg Java 写出、读回本身就是被测性质时才调用 Spark，见 [ADR-0404](../../docs/adr/ADR-0404-keep-the-default-regression-free-of-spark.md)。
+- 直接或间接调用 Spark 的成员声明 `spark = true` 和 `explicit_only = true`，缺后者时 runner 拒绝该声明。按该批次重载环境后检查 Compose 项目、网络、端点、defaults 和附加文件。HMS 另核对两份 defaults、回执的名称对、仓库和准备环境。主机的 `127.0.0.1:28005` 与容器的 `hms:9083` 可由同一项目映射。
 - Trino 通过本机镜像检查取得不可变 ID，子进程按该 ID 启动并核对容器。缺镜像和 Docker 故障分列，不拉取。数据集沿用已有 READY 发布，按数据集及比例在每次调用中绑定一次。
 - 手动整轮只有 `--scope full --sql-config PATH` 明确指向本轮配置才授权使用 HMS 回执，按 `-j 1` 执行。最后的清理会删除该名称对下的测试表。预检拒绝或未完成清理时，由准备者核实原名称并收尾。仅在专用窗口允许用 `--reset-exclusive-fixture` 重置已核实归属的 MV 项目。
 - 对照原生记录的 `failure.source`、附加失败和收尾。服务故障阻断处置和续收。纠正输入后用原选集在新目录复验，HMS 重新准备并授权。历史比较保留实际绑定与稳定判据，原始错误行或更新行数差异仍可与先前通过对照。
@@ -110,6 +111,23 @@ CREATE TABLE ${case_db}.missing_name AS SELECT CAST(1 AS integer);
 两项必填，去掉参数周围空白后，分别精确比较本次实际 Trino 错误的 `errorName` 与 `errorType`。默认步骤包含一条可执行 SQL。多语句步骤必须给出第三个字段，形如 `@expect_trino_error=SYNTAX_ERROR,USER_ERROR,2`。一基序号须指向步骤末条可执行 SQL，前面的语句均须按序提交并成功完成。注释和引号内分号沿原词法 splitter 处理。空步骤、shell、同一步其他报错指令和未显式指定序号的多语句步骤均拒绝。该断言不进行外层重试或 transient commit 重试；成功、HTTP／transport／本地控制失败、额外错误和任一字段不符都失败，消息文本不能替代结构化错误。
 
 verify、record 与 conversion 共用同一判定和 `expected_error` oracle。执行调用返回本次所有 attempt／statement 的实际提交、完成、typed result 与失败；后续查询不改写前次事实。普通多语句 conversion 仍保留成功 suffix 与全部失败，基础设施失败停止普通后继；多个错误不能被首个匹配错误变成通过。解析与 HTTP 边界回归属于原 runner 常规 Rust 测试，复用其本地独占 peer 与退出 owner，不需额外 fixture。
+
+## 计划中的估算行
+
+结果文件保存整段计划时，runner 把 `Estimates` 和 `Reorder joins cost` 两种行里的字节数和成本换成占位符，保留行数和 `?`。这些数字随数据文件的列宽和计价节点数变化，与计划是否正确无关。
+
+```text
+Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: ?}
+```
+
+录制和比较都会替换本次输出，不会改动已有的结果文件。整行不符合格式时原样保留，比较因此失败。`@explain_contains` 和 `@result_contains` 检查替换前的文本，可以断言具体数字。
+
+```sql
+-- @exact_explain_estimates=true
+EXPLAIN SELECT k FROM ${case_db}.fixed_width;
+```
+
+`@exact_explain_estimates=true` 关闭替换，结果文件保存真实数字。只用于所有列都定长、并且固定了 `cost_estimation_worker_count` 的用例。目前由 `optimizer/cost_model_explain` 使用。
 
 ## Trino 更新计数断言
 

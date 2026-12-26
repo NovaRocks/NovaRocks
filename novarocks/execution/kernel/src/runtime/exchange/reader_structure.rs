@@ -20,6 +20,8 @@ use crate::exec::pipeline::operator::ConstructionFailure;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::arrow_ipc_construction::ReaderStructureFailure;
+#[cfg(test)]
+use std::collections::HashMap;
 pub(super) fn model_error(cause: ReaderStructureFailure<ExchangeFailure>) -> ExchangeFailure {
     match cause {
         ReaderStructureFailure::Creator(cause) => cause,

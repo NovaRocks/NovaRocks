@@ -238,6 +238,124 @@ n 个值乘积的 n 次方根，适合求平均增长倍数。它按对数的均
 
 `SELECT approx_distinct(x) FROM (VALUES CAST(NULL AS BIGINT)) t(x)` 得到 `0`。
 
+### `approx_set`
+
+<!-- doc:function -->
+
+`approx_set(bigint) → HyperLogLog`、`approx_set(double) → HyperLogLog`、`approx_set(varchar(x)) → HyperLogLog`
+
+把非空值加入包含 4096 个桶的摘要。没有输入或输入全为 NULL 时返回 NULL。需要合并多天的数据时，先统一各天的输入类型，同一个数用 BIGINT 和 DOUBLE 构造的摘要可能产生不同的哈希值。
+
+`SELECT cardinality(approx_set(x)) FROM (VALUES 7,7,11,NULL) t(x)` 得到 `2`。
+
+### `empty_approx_set`
+
+<!-- doc:function -->
+
+`empty_approx_set() → HyperLogLog`
+
+构造一个没有成员的摘要。可用 `coalesce(approx_set(x), empty_approx_set())` 让没有有效输入的组得到空摘要。
+
+`SELECT cardinality(empty_approx_set())` 得到 `0`。
+
+### `merge`
+
+<!-- doc:function -->
+
+`merge(HyperLogLog) → HyperLogLog`
+
+合并每个非空摘要。全为 NULL 或没有输入时返回 NULL。第一天有访客 7，第二天有访客 7 和 11。合并后的访客数估计为 2，两天都出现的访客 7 只计一次。
+
+```sql
+WITH daily AS (
+    SELECT d, CAST(approx_set(visitor) AS varbinary) AS sketch
+    FROM (VALUES (1, 7), (2, 7), (2, 11)) t(d, visitor)
+    GROUP BY d
+)
+SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) FROM daily;
+```
+
+在 Iceberg 中用 VARBINARY 列保存示例中的 `sketch`。读回时要显式转换为 HyperLogLog。转换只传递字节，损坏的摘要可能在 `cardinality` 或 `merge` 读取时才报错。直接输出摘要时，Trino HTTP 客户端收到的是 Base64 编码的值。摘要不能用作分组、去重或排序键。
+
+用 `merge(qdigest(V)) → qdigest(V)` 合并相同参数类型的分位摘要。所有输入应使用相同的精度和衰减率。没有非空输入时返回 NULL。可以按天保存分位摘要，再按周合并并求中位数。这样每条原始记录仍按自己的权重参与计算。
+
+用 `merge(tdigest) → tdigest` 合并分组构建的 TDigest。合并会跳过 NULL，所有输入都为 NULL 时返回 NULL。分组方式和合并顺序可能影响近似值。
+
+### `tdigest_agg`
+
+<!-- doc:function -->
+
+`tdigest_agg(x[, weight]) → tdigest`
+
+汇总 DOUBLE 样本，供后续分位查询和合并使用。样本必须有限。默认权重为 1，显式权重须有限且至少为 1，可以有小数。任一参数为 NULL 时跳过该行。没有有效输入时返回 NULL。
+
+```sql
+WITH sample AS (
+    SELECT tdigest_agg(x, 1.5e0) AS d
+    FROM (VALUES 3e0, 7e0) t(x)
+)
+SELECT value_at_quantile(d, 0.6875e0),
+       values_at_quantiles(d, ARRAY[0.5e0, 0.6875e0])
+FROM sample;
+```
+
+单查返回 `7.0`，批量查询返回 `[5.0,6.5]`。批量查询从中位点开始，沿同一组质心继续插值，第二个分位的结果可以与单独查询不同。
+
+保存到 Iceberg 时显式转为 VARBINARY，读回后用 `CAST(sketch AS tdigest)` 恢复。转换时检查摘要格式，截断输入会报错。需要把格式错误转为 NULL 时使用 `TRY_CAST(sketch AS tdigest)`。直接查询摘要时，HTTP 客户端收到带类型的 Base64 字节。
+
+### `qdigest_agg`
+
+<!-- doc:function -->
+
+`qdigest_agg(x[, weight[, accuracy]]) → qdigest(V)`
+
+输入类型 V 支持 BIGINT、REAL 和 DOUBLE。整数输入可提升为 BIGINT，DECIMAL 输入会转成 REAL。需要保留大整数精度时应直接用 BIGINT。权重为正 BIGINT，默认 1。误差上限为大于 0 且小于 1 的 DOUBLE，默认 0.01，同一组内应保持一致。任一参数为 NULL 时跳过该行。没有有效行时返回 NULL。
+
+```sql
+WITH sample(x, w) AS (VALUES (2, 1), (7, 1), (9, 3)),
+     summary AS (SELECT qdigest_agg(x, w) AS d FROM sample)
+SELECT value_at_quantile(d, 0.5e0) AS median,
+       values_at_quantiles(d, ARRAY[1e0, 0e0, 0.5e0]) AS quantiles,
+       quantile_at_value(d, BIGINT '7') AS below_seven
+FROM summary;
+```
+
+按权重展开，这组数据为 2、7、9、9、9。上面的查询返回 9、`[9,2,9]` 和 0.2。大样本经过压缩后，结果允许在指定的秩误差内变化。
+
+跨查询保存时用 `CAST(d AS VARBINARY)` 写入 Iceberg，读取时用 `CAST(sketch AS qdigest(bigint))` 恢复原类型。三个域的字节不记录参数类型，写入方要保留该信息。显式转换保留字节，合并或查询时才检查摘要内容。直接投影时，HTTP 结果保留参数类型并以 Base64 传输字节。摘要不能作分组、去重或排序键。
+
+### `value_at_quantile`
+
+<!-- doc:function -->
+
+`value_at_quantile(qdigest(V), double) → V`
+
+按给定分位查找近似值。QDigest 的分位须在闭区间 [0, 1] 内。NaN 和越界值都会报错。`TRY` 不会屏蔽分位越界或摘要解码失败。
+
+`value_at_quantile(tdigest, double) → double`
+
+返回近似分位值。建议使用 [0, 1] 内的有限分位。越界报错，外层 `TRY` 不能捕获。NaN 会进入插值计算，结果取决于摘要中的质心。
+
+### `values_at_quantiles`
+
+<!-- doc:function -->
+
+`values_at_quantiles(qdigest(V), array(double)) → array(V)`
+
+按数组顺序查找多个分位。允许降序和重复，保持原位置。数组中单个 NULL 按分位 0 查询。整个数组为 NULL 时返回 NULL。空数组仍会检查摘要能否解码。
+
+`values_at_quantiles(tdigest, array(double)) → array(double)`
+
+按非递减顺序一次查询多个分位，允许重复。负零排在正零前，NaN 排在所有数字后。数组内的 NULL 按分位 0 查询。先检查整行顺序，再检查范围。降序错误可用 `TRY` 转为 NULL。顺序合法但分位越界时，`TRY` 仍会报错。
+
+### `quantile_at_value`
+
+<!-- doc:function -->
+
+`quantile_at_value(qdigest(V), V) → double`
+
+估算严格低于给定值的权重占比。上例中只有 2 小于 7，计入的权重为 1，总权重为 5。查询值超出摘要范围或摘要为空时返回 NULL。
+
 ### `approx_most_frequent`
 
 <!-- doc:function -->

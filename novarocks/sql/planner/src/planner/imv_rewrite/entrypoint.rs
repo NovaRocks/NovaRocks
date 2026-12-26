@@ -29,8 +29,9 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileContro
 use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};
 use crate::column_id::{ColumnId, ColumnRefFactory};
-use crate::compiler::SqlCompileError;
 use crate::compiler::mv_rewrite::SqlImvRewriteSnapshot;
+use crate::compiler::rule_statistics::RuleRecorder;
+use crate::compiler::{SqlCompileError, SqlRuleStatisticsObserver};
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::trace::RewriteTrace;
 use crate::optimizer::scalar::ScalarArena;
@@ -64,6 +65,23 @@ pub(crate) struct ImvRewriteOutcome {
 
 pub(crate) fn run_imv_rewrite(
     input: ImvRewriteInput<'_>,
+    observer: Option<&SqlRuleStatisticsObserver>,
+) -> Result<ImvRewriteOutcome, SqlCompileError> {
+    let recorder = RuleRecorder::default();
+    let result = rewrite_recorded(input, &recorder);
+    recorder.hand_over(observer);
+    result
+}
+
+/// Names of all rules that the rewrite may run.
+pub(crate) fn imv_rule_names() -> Vec<&'static str> {
+    // The pipeline of an aggregate has every rule of the other one.
+    build_imv_pipeline_for_target(true).rule_names()
+}
+
+fn rewrite_recorded(
+    input: ImvRewriteInput<'_>,
+    recorder: &RuleRecorder,
 ) -> Result<ImvRewriteOutcome, SqlCompileError> {
     let ImvRewriteInput {
         mut plan,
@@ -105,6 +123,7 @@ pub(crate) fn run_imv_rewrite(
         decimal_overflow_policy,
         control,
     );
+    ctx_rw.set_rule_recorder(recorder);
     ctx_rw.set_column_ref_factory(Rc::clone(&column_ref_factory));
     #[cfg(test)]
     let function_catalog = sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot();
@@ -584,6 +603,10 @@ pub(crate) mod tests {
         dead_code,
         reason = "Retained as an IMV rewrite fixture or assertion for feature-specific test targets."
     )]
+    fn run_imv_rewrite(input: ImvRewriteInput<'_>) -> Result<ImvRewriteOutcome, SqlCompileError> {
+        super::run_imv_rewrite(input, None)
+    }
+
     fn plan_to_opt_expr_with_arena(plan: &LogicalPlanNode, ctx: &mut RewriteContext) -> OptExpr {
         let arena = std::rc::Rc::new(std::cell::RefCell::new(ScalarArena::new()));
         ctx.set_scalar_arena(std::rc::Rc::clone(&arena));
@@ -1328,6 +1351,34 @@ pub(crate) mod tests {
             joins, 0,
             "a simple append projection needs no physical target join"
         );
+    }
+
+    #[test]
+    fn a_refresh_rewrite_reports_its_rules_once() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        super::run_imv_rewrite(
+            ImvRewriteInput {
+                plan: projection_scan_plan(),
+                snapshot: dummy_mv_ctx(),
+                target_read:
+                    crate::planner::imv_rewrite::annotation::TargetReadRequirement::NewOutputRowsOnly,
+                disabled_rules: Vec::new(),
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+                constant_policy: crate::constant::test_constant_policy(),
+                control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+                column_ref_factory: test_column_ref_factory(),
+            },
+            Some(&move |statistics| sink.lock().unwrap().push(statistics.clone())),
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        let [statistics] = seen.as_slice() else {
+            panic!("one rewrite hands over once: {seen:?}")
+        };
+        assert!(statistics.iter().any(|(_, record)| record.applied > 0));
+        let rules = imv_rule_names();
+        assert!(statistics.iter().all(|(name, _)| rules.contains(&name)));
     }
 
     #[test]

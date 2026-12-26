@@ -215,7 +215,7 @@ fn build_logical_finish(
             .get(binding.receiver_node)
             .ok_or_else(invalid)?;
         let layout = layouts.get(kind).ok_or_else(invalid)?;
-        if receiver.expected_senders != binding.sources.len()
+        if receiver.expected_senders() != binding.sources.len()
             || !matches!(
                 program.graph().nodes()[summary.index()].kind(),
                 ProgramNodeKind::ExchangeSource { .. }
@@ -224,8 +224,7 @@ fn build_logical_finish(
             return Err(invalid());
         }
         let handle = receiver
-            .receiver_port
-            .receiver_pin(receiver.key, receiver.expected_senders)
+            .consumer()
             .map_err(|cause| cause.into_execution())?;
         summaries.insert(
             kind,

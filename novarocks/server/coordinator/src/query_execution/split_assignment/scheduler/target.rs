@@ -20,13 +20,15 @@
 
 use std::collections::VecDeque;
 
-use novarocks_connector_api::connector::read_stack::STANDARD_SPLIT_WEIGHT_RAW;
+use novarocks_attempt::split_delivery::TaskSplitSnapshot;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadSplit, STANDARD_SPLIT_WEIGHT_RAW,
+};
 use novarocks_execution_types::SplitProgress;
 use novarocks_rpc_codec::connector_read::SPLIT_QUEUE_WINDOW_BYTES;
 
-use super::super::super::connector_domain::Split;
-use super::super::transport::TargetProgress;
-use super::SplitAssignmentSchedulerError;
+use super::super::super::connector_domain::MeasuredSplit;
+use super::{DiscardedSplits, SplitAssignmentSchedulerError};
 
 /// Trino's default `node-scheduler.max-splits-per-node`, in standard splits.
 const WINDOW_WEIGHT: u64 = 256 * STANDARD_SPLIT_WEIGHT_RAW;
@@ -53,15 +55,15 @@ struct IssuedSplit {
 #[derive(Debug, Default)]
 pub(super) struct TargetScan {
     /// Placed but not sent. These splits have no sequence yet.
-    pending: VecDeque<Split>,
+    pending: VecDeque<MeasuredSplit>,
     /// Sent and not yet reported dequeued, in sequence order.
     issued: VecDeque<IssuedSplit>,
     weight: u64,
     bytes: u64,
     pub(super) seal: Seal,
     retired: bool,
-    /// This turn's accepted snapshot. Absent until the task is installed.
-    pub(super) latest: Option<(TargetProgress, SplitProgress)>,
+    /// The last adopted facts. Absent until the task is installed.
+    pub(super) latest: Option<(TaskSplitSnapshot, SplitProgress)>,
     #[cfg(novarocks_dev_controls)]
     pub(super) pause_reported: bool,
 }
@@ -77,16 +79,20 @@ impl TargetScan {
         self.weight < WINDOW_WEIGHT && self.bytes < SPLIT_QUEUE_WINDOW_BYTES
     }
 
-    pub(super) fn pending(&self) -> &VecDeque<Split> {
+    pub(super) fn pending(&self) -> &VecDeque<MeasuredSplit> {
         &self.pending
     }
 
+    #[cfg(test)]
     pub(super) fn is_settled(&self) -> bool {
         self.retired || self.seal == Seal::Confirmed
     }
 
     /// Returns the weight added to this task.
-    pub(super) fn place(&mut self, split: Split) -> Result<u64, SplitAssignmentSchedulerError> {
+    pub(super) fn place(
+        &mut self,
+        split: MeasuredSplit,
+    ) -> Result<u64, SplitAssignmentSchedulerError> {
         let overflow = || SplitAssignmentSchedulerError::SplitSource {
             scan: None,
             detail: "split queue accounting overflow".into(),
@@ -95,25 +101,27 @@ impl TargetScan {
         self.weight = self.weight.checked_add(weight).ok_or_else(overflow)?;
         self.bytes = self
             .bytes
-            .checked_add(retained_bytes(&split))
+            .checked_add(split.retained_bytes())
             .ok_or_else(overflow)?;
         self.pending.push_back(split);
         Ok(weight)
     }
 
-    /// Records that the first `count` pending splits left under consecutive
-    /// sequences starting at `first`.
-    pub(super) fn issue(&mut self, first: u64, count: usize) {
-        self.issued.extend(
-            self.pending
-                .drain(..count)
-                .zip(first..)
-                .map(|(split, sequence)| IssuedSplit {
+    /// Hands out the first `count` pending splits, which leave under
+    /// consecutive sequences starting at `first`.
+    pub(super) fn issue(&mut self, first: u64, count: usize) -> Vec<ConnectorReadSplit> {
+        self.pending
+            .drain(..count)
+            .zip(first..)
+            .map(|(split, sequence)| {
+                self.issued.push_back(IssuedSplit {
                     sequence,
                     weight: split.weight_raw(),
-                    bytes: retained_bytes(&split),
-                }),
-        );
+                    bytes: split.retained_bytes(),
+                });
+                split.into_split()
+            })
+            .collect()
     }
 
     /// Releases what the backend reports dequeued and returns its weight.
@@ -132,21 +140,21 @@ impl TargetScan {
 
     /// Stops this scan here and returns the weight it still held. An update in
     /// flight is settled by the attempt and is not affected.
-    pub(super) fn retire(&mut self) -> u64 {
+    pub(super) fn retire(&mut self, discarded: &mut DiscardedSplits) -> u64 {
         self.retired = true;
-        self.pending.clear();
+        discarded.push(std::mem::take(&mut self.pending));
         self.issued.clear();
         self.bytes = 0;
         std::mem::take(&mut self.weight)
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(super) fn occupancy(&self, suffix: usize) -> super::super::transport::WindowOccupancy {
+    pub(super) fn occupancy(&self, suffix: usize) -> super::super::window::WindowOccupancy {
         let (pending_weight, pending_bytes) =
             self.pending.iter().fold((0, 0), |(weight, bytes), split| {
-                (weight + split.weight_raw(), bytes + retained_bytes(split))
+                (weight + split.weight_raw(), bytes + split.retained_bytes())
             });
-        super::super::transport::WindowOccupancy {
+        super::super::window::WindowOccupancy {
             used_items: self.issued.len() as u64,
             used_bytes: self.bytes - pending_bytes,
             used_weight: self.weight - pending_weight,
@@ -155,8 +163,4 @@ impl TargetScan {
             suffix,
         }
     }
-}
-
-fn retained_bytes(split: &Split) -> u64 {
-    split.split().facts().retained_size_in_bytes()
 }

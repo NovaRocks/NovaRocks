@@ -186,8 +186,8 @@ impl Writer {
         .map_err(attempt_fault)?;
         self.logical_input(LogicalInput::AttemptPort(Box::new(message)))?;
         if let Some(observation) = convergence {
-            let publications = &self.active().publications;
-            observation.committed(publications.writer(), publications.observation());
+            let activation = self.activation;
+            observation.committed(self.active().publications.writer(), activation);
         }
         if settled {
             self.release.nodes_settled(&self.slot.exit);
@@ -196,7 +196,7 @@ impl Writer {
     }
 }
 
-fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
+pub(super) fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
     tracing::error!(?original, "Attempt core rejected input");
     QueryExecutionError::from_execution(port_projection::owner_failure())
 }

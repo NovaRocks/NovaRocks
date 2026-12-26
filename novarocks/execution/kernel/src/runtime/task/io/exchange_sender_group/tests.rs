@@ -23,16 +23,13 @@ use super::super::exchange_unit::{
     ExchangeDemandCallOutcome, ExchangeDemandCallback, ExchangeDemandEntry, ExchangeGrantWake,
     ExchangeUnitFrame,
 };
-use super::super::{
-    ExchangeReceiverKey, ExchangeReceiverRegistration, TaskIoError, TaskIoErrorKind,
-    TaskIoOperation,
-};
+use super::super::{TaskIoError, TaskIoErrorKind, TaskIoOperation};
 use super::*;
 use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::task_execution::domain::ExchangeEdgeId;
 use novarocks_cluster_types::UniqueId;
+use novarocks_resource_api::stop::StopToken;
 use std::sync::atomic::AtomicBool;
-use tokio_util::sync::CancellationToken;
 
 #[test]
 fn busy_diagnostic_sampling_does_not_wait_or_report_an_empty_group() {
@@ -48,33 +45,8 @@ fn gate_withdrawal_between_driver_snapshot_and_publication_is_not_a_failure() {
     let fixture = Fixture::new();
     let source = UniqueId::new(811, 1);
     let destination = UniqueId::new(812, 1);
-    let key = ExchangeReceiverKey {
-        task: fixture.task(destination),
-        node_id: 7,
-    };
-    let factory = fixture.creation(destination);
-    let declaration = crate::exec::chunk::typed_fixture::layout(
-        Arc::new(arrow::datatypes::Schema::empty()),
-        &[],
-        &[],
-    );
-    fixture
-        .port
-        .register({
-            let expected_chunk_schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
-            ExchangeReceiverRegistration {
-                key,
-                expected_senders: 1,
-                wire_chunk_schema: expected_chunk_schema.clone(),
-                expected_chunk_schema,
-                column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-                creation_factory: factory,
-            }
-        })
-        .unwrap();
-    fixture.bind(key, &[source]);
-    let stream = fixture.stream(source, destination, key.node_id, 0);
-    let destination_key = ExchangeDestinationKey::new(stream.destination(), key.node_id);
+    let stream = fixture.stream(source, destination, 7, 0);
+    let destination_key = ExchangeDestinationKey::new(stream.destination(), 7);
     let edge = ExchangeEdgeId::new(1).unwrap();
     let gates = ExchangeEdgeGates::try_new([(edge, vec![destination_key])]).unwrap();
     gates.open(&[edge]).unwrap();
@@ -122,8 +94,6 @@ fn gate_withdrawal_between_driver_snapshot_and_publication_is_not_a_failure() {
     assert!(group.failure().is_none());
     assert!(fixture.state(source).error_state().error().is_none());
     assert!(group.is_idle());
-    fixture.port.cancel(key);
-    fixture.port.remove(key);
 }
 
 /// Keeps every demand call in flight until the test ends it.
@@ -141,7 +111,7 @@ impl ExchangeFrameTransmitter for HoldingTransport {
     fn deliver_unit(
         &self,
         _: ExchangeUnitFrame,
-        _: CancellationToken,
+        _: StopToken,
         _: ExchangeCallActivity,
         _: ExchangeDeliveryCallback,
     ) {
@@ -151,13 +121,12 @@ impl ExchangeFrameTransmitter for HoldingTransport {
         &self,
         _: RuntimeEndpoint,
         _: Vec<ExchangeDemandEntry>,
-        _: CancellationToken,
+        _: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
         self.demands.lock().unwrap().push((activity, done));
     }
-    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {}
     fn watch_unit_facts(
         &self,
         _: RuntimeEndpoint,

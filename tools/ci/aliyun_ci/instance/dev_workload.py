@@ -33,6 +33,7 @@ import tomllib
 import uuid
 
 from aliyun_ci import source_bundle
+from aliyun_ci.instance import dev_build
 
 
 SUITE = 'iceberg-rest-object-store'
@@ -152,18 +153,20 @@ class Workload:
     def __init__(self, request, directory, event):
         self.request, self.directory, self.event = request, directory, event
         self.preparation = Path(request['preparation_root'])
-        self.checkout = directory.parent.parent / 'checkout'
+        from .dev_privileged import verify_checkout
+        self.checkout = verify_checkout(request, directory)
         self.writers_exited, self.cleanup = True, 'passed'
         self.sql = self.sdk_probe = 'not_run'
         self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', GIT_TERMINAL_PROMPT='0')
         self.refresh_groups = False
         self.log = None
 
-    def command(self, args, *, output=False, check=True, cwd=None, with_docker=False):
+    def command(self, args, *, output=False, check=True, cwd=None, with_docker=False, build_env=None):
         if with_docker and self.refresh_groups:
             # Apply docker membership added after the cold worker began.
             args = ['sg', 'docker', '-c', shlex.join([str(a) for a in args])]
-        result = subprocess.run(args, cwd=cwd or self.directory, env=self.env, stdin=subprocess.DEVNULL,
+        result = subprocess.run(args, cwd=cwd or self.directory, env=self.env if build_env is None else build_env,
+                                stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE if output else self.log, stderr=self.log, check=False)
         if check and result.returncode:
             raise RuntimeError(f'{Path(str(args[0])).name} exited with status {result.returncode}')
@@ -192,7 +195,9 @@ class Workload:
     def prepare_fixture(self):
         cfg = self.directory / 'object-store.json'
         write_json(cfg, self.request['object_store'])
-        install = self.checkout / 'tools/dev/linux-env.sh'
+        managed = 'checkout_layout' in self.request
+        tools = self.preparation if managed else self.checkout
+        install = tools / 'tools/dev/linux-env.sh'
         installed = self.directory.parent.parent / '.installed-fixture.json'
         binding = {k: self.request[k] for k in ('instance_id', 'preparation_sha', 'object_store')}
         if installed.exists() and read_json(installed) != binding:
@@ -201,8 +206,9 @@ class Workload:
         self.event('fixture_start', action='prepare' if cold else 'activate')
         self.cleanup = 'unknown'
         install_args = self.privileged('prepare') if cold else [
-            install, 'activate', '--user', getpass.getuser(), '--profile', self.checkout / PROFILE,
-            '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout]
+            install, 'activate', '--user', getpass.getuser(), '--profile', tools / PROFILE,
+            '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout,
+            *(['--default-ci'] if managed else [])]
         host = json.loads(self.command(install_args, output=True).stdout)['host']
         pub = (self.checkout / 'docker/iceberg-rest/runtime/local').resolve(strict=True)
         # The runner consumes fixture secrets in its environment. Archive only the named public facts.
@@ -229,7 +235,7 @@ class Workload:
             self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host,
             f"{desired['bucket']}.{sdk_host}", f"{desired['bucket']}.{s3_host}"]))
         facts = {'fixture_directory': str(pub), 'compose_project': self.env['NOVA_ENV_COMPOSE_PROJECT'],
-                 'installer_sha': self.request['preparation_sha'] if cold else self.request['sha'],
+                 'installer_sha': self.request['preparation_sha'] if cold or managed else self.request['sha'],
                  'object_store': actual, 'runner_config': str(config), **transport,
                  'preparation_sha': self.request['preparation_sha'], 'candidate_sha': self.request['sha'],
                  'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS'],
@@ -323,19 +329,81 @@ class Workload:
             raise ValueError(f'{name} was not built from the requested commit')
         return path
 
+    def execute_regression(self):
+        from .. import dev_regression as regression
+        description = regression.check_request(self.request)
+        entry = self.checkout / 'tools/ci/ecs-regression.sh'
+        if entry.resolve(strict=True) != entry or not entry.is_file():
+            raise ValueError('missing regular regression entry in verified checkout')
+        run_input = self.directory / 'run-input.json'
+        write_json(run_input, description)
+        write_json(self.directory / 'object-store.json', self.request['object_store'])
+        self.env['PATH'] = str(Path.home() / '.cargo/bin') + os.pathsep + self.env['PATH']
+        self.event('regression_start', mode=description['mode'], input_sha256=self.request['input_sha256'])
+        self.writers_exited, self.cleanup = False, 'unknown'
+        proc = self.command(['bash', 'tools/ci/ecs-regression.sh', '--run-input', run_input,
+                             '--round-dir', self.directory], cwd=self.checkout, check=False, with_docker=True)
+        self.script_exit = proc.returncode
+        native, cleanup = regression.read_receipts(self.directory)
+        self.native = native
+        self.cleanup_digest = regression.digest(cleanup)
+        self.writers_exited, self.cleanup = cleanup['writers_exited'], cleanup['cleanup']
+        return proc.returncode
+
+    def prepare_build(self):
+        """Bind the first prepare output before fixture-facing test execution."""
+        owner = dict(self.request['build_owner'])
+        volume = read_json(dev_build.DISK)
+        if volume['uuid'] != owner['uuid'] or volume['format_state'] != 'formatted':
+            raise ValueError('build record requires the original work volume')
+        owner.update(kind='managed', disk_id=volume['disk_id'], uid=os.geteuid(), gid=os.getegid(),
+                     **{k: self.request[k] for k in ('instance_id', 'task', 'attempt', 'round')})
+        env, binding, generation, before = dev_build.prepare(self.checkout, Path.home(), self.env['CARGO_BUILD_JOBS'])
+        expected = {k: self.request[k] for k in ('sha', 'tree')}
+        prepared = self.directory
+        if self.request['test'] == 'rust':
+            prepared = self.checkout / 'target/nextest-prepared' / uuid.uuid4().hex
+            command = ['python3', 'tools/ci/test-run.py', 'prepare', '--output', prepared]
+        else:
+            command = ['tools/ci/dev-test.sh', 'prepare', prepared / dev_build.RECEIPT]
+        self.event('cargo_start')
+        self.command(command, cwd=self.checkout, build_env=env)
+        dev_build.finish(prepared, self.directory / 'build.json', owner, expected, binding, generation, env, before)
+        return prepared
+
+    def execute_prepared_rust(self, prepared, selection):
+        selected = prepared / 'selection'
+        cli = ['python3', 'tools/ci/test-run.py']
+        self.command([*cli, 'select', '--output', selected, '--prepared', prepared, '--',
+                      *(['-E', selection] if selection else [])], cwd=self.checkout, with_docker=True)
+        self.env['NOVAROCKS_BIN'] = str(self.binary('novarocks', prepared / dev_build.RECEIPT))
+        self.env['NOVAROCKS_WORKSPACE_ROOT'] = str(self.checkout)
+        status = self.command([*cli, 'exec-argv', '--output', selected], cwd=self.checkout,
+                              with_docker=True, check=False)
+        if status.returncode or selection:
+            return status.returncode
+        return self.command(['tools/ci/dev-test.sh', 'doc'], cwd=self.checkout,
+                            with_docker=True, check=False).returncode
+
     def execute(self):
         self.prepare_source()
+        if self.request['test'] == 'regression':
+            return self.execute_regression()
         self.prepare_fixture()
+        prepared = self.prepare_build() if 'build_owner' in self.request else None
         test = self.checkout / 'tools/ci/dev-test.sh'
         if self.request['test'] == 'rust':
             selection = self.request.get('rust_filter')
+            if prepared:
+                return self.execute_prepared_rust(prepared, selection)
             self.command([test, 'test', *(['-E', selection] if selection else [])], cwd=self.checkout, with_docker=True)
             if not selection:
                 self.command([test, 'doc'], cwd=self.checkout, with_docker=True)
             return
         receipt = self.directory / 'artifacts.json'
-        self.event('cargo_start')
-        self.command([test, 'prepare', receipt], cwd=self.checkout, with_docker=True)
+        if not prepared:
+            self.event('cargo_start')
+            self.command([test, 'prepare', receipt], cwd=self.checkout, with_docker=True)
         self.env['NOVAROCKS_BIN'] = str(self.binary('novarocks', receipt))
         runner = self.binary('novarocks-sql-test', receipt)
         self.event('binary_ready', source_commit=self.request['sha'])

@@ -17,6 +17,7 @@
 
 //! Closed table-maintenance command capabilities.
 
+use novarocks_query::session_control::ResidualDisposition;
 use std::sync::Arc;
 
 use super::{
@@ -271,11 +272,34 @@ struct MetadataCleanupResidual {
     call: Option<crate::connector::metadata_maintenance::MetadataMaintenanceCall>,
     io: Option<Arc<super::io_admission::MetadataIoAdmission>>,
 }
+
+#[cfg(test)]
+pub(crate) fn check_cleanup_disposition(
+    call: crate::connector::metadata_maintenance::MetadataMaintenanceCall,
+    retained: bool,
+) {
+    use novarocks_query::session_control::GovernedStatementResidual;
+    let mut residual = MetadataCleanupResidual {
+        call: Some(call),
+        io: None,
+    };
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(Ok(disposition)) = residual.poll_retirement(&mut cx) else {
+        panic!("terminal maintenance must leave scheduling");
+    };
+    assert_eq!(
+        matches!(disposition, ResidualDisposition::Retained),
+        retained
+    );
+    assert_eq!(residual.call.is_some(), retained);
+}
 impl novarocks_query::session_control::GovernedStatementResidual for MetadataCleanupResidual {
     fn poll_retirement(
         &mut self,
         _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
+    ) -> std::task::Poll<
+        Result<ResidualDisposition, novarocks_query::api::StatementBackendHealthFailure>,
+    > {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         if self
             .call
@@ -284,13 +308,13 @@ impl novarocks_query::session_control::GovernedStatementResidual for MetadataCle
         {
             // A recorded cleanup failure is not actual disposal. Keep the same
             // report/lease/charge, without retrying publication or a completed F.
-            return std::task::Poll::Pending;
+            return std::task::Poll::Ready(Ok(ResidualDisposition::Retained));
         }
         // A panic here leaves this original residual Box and its other field
         // in the QA restoration loan. In particular io outlives Call Drop.
         drop(self.call.take());
         drop(self.io.take());
-        std::task::Poll::Ready(Ok(()))
+        std::task::Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 impl MaintenanceCommandCall {

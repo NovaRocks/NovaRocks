@@ -121,22 +121,10 @@ impl LogicalExecutionCore {
                     self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
                 }
             },
-            AttemptToLogicalBody::DiagnosticsPublished => {
-                if !self.start.policy.retain_diagnostics
-                    || self
-                        .ready
-                        .as_ref()
-                        .and_then(InternalReady::accepted)
-                        .is_none_or(|ready| ready.cut.activation != activation)
-                {
-                    return Err(CoreFault::UnexpectedInput);
-                }
-                self.attempt_mut(activation)?.profile_published = true;
-            }
             AttemptToLogicalBody::ConvergenceProgress {
                 local_exited,
                 closure,
-                lifecycle_runtime_filters,
+                ..
             } => {
                 let attempt = self.attempt_mut(activation)?;
                 if let Some(closure) = closure {
@@ -148,9 +136,6 @@ impl LogicalExecutionCore {
                 }
                 if local_exited {
                     attempt.convergence.observe_attempt_local_exit();
-                }
-                if let Some(runtime_filters) = lifecycle_runtime_filters {
-                    attempt.runtime_filters = Some(runtime_filters);
                 }
             }
         }

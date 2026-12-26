@@ -110,7 +110,7 @@ fn timestamp(time: SystemTime) -> String {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QueryStats {
+struct QueryStats<'a> {
     create_time: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_start_time: Option<String>,
@@ -122,6 +122,19 @@ struct QueryStats {
     counters: Counters,
     #[serde(flatten)]
     memory: QueryMemoryStats,
+    optimizer_rules_summaries: Vec<OptimizerRule<'a>>,
+}
+
+/// Fields of `QueryPlanOptimizerStatistics` in Trino 484. The time is in
+/// nanoseconds.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OptimizerRule<'a> {
+    rule: &'a str,
+    invocations: u64,
+    applied: u64,
+    total_time: u64,
+    failures: u64,
 }
 
 #[derive(Serialize)]
@@ -304,6 +317,17 @@ impl Serialize for QueryInfo<'_> {
             queued_time: format!("{}ms", base.queued.as_millis()),
             counters: detail.execution.counters.into(),
             memory: detail.execution.memory.into(),
+            optimizer_rules_summaries: detail
+                .optimizer_rules
+                .iter()
+                .map(|rule| OptimizerRule {
+                    rule: &rule.rule,
+                    invocations: rule.invocations,
+                    applied: rule.applied,
+                    total_time: rule.total_nanos,
+                    failures: rule.failures,
+                })
+                .collect(),
         };
         let mut query = serializer.serialize_map(None)?;
         query.serialize_entry("queryId", query_id)?;
@@ -986,6 +1010,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn optimizer_rules_have_the_fields_and_numbers_of_trino() {
+        use novarocks_query::optimizer_rules::OptimizerRuleSummary;
+        let control = QueryControlService::new(Arc::new(
+            QueryApplicationControl::with_client_query_history(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                ClientQueryHistoryConfig::default(),
+            ),
+        ));
+        let registration = control
+            .register_client_query(
+                control.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+                None,
+                None,
+                ClientQueryTime::now(),
+            )
+            .unwrap();
+        let ClientQueryDetailLookup::Found(mut detail) = control
+            .visible_query_detail(
+                &crate::fixtures::access("root"),
+                registration.id().as_str(),
+                false,
+                ClientQueryTime::now(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("the query is visible");
+        };
+        let summaries = |detail: &ClientQueryDetail| {
+            let info = serde_json::to_value(QueryInfo(detail)).unwrap();
+            info["queryStats"]["optimizerRulesSummaries"].clone()
+        };
+        assert_eq!(summaries(&detail), serde_json::json!([]));
+        detail.optimizer_rules = vec![OptimizerRuleSummary {
+            rule: "ReorderJoins".into(),
+            invocations: 3,
+            applied: 2,
+            total_nanos: 1_500_000,
+            failures: 1,
+        }];
+        assert_eq!(
+            summaries(&detail),
+            serde_json::json!([{
+                "rule": "ReorderJoins",
+                "invocations": 3,
+                "applied": 2,
+                "totalTime": 1_500_000,
+                "failures": 1,
+            }])
+        );
+    }
+
+    #[tokio::test]
     async fn local_limit_details_never_infer_the_message_from_the_shared_code() {
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
@@ -1055,6 +1133,7 @@ mod tests {
                 ClientQueryHistoryConfig {
                     max_history: 0,
                     min_expire_age: std::time::Duration::from_secs(10),
+                    ..Default::default()
                 },
             ),
         ));

@@ -45,7 +45,7 @@ REFRESH MATERIALIZED VIEW pf_repart_mv_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-ALTER MATERIALIZED VIEW pf_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRAY['truncate(region, 2)'];
+ALTER MATERIALIZED VIEW ice_rest.ns_${uuid0}.pf_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRAY['truncate(region, 2)'];
 
 -- query 4
 -- Capture the installed repartition before forcing the next full refresh.

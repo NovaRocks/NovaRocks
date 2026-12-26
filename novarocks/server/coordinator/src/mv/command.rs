@@ -220,6 +220,66 @@ impl MvCommandExecutor {
         )
     }
 
+    pub(crate) fn prepare_trino_mv_authorization(
+        &self,
+        node: novarocks_sql_parser::ast::TrinoSetAuthorization,
+        context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
+        use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
+        use novarocks_sql::analyze_error::AnalyzeError;
+        use novarocks_sql_parser::ast::StatementPrincipalKind;
+        let (_, target) = trino::resolve_trino_target(
+            &node.source,
+            context.session().current_catalog(),
+            context.session().current_database(),
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        // A system table is never a materialized view. The shared preparation
+        // would report it as read-only instead of missing.
+        if novarocks_sql::system_table::is_system_table_name(&target.catalog, &target.namespace) {
+            let missing = novarocks_connector_types::ConnectorError::from_domain(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                novarocks_failure_types::connector_reason::CatalogDdlFailure::RelationNotFound(
+                    format!(
+                        "Materialized view '{}.{}.{}' does not exist",
+                        target.catalog, target.namespace, target.table
+                    ),
+                ),
+            )
+            .with_public_failure_detail();
+            return Err(CommandError::from_failure_cause(
+                crate::mv::domain::application::connector_failure_cause(missing),
+            ));
+        }
+        let principal = node.principal;
+        let owner = if principal.kind == StatementPrincipalKind::Role {
+            Err(Box::new(AnalyzeError::unsupported_query_shape(
+                "Materialized view authorization cannot be set to a role",
+                principal.name.span,
+            )))
+        } else if principal.name.value.trim().is_empty() {
+            Err(Box::new(AnalyzeError::invalid_argument(
+                "Materialized view owner must not be blank",
+                principal.name.span,
+            )))
+        } else {
+            Ok(Arc::from(principal.name.value))
+        };
+        self.prepare_command_request(
+            MvCommandRequest::Control(MvControlRequest::PublicView {
+                target: sql_mv_target(target),
+                action: PublicMvDdl::SetOwner {
+                    owner,
+                    span: node.span,
+                },
+            }),
+            context,
+            command_context,
+        )
+    }
+
     pub(crate) fn prepare_trino_drop(
         &self,
         drop: novarocks_sql_parser::ast::TrinoDropMaterializedView,
@@ -412,10 +472,6 @@ impl MvCommandExecutor {
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<StatementResult>, novarocks_query::api::CommandError> {
         #[cfg(novarocks_dev_controls)]
-        crate::mv::domain::iceberg_guard::check_mv_data_operation(
-            self.ports.connector_control_host(),
-        )?;
-        #[cfg(novarocks_dev_controls)]
         return crate::mv::domain::execute_typed_novarocks_imv_stateless_rebuild(
             self.ports.connector_control(),
             self.execution_services.as_ref().ok_or_else(|| {
@@ -557,7 +613,7 @@ fn alter_command_for_target(
     Ok(if let Some(fields) = fields {
         MvCommandRequest::Repartition {
             statement: MvRefreshRequest {
-                name_parts: statement.name_parts,
+                name_parts: vec![target.database.clone(), target.name.clone()],
                 mode: crate::mv::domain::application::MvRefreshRequestMode::IncrementalAllowed,
             },
             target,
@@ -610,11 +666,14 @@ mod tests {
             registry
                 .prepare_sql(
                     "novarocks_explain_detail",
-                    SessionPropertyValue::Varchar("LOGICAL_COSTS".into()),
+                    SessionPropertyValue::Varchar("LOGICAL_VERBOSE".into()),
                 )
                 .unwrap(),
         );
-        assert_eq!(refresh_explain_level(&inputs).unwrap(), ExplainLevel::Costs);
+        assert_eq!(
+            refresh_explain_level(&inputs).unwrap(),
+            ExplainLevel::Verbose
+        );
         inputs.insert(
             registry
                 .prepare_sql(

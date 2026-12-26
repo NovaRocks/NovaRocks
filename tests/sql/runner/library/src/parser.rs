@@ -665,14 +665,6 @@ fn parse_meta_with_name_binding(
                 }
                 meta.nova_extension = Some(raw_value);
             }
-            "query_stats_contract" => {
-                if meta.query_stats_contract.is_some() {
-                    bail!("duplicate @query_stats_contract directive in the same metadata scope");
-                }
-                meta.query_stats_contract = Some(
-                    crate::query_stats_contract::QueryStatsContract::parse(&raw_value)?,
-                );
-            }
             "statement_stats" | "statement_stage_exists" => {
                 let scope = StatementStatsScope::from_directive_name(&key)
                     .expect("matched statement statistics directive name");
@@ -732,6 +724,9 @@ fn parse_meta_with_name_binding(
             }
             "normalize_explain_timing" => {
                 meta.normalize_explain_timing = parse_bool(&raw_value)?;
+            }
+            "exact_explain_estimates" => {
+                meta.exact_explain_estimates = parse_bool(&raw_value)?;
             }
             "tags" => {
                 meta.tags = raw_value
@@ -1262,10 +1257,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .nova_extension
             .clone()
             .or_else(|| base.nova_extension.clone()),
-        query_stats_contract: override_meta
-            .query_stats_contract
-            .clone()
-            .or_else(|| base.query_stats_contract.clone()),
         statement_stats: base
             .statement_stats
             .iter()
@@ -1331,6 +1322,8 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
         },
         normalize_explain_timing: override_meta.normalize_explain_timing
             || base.normalize_explain_timing,
+        exact_explain_estimates: override_meta.exact_explain_estimates
+            || base.exact_explain_estimates,
         tags: if override_meta.tags.is_empty() {
             base.tags.clone()
         } else {
@@ -1843,29 +1836,6 @@ fn prepare_sql_case(
             section_id
         );
         catalogs.rewrite_meta(&mut merged_meta, &sql)?;
-        if let Some(contract) = &merged_meta.query_stats_contract {
-            if merged_meta.expect_trino_error.is_some()
-                || merged_meta.expect_error.is_some()
-                || merged_meta.expect_error_code.is_some()
-                || merged_meta.expect_sql_code.is_some()
-                || merged_meta.expect_sql_phase.is_some()
-                || merged_meta.expect_error_at.is_some()
-                || merged_meta.expect_error_tier.is_some()
-            {
-                bail!(
-                    "{} ({}): @query_stats_contract cannot be combined with error expectations",
-                    sql_path.display(),
-                    section_id
-                );
-            }
-            contract.validate_sql(&sql).with_context(|| {
-                format!(
-                    "{} ({}): invalid @query_stats_contract SQL",
-                    sql_path.display(),
-                    section_id
-                )
-            })?;
-        }
         validate_trino_error_expectation(&merged_meta, Some(&sql))?;
         validate_update_count_expectation(&merged_meta, Some(&sql)).with_context(|| {
             format!(

@@ -105,7 +105,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -206,7 +206,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
                 proxy.forwarding.control()?,
-                StorageRowOracle::new(rest)?,
+                StorageRowOracle::new(rest),
             )
         };
         let mut conn = connect(context)?;
@@ -884,7 +884,7 @@ impl Scenario for MvConcurrentExternalRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -897,10 +897,6 @@ impl Scenario for MvConcurrentExternalRefresh {
             },
             OwnedInput {
                 path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent/partition_isolation.rs".into(),
-                kind: InputKind::Member,
-            },
-            OwnedInput {
-                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent/partition_isolation.scala".into(),
                 kind: InputKind::Member,
             },
         ]);
@@ -1028,7 +1024,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 peer,
                 objects,
                 input,
-                StorageRowOracle::new(rest)?,
+                StorageRowOracle::new(rest),
             )
         };
         require_three_backends(context)?;
@@ -2672,6 +2668,7 @@ impl Scenario for MvNameGraceRestart {
     }
 }
 
+mod physical_table;
 mod storage_oracle;
 use storage_oracle::{CapturedStorage, StorageRowOracle};
 
@@ -2686,7 +2683,7 @@ impl Scenario for MvUnknownPublication {
     }
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS);
         declaration.owned_inputs.push(OwnedInput {
@@ -2718,7 +2715,7 @@ impl Scenario for MvUnknownPublication {
             (
                 rest.rest_uri().to_owned(),
                 proxy.control()?,
-                StorageRowOracle::new(rest)?,
+                StorageRowOracle::new(rest),
             )
         };
         let mut conn = connect(context)?;
@@ -2929,11 +2926,7 @@ impl Scenario for MvContentRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(if self.mode == ContentRecoveryMode::Budget {
-                ScenarioFixture::PrivateRest
-            } else {
-                ScenarioFixture::PrivateRestWithSpark
-            })
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -3031,8 +3024,7 @@ impl Scenario for MvContentRefresh {
                     .map(|proxy| proxy.control())
                     .transpose()?,
                 (self.mode != ContentRecoveryMode::Budget)
-                    .then(|| StorageRowOracle::new(&fixture.rest))
-                    .transpose()?,
+                    .then(|| StorageRowOracle::new(&fixture.rest)),
             )
         };
         let mut conn = connect(context)?;
@@ -3922,7 +3914,7 @@ impl MvRewriteBindingBarrier {
             .objects
             .as_ref()
             .context("missing projection object proxy")?;
-        let storage_reader = StorageRowOracle::new(&fixture.rest)?;
+        let storage_reader = StorageRowOracle::new(&fixture.rest);
         let mut conn = connect(context)?;
         setup_orders_fixture_rest(context, &mut conn, CATALOG, false)?;
         for sql in [
@@ -4966,7 +4958,7 @@ impl Scenario for MvCurrentDependencyRecheck {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5055,7 +5047,7 @@ impl Scenario for MvCurrentDependencyRecheck {
                 .context("managed MV fixture is missing after cluster launch")?;
             (
                 fixture.rest_uri().to_owned(),
-                StorageRowOracle::new(fixture)?,
+                StorageRowOracle::new(fixture),
             )
         };
         let mut conn = connect(context)?;
@@ -5379,7 +5371,7 @@ impl Scenario for MvFirstRefreshStaging {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5432,7 +5424,7 @@ impl Scenario for MvFirstRefreshStaging {
                 .context("managed MV fixture is missing after cluster launch")?;
             (
                 fixture.rest_uri().to_owned(),
-                StorageRowOracle::new(fixture)?,
+                StorageRowOracle::new(fixture),
             )
         };
         let mut conn = connect(context)?;

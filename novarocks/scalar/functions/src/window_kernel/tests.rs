@@ -767,10 +767,20 @@ fn geometry_rejects_holes_overlap_empty_peers_frame_count_and_range_without_begi
     .unwrap();
     let contract =
         WindowCallContract::try_window(owner.call(), excluded, &CompileControl::default()).unwrap();
-    assert!(matches!(
-        WindowPartitionInput::try_new(full(&contract, &args, 5), &peers, &frames, &runtime),
-        Err(KernelFailure::InvalidProgram(_))
-    ));
+    let excluded =
+        WindowPartitionInput::try_new(full(&contract, &args, 5), &peers, &frames, &runtime)
+            .unwrap();
+    for (row, frame) in excluded.retained_frames().enumerate() {
+        assert_eq!(frame.raw(), frames[row]);
+        assert!(frame.has_exclusion());
+        assert_eq!(
+            frame
+                .segments()
+                .flat_map(|s| s.start..s.end)
+                .collect::<Vec<_>>(),
+            [row]
+        );
+    }
     assert_eq!(owner.counts.begin.load(Ordering::Relaxed), 0);
 }
 

@@ -112,20 +112,14 @@ impl Scenario for AggregateConformance {
 
     fn declaration(&self) -> ScenarioDeclaration {
         const LEAVES: &str = "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate";
-        let (assertions, oracle) = match self.case {
-            ConformanceCase::EmptyScope => {
-                ("distinct_all_null.rs", Some("distinct_all_null.scala"))
-            }
-            ConformanceCase::JoinEmptyScope => {
-                ("join_empty_scope.rs", Some("join_empty_scope.scala"))
-            }
-            ConformanceCase::PresentScope => {
-                ("distinct_present.rs", Some("distinct_present.scala"))
-            }
-            ConformanceCase::Avg => ("avg_conformance.rs", Some("avg_conformance.scala")),
-            ConformanceCase::Extrema => ("scoped_extrema.rs", Some("scoped_extrema.scala")),
-            ConformanceCase::FloatingExtremaRefusal => ("floating_extrema_refusal.rs", None),
-            ConformanceCase::Hll(_) => ("hll_conformance.rs", Some("hll_conformance.scala")),
+        let assertions = match self.case {
+            ConformanceCase::EmptyScope => "distinct_all_null.rs",
+            ConformanceCase::JoinEmptyScope => "join_empty_scope.rs",
+            ConformanceCase::PresentScope => "distinct_present.rs",
+            ConformanceCase::Avg => "avg_conformance.rs",
+            ConformanceCase::Extrema => "scoped_extrema.rs",
+            ConformanceCase::FloatingExtremaRefusal => "floating_extrema_refusal.rs",
+            ConformanceCase::Hll(_) => "hll_conformance.rs",
         };
         let kind = if matches!(self.case, ConformanceCase::Hll(_)) {
             InputKind::Container
@@ -134,11 +128,7 @@ impl Scenario for AggregateConformance {
         };
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(WORKERS)
-            .with_fixture(if oracle.is_some() {
-                ScenarioFixture::PrivateRestWithSpark
-            } else {
-                ScenarioFixture::PrivateRest
-            })
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Bind the selected connector observations and its exact query results",
@@ -147,12 +137,6 @@ impl Scenario for AggregateConformance {
             path: format!("{LEAVES}/{assertions}"),
             kind,
         });
-        if let Some(source) = oracle {
-            declaration.owned_inputs.push(OwnedInput {
-                path: format!("{LEAVES}/{source}"),
-                kind,
-            });
-        }
         if matches!(
             self.case,
             ConformanceCase::JoinEmptyScope | ConformanceCase::Hll(_)

@@ -48,6 +48,11 @@ enum RenderTypeKind {
   UUID = 23;
   JSON_VALUE = 24;
   NUMBER = 25;
+  HYPER_LOG_LOG = 26;
+  Q_DIGEST_BIGINT = 27;
+  Q_DIGEST_REAL = 28;
+  Q_DIGEST_DOUBLE = 29;
+  T_DIGEST = 30;
 }
 enum RenderTimeUnit {
   RENDER_TIME_UNIT_UNSPECIFIED = 0;

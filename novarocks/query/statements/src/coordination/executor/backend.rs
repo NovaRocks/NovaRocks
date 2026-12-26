@@ -20,8 +20,7 @@
 
 use super::ExecutorStep;
 use crate::api::{
-    BackendRowsAttemptRuntime, BoundedRootReadPort, LogicalFuture, QueryExecutionError,
-    QueryExecutionErrorKind,
+    BackendRowsAttemptRuntime, LogicalFuture, QueryExecutionError, QueryExecutionErrorKind,
 };
 #[cfg(test)]
 use crate::coordination::schedule::build_attempt_schedule;
@@ -48,7 +47,7 @@ use std::{
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, Weak},
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::Instant,
 };
 use tokio::sync::Mutex as AsyncMutex;
@@ -185,56 +184,10 @@ struct PreparedAttempt {
         MonotonicInstant,
     )>,
 }
-struct OriginalRootRead {
-    port: Arc<dyn BoundedRootReadPort>,
-    root: TaskIdentity,
-    attempted: bool,
-    closing: bool,
-    sealed: bool,
-    failure: Option<QueryExecutionError>,
-    // The sole failed-owner continuation may await the original action.
-    // This inline observer grants no second callback or execution capacity.
-    close_waiter: Option<Waker>,
-}
-impl OriginalRootRead {
-    fn from_rows(rows: &BackendRowsAttemptRuntime) -> Self {
-        Self {
-            port: rows.binding.port.clone(),
-            root: rows.binding.frontier.root(),
-            attempted: false,
-            closing: false,
-            sealed: false,
-            failure: None,
-            close_waiter: None,
-        }
-    }
-}
-struct OriginalReadCloseProgress<'a> {
-    backend: &'a BackendExecutor,
-    activation: AttemptActivationIdentity,
-}
-impl Drop for OriginalReadCloseProgress<'_> {
-    fn drop(&mut self) {
-        let waiter = {
-            let mut storage = self.backend.lock();
-            let original = storage
-                .active_mut(self.activation)
-                .and_then(|active| active.read.as_mut())
-                .expect("same original in-flight read close");
-            original.closing = false;
-            original.close_waiter.take()
-        };
-        if let Some(waiter) = waiter {
-            waiter.wake();
-        }
-    }
-}
 struct ActiveOriginal {
     owner: Arc<AsyncMutex<BackendActivationReturnObligation>>,
     rows: Option<BackendRowsAttemptRuntime>,
-    read: Option<OriginalRootRead>,
     terminal_cut: Option<(MonotonicInstant, MonotonicInstant)>,
-    streamed_success: bool,
     computation_ready: Option<crate::api::ComputationReadyToken>,
     run_started: bool,
     resources_exited: bool,
@@ -370,10 +323,8 @@ impl BackendExecutor {
             }
             storage.active = Some(ActiveOriginal {
                 owner: Arc::new(AsyncMutex::new(owner)),
-                read: rows.as_ref().map(OriginalRootRead::from_rows),
                 rows,
                 terminal_cut,
-                streamed_success: false,
                 computation_ready: None,
                 run_started: false,
                 resources_exited: false,
@@ -567,16 +518,6 @@ impl BackendExecutor {
                 let owner = Arc::clone(self);
                 ExecutorStep::Wait(Box::pin(async move { owner.execute(effect).await }))
             }
-            BackendEffect::SealRootRead { activation, .. } => {
-                let fact = catch_unwind(AssertUnwindSafe(|| self.apply(effect))).unwrap_or_else(
-                    |payload| {
-                        self.causes(activation.execution(), 24)
-                            .retain(payload, false);
-                        failed(activation.execution(), panic_error("Action panicked"))
-                    },
-                );
-                ExecutorStep::Done(fact)
-            }
             _ => ExecutorStep::Done(self.apply(effect)),
         }
     }
@@ -596,19 +537,6 @@ impl BackendExecutor {
                 ) {
                     Ok(()) => BackendFact::Applied,
                     Err(error) => failed(activation.execution(), error),
-                }
-            }
-            BackendEffect::RecordStreamingSuccess { activation } => {
-                let mut storage = self.lock();
-                match storage.active_mut(activation) {
-                    Some(active) => {
-                        active.streamed_success = true;
-                        BackendFact::Applied
-                    }
-                    None => failed(
-                        activation.execution(),
-                        protocol("streaming success has no original active owner"),
-                    ),
                 }
             }
             BackendEffect::RecordComputationReady { cut } => {
@@ -650,12 +578,6 @@ impl BackendExecutor {
                 BackendFact::Applied => BackendFact::RunCompleted { activation },
                 result => result,
             },
-            BackendEffect::SealRootRead { activation, sealed } => {
-                match self.begin_seal(activation, sealed, None) {
-                    Poll::Ready(port) => self.complete_seal(activation, sealed, port),
-                    Poll::Pending => unreachable!("a writer does not register a concurrent waiter"),
-                }
-            }
             BackendEffect::ActivateAttempt { .. }
             | BackendEffect::FinishResources { .. }
             | BackendEffect::AbandonResources { .. }
@@ -668,11 +590,9 @@ impl BackendExecutor {
         let (execution, kind) = match &effect {
             BackendEffect::ActivateAttempt { activation, .. } => (activation.execution(), 10),
             BackendEffect::RunAttempt { activation } => (activation.execution(), 11),
-            BackendEffect::SealRootRead { activation, .. } => (activation.execution(), 24),
             BackendEffect::FinishResources { activation } => (activation.execution(), 17),
             BackendEffect::AbandonResources { activation } => (activation.execution(), 18),
             BackendEffect::RecordTerminalCut { activation, .. } => (activation.execution(), 20),
-            BackendEffect::RecordStreamingSuccess { activation } => (activation.execution(), 21),
             BackendEffect::RetirePreparation => (self.registration.initial_execution(), 22),
             BackendEffect::RecordComputationReady { cut } => (cut.activation.execution(), 23),
         };
@@ -693,17 +613,13 @@ impl BackendExecutor {
         Box::pin(async move {
             match effect {
                 BackendEffect::ActivateAttempt { activation } => self.activate(activation).await,
-                BackendEffect::SealRootRead { activation, sealed } => {
-                    self.seal_root_read(activation, sealed).await
-                }
                 BackendEffect::FinishResources { activation }
                 | BackendEffect::AbandonResources { activation } => {
                     self.finish_resources(activation).await
                 }
                 immediate @ (BackendEffect::RunAttempt { .. }
                 | BackendEffect::RecordComputationReady { .. }
-                | BackendEffect::RecordTerminalCut { .. }
-                | BackendEffect::RecordStreamingSuccess { .. }) => self.apply(immediate),
+                | BackendEffect::RecordTerminalCut { .. }) => self.apply(immediate),
                 BackendEffect::RetirePreparation => {
                     let mut body = self.body.lock().await;
                     let Some(session) = body.session.as_mut() else {
@@ -863,10 +779,8 @@ impl BackendExecutor {
             storage.dormant_execution = None;
             storage.active = Some(ActiveOriginal {
                 owner: Arc::new(AsyncMutex::new(owner)),
-                read: rows.as_ref().map(OriginalRootRead::from_rows),
                 rows,
                 terminal_cut,
-                streamed_success: false,
                 computation_ready: None,
                 run_started: false,
                 resources_exited: false,
@@ -912,120 +826,11 @@ impl BackendExecutor {
         }
     }
 
-    pub(crate) fn retained_read_root(
-        &self,
-        activation: AttemptActivationIdentity,
-    ) -> Option<TaskIdentity> {
-        self.lock()
-            .active(activation)
-            .and_then(|active| active.read.as_ref())
-            .map(|read| read.root)
-    }
-    async fn seal_root_read(
-        &self,
-        activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-    ) -> BackendFact {
-        let port = std::future::poll_fn(|cx| {
-            self.begin_seal(activation, sealed, Some(cx.waker().clone()))
-        })
-        .await;
-        self.complete_seal(activation, sealed, port)
-    }
-
-    fn begin_seal(
-        &self,
-        activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-        waiter: Option<Waker>,
-    ) -> Poll<Result<Option<Arc<dyn BoundedRootReadPort>>, QueryExecutionError>> {
-        let mut previous = None;
-        let result = {
-            let mut storage = self.lock();
-            let Some(original) = storage
-                .active_mut(activation)
-                .and_then(|active| active.read.as_mut())
-            else {
-                return Poll::Ready(Err(protocol(
-                    "original read close has no exact retained port",
-                )));
-            };
-            if original.root != sealed.task()
-                || sealed.task().query_execution_id() != activation.execution()
-            {
-                return Poll::Ready(Err(protocol("original read close has a foreign root")));
-            }
-            if original.closing {
-                let Some(waiter) = waiter else {
-                    return Poll::Ready(Err(protocol("original read close is still in progress")));
-                };
-                previous = original.close_waiter.replace(waiter);
-                Poll::Pending
-            } else if original.sealed {
-                Poll::Ready(Ok(None))
-            } else if original.attempted {
-                Poll::Ready(Err(original.failure.clone().unwrap_or_else(|| {
-                    protocol("original read close remains unproven")
-                })))
-            } else {
-                // Never repeat a possibly partial opaque callback after refusal or
-                // panic. The original action's custody retains its raw outcome.
-                original.attempted = true;
-                original.closing = true;
-                Poll::Ready(Ok(Some(original.port.clone())))
-            }
-        };
-        drop(previous);
-        result
-    }
-
-    fn complete_seal(
-        &self,
-        activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-        port: Result<Option<Arc<dyn BoundedRootReadPort>>, QueryExecutionError>,
-    ) -> BackendFact {
-        let port = match port {
-            Ok(Some(port)) => port,
-            Ok(None) => return BackendFact::Applied,
-            Err(error) => return failed(activation.execution(), error),
-        };
-        let _original_progress = OriginalReadCloseProgress {
-            backend: self,
-            activation,
-        };
-        if let Err(error) = port.seal(sealed) {
-            self.lock()
-                .active_mut(activation)
-                .and_then(|active| active.read.as_mut())
-                .expect("same original refused read close")
-                .failure = Some(error.clone());
-            return failed(activation.execution(), error);
-        }
-        self.lock()
-            .active_mut(activation)
-            .expect("same original read-close record")
-            .read
-            .as_mut()
-            .expect("same original read port")
-            .sealed = true;
-        BackendFact::Applied
-    }
     async fn finish_resources(&self, activation: AttemptActivationIdentity) -> BackendFact {
         if activation != self.initial_activation {
             return failed(
                 activation.execution(),
                 protocol("Resource cleanup has a foreign activation identity"),
-            );
-        }
-        if self
-            .lock()
-            .active(activation)
-            .is_some_and(|active| active.read.as_ref().is_some_and(|read| !read.sealed))
-        {
-            return failed(
-                activation.execution(),
-                protocol("original root read admission has not closed"),
             );
         }
         let active = {

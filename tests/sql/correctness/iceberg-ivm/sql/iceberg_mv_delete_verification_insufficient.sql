@@ -54,119 +54,98 @@ REFRESH MATERIALIZED VIEW verified_mv;
 
 -- query 5
 -- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1
--- The source still contains the injected missing row. The next step reads S independently.
+-- The source still contains the injected missing row. The next steps read S under a fixed table name.
 SELECT k FROM source_rows WHERE include_row ORDER BY k;
 
 -- query 6
--- @result_contains=MV_APPLY_ORIGINAL_STORAGE_ROWS_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'verified_mv')"
-storage="${target##*/}"
-identity="$(curl --silent --show-error --max-time 15 --fail "$target" | python3 -c '
-import json, sys
-from uuid import UUID
-metadata = json.load(sys.stdin)["metadata"]
-snapshot = metadata["current-snapshot-id"]
-assert isinstance(snapshot, int) and snapshot > 0
-assert metadata["refs"]["main"]["snapshot-id"] == snapshot
-print(UUID(metadata["table-uuid"]), snapshot)
-')"
-table_uuid="${identity%% *}"
-snapshot="${identity#* }"
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-apply-storage-XXXXXX")"
-trap 'rm -f "$script"' EXIT
-cat >"$script" <<SPARK_SCALA
-try {
-  import org.apache.iceberg.spark.Spark3Util
-  val name = "ice_rest_mv.ns_${uuid0}.$storage"
-  val table = Spark3Util.loadIcebergTable(spark, name)
-  require(table.uuid().toString == "$table_uuid" && table.currentSnapshot().snapshotId().toString == "$snapshot")
-  val rows = spark.read.format("iceberg").option("snapshot-id", "$snapshot").load(name)
-    .select("k").collect().toVector.map { row =>
-      require(!row.isNullAt(0))
-      row.getLong(0)
-    }.sorted
-  require(rows == Vector(20L), rows.toString)
-  println("MV_APPLY_ORIGINAL_STORAGE_ROWS_OK")
-} catch { case error: Throwable => error.printStackTrace(); System.exit(1) }
-SPARK_SCALA
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script"
+storage="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" --name '${iceberg_rest_uri}' 'ns_${uuid0}' 'verified_mv')"
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ns_${uuid0}' "$storage" register applied_storage
 
 -- query 7
+SELECT k FROM ice_rest.ns_${uuid0}.applied_storage ORDER BY k;
+
+-- query 8
 -- @skip_result_check=true
 DELETE FROM source_rows WHERE rid = 3;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 -- @result_contains=MV_PUBLICATION_CAPTURE
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" capture '${iceberg_rest_uri}' 'ns_${uuid0}' verified_mv "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/verified_mv"
 
--- query 9
+-- query 10
 -- @retry_count=1
 -- @expect_error=MV result delete verification failed: requested=1, matched=0, insufficient_keys=1
 REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 10
+-- query 11
 -- @skip_result_check=true
 -- @result_contains=MV_PUBLICATION_UNCHANGED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" unchanged '${iceberg_rest_uri}' 'ns_${uuid0}' verified_mv "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/verified_mv"
 
--- query 11
+-- query 12
 -- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
--- query 12
+-- query 13
 -- @skip_result_check=true
 -- @result_not_contains=__novarocks_mv_storage_
 -- @result_contains=source_rows
 EXPLAIN SELECT k FROM source_rows WHERE include_row;
 
--- query 13
+-- query 14
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = false;
 SET SESSION ice_rest.incremental_refresh_enabled = false;
 
--- query 14
+-- query 15
 -- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 15
+-- query 16
 -- @skip_result_check=true
 -- @expect_update_count=1
 -- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=4,full-refreshes=2,source=source_rows,full-refresh-last=true,logical-rows=1,total-records=1
 REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 16
+-- query 17
 -- @skip_result_check=true
 -- @result_contains=MV_PUBLICATION_REPLACE
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" replace '${iceberg_rest_uri}' 'ns_${uuid0}' verified_mv "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/verified_mv"
 
--- query 17
+-- query 18
 -- @skip_result_check=true
 -- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 18
+-- query 19
 -- @skip_result_check=true
 -- @expect_update_count=0
 -- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=4,full-refreshes=2,source=source_rows,logical-rows=1,total-records=1
 REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 19
+-- query 20
 -- @skip_result_check=true
 RESET SESSION ice_rest.incremental_refresh_enabled;
 
--- query 20
+-- query 21
 SELECT k FROM source_rows WHERE include_row ORDER BY k;
 
--- query 21
+-- query 22
 -- @imv_equivalence_check=verified_mv
 SELECT k FROM verified_mv ORDER BY k;
 
--- query 22
+-- query 23
+-- @cleanup=true
+-- @skip_result_check=true
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'applied_storage' drop --if-exists
+
+-- query 24
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS verified_mv;

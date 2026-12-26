@@ -355,6 +355,20 @@ impl Drop for SingleRootReleaseGuard {
     }
 }
 
+pub(crate) struct FinalInfoGuard(Arc<SingleRootIoGate>);
+
+impl FinalInfoGuard {
+    pub(crate) fn waiting(&self) -> bool {
+        self.0.waiters.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+}
+
+impl Drop for FinalInfoGuard {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 /// The default peer remains the original empty root. EncodedData is one
 /// caller-authored canonical segment; this peer never encodes domain values or
 /// derives a row count from an artifact, query, Task status or payload length.
@@ -386,6 +400,9 @@ struct SingleRootLifecycle {
     root_data_gate: Option<Arc<SingleRootIoGate>>,
     root_end_gate: Option<Arc<SingleRootIoGate>>,
     release_gate: Option<Arc<SingleRootIoGate>>,
+    final_info_gate: Option<Arc<SingleRootIoGate>>,
+    /// The root finishes, but its Worker never reports the actual stop.
+    stop_withheld: bool,
     root: TaskIdentity,
     kind: novarocks_result_types::RootOutputKind,
     result: SingleRootResult,
@@ -486,7 +503,9 @@ impl SingleRootLifecycle {
             self.failing_revision = Some(self.next_revision());
         }
         self.status_revision = Some(self.next_revision());
-        self.task_revision = Some(self.next_revision());
+        if !self.stop_withheld {
+            self.task_revision = Some(self.next_revision());
+        }
     }
     fn terminal_frames(&self) -> Vec<proto::TaskStatusStreamEvent> {
         let Some(terminal) = &self.terminal else {
@@ -513,6 +532,9 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::Status(self.current_status()),
             self.status_revision,
         ));
+        if self.stop_withheld {
+            return frames;
+        }
         frames.push(self.frame(
             CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 self.root,
@@ -550,8 +572,18 @@ struct HeartbeatFixture {
     descriptor: proto::WorkerProcessDescriptor,
 }
 
+/// What the peer does with one Root read instead of answering it.
+pub(super) enum RootAnswer {
+    Reject(Status),
+    /// Accept the call and never answer, like a connection that went silent.
+    Stall,
+}
+
 #[derive(Default)]
 struct PeerState {
+    root_answers: VecDeque<RootAnswer>,
+    /// The connection each decoded Root read arrived on, in arrival order.
+    root_sockets: Vec<std::net::SocketAddr>,
     filter_error: Option<Status>,
     filter_reads: usize,
     original_root_socket: Option<std::net::SocketAddr>,
@@ -1049,7 +1081,8 @@ impl TaskWirePeer {
                     revision_bookmark(generation, script.revision),
                 )?;
             }
-            if release {
+            // A Worker keeps the stream open while a stop is still owed.
+            if release && !script.stop_withheld {
                 // Real server EOF after the ordered facts and Bookmark.
                 held.clear();
             }
@@ -1163,7 +1196,7 @@ impl TaskWirePeer {
         sender
             .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
             .expect("fixed Bookmark fits the original channel");
-        if !script.released {
+        if !script.released || script.stop_withheld {
             held.push(sender);
         }
         drop(state);
@@ -1386,11 +1419,9 @@ impl WorkerService for TaskWirePeer {
                 return Err(Status::new(code, "task wire test peer rejection"));
             }
             SubscribeAnswer::ForeignProcess(actual) => {
-                return Err(
-                    novarocks_rpc_transport::subscription::status_subscription_foreign_process(
-                        actual,
-                    ),
-                );
+                return Err(novarocks_rpc_transport::process_refusal::process_refusal(
+                    actual,
+                ));
             }
         };
         let (sender, receiver) = tokio::sync::mpsc::channel(16);
@@ -1463,6 +1494,16 @@ impl WorkerService for TaskWirePeer {
         &self,
         request: Request<proto::GetFinalTaskInfoRequest>,
     ) -> Result<Response<proto::GetFinalTaskInfoResponse>, Status> {
+        let gate = {
+            let state = self.state.lock().expect("peer state");
+            state
+                .single_root
+                .as_ref()
+                .and_then(|script| script.final_info_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
         let mut state = self.state.lock().expect("peer state");
         if let Some(original) = state.node_execution_only.as_mut() {
             return original.final_info(request.into_inner());
@@ -1550,6 +1591,16 @@ impl WorkerService for TaskWirePeer {
             FieldPath::root("single_root_read"),
         )
         .map_err(|_| Status::invalid_argument("single-root read did not decode"))?;
+        let answer = {
+            let mut state = self.state.lock().expect("peer state");
+            state.root_sockets.extend(original_root_socket);
+            state.root_answers.pop_front()
+        };
+        match answer {
+            Some(RootAnswer::Reject(status)) => return Err(status),
+            Some(RootAnswer::Stall) => return std::future::pending().await,
+            None => {}
+        }
         let result_gate = {
             let state = self.state.lock().expect("peer state");
             let script = state
@@ -1870,7 +1921,7 @@ impl Loopback {
     pub(crate) async fn start_with_original_root_connection_control() -> Self {
         let peer = TaskWirePeer::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let connections = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let connections = original_root_connection::OriginalRootConnections::default();
         let (endpoint, data_shutdown, data_served) =
             original_root_connection::serve(peer.clone(), listener, connections.clone()).await;
         let mut control_peer = peer.clone();
@@ -1945,6 +1996,8 @@ impl Loopback {
             root_data_gate: None,
             root_end_gate: None,
             release_gate: None,
+            final_info_gate: None,
+            stop_withheld: false,
             snapshot: None,
             scans: Arc::default(),
             root,
@@ -2060,6 +2113,32 @@ impl Loopback {
         let gate = Arc::new(SingleRootIoGate::new());
         script.release_gate = Some(gate.clone());
         Ok(SingleRootReleaseGuard(gate))
+    }
+
+    /// The query this peer served has exited, so it may serve another one.
+    pub(crate) fn forget_single_root(&self) {
+        let mut state = self.peer.state.lock().expect("peer state");
+        state.single_root = None;
+        state.applied.clear();
+        state.subscribed.clear();
+        state.held.clear();
+    }
+
+    /// The root finishes and its node closes, yet its stop never arrives.
+    pub(crate) fn withhold_single_root_stop(&self) {
+        let mut state = self.peer.state.lock().expect("peer state");
+        let script = state.single_root.as_mut().expect("root is declared");
+        assert!(!script.created);
+        script.stop_withheld = true;
+    }
+
+    /// Hold every final Task read at the Worker until the guard is dropped.
+    pub(crate) fn hold_final_task_info(&self) -> FinalInfoGuard {
+        let mut state = self.peer.state.lock().expect("peer state");
+        let script = state.single_root.as_mut().expect("root is declared");
+        let gate = Arc::new(SingleRootIoGate::new());
+        assert!(script.final_info_gate.replace(gate.clone()).is_none());
+        FinalInfoGuard(gate)
     }
 
     /// Configure before Create. This withholds only terminal publications,
@@ -2235,6 +2314,16 @@ impl Loopback {
     }
     pub(crate) fn expect_covered_rejection(&self, code: tonic::Code) {
         self.peer.expect_subscribe(SubscribeAnswer::Reject(code));
+    }
+
+    pub(super) fn expect_root_answer(&self, answer: RootAnswer) {
+        let mut state = self.peer.state.lock().expect("peer state");
+        state.root_answers.push_back(answer);
+    }
+
+    pub(super) fn root_sockets(&self) -> Vec<std::net::SocketAddr> {
+        let state = self.peer.state.lock().expect("peer state");
+        state.root_sockets.clone()
     }
 
     pub(crate) fn expect_covered_foreign_process(&self, actual: WorkerProcessId) {
@@ -2462,9 +2551,10 @@ impl Loopback {
             .expect_apply(ApplyAnswer::IdentityMismatchAfter(release));
     }
 
-    /// Shut down only the accepted TCP socket of the SAME held Root RPC.
-    /// Actual Tonic ConnectedInfo identifies it. Other Control connections and
-    /// this original server remain live; settle() consumes its SAME final Join.
+    /// Shut down the accepted TCP socket of the SAME held Root RPC and refuse
+    /// every later dial of that endpoint, so that the outage lasts. Actual
+    /// Tonic ConnectedInfo identifies the socket. Control connections and this
+    /// original server remain live; settle() consumes its SAME final Join.
     pub(crate) fn disconnect_original_root_connection(&self) {
         let remote = self
             .peer
@@ -2477,6 +2567,7 @@ impl Loopback {
             .root_connections
             .as_ref()
             .expect("controlled original Root peer")
+            .accepted
             .lock()
             .unwrap()
             .iter()
@@ -2484,6 +2575,11 @@ impl Loopback {
             .filter(|connection| connection.remote == remote)
             .collect::<Vec<_>>();
         assert_eq!(live.len(), 1, "one SAME actual accepted Root socket");
+        self.root_connections
+            .as_ref()
+            .expect("controlled original Root peer")
+            .refuse_dials
+            .notify_one();
         assert!(
             live[0]
                 .shutdown_original()
@@ -4474,7 +4570,7 @@ async fn apply_submission_distinguishes_stale_ready_expiry_and_lost_response() {
             .await;
         assert!(matches!(
             error,
-            Err(OperationDispatchResult::NonWorkerRejected)
+            Err(OperationDispatchResult::DefinitelyUnsent)
         ));
         assert!(fixture.loopback.applied_requests().is_empty());
         assert!(!replacement.is_retired());

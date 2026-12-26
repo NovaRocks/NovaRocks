@@ -28,7 +28,6 @@ use super::{
 use crate::query_execution::artifact::TaskManifestBinding;
 use novarocks_attempt::{
     config::{FrozenTransportLimits, TaskUpdateRetryPolicy},
-    effect::PumpKind,
     ids::IdSeed,
     start::{AttemptStart, FrozenAttemptPlan, PayloadRef},
 };
@@ -174,6 +173,7 @@ impl ManifestAttemptInputs {
     /// owner will bind their publishers to the original QA drive.
     pub(crate) fn prepare_publications(
         self,
+        prices: super::graph::CreationPrices,
     ) -> Result<PreparedManifestAttempt, TaskExecutionError> {
         let (protocol, protocol_facts) = AttemptProtocolFactsPublisher::for_graph(
             self.plan,
@@ -183,6 +183,7 @@ impl ManifestAttemptInputs {
         )?;
         Ok(PreparedManifestAttempt {
             inputs: self,
+            prices,
             publications: ManifestPublications {
                 protocol,
                 protocol_facts: Some(protocol_facts),
@@ -203,6 +204,7 @@ pub(crate) struct ManifestPublications {
 
 pub(crate) struct PreparedManifestAttempt {
     inputs: ManifestAttemptInputs,
+    prices: super::graph::CreationPrices,
     pub(crate) publications: ManifestPublications,
 }
 
@@ -307,7 +309,7 @@ impl AttemptManifestProjection {
         creation_header: &mut CreationHeaderMaterialPreparation,
         activation: AttemptActivationInputs,
         policy: AttemptPlanPolicy,
-        pumps: Box<[(PayloadRef, PumpKind)]>,
+        dynamic_filters: Option<PayloadRef>,
         next_payload: &mut NonZeroU64,
     ) -> Result<Self, TaskExecutionError> {
         let ManifestAttemptInputs {
@@ -327,12 +329,7 @@ impl AttemptManifestProjection {
             ));
         }
         let mut next = *next_payload;
-        let (graph, creations) = graph.into_attempt_graph(
-            &mut next,
-            policy
-                .wait_caps
-                .for_kind(novarocks_execution_types::OperationKind::CreateTask),
-        )?;
+        let (graph, creations) = graph.bind_payloads(&mut next, prepared.prices)?;
         let (creation_header_material, creation_header) =
             creation_header.take_material(&mut next)?;
         let creation_header = Arc::new(creation_header);
@@ -362,7 +359,7 @@ impl AttemptManifestProjection {
                     control_response_limit_field_bytes: response_field(true),
                 },
                 retry: policy.retry,
-                pumps,
+                dynamic_filters,
                 require_all_task_terminals,
                 wait_caps: policy.wait_caps,
                 statement_deadline: policy.statement_deadline,

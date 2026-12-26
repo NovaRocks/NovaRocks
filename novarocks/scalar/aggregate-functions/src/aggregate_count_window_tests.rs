@@ -279,7 +279,7 @@ fn installed_star_and_value_frames_have_hand_counts_in_all_frame_units_and_both_
                     // No implementation computes frame membership here.
                     let (bounds, ranges, star_hand, value_hand) = match units {
                         WindowFrameUnits::Rows => (
-                            (WindowBound::Following(1), WindowBound::Following(1)),
+                            (WindowBound::Following(()), WindowBound::Following(())),
                             [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 6)],
                             [1, 1, 1, 1, 1, 0],
                             [1, 0, 1, 1, 0, 0],
@@ -291,7 +291,7 @@ fn installed_star_and_value_frames_have_hand_counts_in_all_frame_units_and_both_
                             [1, 1, 2, 2, 3, 3],
                         ),
                         WindowFrameUnits::Groups => (
-                            (WindowBound::Preceding(1), WindowBound::CurrentRow),
+                            (WindowBound::Preceding(()), WindowBound::CurrentRow),
                             [(0, 2), (0, 2), (0, 4), (0, 4), (2, 6), (2, 6)],
                             [2, 2, 4, 4, 4, 4],
                             [1, 1, 2, 2, 2, 2],
@@ -879,6 +879,151 @@ fn zero_partition_and_retained_representation_bound_keep_typed_nonnull_empty_out
 }
 
 #[test]
+fn moving_count_uses_one_prefix_read_per_input_position_and_none_for_star() {
+    for rows in [32_usize, 256] {
+        let values: ArrayRef = Arc::new(Int64Array::from(
+            (0..rows)
+                .map(|row| row.is_multiple_of(2).then_some(1_i64))
+                .collect::<Vec<_>>(),
+        ));
+        let peers = [WindowRowRange {
+            start: 0,
+            end: rows,
+        }];
+        let suffix: Vec<_> = (0..rows)
+            .map(|start| WindowRowRange { start, end: rows })
+            .collect();
+        let sliding: Vec<_> = (0..rows)
+            .map(|row| WindowRowRange {
+                start: row.saturating_sub(7),
+                end: row + 1,
+            })
+            .collect();
+        let empty = vec![
+            WindowRowRange {
+                start: rows,
+                end: rows
+            };
+            rows
+        ];
+        for star in [true, false] {
+            let fixture = Fixture::new(
+                (!star).then(|| ty(&values, true)),
+                DecimalOverflowPolicy::ReportError,
+            );
+            let kernel = fixture.prepare(false, &CompileControl::default()).unwrap();
+            let args: Vec<_> = (!star)
+                .then_some(EvaluatedArgument::Column(&values))
+                .into_iter()
+                .collect();
+            for frames in [&suffix, &sliding, &empty] {
+                let input = geometry(&kernel, &args, &peers, frames);
+                let control = Control::default();
+                let mut part =
+                    WindowEvaluationPartition::begin(kernel.clone(), input, &control).unwrap();
+                let counts = ints(&part.evaluate(Selection::all(rows), rows, &control).unwrap());
+                part.finish(&control).unwrap();
+                for (frame, actual) in frames.iter().zip(&counts) {
+                    let expected = (frame.start..frame.end)
+                        .filter(|row| star || row.is_multiple_of(2))
+                        .count();
+                    assert_eq!(*actual, expected as i64);
+                }
+
+                // Observe the same core at its value-source boundary. The
+                // installed path above includes the complete input contract.
+                let reads = std::cell::Cell::new(0);
+                let source = |row| {
+                    assert_eq!(row, reads.get());
+                    reads.set(row + 1);
+                    CountValue {
+                        array: values.as_ref(),
+                        row,
+                    }
+                };
+                let mut emitted = Vec::new();
+                super::core::window_partition_observed(
+                    if star { None } else { Some(&source) },
+                    0,
+                    rows,
+                    input
+                        .retained_frames()
+                        .map(|f| f.segments().map(|s| (s.start, s.end))),
+                    &mut |value| {
+                        emitted.push(value);
+                        Ok::<_, KernelFailure>(())
+                    },
+                    &mut |_| Ok(()),
+                )
+                .unwrap();
+                assert_eq!(reads.get(), if star { 0 } else { rows });
+                assert_eq!(emitted, counts);
+            }
+        }
+    }
+}
+
+#[test]
+fn count_over_sums_only_retained_segments_with_and_without_nulls() {
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![None, Some(5), Some(8), None]));
+    let peers = [(0, 2), (2, 4)].map(|(start, end)| WindowRowRange { start, end });
+    let frames = [WindowRowRange { start: 0, end: 4 }; 4];
+    for star in [true, false] {
+        let fixture = Fixture::new(
+            (!star).then(|| ty(&values, true)),
+            DecimalOverflowPolicy::ReportError,
+        );
+        for (exclusion, rows, non_nulls) in [
+            (WindowFrameExclusion::CurrentRow, [3; 4], [2, 1, 1, 2]),
+            (WindowFrameExclusion::Group, [2; 4], [1; 4]),
+            (WindowFrameExclusion::Ties, [3; 4], [1, 2, 2, 1]),
+        ] {
+            let control = CompileControl::default();
+            let mut preparation = fixture.preparation(false);
+            if let PureCallPreparation::AggregateWindow { options, .. } = &mut preparation {
+                options.window = WindowCallOptions::try_new(
+                    Some(WindowFrame {
+                        units: WindowFrameUnits::Rows,
+                        start: WindowBound::UnboundedPreceding,
+                        end: WindowBound::UnboundedFollowing,
+                        exclusion,
+                    }),
+                    false,
+                    &control,
+                )
+                .unwrap();
+            }
+            let prepared = fixture
+                .catalog
+                .prepare_fresh_selected(
+                    fixture.input(),
+                    fixture.selected.clone(),
+                    preparation,
+                    &control,
+                )
+                .unwrap();
+            let PreparedPureKernel::Window(kernel) = prepared.into_prepared() else {
+                panic!("COUNT window")
+            };
+            let args = if star {
+                Vec::new()
+            } else {
+                vec![EvaluatedArgument::Column(&values)]
+            };
+            let input = geometry(&kernel, &args, &peers, &frames);
+            let control = Control::default();
+            let mut partition =
+                WindowEvaluationPartition::begin(kernel.clone(), input, &control).unwrap();
+            assert_eq!(
+                ints(&partition.evaluate(Selection::all(4), 4, &control).unwrap()),
+                if star { rows } else { non_nulls }
+            );
+            partition.finish(&control).unwrap();
+        }
+    }
+}
+
+#[test]
 fn static_source_options_and_direct_first_cause_keep_original_control() {
     let values: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
     let fixture = Fixture::new(Some(ty(&values, false)), DecimalOverflowPolicy::ReportError);
@@ -917,37 +1062,6 @@ fn static_source_options_and_direct_first_cause_keep_original_control() {
             )
             .is_err()
     );
-    for exclusion in [
-        WindowFrameExclusion::CurrentRow,
-        WindowFrameExclusion::Group,
-        WindowFrameExclusion::Ties,
-    ] {
-        let mut opts = fixture.preparation(false);
-        if let PureCallPreparation::AggregateWindow { options, .. } = &mut opts {
-            options.window = WindowCallOptions::try_new(
-                Some(WindowFrame {
-                    units: WindowFrameUnits::Rows,
-                    start: WindowBound::UnboundedPreceding,
-                    end: WindowBound::CurrentRow,
-                    exclusion,
-                }),
-                false,
-                &CompileControl::default(),
-            )
-            .unwrap();
-        }
-        assert!(
-            fixture
-                .catalog
-                .prepare_fresh_selected(
-                    fixture.input(),
-                    fixture.selected.clone(),
-                    opts,
-                    &CompileControl::default()
-                )
-                .is_err()
-        );
-    }
     let prepared = fixture.prepare(false, &CompileControl::default()).unwrap();
     let args = [EvaluatedArgument::Column(&values)];
     let peers = [WindowRowRange { start: 0, end: 2 }];
@@ -1068,17 +1182,8 @@ fn count_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
     let run = |control: &dyn PureCompileControl| {
         let mut options = fixture.preparation(false);
         if let PureCallPreparation::AggregateWindow { options, .. } = &mut options {
-            options.window = WindowCallOptions::try_new(
-                Some(WindowFrame {
-                    units: WindowFrameUnits::Rows,
-                    start: WindowBound::UnboundedPreceding,
-                    end: WindowBound::CurrentRow,
-                    exclusion: WindowFrameExclusion::CurrentRow,
-                }),
-                false,
-                &CompileControl::default(),
-            )
-            .unwrap();
+            // The installed COUNT owner requires a separate DISTINCT implementation.
+            options.aggregate.distinct = true;
         }
         fixture.catalog.prepare_fresh_selected(
             fixture.input(),

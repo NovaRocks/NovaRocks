@@ -35,34 +35,40 @@ use novarocks_scalar_types::owned_resources::{
 };
 use std::alloc::Layout;
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 use super::{ReadFailure, original_scan_failure};
 
-pub(crate) struct ScanBacking<'a> {
-    context: Option<&'a ConnectorRequestContext>,
+pub(crate) struct ScanBacking {
+    context: Option<Arc<ConnectorRequestContext>>,
     receipt: Option<Box<dyn ConnectorMetadataBacking>>,
     bytes: u64,
 }
 
-impl<'a> ScanBacking<'a> {
-    pub(crate) fn new(context: Option<&'a ConnectorRequestContext>) -> Self {
+impl ScanBacking {
+    pub(crate) fn new(context: Option<&Arc<ConnectorRequestContext>>) -> Self {
         Self {
-            context,
+            context: context.cloned(),
             receipt: None,
             bytes: 0,
         }
+    }
+
+    /// Whether this storage is charged to a request.
+    pub(super) const fn is_governed(&self) -> bool {
+        self.context.is_some()
     }
 
     pub(crate) fn reserve(&mut self, peak: u64) -> Result<(), ConnectorError> {
         if peak <= self.bytes {
             return Ok(());
         }
-        if let Some(context) = self.context {
+        if let Some(context) = &self.context {
             context.check_active()?;
         }
         if let Some(receipt) = &mut self.receipt {
             receipt.try_grow(peak - self.bytes)?;
-        } else if let Some(context) = self.context {
+        } else if let Some(context) = &self.context {
             self.receipt = context.reserve_metadata_backing(peak)?;
         }
         self.bytes = peak;
@@ -107,15 +113,15 @@ impl<'a> ScanBacking<'a> {
         Ok(Some(key))
     }
 
-    pub(super) fn into_retention(self) -> Option<std::sync::Arc<ScanRetention>> {
+    pub(super) fn into_retention(self) -> Option<Arc<ScanRetention>> {
         self.receipt
-            .map(|receipt| std::sync::Arc::new(ScanRetention { _backing: receipt }))
+            .map(|receipt| Arc::new(ScanRetention { _backing: receipt }))
     }
 
     pub(super) fn finish_entry<T>(
         mut self,
         retained: u64,
-    ) -> Result<Option<std::sync::Arc<ScanRetention>>, ReadFailure> {
+    ) -> Result<Option<Arc<ScanRetention>>, ReadFailure> {
         let retained = add(retained, add(arc_bytes::<T>()?, shared_retention_bytes()?)?)?;
         if retained > self.bytes {
             return Err(original_scan_failure(ConnectorError::new(
@@ -157,20 +163,20 @@ pub(super) fn arc_bytes<T>() -> Result<u64, ReadFailure> {
         .size() as u64)
 }
 
-pub(super) struct ChargedVec<'a, T> {
+pub(crate) struct ChargedVec<T> {
     values: Vec<T>,
-    backing: ScanBacking<'a>,
+    backing: ScanBacking,
 }
 
-impl<'a, T> ChargedVec<'a, T> {
-    pub(super) fn new(context: Option<&'a ConnectorRequestContext>) -> Self {
+impl<T> ChargedVec<T> {
+    pub(crate) fn new(context: Option<&Arc<ConnectorRequestContext>>) -> Self {
         Self {
             values: Vec::new(),
             backing: ScanBacking::new(context),
         }
     }
 
-    pub(super) fn push(&mut self, value: T) -> Result<(), ReadFailure> {
+    pub(crate) fn push(&mut self, value: T) -> Result<(), ReadFailure> {
         if self.backing.context.is_some() && self.values.len() == self.values.capacity() {
             let old = self.values.capacity();
             let new = old.checked_mul(2).ok_or_else(overflow)?.max(4);
@@ -193,9 +199,9 @@ impl<'a, T> ChargedVec<'a, T> {
     }
 }
 
-impl<'a, T> IntoIterator for ChargedVec<'a, T> {
+impl<T> IntoIterator for ChargedVec<T> {
     type Item = T;
-    type IntoIter = ChargedIter<'a, T>;
+    type IntoIter = ChargedIter<T>;
 
     fn into_iter(self) -> Self::IntoIter {
         ChargedIter {
@@ -205,18 +211,25 @@ impl<'a, T> IntoIterator for ChargedVec<'a, T> {
     }
 }
 
-pub(super) struct ChargedIter<'a, T> {
+/// Holds the charge of the whole vector until it is dropped.
+pub(crate) struct ChargedIter<T> {
     values: std::vec::IntoIter<T>,
-    _backing: ScanBacking<'a>,
+    _backing: ScanBacking,
 }
 
-impl<T> Iterator for ChargedIter<'_, T> {
+impl<T> Iterator for ChargedIter<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.values.next()
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.values.size_hint()
+    }
 }
+
+impl<T> ExactSizeIterator for ChargedIter<T> {}
 
 pub(super) struct DecodedEntries {
     pub(super) entries: Vec<ManifestEntryRef>,

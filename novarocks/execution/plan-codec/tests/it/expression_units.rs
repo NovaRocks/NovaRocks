@@ -151,6 +151,87 @@ fn expression_unit_round_trips_temporal_precision_and_observable_value_zone() {
     );
 }
 #[test]
+fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
+    use arrow::{
+        array::{Array, BinaryArray},
+        datatypes::DataType,
+    };
+    use novarocks_scalar_types::{
+        ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let make_type = |kind| {
+        let storage = ValueTypeStorageLifetime::pure();
+        p::ValueType::try_from_value(
+            ValueTypeRef::try_new(kind, false, storage.clone()).unwrap(),
+            ValueLayout::try_new(&DataType::Binary, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    let hll = make_type(ValueKind::Nominal(ValueLogicalType::HyperLogLog));
+    let binary = make_type(ValueKind::Binary);
+    let bigint = make_type(ValueKind::Nominal(ValueLogicalType::QDigestBigint));
+    let real = make_type(ValueKind::Nominal(ValueLogicalType::QDigestReal));
+    let double = make_type(ValueKind::Nominal(ValueLogicalType::QDigestDouble));
+    let tdigest = make_type(ValueKind::Nominal(ValueLogicalType::TDigest));
+    let mut packets = std::collections::HashSet::new();
+    for (ty, other) in [
+        (&hll, &binary),
+        (&binary, &hll),
+        (&bigint, &hll),
+        (&real, &bigint),
+        (&double, &real),
+        (&tdigest, &double),
+    ] {
+        let array = BinaryArray::from(vec![&[2u8, 12, 0, 0][..]]);
+        let constant = p::ConstantPool::try_new(
+            Arc::new(ty.try_to_field("exact").unwrap()),
+            ty.clone(),
+            array.into_data(),
+            CONSTANT_POLICY_FIXTURE,
+            CompilePhase::Validate,
+            &Control,
+        )
+        .unwrap()
+        .value(0)
+        .unwrap();
+        let package = pair_with_constant(constant, false);
+        let raw = encode_fragment_package(&package, &Control)
+            .unwrap()
+            .encode_to_vec();
+        let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
+        let decoded =
+            decode_fragment_package(&raw, &model, &PackageDecodeLimits::FROZEN, &Control).unwrap();
+        let reference = p::ConstantReference {
+            pool: p::ConstantPoolId::new(u32::MAX),
+            ordinal: 0,
+        };
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            decoded
+                .constants()
+                .resolve_observed(reference, ty, &mut work)
+                .unwrap()
+                .value_type(),
+            ty
+        );
+        assert!(
+            decoded
+                .constants()
+                .resolve_observed(reference, other, &mut work)
+                .is_err()
+        );
+        work.finish().unwrap();
+        assert_eq!(
+            encode_fragment_package(&decoded, &Control)
+                .unwrap()
+                .encode_to_vec(),
+            raw
+        );
+        assert!(packets.insert(raw));
+    }
+}
+
+#[test]
 fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();

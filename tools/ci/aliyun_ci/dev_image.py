@@ -34,7 +34,7 @@ from .dev_image_binding import image_root
 from .config import validate_config
 from .dev_task import close_dev, run_dev
 from .dev_timing import Timeline, check_identity, first_query
-from .dev_transport import SSHGuest, guest_connection, preparation_archive
+from .dev_transport import AssistantRestarted, SSHGuest, guest_connection, preparation_archive
 from .image import run_command, wait_stopped
 from .lifecycle import UNKNOWN, delete_exact, tag_query
 from .plan import parse_time
@@ -82,6 +82,30 @@ def get_version(ecs, region, template, version):
     return rows[0]['LaunchTemplateData']
 
 
+class BakeFailed(ValueError):
+    """The original systemd unit itself reported failure."""
+
+
+def observe_bake(guest, unit, deadline):
+    # Only systemd owns the long-running job. Reconnecting must never restart it.
+    while guest.now() < parse_time(deadline):
+        try:
+            raw = guest._run(['systemctl', 'show', '--property=LoadState,ActiveState,SubState,Result,ExecMainStatus',
+                              unit])
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError('original bake unit could not be observed') from error
+        fields = dict(line.split('=', 1) for line in raw.decode().splitlines() if '=' in line)
+        if fields.get('LoadState') != 'loaded':
+            raise RuntimeError('original bake unit status is unknown')
+        if fields.get('ActiveState') == 'failed':
+            raise BakeFailed('image preparation failed: ' + fields.get('Result', 'unknown'))
+        if (fields.get('ActiveState') == 'active' and fields.get('SubState') == 'exited'
+                and fields.get('Result') == 'success' and fields.get('ExecMainStatus') == '0'):
+            return
+        guest.sleep(5)
+    raise TimeoutError('original image preparation exceeded its work deadline')
+
+
 def guest_bake(guest, archive, opening, timeline, oss, key):
     work = '/run/novarocks-dev-bake-' + opening['token'][:24]
     user, home = opening['ssh']['user'], opening['ssh']['home']
@@ -95,7 +119,7 @@ install -d -m 0700 -o "$2" "$1/upload"
 base=$1
 exec 9>"$base/bake.lock"
 flock -x 9
-if test -f /opt/novarocks-dev/image.json; then exit 0; fi
+if test "$(systemctl show --value -p LoadState "$6")" = loaded; then exit 0; fi
 if test ! -d "$base/source"; then
   archive=$(mktemp "$base/.source-archive.XXXXXXXX")
   root=$(mktemp -d "$base/.source-tree.XXXXXXXX")
@@ -109,16 +133,30 @@ if test ! -d "$base/source"; then
 fi
 touch "$base/bake.log"
 chmod 0644 "$base/bake.log"
-/usr/bin/python3 -I "$base/source/tools/ci/aliyun_ci/image/dev-bake.py" prepare --source "$base/source" \
-  --user "$2" --sha "$4" --home "$5" >> "$base/bake.log" 2>&1
+systemd-run --unit="$6" --property=Type=exec --property=RemainAfterExit=yes \
+  --property="RuntimeMaxSec=$7" --property="StandardOutput=append:$base/bake.log" \
+  --property=StandardError=inherit -- /usr/bin/flock -x "$base/bake.lock" \
+  /usr/bin/python3 -I "$base/source/tools/ci/aliyun_ci/image/dev-bake.py" prepare --source "$base/source" \
+  --user "$2" --sha "$4" --home "$5"
 '''
+    unit = Path(work).name + '.service'
+    seconds = int((parse_time(opening['deadline']) - guest.now()).total_seconds())
+    if seconds <= 0:
+        raise TimeoutError('original builder work deadline expired')
     try:
-        guest._cloud(shlex.join(['bash', '-ec', prepare, 'builder', work, user, digest,
-                                 opening['preparation_sha'], home]), 'builder-prepare')
+        try:
+            guest._cloud(shlex.join(['bash', '-ec', prepare, 'builder', work, user, digest,
+                                     opening['preparation_sha'], home, unit, str(seconds)]), 'builder-prepare')
+        except AssistantRestarted:
+            timeline.mark('builder_dispatch_interrupted')
+        observe_bake(guest, unit, opening['deadline'])
     finally:
         path = work + '/bake.log'
-        readable = guest._run(['sh', '-c', 'if test -r "$1"; then printf yes; fi', 'read-log', path])
-        log = guest.read_file(path) if readable == b'yes' else b''
+        try:
+            readable = guest._run(['sh', '-c', 'if test -r "$1"; then printf yes; fi', 'read-log', path])
+            log = guest.read_file(path) if readable == b'yes' else b''
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError('builder log observation interrupted') from error
         (timeline.directory / 'bake.log').write_bytes(log)
         digest_log = hashlib.sha256(log).hexdigest()
         log_key = key + '/logs/' + digest_log + '.log'
@@ -305,7 +343,15 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
         raise ValueError('original builder was released without a capture; use a fresh build ID')
 
     def release_builder():
-        delete_exact(config, ecs, identifier, opening['tags'], deadline=opening['auto_release'], now=now, sleep=sleep)
+        instance = cloud.exact(config, ecs, opening, identifier, ownership_only=True)
+        if instance and instance['Status'] != 'Stopped':
+            if instance['Status'] == 'Running':
+                ecs.call('StopInstance', RegionId=opening['region'], InstanceId=identifier, ForceStop=False)
+            elif instance['Status'] != 'Stopping':
+                raise ValueError('builder cannot be released before normal shutdown')
+            wait_stopped(config, cloud.instance_plan(opening), ecs, identifier, now=now, sleep=sleep)
+        delete_exact(config, ecs, identifier, opening['tags'], deadline=opening['auto_release'],
+                     now=now, sleep=sleep, force=False)
         oss.put(attempt + '/closed.json', cloud.encode({
             'task': task, 'instance_id': identifier, 'compute': 'released'}), write_once=True)
 
@@ -353,7 +399,7 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
                     cloud.encode({'instance_id': identifier, 'error': cause}), write_once=True)
             # Neither a disconnected observer nor an unresolved asynchronous capture
             # establishes failure. Its original token, disk set and auto-release remain valid.
-            if (identifier and isinstance(error, (ValueError, subprocess.CalledProcessError))
+            if (identifier and isinstance(error, BakeFailed)
                     and not cloud.optional(oss, key + '/capture-intent.json')):
                 release_builder()
             raise
@@ -413,7 +459,7 @@ def target_version(config, ecs, oss, candidate):
     check_build_profile(candidate)
     selected = {**target, 'image_id': candidate['image_id'], 'mode': 'prebaked'}
     binding.captured_image(ecs, config['region'], candidate)
-    value = binding.make_binding(source, candidate, selected)
+    value = binding.make_binding(source, candidate, selected, independent='work_disk' in config.data)
     oss.put(binding.target_root(config, selected) + '/binding.json', cloud.encode(value), write_once=True)
     return selected, value
 
@@ -431,14 +477,16 @@ def qualification_proof(archive, candidate, run, target=None):
         if target is not None:
             if request.get('image_binding_sha256') != binding.digest(target) or request.get('test') != 'oss-smoke':
                 raise ValueError('qualification archive belongs to another numeric target binding or test')
+            # The SQL runner writes the step separately. Only live delivery adds
+            # the round identity, so bind the immutable archive to its run here.
+            check_identity(run, request)
+            check_identity(end, request)
             verified = []
-            with source.extractfile('events.jsonl') as events:
-                for line in events:
-                    event = json.loads(line)
-                    if event.get('kind') == 'verified_step':
-                        check_identity(event, request)
-                        verified.append(first_query(event))
-            if verified != [True]:
+            if 'verified-steps.jsonl' in source.getnames():
+                with source.extractfile('verified-steps.jsonl') as steps:
+                    verified = [json.loads(line) for line in steps]
+            if (len(verified) != 1 or not isinstance(verified[0], dict)
+                    or verified[0].get('kind') != 'verified_step' or not first_query(verified[0])):
                 raise ValueError('qualification archive lacks the original verified OSS query result')
         if (request['qualify'] is not True or request['image_id'] != candidate['image_id']
                 or request['sha'] != run['sha'] or request['preparation_sha'] != candidate['preparation_sha']
@@ -520,10 +568,14 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
     if (closed.get('compute') != 'released' or closed.get('instance_id') != previous['instance_id']
             or closed.get('archive') != 'verified'):
         raise ValueError('fresh qualification instance release or archived round is unconfirmed')
+    if 'work_disk' in config.data and closed.get('disk', {}).get('state') != 'retained':
+        raise ValueError('qualification work disk retention is unconfirmed')
     release = {'schema':2,'region':config['region'],'image_id':image_id,'base_image_id':candidate.get('base_image_id'),
                'preparation_sha':candidate['preparation_sha'],'template_id':selected['id'],
                'template_version':selected['version'],'binding_sha256':binding.digest(target),
                'qualification':{**previous,'compute':'released'}}
     # This is the first record accepted by normal warm dev-run.
+    if 'work_disk' in config.data:
+        release['qualification']['disk'] = closed['disk']
     oss.put(root + '/qualified.json', cloud.encode(release), write_once=True)
     return release

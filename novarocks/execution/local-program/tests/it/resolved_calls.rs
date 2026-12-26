@@ -705,11 +705,15 @@ fn prepared_window_calls_carry_their_own_explicit_frame() {
     let running = WindowFrame {
         start: None,
         end: Some(WindowBoundary::CurrentRow),
+        exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
         window_type: WindowType::Range,
     };
     let offset = WindowFrame {
-        start: Some(WindowBoundary::Preceding(1)),
+        start: Some(WindowBoundary::Preceding(
+            novarocks_local_program::WindowOffset::Count(crate::fixtures::root(0, 0)),
+        )),
         end: Some(WindowBoundary::CurrentRow),
+        exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
         window_type: WindowType::Rows,
     };
     let resolve_frame = |frame, token: &PureCallSpecialization| {

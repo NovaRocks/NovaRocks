@@ -84,6 +84,7 @@ pub(crate) fn try_for_each_child<E>(
         ),
         ScalarNode::WindowCall {
             args,
+            window_frame,
             function_order_by,
             partition_by,
             order_by,
@@ -91,6 +92,7 @@ pub(crate) fn try_for_each_child<E>(
         } => all(
             args.iter()
                 .chain(partition_by)
+                .chain(window_frame.iter().flat_map(|f| f.inputs()))
                 .copied()
                 .chain(function_order_by.iter().chain(order_by).map(|key| key.expr)),
             each,

@@ -26,6 +26,11 @@ pub enum ValueLogicalType {
     Variant,
     Object,
     Percentile,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
     LargeInt,
     Uuid,
     Number,
@@ -43,6 +48,11 @@ impl ValueLogicalType {
             Self::Variant => Some("variant"),
             Self::Object => Some("object"),
             Self::Percentile => Some("percentile"),
+            Self::HyperLogLog => Some("hyperloglog"),
+            Self::QDigestBigint => Some("qdigest(bigint)"),
+            Self::QDigestReal => Some("qdigest(real)"),
+            Self::QDigestDouble => Some("qdigest(double)"),
+            Self::TDigest => Some("tdigest"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
             Self::Number => Some("number"),
@@ -56,6 +66,11 @@ impl ValueLogicalType {
             "variant" => Ok(Self::Variant),
             "object" => Ok(Self::Object),
             "percentile" => Ok(Self::Percentile),
+            "hyperloglog" => Ok(Self::HyperLogLog),
+            "qdigest(bigint)" => Ok(Self::QDigestBigint),
+            "qdigest(real)" => Ok(Self::QDigestReal),
+            "qdigest(double)" => Ok(Self::QDigestDouble),
+            "tdigest" => Ok(Self::TDigest),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
             "number" => Ok(Self::Number),
@@ -70,6 +85,11 @@ impl ValueLogicalType {
             Self::Json | Self::Variant | Self::JsonPath | Self::Number => {
                 matches!(data_type, DataType::LargeBinary)
             }
+            Self::HyperLogLog => matches!(data_type, DataType::Binary),
+            Self::QDigestBigint => matches!(data_type, DataType::Binary),
+            Self::QDigestReal => matches!(data_type, DataType::Binary),
+            Self::QDigestDouble => matches!(data_type, DataType::Binary),
+            Self::TDigest => matches!(data_type, DataType::Binary),
             Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
@@ -616,6 +636,11 @@ mod tests {
             (ValueLogicalType::JsonPath, DataType::LargeBinary),
             (ValueLogicalType::Object, DataType::LargeBinary),
             (ValueLogicalType::Percentile, DataType::Binary),
+            (ValueLogicalType::HyperLogLog, DataType::Binary),
+            (ValueLogicalType::QDigestBigint, DataType::Binary),
+            (ValueLogicalType::QDigestReal, DataType::Binary),
+            (ValueLogicalType::QDigestDouble, DataType::Binary),
+            (ValueLogicalType::TDigest, DataType::Binary),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
         ] {

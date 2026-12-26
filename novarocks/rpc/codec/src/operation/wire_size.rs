@@ -386,6 +386,7 @@ fn split_domain(assignment: usize) -> SizeResult {
 #[derive(Clone, Copy)]
 pub(crate) struct SplitPrefix {
     identity: TaskIdentity,
+    node: novarocks_execution_types::PlanNodeId,
     assignment: usize,
 }
 
@@ -393,11 +394,18 @@ impl SplitPrefix {
     pub(crate) fn new(identity: TaskIdentity, node: novarocks_execution_types::PlanNodeId) -> Self {
         Self {
             identity,
+            node,
             assignment: uint(1, node.get() as u64),
         }
     }
 
-    pub(crate) fn append(self, scheduled: usize) -> Result<Self, WireSizeError> {
+    /// Adds one scheduled split whose connector message has `split` bytes.
+    pub(crate) fn append(self, sequence: u64, split: usize) -> Result<Self, WireSizeError> {
+        let scheduled = sum([
+            uint(1, sequence),
+            uint(2, self.node.get() as u64),
+            message(3, split)?,
+        ])?;
         Ok(Self {
             assignment: add(self.assignment, message(2, scheduled)?)?,
             ..self

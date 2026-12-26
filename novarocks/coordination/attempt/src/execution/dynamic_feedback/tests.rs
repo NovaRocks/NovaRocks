@@ -98,7 +98,7 @@ fn a_stalled_read_does_not_block_another_task_and_only_admission_advances_the_cu
     advertise(&mut execution, first, 2, 1);
     advertise(&mut execution, second, 2, 1);
     assert!(matches!(advance(&mut execution, true, 1),
-        Some(EffectBody::StartPump { pump, kind: PumpKind::DynamicFilters }) if pump == source));
+        Some(EffectBody::StartPump { pump }) if pump == source));
     let Some(EffectBody::ReadDynamicFilters {
         operation: first_operation,
         request,

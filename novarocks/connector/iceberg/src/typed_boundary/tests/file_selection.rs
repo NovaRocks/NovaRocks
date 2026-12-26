@@ -18,7 +18,7 @@
 //! The private request cache lets this test pass the final offer independently
 //! of the effective predicate, without substituting a catalog or a split list.
 use super::super::*;
-use super::fixtures::{CASES, Selection, data_files};
+use super::fixtures::{CASES, Selection, data_files, next_batch};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadDynamicFilterSnapshot, ConnectorSplitManager,
 };
@@ -54,7 +54,7 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
         )
         .unwrap()
         .with_static_manifest_pruning();
-        let (request, filter) = selection.request(&adapter, session.clone(), &handle);
+        let (request, filter) = selection.request(&adapter, session.clone(), &handle, 77);
         let mut owner = None;
         let source = executor.block_on(adapter.get_splits(request, &mut owner));
         assert!(owner.is_none());
@@ -62,15 +62,14 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
     };
     for selection in CASES {
         let (mut source, filter) = open(selection, None).unwrap();
-        selection.check(&adapter, source.as_mut(), &filter, metadata.location(), 77);
+        selection.check(&adapter, source.as_mut(), &filter, metadata.location());
         source.close().unwrap();
     }
     for paths in [vec![], vec!["memory:///table/data/M.parquet"]] {
         let pinned = IcebergPinnedDataFileSet::try_new(paths.iter().copied()).unwrap();
         let (mut source, _) = open(Selection::Extremes, Some(pinned)).unwrap();
-        let batch = source
-            .next_batch(8, &ConnectorReadDynamicFilterSnapshot::all_complete())
-            .unwrap();
+        let everything = ConnectorReadDynamicFilterSnapshot::all_complete();
+        let batch = next_batch(source.as_mut(), 8, &everything).unwrap();
         assert!(batch.no_more_splits());
         let actual = batch
             .splits()
@@ -92,13 +91,10 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
     executor
         .block_on(physical.file_io().delete("memory:///manifest-0.avro"))
         .unwrap();
-    assert!(
-        open(Selection::Extremes, None)
-            .err()
-            .unwrap()
-            .message()
-            .contains("load manifest")
-    );
+    let (mut source, filter) = open(Selection::Extremes, None).unwrap();
+    let failure = next_batch(source.as_mut(), 1, &filter).unwrap_err();
+    assert!(failure.message().contains("load manifest"), "{failure:?}");
+    source.close().unwrap();
 }
 
 mod mv_target_selection {
@@ -576,28 +572,36 @@ mod manifest_scan_pruning {
             executor.block_on(future)
         };
 
-        let mut ordinary = open(predicate.clone()).unwrap();
-        let batch = ordinary
-            .next_batch(64, &DynamicFilterSnapshot::all_complete())
-            .unwrap();
-        assert!(batch.is_empty() && batch.no_more_splits());
-        ordinary.close().unwrap();
-
-        let mut all = open(TupleDomain::all()).unwrap();
-        let batch = all
-            .next_batch(64, &DynamicFilterSnapshot::all_complete())
-            .unwrap();
-        assert!(batch.no_more_splits());
-        assert_eq!(batch.splits().len(), 3);
-        all.close().unwrap();
+        let read = |predicate: &TupleDomain<IcebergColumnHandle>| {
+            let mut source = open(predicate.clone()).unwrap();
+            let everything = DynamicFilterSnapshot::all_complete();
+            let mut files = 0;
+            let outcome = loop {
+                let batch = futures::executor::block_on(std::future::poll_fn(|cx| {
+                    source.poll_next_batch(cx, 64, &everything)
+                }));
+                match batch {
+                    Ok(batch) => {
+                        files += batch.splits().len();
+                        if batch.no_more_splits() {
+                            break Ok(files);
+                        }
+                    }
+                    Err(failure) => break Err(failure),
+                }
+            };
+            source.close().unwrap();
+            outcome
+        };
+        assert_eq!(read(&predicate).unwrap(), 0);
+        assert_eq!(read(&TupleDomain::all()).unwrap(), 3);
 
         executor
             .block_on(physical.file_io().delete("memory:///manifest-0.avro"))
             .unwrap();
-        let error = open(TupleDomain::all()).err().unwrap();
-        assert!(error.message().contains("load manifest"));
-        let mut ordinary = open(predicate).unwrap();
-        ordinary.close().unwrap();
+        let failure = read(&TupleDomain::all()).unwrap_err();
+        assert!(failure.message().contains("load manifest"), "{failure:?}");
+        assert_eq!(read(&predicate).unwrap(), 0);
     }
 }
 

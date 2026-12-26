@@ -22,12 +22,13 @@ use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
 use super::{
     ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
     INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
-    IcebergCatalogMaintenanceConfig, IcebergCatalogReadConfig, IcebergCatalogWriteConfig,
-    IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
-    PARQUET_MAX_READ_BLOCK_SIZE, REMOVE_ORPHAN_FILES_MIN_RETENTION,
-    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
-    parse_max_partitions_per_writer, parse_parquet_read_block_size,
+    IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
+    IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
+    PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
+    REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TARGET_MAX_FILE_SIZE,
+    parse_catalog_parquet_read_rows, parse_file_size, parse_max_partitions_per_writer,
+    parse_parquet_read_block_size, parse_thread_count,
 };
 
 /// Canonical property text consumed by this deployment role.
@@ -35,6 +36,8 @@ use super::{
 pub struct IcebergCatalogDeploymentSettings<'a> {
     pub max_partitions_per_writer: Option<&'a str>,
     pub target_max_file_size: Option<&'a str>,
+    pub planning_threads: Option<&'a str>,
+    pub split_manager_threads: Option<&'a str>,
     pub add_files_enabled: Option<&'a str>,
     pub expire_snapshots_min_retention: Option<&'a str>,
     pub remove_orphan_files_min_retention: Option<&'a str>,
@@ -107,6 +110,20 @@ impl IcebergCatalogConfiguration {
                 settings.parquet_max_read_block_size,
                 self.read.max_read_bytes,
                 |value| parse_parquet_read_block_size(value).ok(),
+            )?,
+        };
+        let manifest_reads = IcebergCatalogManifestReadConfig {
+            planning: apply(
+                PLANNING_THREADS,
+                settings.planning_threads,
+                self.manifest_reads.planning,
+                parse_thread_count,
+            )?,
+            split_manager: apply(
+                SPLIT_MANAGER_THREADS,
+                settings.split_manager_threads,
+                self.manifest_reads.split_manager,
+                parse_thread_count,
             )?,
         };
         let maintenance = IcebergCatalogMaintenanceConfig {
@@ -191,6 +208,8 @@ impl IcebergCatalogConfiguration {
                 settings.max_partitions_per_writer,
             ),
             (TARGET_MAX_FILE_SIZE, settings.target_max_file_size),
+            (PLANNING_THREADS, settings.planning_threads),
+            (SPLIT_MANAGER_THREADS, settings.split_manager_threads),
             (ADD_FILES_ENABLED, settings.add_files_enabled),
             (
                 EXPIRE_SNAPSHOTS_MIN_RETENTION,
@@ -224,6 +243,7 @@ impl IcebergCatalogConfiguration {
             .sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         self.write = write;
         self.read = read;
+        self.manifest_reads = manifest_reads;
         self.maintenance = maintenance;
         self.add_files_enabled = add_files_enabled;
         self.session = session;
@@ -266,6 +286,8 @@ mod tests {
             .apply_deployment_settings(IcebergCatalogDeploymentSettings {
                 max_partitions_per_writer: Some("16385"),
                 target_max_file_size: Some("64MB"),
+                planning_threads: Some("7"),
+                split_manager_threads: Some("0"),
                 add_files_enabled: Some("true"),
                 expire_snapshots_min_retention: Some("9d"),
                 remove_orphan_files_min_retention: Some("3h"),
@@ -283,6 +305,8 @@ mod tests {
         );
         assert_eq!(config.write.max_partitions_per_writer(), 16_385);
         assert_eq!(config.write.target_file_size_bytes, 64 << 20);
+        assert_eq!(config.manifest_reads.planning, 7);
+        assert_eq!(config.manifest_reads.split_manager, 0);
         assert!(config.add_files_enabled);
         assert_eq!(config.read.max_read_rows, 128);
         assert_eq!(config.read.max_read_bytes, 0);

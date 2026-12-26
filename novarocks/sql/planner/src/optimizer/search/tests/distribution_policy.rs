@@ -96,8 +96,12 @@ fn automatic_limit_is_inclusive_and_independent_of_replication_and_query_memory(
     }
     let w = winner(&memo, root, Automatic, 900_000, 3);
     let decision = w.operator_broadcast_decision.unwrap();
+    assert_eq!(decision.policy, Automatic);
     assert_eq!(decision.basis, BroadcastBasis::Eligible);
+    assert_eq!(decision.build_side, HashJoinBuildSide::Right);
+    assert_eq!(decision.build_bytes, 900_000.);
     assert_eq!(decision.grounded_bytes, Some(900_000.));
+    assert_eq!(decision.limit_bytes, 900_000);
     assert_eq!(decision.costing_workers, 3);
     assert_eq!(w.cost_estimate.network_cost, 2_700_000.);
     for n in [3., 16.] {
@@ -305,7 +309,12 @@ fn only_the_missing_partition_incurs_an_additional_exchange() {
             .children
             .iter()
             .zip(w.child_props)
-            .filter_map(|(child, req)| ctx.winners[&(*child, req)].enforcer_cost_estimate.as_ref())
+            .flat_map(|(child, req)| {
+                ctx.winners[&(*child, req)]
+                    .enforcers
+                    .iter()
+                    .map(|step| &step.cost_estimate)
+            })
             .map(|c| c.network_cost)
             .sum();
         assert_eq!(extra, if reuse { 0. } else { 90. });

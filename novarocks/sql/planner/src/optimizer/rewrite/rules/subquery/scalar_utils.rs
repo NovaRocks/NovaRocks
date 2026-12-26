@@ -514,7 +514,13 @@ where
             aggregate_binding,
             partition_by: candidate_or_none!(rewrite_vec(arena, partition_by, rewrite, control)?),
             order_by: candidate_or_none!(rewrite_sort_keys(arena, order_by, rewrite, control)?),
-            window_frame,
+            window_frame: {
+                let mut frame = window_frame;
+                for root in frame.iter_mut().flat_map(|f| f.inputs_mut()) {
+                    *root = candidate_or_none!(rewrite(arena, *root)?);
+                }
+                frame
+            },
             ignore_nulls,
         },
         ScalarNode::Lambda { params, body } => ScalarNode::Lambda {

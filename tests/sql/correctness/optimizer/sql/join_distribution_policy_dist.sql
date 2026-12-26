@@ -26,20 +26,17 @@ SET SESSION join_max_broadcast_table_size = '0B';
 SET SESSION join_distribution_type = 'BROADCAST';
 
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=forced
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT OUTER
--- @explain_contains=bcast_verdict=forced
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a LEFT JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 
 -- Commuting the right join permits building the left input.
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT OUTER
--- @explain_contains=bcast_verdict=forced
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a RIGHT JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
@@ -50,25 +47,21 @@ FROM ${case_db}.a a FULL JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT SEMI
--- @explain_contains=bcast_verdict=forced
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE EXISTS (SELECT 1 FROM ${case_db}.b b WHERE b.k = a.k)
 ORDER BY a.v;
 
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT ANTI
--- @explain_contains=bcast_verdict=forced
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.b b WHERE b.k = a.k)
 ORDER BY a.v;
 
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT OUTER
--- @explain_contains=bcast_verdict=forced
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE a.k IN (SELECT b.k FROM ${case_db}.b b) OR a.v = 20
 ORDER BY a.v;
 
 -- @explain_contains=HASH JOIN (BROADCAST, NULL AWARE LEFT ANTI
--- @explain_contains=bcast_verdict=required
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE a.k NOT IN (SELECT b.k FROM ${case_db}.b b WHERE b.k IS NOT NULL)
 ORDER BY a.v;
@@ -112,14 +105,12 @@ WHERE a.k IN (SELECT b.k FROM ${case_db}.b b) OR a.v = 20
 ORDER BY a.v;
 
 -- @explain_contains=HASH JOIN (BROADCAST, NULL AWARE LEFT ANTI
--- @explain_contains=bcast_verdict=required
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE a.k NOT IN (SELECT b.k FROM ${case_db}.b b WHERE b.k IS NOT NULL)
 ORDER BY a.v;
 
 -- Override the partitioned session for one statement.
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=forced
 WITH SESSION join_distribution_type = 'BROADCAST'
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
@@ -136,7 +127,6 @@ RESET SESSION join_distribution_type;
 RESET SESSION join_max_broadcast_table_size;
 
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=feasible
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
@@ -146,15 +136,13 @@ SET SESSION cost_estimation_worker_count = 16;
 
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER
--- @result_contains=verdict=feasible, policy=AUTOMATIC
--- @result_contains=costing_workers=16]
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=network: 576B}
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=feasible
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
@@ -162,7 +150,6 @@ ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 SET SESSION query_max_memory_per_node = '64MB';
 
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=feasible
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
@@ -172,7 +159,6 @@ ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 SET SESSION join_max_broadcast_table_size = '0B';
 SET SESSION join_distribution_type = 'BROADCAST';
 -- @explain_contains=HASH JOIN (BROADCAST, NULL AWARE LEFT MARK
--- @explain_contains=bcast_verdict=forced
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE json_parse(CAST(a.k AS VARCHAR)) IN
     (SELECT json_parse(CAST(b.k AS VARCHAR)) FROM ${case_db}.b b) OR a.v = 20

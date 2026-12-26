@@ -277,10 +277,6 @@ pub(super) async fn complete(
     assert_eq!(token.activation(), first.activation);
     assert_eq!(token.root(), first.root);
     assert_eq!(
-        token.diagnostic_deadline(),
-        token.cut().saturating_add(Duration::from_secs(1))
-    );
-    assert_eq!(
         token.convergence_deadline(),
         token.cut().saturating_add(Duration::from_secs(5))
     );

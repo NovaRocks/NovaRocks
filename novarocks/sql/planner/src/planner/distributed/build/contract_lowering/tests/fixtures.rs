@@ -253,6 +253,27 @@ pub(super) fn partition_affinity() -> ConnectorWriteLayoutPreference {
     }
 }
 
+pub(super) fn sorted_input(
+    child: PhysicalPlanNode,
+    analytic_partition_by: Vec<TypedExpr>,
+    items: Vec<SortItem>,
+) -> PhysicalPlanNode {
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            items,
+            analytic_partition_by,
+            output_columns: child.output_columns.clone(),
+            offset: None,
+            partition_limit: None,
+            topn_type: None,
+        }),
+        output_columns: child.output_columns.clone(),
+        children: vec![child],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    }
+}
+
 pub(super) fn sort_item(column: &OutputColumn, asc: bool, nulls_first: bool) -> SortItem {
     SortItem {
         expr: column_ref(column),
@@ -287,4 +308,37 @@ pub(super) fn assert_runtime_filter_attachments_match_endpoints(plan: &PhysicalP
         })
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
+}
+
+pub(super) fn with_cost(
+    mut plan: PhysicalPlanNode,
+    [cpu_cost, memory_cost, network_cost]: [f64; 3],
+) -> PhysicalPlanNode {
+    plan.stats.cost_estimate = Some(crate::planner::physical::PlannerCostEstimate {
+        cpu_cost,
+        memory_cost,
+        network_cost,
+        known: Default::default(),
+    });
+    plan
+}
+
+/// The estimates recorded on the node that receives each edge.
+pub(super) fn receiver_estimates(plan: &PhysicalPlan) -> BTreeMap<EdgeId, Option<String>> {
+    plan.edges()
+        .values()
+        .map(|edge| {
+            let subject = novarocks_physical_plan::AnnotationSubject::Node(
+                edge.destination.fragment,
+                edge.destination.node,
+            );
+            let mut texts = plan.annotations().iter().filter(|annotation| {
+                annotation.subject == subject
+                    && annotation.key.as_ref() == crate::explain::estimates::ESTIMATES_KEY
+            });
+            let text = texts.next().map(|annotation| annotation.value.to_string());
+            assert!(texts.next().is_none(), "one estimate per node");
+            (edge.id, text)
+        })
+        .collect()
 }

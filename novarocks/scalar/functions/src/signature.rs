@@ -95,6 +95,11 @@ pub enum TypeSpec {
     /// Explicit JSON semantics carried by the versioned LargeBinary value.
     Json,
     JsonPath,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
     Variant,
     Uuid,
     Binary,
@@ -377,6 +382,11 @@ impl TypeSpec {
             Self::Character(_, _) => self.write_canonical(output),
             Self::Json | Self::JsonDocument => output.push_str("json"),
             Self::JsonPath => output.push_str("jsonpath"),
+            Self::HyperLogLog => output.push_str("HyperLogLog"),
+            Self::QDigestBigint => output.push_str("qdigest(bigint)"),
+            Self::QDigestReal => output.push_str("qdigest(real)"),
+            Self::QDigestDouble => output.push_str("qdigest(double)"),
+            Self::TDigest => output.push_str("tdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
@@ -492,6 +502,11 @@ impl TypeSpec {
             }
             Self::Json => output.push_str("json"),
             Self::JsonPath => output.push_str("jsonpath"),
+            Self::HyperLogLog => output.push_str("hyperloglog"),
+            Self::QDigestBigint => output.push_str("qdigest(bigint)"),
+            Self::QDigestReal => output.push_str("qdigest(real)"),
+            Self::QDigestDouble => output.push_str("qdigest(double)"),
+            Self::TDigest => output.push_str("tdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary => output.push_str("binary"),
@@ -639,7 +654,15 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             DataType::LargeBinary,
         ) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
-        (TypeSpec::Binary, DataType::Binary) => true,
+        (
+            TypeSpec::Binary
+            | TypeSpec::HyperLogLog
+            | TypeSpec::QDigestBigint
+            | TypeSpec::QDigestReal
+            | TypeSpec::QDigestDouble
+            | TypeSpec::TDigest,
+            DataType::Binary,
+        ) => true,
         (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
         (TypeSpec::Date, DataType::Date32) => true,
         (TypeSpec::Datetime, DataType::Timestamp(_, _)) => true,
@@ -753,6 +776,11 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
     Ok(match spec {
         TypeSpec::Unknown => DataType::Null,
         TypeSpec::Number => DataType::LargeBinary,
+        TypeSpec::HyperLogLog
+        | TypeSpec::QDigestBigint
+        | TypeSpec::QDigestReal
+        | TypeSpec::QDigestDouble
+        | TypeSpec::TDigest => DataType::Binary,
         TypeSpec::JsonText
         | TypeSpec::JsonBinary
         | TypeSpec::JsonDocument
@@ -1630,6 +1658,33 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                     && (crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null))
         }
         TypeSpec::Number => ty.logical_type() == ValueLogicalType::Number,
+        TypeSpec::HyperLogLog => {
+            ty.logical_type() == ValueLogicalType::HyperLogLog
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::QDigestBigint
+        | TypeSpec::QDigestReal
+        | TypeSpec::QDigestDouble
+        | TypeSpec::TDigest
+            if matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null =>
+        {
+            true
+        }
+        TypeSpec::QDigestBigint => {
+            ty.logical_type() == ValueLogicalType::QDigestBigint
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::QDigestReal => {
+            ty.logical_type() == ValueLogicalType::QDigestReal
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::QDigestDouble => {
+            ty.logical_type() == ValueLogicalType::QDigestDouble
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::TDigest => {
+            ty.logical_type() == ValueLogicalType::TDigest && ty.data_type() == &DataType::Binary
+        }
         TypeSpec::JsonBinary => crate::json_sql::is_binary(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonDocument => crate::json_sql::is_json(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonText => crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null,

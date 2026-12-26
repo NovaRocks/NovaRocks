@@ -33,6 +33,7 @@ use novarocks_attempt::{
     port_output::{AttemptTerminal, AttemptToLogicalBody},
     start::{AttemptStart, FrozenHeader, OperationSize, PayloadRef},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailure, LogicalToAttempt, LogicalToAttemptBody,
     MonotonicInstant, QueryFailureReason,
@@ -61,6 +62,8 @@ pub(super) struct Script {
     pub effects: Vec<novarocks_attempt::effect::AttemptEffect>,
     /// Leave updates and cancellations to a test that sends them for real.
     pub manual_updates: bool,
+    /// Leave the creations of this Worker to the test as well.
+    silent: Option<WorkerProcessId>,
     scans: BTreeMap<TaskIdentity, Vec<PlanNodeId>>,
 }
 
@@ -100,7 +103,15 @@ impl Script {
     }
 
     /// Give each participating Worker one creation header, then start.
-    pub fn with_headers(mut start: AttemptStart, mut payload: NonZeroU64) -> Self {
+    pub fn with_headers(start: AttemptStart, payload: NonZeroU64) -> Self {
+        Self::with_silent_worker(start, payload, None)
+    }
+
+    pub fn with_silent_worker(
+        mut start: AttemptStart,
+        mut payload: NonZeroU64,
+        silent: Option<WorkerProcessId>,
+    ) -> Self {
         start.plan.headers.clear();
         for task in start.plan.graph.tasks.values() {
             start
@@ -120,10 +131,14 @@ impl Script {
                     }
                 });
         }
-        Self::new(start)
+        Self::run(start, silent)
     }
 
     pub fn new(start: AttemptStart) -> Self {
+        Self::run(start, None)
+    }
+
+    fn run(start: AttemptStart, silent: Option<WorkerProcessId>) -> Self {
         let now = start.initial_now;
         let root = start.plan.graph.root;
         let activation = start.activation.identity;
@@ -153,6 +168,7 @@ impl Script {
             ports: Vec::new(),
             effects: Vec::new(),
             manual_updates: false,
+            silent,
             scans,
         };
         script.apply(AttemptInput::StartProtocol);
@@ -193,6 +209,27 @@ impl Script {
         .unwrap();
         let queues = chain_queues(&self.scans[&task], status.is_terminal());
         self.status_frame(status.with_split_progress(queues))
+    }
+
+    /// A status whose queues went through `change` first.
+    pub fn status_with_queues(
+        &self,
+        task: TaskIdentity,
+        state: TaskState,
+        version: u64,
+        change: impl FnOnce(&mut [novarocks_execution_types::SplitProgress]),
+    ) -> ReceivedObservation {
+        let status = TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(version).unwrap(),
+            state,
+            None,
+            TaskOutputFacts::new(state == TaskState::Finished),
+        )
+        .unwrap();
+        let mut queues = chain_queues(&self.scans[&task], status.is_terminal()).to_vec();
+        change(&mut queues);
+        self.status_frame(status.with_split_progress(queues.into()))
     }
 
     pub fn aborted(&self, task: TaskIdentity) -> ReceivedObservation {
@@ -301,14 +338,15 @@ impl Script {
                 let mut published = None;
                 match &effect.body {
                     EffectBody::SendBatch { batch }
-                        if batch.operations.iter().all(|op| {
-                            matches!(
-                                op,
-                                OperationIntent::CreationHeader { .. }
-                                    | OperationIntent::CreateTask { .. }
-                            ) || (!self.manual_updates
-                                && matches!(op, OperationIntent::UpdateTask { .. }))
-                        }) =>
+                        if self.silent != Some(batch.backend)
+                            && batch.operations.iter().all(|op| {
+                                matches!(
+                                    op,
+                                    OperationIntent::CreationHeader { .. }
+                                        | OperationIntent::CreateTask { .. }
+                                ) || (!self.manual_updates
+                                    && matches!(op, OperationIntent::UpdateTask { .. }))
+                            }) =>
                     {
                         self.fact(ExecutorFact::SendStarted {
                             effect: effect.id,

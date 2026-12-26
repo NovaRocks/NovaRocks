@@ -22,7 +22,7 @@
 -- so the A11 contract guard passes and incremental refresh succeeds.
 -- Iceberg tracks columns by field id, not by position, so reordering is safe.
 --
--- The MV selects `id`, `region`, `amount`. Spark moves `amount` FIRST.
+-- The MV selects `id`, `region`, `amount`. Another engine moves `amount` FIRST.
 
 -- query 1
 -- @skip_result_check=true
@@ -51,16 +51,11 @@ REFRESH MATERIALIZED VIEW mv_${uuid0};
 SELECT id, region, amount FROM mv_${uuid0} ORDER BY id;
 
 -- query 5
--- Spark: reorder columns by moving `amount` FIRST (field ids unchanged).
--- @result_contains=SPARK_SQL_OK
+-- External engine: reorder columns by moving `amount` FIRST (field ids unchanged).
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-reorder-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.base_${uuid0} ALTER COLUMN amount FIRST;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'base_${uuid0}' move-first amount
 
 -- query 6
 -- @skip_result_check=true

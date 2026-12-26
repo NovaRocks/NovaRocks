@@ -107,6 +107,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · FE · 非负时长 · 默认值为 `15m`。示例为 `query.min-expire-age=15m`。
 
+### `query.reported-rule-stats-limit`
+
+<!-- doc:config config.properties -->
+
+[查询详情](../administration/observations.md#规划时间花在哪里)的 `optimizerRulesSummaries` 最多返回多少条，按耗时从大到小取。它只影响返回的条数，不影响累计统计。
+
+`config.properties` · FE · 至少 1 条 · 默认值为 `10`。示例为 `query.reported-rule-stats-limit=20`。
+
 ### `max-recursion-depth`
 
 <!-- doc:config config.properties -->
@@ -253,9 +261,15 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 <!-- doc:config config.properties -->
 
-FE 对远端任务操作、状态订阅和远端清理分别计时。操作从首次可发起算，等待连接和退避也占用窗口。清理从首次清理决定起另计同长窗口。
+FE 对远端任务操作、状态订阅、查询结果读取和远端清理分别计时。操作从首次可发起算，等待连接和退避也占用窗口。清理从首次清理决定起另计同长窗口。
 
 状态订阅从本轮第一次失败起算。再次失败时，若已连续失败至少 3 次且窗口已满，FE 就放弃观察。首次追平或收到更新的书签后重新计数。只打开连接或收到普通状态帧不会清零。
+
+从 BE 读取查询结果用同样的规则，也从本轮第一次失败起算。任何正常回复都会重新计数，包括“还没有数据”。
+网络在窗口内恢复时，查询从中断处继续，已返回的行不会重复。负责返回结果的 BE 退出时，查询约在一个窗口之后报错。
+需要更快失败时可以调小这个值，任务操作和状态订阅的容忍时间也会一起缩短。
+
+`EXPLAIN ANALYZE` 从计算完成起最多用这么久等待最终统计。到时仍缺的统计会在输出中写明，语句照常返回。
 
 `config.properties` · FE · 至少 1 毫秒的时长 · 默认值为 `1m`。示例为 `query.remote-task.max-error-duration=1m`。
 

@@ -126,7 +126,7 @@ impl AnalyzerContext<'_> {
             self.check_control()?;
             let key = match output_ordinal(&item.sort_key, outputs.len())? {
                 Some(position) => {
-                    check_orderable(&outputs[position].value_type, item.sort_key.span())?;
+                    check_orderable(self, &outputs[position].value_type, item.sort_key.span())?;
                     QuerySortKey::Output(position)
                 }
                 None => self.analyze_sort_key(item, &scope, &mut select_items)?,
@@ -137,6 +137,47 @@ impl AnalyzerContext<'_> {
                 asc,
                 nulls_first,
             });
+        }
+        // An ordinary aggregate in any sort key groups the entire input.
+        // Check every window before replacing the temporary output bindings.
+        if let (Some(select), ast::SetExpr::Select(input)) = (scope.select, syntax) {
+            let grouped = select.has_aggregation || sort_items.iter().any(|item| {
+                matches!(&item.key, QuerySortKey::Computed(key)
+                    if any_expression(key, &|expr| matches!(expr.kind, ExprKind::AggregateCall { .. })))
+            });
+            if grouped && !select.has_aggregation {
+                self.check_grouped_window_definitions(&input.windows, &select.group_by)?;
+                for item in &select.projection {
+                    self.check_grouped_window_inputs(
+                        &item.expr,
+                        &select.group_by,
+                        input.span,
+                        false,
+                    )?;
+                }
+            }
+            for (item, original) in sort_items.iter_mut().zip(&order_by.items) {
+                let QuerySortKey::Computed(key) = &mut item.key else {
+                    continue;
+                };
+                if grouped {
+                    // SELECT outputs are available on every grouped row.
+                    let mut inputs = key.clone();
+                    rewrite_expression(&mut inputs, &mut |expr| {
+                        if scope.bindings.position(expr).is_some() {
+                            expr.kind = ExprKind::StaticMark;
+                        }
+                        true
+                    });
+                    self.check_grouped_window_inputs(
+                        &inputs,
+                        &select.group_by,
+                        original.sort_key.span(),
+                        false,
+                    )?;
+                }
+                bind_outputs(key, &scope);
+            }
         }
         Ok(sort_items)
     }
@@ -208,7 +249,7 @@ impl AnalyzerContext<'_> {
         let bindings = &scope.bindings;
         let first_grouping_call = self.grouping_call_count();
         let mut key = self.analyze_expr(&item.sort_key, &scope.names)?;
-        check_orderable(&key.value_type, span)?;
+        check_orderable(self, &key.value_type, span)?;
         if let Some(position) = bindings.position(&key) {
             return Ok(QuerySortKey::Output(position));
         }
@@ -253,18 +294,6 @@ impl AnalyzerContext<'_> {
         }) {
             return Err(unsupported_subquery(item.span));
         }
-        if select.has_aggregation || has_aggregate {
-            // Output columns exist on every grouped row.
-            let mut grouped = key.clone();
-            rewrite_expression(&mut grouped, &mut |expr| {
-                if bindings.position(expr).is_some() {
-                    expr.kind = ExprKind::StaticMark;
-                }
-                true
-            });
-            self.check_grouped_window_inputs(&grouped, &select.group_by, span, false)?;
-        }
-        bind_outputs(&mut key, scope);
         Ok(QuerySortKey::Computed(key))
     }
 
@@ -707,18 +736,28 @@ fn output_ordinal(key: &ast::Expr, outputs: usize) -> Result<Option<usize>, Anal
 }
 
 fn check_orderable(
+    analyzer: &AnalyzerContext<'_>,
     value_type: &novarocks_scalar_types::FunctionValueType,
     span: Span,
 ) -> Result<(), AnalyzeError> {
-    if value_type.value_type().contains_json_path_leaf() {
+    if let Some(leaf) = value_type.value_type().non_comparable_leaf() {
         return Err(AnalyzeError::type_mismatch(
-            "ORDER BY cannot use a non-comparable JsonPath key",
+            format!("ORDER BY cannot use a non-comparable {leaf} key"),
             span,
         ));
     }
     if value_type.value_type().contains_json_leaf() {
         return Err(AnalyzeError::type_mismatch(
             "ORDER BY requires an orderable type; the sort key contains JSON",
+            span,
+        ));
+    }
+    if !novarocks_functions::position_order::is_orderable_type(
+        value_type.value_type(),
+        &mut || analyzer.check_control(),
+    )? {
+        return Err(AnalyzeError::type_mismatch(
+            "ORDER BY requires an orderable type",
             span,
         ));
     }

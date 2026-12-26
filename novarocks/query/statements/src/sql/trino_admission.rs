@@ -249,7 +249,7 @@ pub enum TrinoQueryAction {
     Read(ast::Query),
     Show(TrinoShowAction),
     Explain(ast::Query),
-    ExplainAnalyze(ast::Query),
+    ExplainAnalyze { query: ast::Query, verbose: bool },
 }
 
 #[derive(Debug)]
@@ -329,6 +329,7 @@ pub enum TrinoStatementPreparation {
     KillQuery(Box<KillQueryCall>),
     CreateView(ast::TrinoCreateView),
     SetViewAuthorization(ast::TrinoSetAuthorization),
+    SetMaterializedViewAuthorization(ast::TrinoSetAuthorization),
     DropView(ast::TrinoDropView),
     ShowCreateView(ast::TrinoShowCreate),
     ShowCreateMaterializedView(ast::TrinoShowCreate),
@@ -474,9 +475,10 @@ fn select_trino_statement_owner(
             span,
         }),
         Statement::Explain(node) => return admit_trino_explain(source, node),
-        Statement::ExplainAnalyze(node) => Query(TrinoQueryAction::ExplainAnalyze(
-            admit_trino_explain_analyze(source, node)?,
-        )),
+        Statement::ExplainAnalyze(node) => Query(TrinoQueryAction::ExplainAnalyze {
+            verbose: node.verbose,
+            query: admit_trino_explain_analyze(source, node)?,
+        }),
         Statement::Commit(_) | Statement::Rollback(_) => {
             return Err(no_transaction_in_progress());
         }
@@ -698,6 +700,9 @@ fn select_trino_statement_owner(
         Statement::ShowRoleGrants(_) => return unsupported("SHOW ROLE GRANTS"),
         Statement::SetAuthorization(node) if node.owned_entity_kind == "VIEW" => {
             Prepare(Preparation::SetViewAuthorization(node))
+        }
+        Statement::SetAuthorization(node) if node.owned_entity_kind == "MATERIALIZED VIEW" => {
+            Prepare(Preparation::SetMaterializedViewAuthorization(node))
         }
         Statement::SetAuthorization(node) => {
             return Err(unsupported_statement(
@@ -984,8 +989,10 @@ mod tests {
             ));
         }
         let sql = "EXPLAIN ANALYZE VERBOSE WITH SESSION query_timeout = 1 + 1 SELECT 1";
-        let TrinoStatementAction::Query(TrinoQueryAction::ExplainAnalyze(query)) =
-            admit(sql).unwrap()
+        let TrinoStatementAction::Query(TrinoQueryAction::ExplainAnalyze {
+            query,
+            verbose: true,
+        }) = admit(sql).unwrap()
         else {
             panic!("EXPLAIN ANALYZE query");
         };

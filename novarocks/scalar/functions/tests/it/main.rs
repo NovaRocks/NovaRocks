@@ -36,4 +36,7 @@ mod time_text_cast;
 mod operator_functions;
 
 mod float_arithmetic;
+mod public_hll;
+mod public_qdigest;
+mod public_tdigest;
 mod temporal_zone_rules;

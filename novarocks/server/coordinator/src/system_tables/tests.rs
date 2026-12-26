@@ -1009,8 +1009,8 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
     }
     fn analyze_view_definition(
         &self,
-        _request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
-        _context: &ConnectorRequestContext,
+        _preparation: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        _statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
     ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         Ok((
             vec![novarocks_query::view::ViewColumnDefinition {
@@ -1040,16 +1040,24 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
             novarocks_query::view::ViewRequestContext {
                 current_catalog: None,
                 current_database: "db",
-                statement_session: None,
                 connector_context: Some(&context),
             },
         )
         .unwrap();
-    let novarocks_query::view::ViewStatementResult::PreparedCreate(prepared) = result else {
+    let novarocks_query::view::ViewStatementResult::PendingCreate(pending) = result else {
         panic!("CREATE VIEW preparation")
     };
+    let preparation = pending
+        .capture_definition(
+            novarocks_sql::compiler::SqlCompileControl::unbounded(),
+            Default::default(),
+        )
+        .unwrap();
+    let prepared = service
+        .analyze_create(&ViewEngine, *pending, preparation, None)
+        .unwrap();
     service
-        .publish_create(&ViewEngine, *prepared, sql, &context)
+        .publish_create(&ViewEngine, prepared, sql, &context)
         .unwrap();
     let mut source = Source::new();
     source.local = service.catalog_snapshot().unwrap();
@@ -1579,15 +1587,106 @@ async fn a_listed_view_keeps_original_sql_without_show_create_or_source_access()
     );
 }
 
+fn runtime_metadata(
+    queries: novarocks_query::session_control::QueryControlService,
+) -> CoordinatorRuntimeMetadata {
+    use crate::topology::{CoordinatorNodeIdentity, CoordinatorNodeManager};
+    CoordinatorRuntimeMetadata::new(
+        Arc::new(CoordinatorNodeIdentity::new(
+            "coordinator".into(),
+            "01800000-0000-7000-8000-000000000001".parse().unwrap(),
+        )),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_query::serving_admission::CoordinatorServingAdmission::new(),
+        Arc::new(CoordinatorNodeManager::new_transient_for_test(1)),
+        queries,
+    )
+}
+
+#[tokio::test]
+async fn optimizer_rule_stats_lists_every_rule_before_its_first_execution() {
+    use arrow::array::{Float64Array, Int64Array, MapArray};
+    use novarocks_query::{
+        query_control::QueryApplicationControl, session_control::QueryControlService,
+    };
+    let (_control, _root, capacity, _window) =
+        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+    let queries = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+    let source = Arc::new(Source {
+        runtime: Some((runtime_metadata(queries), capacity)),
+        ..Source::new()
+    });
+    let read = |columns, keys| {
+        snapshot(
+            source.clone(),
+            SystemTableBinding::System,
+            "runtime",
+            "optimizer_rule_stats",
+            columns,
+            keys,
+            1024,
+        )
+    };
+    let all = read((0..6).collect(), SystemTableKeyConstraint::default())
+        .await
+        .unwrap();
+    let [batch] = &all.batches[..] else {
+        panic!("one batch");
+    };
+    let columns: Vec<_> = (batch.schema().fields().iter())
+        .map(|field| {
+            let value = novarocks_scalar_types::FunctionValueType::new(
+                field.data_type().clone(),
+                field.is_nullable(),
+            );
+            let name = super::metadata_type::MetadataTypeName(value.value_type());
+            (field.name().clone(), name.to_string())
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("rule_name", "varchar"),
+            ("invocations", "bigint"),
+            ("matches", "bigint"),
+            ("failures", "bigint"),
+            ("average_time", "double"),
+            ("time_distribution_percentiles", "map(double, double)"),
+        ]
+        .map(|(name, ty)| (name.to_owned(), ty.to_owned()))
+    );
+    let names = batch.column(0).as_any().downcast_ref::<StringViewArray>();
+    let names: std::collections::BTreeSet<_> = names.unwrap().iter().flatten().collect();
+    let rules = novarocks_sql::compiler::optimizer_rule_names();
+    assert_eq!(names, rules.iter().map(String::as_str).collect());
+    assert_eq!(batch.num_rows(), names.len());
+    assert!(!names.contains("CostBasedSearch"));
+    for column in 1..4 {
+        let counts = batch.column(column).as_any().downcast_ref::<Int64Array>();
+        assert!(counts.unwrap().iter().all(|count| count == Some(0)));
+    }
+    let nan = |values: &dyn Array| {
+        let values = values.as_any().downcast_ref::<Float64Array>().unwrap();
+        values.iter().all(|value| value.is_some_and(f64::is_nan))
+    };
+    assert!(nan(batch.column(4)));
+    let times = batch.column(5).as_any().downcast_ref::<MapArray>().unwrap();
+    assert!((0..times.len()).all(|row| times.value_length(row) == 100));
+    assert!(nan(times.values()));
+
+    let one = read(vec![0], keys(&[(0, &["ReorderJoins"])]))
+        .await
+        .unwrap();
+    assert_eq!(rows(&one), [vec![Some("ReorderJoins".to_owned())]]);
+}
+
 #[tokio::test]
 async fn runtime_queries_checks_distinct_foreign_owners_for_id_filters_and_iteration() {
-    use crate::topology::{CoordinatorNodeIdentity, CoordinatorNodeManager};
     use novarocks_access_control::AccessError;
     use novarocks_access_control_testkit::Call;
     use novarocks_query::{
         identity::StatementIdentity,
         query_control::{ClientQueryTime, QueryApplicationControl},
-        serving_admission::CoordinatorServingAdmission,
         session_control::QueryControlService,
     };
     let (_control, _root, capacity, _window) =
@@ -1604,16 +1703,7 @@ async fn runtime_queries_checks_distinct_foreign_owners_for_id_filters_and_itera
             )
             .unwrap()
     });
-    let metadata = CoordinatorRuntimeMetadata::new(
-        Arc::new(CoordinatorNodeIdentity::new(
-            "coordinator".into(),
-            "01800000-0000-7000-8000-000000000001".parse().unwrap(),
-        )),
-        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        CoordinatorServingAdmission::new(),
-        Arc::new(CoordinatorNodeManager::new_transient_for_test(1)),
-        control.clone(),
-    );
+    let metadata = runtime_metadata(control.clone());
     let source = Arc::new(Source {
         runtime: Some((metadata, capacity)),
         ..Source::new()

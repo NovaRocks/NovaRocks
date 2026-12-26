@@ -55,6 +55,12 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 | Kurtosis
                 | RegressionSlope
                 | RegressionIntercept
+                | ApproxSet
+                | MergeHyperLogLog
+                | QDigestAgg
+                | MergeQDigest
+                | TDigestAgg
+                | MergeTDigest
                 | Min
                 | Max
                 | Count

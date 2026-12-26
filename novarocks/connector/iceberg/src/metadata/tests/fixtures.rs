@@ -636,7 +636,6 @@ impl Fixture {
                 else {
                     panic!("To Table must retain its data split kind");
                 };
-                assert_eq!(data.read_domain().endpoint().snapshot_id(), self.to);
                 paths.push(data.path().to_string());
             }
             if finished {

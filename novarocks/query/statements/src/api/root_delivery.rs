@@ -16,12 +16,10 @@
 // under the License.
 
 //! Carrier-free root read boundary. Every decoded reply retains the complete
-//! pre-admitted window; logical ACK, read seal and timeouts do not free it.
+//! pre-admitted window; logical ACK and timeouts do not free it.
 
-use super::QueryExecutionError;
 use novarocks_execution_types::{
     TaskIdentity,
-    root_lifetime::RootReadSealed,
     root_result::{
         RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultEnd,
         RootResultRead, RootResultReply,
@@ -52,9 +50,6 @@ pub trait BoundedRootReadPort: Send + Sync + 'static {
                 + 'static,
         >,
     >;
-    /// Stop future fetch/replay dispatch before lifecycle joins and Release.
-    /// This is local read closure, not a Worker compound close operation.
-    fn seal(&self, sealed: RootReadSealed) -> Result<(), QueryExecutionError>;
 }
 
 /// A bounded reply cannot expose an independently clonable Bytes backing.

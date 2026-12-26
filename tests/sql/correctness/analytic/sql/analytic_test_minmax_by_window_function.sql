@@ -97,3 +97,8 @@ select count(mb) from (select min_by(MAP(ARRAY['k'], ARRAY[v1]), v1) over (parti
 
 -- query 17
 select count(mb) from (select min_by(MAP(ARRAY['k'], ARRAY[[v1]]), v1) over (partition by v1) mb from ${case_db}.t1_not_nulls) t;
+
+-- query 18
+SELECT id, min_by(id,x) OVER (PARTITION BY g) AS lo,
+       max_by(id,x) OVER (PARTITION BY g) AS hi
+FROM (VALUES (1,0,9),(2,0,3),(3,1,5)) t(id,g,x) ORDER BY id;

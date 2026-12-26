@@ -17,15 +17,17 @@
 
 //! Join accounting is independent of delivery. Missing results use the original action.
 
-use super::logical::{infrastructure, missing};
 use super::*;
+use super::{
+    logical::{infrastructure, missing},
+    splits::SplitSupply,
+};
 use crate::task_execution::{
-    activation::release::ReleaseInputs, diagnostics::ProfileJob,
-    subscription::read_record::ReaderExit,
+    activation::release::ReleaseInputs, subscription::read_record::ReaderExit,
 };
 use novarocks_attempt::{
     failure::{AttemptFailure, AttemptFailureSite, HostFailureKind, HostProjectedFailure},
-    input::{DiagnosticRead, DiagnosticReadFailure, DynamicFilterRead},
+    input::DynamicFilterRead,
 };
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
@@ -57,6 +59,17 @@ impl Writer {
                     self.logical_input(LogicalInput::ActionExited { action })?;
                 }
                 JobKey::Attempt(id) => self.attempt_exit(id, exit)?,
+                JobKey::Split(id) => {
+                    let job = self.jobs.split.remove(&id).unwrap();
+                    if job.reported {
+                        after_result(exit)?;
+                    } else {
+                        let panicked = exit.is_err_and(|error| error.is_panic());
+                        self.split_turn()
+                            .expect("split jobs require assignment")
+                            .lost(job.kind, job_failure(panicked))?;
+                    }
+                }
                 JobKey::Release => {
                     self.release_exit(exit)?;
                     if self.awaiting_release {
@@ -71,6 +84,7 @@ impl Writer {
                     self.jobs.disposals -= 1;
                     after_result(exit)?;
                 }
+                JobKey::Diagnostics => self.collector_exit(exit),
             }
         }
         Ok(())
@@ -107,13 +121,20 @@ impl Writer {
         } else {
             self.missing_attempt(id, job.kind, panicked)?;
         }
-        if matches!(
-            job.kind,
-            AttemptJob::NodeInfo(..) | AttemptJob::TaskInfo(..)
-        ) {
-            self.fact(ExecutorFact::ActualExit { effect: id })?;
-        }
         Ok(())
+    }
+
+    /// Losing the collector costs observation only. Release concludes the
+    /// details that it leaves behind.
+    pub(in crate::coordination) fn collector_exit(&mut self, exit: Exit) {
+        self.jobs.collecting = false;
+        if let Err(error) = exit {
+            tracing::error!(
+                execution = ?self.activation.execution(),
+                %error,
+                "Final statistics collector ended abnormally"
+            );
+        }
     }
 
     fn missing_attempt(&mut self, id: AttemptActionId, kind: AttemptJob, panicked: bool) -> Result {
@@ -130,20 +151,6 @@ impl Writer {
             site: AttemptFailureSite::Attempt,
         });
         let fact = match kind {
-            AttemptJob::Split(pump) => {
-                self.unproven = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                    "split assignment did not report source close",
-                    Arc::new(std::io::Error::other("missing split result")),
-                ));
-                self.fact(ExecutorFact::PumpFailed {
-                    pump,
-                    failure: failure.clone(),
-                })?;
-                ExecutorFact::PumpFinished {
-                    pump,
-                    result: Err(failure),
-                }
-            }
             AttemptJob::ReadFilter(request, task) => ExecutorFact::DynamicFiltersRead {
                 request,
                 task,
@@ -154,25 +161,6 @@ impl Writer {
                 task,
                 result: Err(failure),
             },
-            AttemptJob::NodeInfo(request, node_execution) => {
-                ExecutorFact::NodeExecutionInfoFinished {
-                    request,
-                    node_execution,
-                    result: Err(DiagnosticReadFailure::Failed(reference)),
-                }
-            }
-            AttemptJob::TaskInfo(request, task) => ExecutorFact::DiagnosticsFinished {
-                request,
-                task,
-                result: DiagnosticRead::Failed(reference),
-            },
-            AttemptJob::Profile => {
-                ProfileJob::report_failure(self.active().publications.observation());
-                ExecutorFact::PublicationApplied {
-                    effect: id,
-                    result: Err(failure),
-                }
-            }
             AttemptJob::Reader(_) | AttemptJob::Send { .. } => unreachable!(),
         };
         self.fact(fact)
@@ -186,24 +174,25 @@ impl Writer {
             && !self.awaiting_release
         {
             self.awaiting_release = true;
-            let active = self.active();
-            active
-                .diagnostics
-                .detach_lifecycle(active.publications.observation());
             #[cfg(test)]
             self.slot.probe.stop_at(Fault::BeforeRelease);
-            self.schedule_release()?;
+            self.schedule_release(None)?;
         }
         Ok(())
     }
 
-    pub(in crate::coordination) fn schedule_release(&mut self) -> Result {
+    /// An execution that never started brings its split assignment along.
+    pub(in crate::coordination) fn schedule_release(
+        &mut self,
+        unstarted: Option<SplitSupply>,
+    ) -> Result {
         if !self.release.begin() {
             return Ok(());
         }
-        if let Some(error) = self.unproven.clone() {
-            self.release.joined(&self.slot.exit, Err(error));
-            return Err(infrastructure("attempt source exit was not proven"));
+        // Every path to release passes here once, after the collector exited.
+        // No operator detail can arrive any more.
+        if let Some(details) = self.slot.details.get() {
+            details.close_operator_details(self.activation.execution());
         }
         let slot = self.slot.release.clone();
         let sender = self.inbox.sender.clone();
@@ -212,7 +201,7 @@ impl Writer {
             control: false,
             closing: true,
             work: Work::Future(Box::pin(async move {
-                let report = ReleaseInputs::run(slot).await;
+                let report = ReleaseInputs::run(slot, unstarted).await;
                 sender.emit(Message::Released(Box::new(report)));
             })),
         });
@@ -221,12 +210,7 @@ impl Writer {
 
     pub(in crate::coordination) fn release_exit(&mut self, exit: Exit) -> Result {
         let health = match (exit, self.jobs.release.take()) {
-            (Ok(()), Some(report)) => {
-                if let Some(error) = report.close_error {
-                    tracing::warn!(%error, "Closing unstarted split assignment failed");
-                }
-                report.health
-            }
+            (Ok(()), Some(report)) => report.health,
             (Err(error), _) => Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "attempt release failed",
                 Arc::new(error),
@@ -270,6 +254,6 @@ pub(in crate::coordination) fn job_failure(panicked: bool) -> ExecutionFailureIn
 
 impl Jobs {
     pub(in crate::coordination) fn attempt_exited(&self) -> bool {
-        self.attempt.is_empty() && self.disposals == 0
+        self.attempt.is_empty() && self.split.is_empty() && self.disposals == 0 && !self.collecting
     }
 }

@@ -34,6 +34,14 @@ fn probe(predicate: &str) -> DeleteAbsorption {
 }
 
 fn probe_with_calendar_rule(predicate: &str, enabled: bool) -> DeleteAbsorption {
+    probe_with_control(predicate, enabled, SqlCompileControl::unbounded())
+}
+
+fn probe_with_control(
+    predicate: &str,
+    enabled: bool,
+    control: SqlCompileControl,
+) -> DeleteAbsorption {
     let installation = installation![Numeric, Value, Conversion, Text, Temporal, Conservative];
     let mut optimizer_settings = crate::optimizer::options::SessionOptimizerSettings::default();
     if !enabled {
@@ -42,7 +50,6 @@ fn probe_with_calendar_rule(predicate: &str, enabled: bool) -> DeleteAbsorption 
             .push("RewriteCalendarPreimage".into());
     }
 
-    let control = SqlCompileControl::unbounded();
     let request = SqlDmlCatalogPreparation::try_new(
         SqlStatementInput::parsed_query(test_query(&format!(
             "SELECT 1 FROM ice.db.t WHERE {predicate}"
@@ -243,4 +250,20 @@ fn calendar_delete_requires_every_original_predicate_and_an_exact_preimage() {
             "{predicate}"
         );
     }
+}
+
+#[test]
+fn the_probe_reports_the_rules_it_ran() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let control =
+        SqlCompileControl::unbounded().with_rule_statistics_observer(Arc::new(move |statistics| {
+            sink.lock().unwrap().push(statistics.clone());
+        }));
+    probe_with_control("id = 1 + 1", true, control);
+    let seen = seen.lock().unwrap();
+    let [statistics] = seen.as_slice() else {
+        panic!("one probe hands over once: {seen:?}")
+    };
+    assert!(statistics.get("FoldConstant").unwrap().applied > 0);
 }

@@ -160,6 +160,11 @@ pub enum SqlType {
     BoundedCharacter(novarocks_scalar_types::CharacterType),
     Json,
     JsonPath,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
     Binary,
     /// Internal opaque value facts. These do not admit public SQL type names.
     Object,

@@ -21,8 +21,8 @@ use super::super::message::Received;
 use super::*;
 use crate::task_execution::subscription::failure::OriginalSubscriptionFailure;
 use crate::task_execution::{
+    filters::FilterResult,
     publish::PublicationResult,
-    split::SplitEvent,
     statement,
     subscription::read_record::{FrameContent, SubscriptionEvent},
 };
@@ -76,7 +76,20 @@ impl Writer {
                 self.output.applied.push(reply);
                 #[cfg(test)]
                 self.slot.probe.stop_at(Fault::BeforeStatement);
-                self.logical_input(input)
+                #[cfg(test)]
+                let end_consumed = matches!(
+                    input,
+                    LogicalInput::Relay {
+                        request: novarocks_logical_execution::input::RelayRequest::EndConsumed { .. },
+                        ..
+                    }
+                );
+                self.logical_input(input)?;
+                #[cfg(test)]
+                if end_consumed {
+                    self.slot.probe.end_consumed.notify_one();
+                }
+                Ok(())
             }
             Message::Registry(input, reply) => {
                 self.output.registry = Some((reply, None));
@@ -93,7 +106,19 @@ impl Writer {
             }
             Message::Result(action, result) => {
                 self.jobs.statement.get_mut(&action).unwrap().reported = true;
-                self.logical_input(LogicalInput::ActionResult { action, result })
+                #[cfg(test)]
+                let end_slot = matches!(
+                    result,
+                    ActionResult::Consumer(
+                        novarocks_logical_execution::input::ConsumerFact::EndSlotReady
+                    )
+                );
+                self.logical_input(LogicalInput::ActionResult { action, result })?;
+                #[cfg(test)]
+                if end_slot {
+                    self.follow(Step::EndSlotReady)?;
+                }
+                Ok(())
             }
             Message::Send(report) => {
                 if let Some(at) = report.at {
@@ -109,23 +134,35 @@ impl Writer {
                 Ok(())
             }
             Message::Subscription(event) => self.subscription(event),
-            Message::Supply(id, event) => self.supply(id, event),
+            Message::Split(id, result) => self
+                .split_turn()
+                .expect("split jobs require assignment")
+                .finish(id, *result),
+            Message::SplitWake(scan, job) => {
+                #[cfg(test)]
+                self.slot.probe.stop_at(Fault::SplitWoken);
+                if let Some(mut splits) = self.split_turn() {
+                    splits.wake(scan, job);
+                }
+                Ok(())
+            }
             Message::Filter(id, result) => {
                 self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                if let Some((reference, error)) = result.cause {
+                let FilterResult {
+                    fact,
+                    cause,
+                    answers,
+                } = *result;
+                if let Some((reference, error)) = cause {
                     self.failures
                         .originals
                         .insert(reference, error.preparation_input());
                 }
-                self.fact(result.fact)
-            }
-            Message::Diagnostic(id, fact) => {
-                self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                self.fact(*fact)
-            }
-            Message::Profile(id, result) => {
-                self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                self.published(*result)
+                self.fact(fact)?;
+                match self.split_turn() {
+                    Some(mut splits) => splits.answer(answers),
+                    None => Ok(()),
+                }
             }
             Message::Released(report) => {
                 self.jobs.release = Some(report);
@@ -138,17 +175,32 @@ impl Writer {
         // Preparation can fail after handing off the open sources but
         // before the query accepts activation. No protocol work started.
         self.release.nodes_settled(&self.slot.exit);
-        if let Some(material) = self.slot.take_material() {
+        let mut splits = None;
+        if let Some(mut material) = self.slot.take_material() {
+            splits = material.split.take();
             self.dispose(move || drop(material));
         }
-        self.schedule_release()
+        self.schedule_release(splits)
     }
 
     fn activated(&mut self, action: LogicalActionId, fact: BackendFact) -> Result {
         self.jobs.statement.get_mut(&action).unwrap().reported = true;
         if !matches!(fact, BackendFact::AttemptActivated { .. }) {
             self.release_unactivated()?;
-        } else if let Some(material) = self.slot.take_material() {
+        } else if let Some(mut material) = self.slot.take_material() {
+            // The collector is registered before the first input that can
+            // settle a fact, so every later failure still waits for its exit.
+            if let Some(collection) = material.collection.take() {
+                self.collector = Some(collection.input);
+                self.rollup = collection.rollup;
+                self.jobs.collecting = true;
+                self.output.jobs.push_back(Request {
+                    key: JobKey::Diagnostics,
+                    control: false,
+                    closing: true,
+                    work: Work::Future(Box::pin(collection.collector.run())),
+                });
+            }
             self.active = Some(Box::new(material));
             let execution = self.activation.execution();
             let active = self.active.as_mut().unwrap();
@@ -186,47 +238,6 @@ impl Writer {
         let id = PayloadRef(*next);
         *next = next.checked_add(1).expect("payload identity exhausted");
         id
-    }
-
-    fn supply(&mut self, id: AttemptActionId, event: SplitEvent) -> Result {
-        match event {
-            SplitEvent::Fact(result) => {
-                if let Some((reference, error)) = result.cause {
-                    self.failures
-                        .originals
-                        .insert(reference, error.preparation_input());
-                }
-                if matches!(result.fact, ExecutorFact::PumpFinished { .. }) {
-                    self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                }
-                self.fact(result.fact)
-            }
-            SplitEvent::Update(delivery) => {
-                let reference = self.payload();
-                let (task, assignment, fact) = delivery.bind(reference);
-                self.active()
-                    .requests
-                    .install_split_payload(reference, task, assignment)
-                    .map_err(|error| {
-                        super::logical::infrastructure(format!(
-                            "split payload binding failed: {error:?}"
-                        ))
-                    })?;
-                self.fact(fact)
-            }
-            SplitEvent::Retire(reference) => {
-                let payload = self.active().requests.take_split_payload(reference);
-                self.dispose(move || drop(payload));
-                Ok(())
-            }
-            SplitEvent::Unresolved(unresolved) => {
-                self.unproven = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                    "split source close did not exit normally",
-                    Arc::new(unresolved),
-                ));
-                Ok(())
-            }
-        }
     }
 
     fn subscription(&mut self, event: SubscriptionEvent) -> Result {

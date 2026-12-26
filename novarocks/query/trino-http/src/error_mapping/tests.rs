@@ -84,6 +84,10 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("NULL_TREATMENT_NOT_ALLOWED", 83, "USER_ERROR"),
     ("EXPRESSION_NOT_AGGREGATE", 73, "USER_ERROR"),
     ("MISSING_ORDER_BY", 65, "USER_ERROR"),
+    ("MISSING_OVER", 66, "USER_ERROR"),
+    ("INVALID_ORDER_BY", 91, "USER_ERROR"),
+    ("INVALID_WINDOW_REFERENCE", 93, "USER_ERROR"),
+    ("INVALID_PARTITION_BY", 94, "USER_ERROR"),
     ("EXPRESSION_NOT_CONSTANT", 75, "USER_ERROR"),
     ("INVALID_ARGUMENTS", 76, "USER_ERROR"),
     ("TOO_MANY_ARGUMENTS", 77, "USER_ERROR"),
@@ -106,6 +110,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("REMOTE_TASK_ERROR", 65542, "INTERNAL_ERROR"),
     ("SERVER_SHUTTING_DOWN", 65545, "INTERNAL_ERROR"),
     ("SERVER_STARTING_UP", 65548, "INTERNAL_ERROR"),
+    ("OPTIMIZER_TIMEOUT", 65556, "INTERNAL_ERROR"),
     ("REMOTE_HOST_GONE", 65558, "INTERNAL_ERROR"),
     ("CATALOG_NOT_AVAILABLE", 65565, "INTERNAL_ERROR"),
     (
@@ -237,6 +242,10 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.null_treatment_not_allowed" => "NULL_TREATMENT_NOT_ALLOWED",
         "sql.analyze.expression_not_aggregate" => "EXPRESSION_NOT_AGGREGATE",
         "sql.analyze.missing_order_by" => "MISSING_ORDER_BY",
+        "sql.analyze.missing_over" => "MISSING_OVER",
+        "sql.analyze.invalid_order_by" => "INVALID_ORDER_BY",
+        "sql.analyze.invalid_window_reference" => "INVALID_WINDOW_REFERENCE",
+        "sql.analyze.invalid_partition_by" => "INVALID_PARTITION_BY",
         "sql.analyze.invalid_window_frame" => "INVALID_WINDOW_FRAME",
         "sql.admit.unknown_type" | "sql.analyze.unknown_type" => "TYPE_NOT_FOUND",
         "sql.analyze.invalid_literal" => "INVALID_LITERAL",
@@ -305,6 +314,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.division_by_zero" => "DIVISION_BY_ZERO",
         "query.execution.invalid_cast_argument" => "INVALID_CAST_ARGUMENT",
         "query.execution.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
+        "query.execution.invalid_window_frame" => "INVALID_WINDOW_FRAME",
         "query.execution.exceeded_function_memory_limit" => "EXCEEDED_FUNCTION_MEMORY_LIMIT",
         "query.execution.cancelled" => "USER_CANCELED",
         "query.execution.query_queue_full" => "QUERY_QUEUE_FULL",
@@ -577,6 +587,52 @@ fn cancellations_preserve_the_original_requester_category() {
             expected,
         );
     }
+}
+
+#[test]
+fn optimizer_timeout_publishes_its_complete_text_with_the_effect() {
+    use novarocks_failure_types::{
+        FailureProjection, SharedFailureCause, sql_reason::OPTIMIZER_TIMEOUT,
+    };
+
+    #[derive(Debug)]
+    struct Timeout(String);
+    impl std::fmt::Display for Timeout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+    impl std::error::Error for Timeout {}
+    impl FailureProjection for Timeout {
+        fn failure_fact(&self) -> FailureFact {
+            FailureFact::new(FailureClass::Unexpected, OPTIMIZER_TIMEOUT)
+        }
+    }
+
+    // Longer than the 512 bytes that an ordinary failure detail keeps.
+    let text = format!(
+        "The optimizer exhausted the time limit of 180000 ms: Top rules: {{\n\t\t{}: 9 ms}}",
+        "R".repeat(600)
+    );
+    let service =
+        QueryServiceError::from_failure_cause(SharedFailureCause::new(Timeout(text.clone())));
+    let wire = |error| {
+        query_error(TrinoErrorSource::Service {
+            error,
+            sql: "SELECT 1",
+        })
+    };
+    let error = wire(&service);
+    assert_wire(&error, "OPTIMIZER_TIMEOUT");
+    assert_eq!(error.message, text);
+
+    let committed =
+        wire(&service.clone().attach_external_effect_disposition(
+            StatementExternalEffectDisposition::KnownCommitted,
+        ));
+    assert_wire(&committed, "OPTIMIZER_TIMEOUT");
+    assert!(committed.message.starts_with(&text));
+    assert!(committed.message.contains("do_not_retry=true"));
 }
 
 #[test]

@@ -89,12 +89,12 @@ fn parse_meta_collects_explain_contains() {
     let re = meta_re();
     let lines = vec![
         "-- @explain_contains=INNER JOIN".to_string(),
-        "-- @explain_contains=stats={rows=".to_string(),
+        "-- @explain_contains=Estimates: {rows: ".to_string(),
     ];
     let meta = parse_meta(&lines, &re).expect("parse ok");
     assert_eq!(
         meta.explain_contains,
-        vec!["INNER JOIN".to_string(), "stats={rows=".to_string()],
+        vec!["INNER JOIN".to_string(), "Estimates: {rows:".to_string()],
     );
 }
 
@@ -118,6 +118,17 @@ fn parse_meta_parses_normalize_explain_timing() {
     let lines = vec!["-- @normalize_explain_timing=true".to_string()];
     let meta = parse_meta(&lines, &re).expect("parse ok");
     assert!(meta.normalize_explain_timing);
+}
+
+#[test]
+fn exact_explain_estimates_is_opt_in_and_survives_a_merge() {
+    let re = meta_re();
+    let lines = vec!["-- @exact_explain_estimates=true".to_string()];
+    let exact = parse_meta(&lines, &re).expect("parse ok");
+    assert!(exact.exact_explain_estimates);
+    assert!(!QueryMeta::default().exact_explain_estimates);
+    assert!(merge_meta(&exact, &QueryMeta::default()).exact_explain_estimates);
+    assert!(merge_meta(&QueryMeta::default(), &exact).exact_explain_estimates);
 }
 
 #[test]
@@ -1415,189 +1426,6 @@ fn rfo_8r2_fault_parser_rejects_unknown_arm() {
         format!("{error:#}").contains("invalid query_lifecycle_fault kind"),
         "unexpected error: {error:#}"
     );
-}
-
-#[test]
-fn query_stats_contract_metadata_is_strict_and_duplicates_fail_closed() {
-    let regex = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
-    let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#;
-    let line = format!("-- @query_stats_contract={json}");
-    let parsed = parse_meta(std::slice::from_ref(&line), &regex).unwrap();
-    assert!(parsed.query_stats_contract.is_some());
-    assert!(parse_meta(&[line.clone(), line], &regex).is_err());
-    assert!(parse_meta(&["-- @query_stats_contract={}".to_string()], &regex).is_err());
-    let merged = merge_meta(&parsed, &QueryMeta::default());
-    assert!(merged.query_stats_contract.is_some());
-}
-#[test]
-fn query_stats_contract_suffix_expands_in_real_file_loader_and_is_case_isolated() {
-    let dir = tempfile::tempdir().unwrap();
-    let json = r#"{"tables":[{"table_suffix":".${case_db}.build","rows":10,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#;
-    let raw = format!(
-        "-- @query_stats_contract={json}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT * FROM ice.${{case_db}}.build;\n"
-    );
-    let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
-    let variables = crate::fixture_context::test_variables(&["left", "right"]);
-    let left_path = dir.path().join("left.sql");
-    let right_path = dir.path().join("right.sql");
-    fs::write(&left_path, &raw).unwrap();
-    fs::write(&right_path, &raw).unwrap();
-    let left = load_sql_case_from_file(&left_path, &meta_re(), &marker, &variables)
-        .unwrap()
-        .unwrap();
-    let right = load_sql_case_from_file(&right_path, &meta_re(), &marker, &variables)
-        .unwrap()
-        .unwrap();
-    let left_db = case_placeholder_variables(&variables, "left").unwrap()["case_db"].clone();
-    let right_db = case_placeholder_variables(&variables, "right").unwrap()["case_db"].clone();
-    assert_ne!(left_db, right_db);
-    assert!(left.steps[0].sql.contains(&format!("ice.{left_db}.build")));
-    assert!(!left.steps[0].sql.contains("${"));
-    let response = format!(
-        "TABLE STATS ref=42 table=ice.{left_db}.build rows=10 confidence=Exact source=IcebergManifest\n19:HASH JOIN (BROADCAST, INNER, eq: []) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=90, grounded_bytes=90, limit_bytes=104857600, costing_workers=3]",
-    );
-    left.steps[0]
-        .meta
-        .query_stats_contract
-        .as_ref()
-        .unwrap()
-        .verify(&left.steps[0].sql, &response)
-        .unwrap();
-    assert!(
-        right.steps[0]
-            .meta
-            .query_stats_contract
-            .as_ref()
-            .unwrap()
-            .verify(&right.steps[0].sql, &response)
-            .is_err()
-    );
-    fs::write(&left_path, raw.replace("${case_db}", "${absent}")).unwrap();
-    assert!(load_sql_case_from_file(&left_path, &meta_re(), &marker, &variables).is_err());
-}
-
-fn query_stats_loader_json() -> &'static str {
-    r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#
-}
-
-fn load_query_stats_test_case(raw: &str) -> Result<SqlCase> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("contract.sql");
-    fs::write(&path, raw)?;
-    let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
-    load_sql_case_from_file(
-        &path,
-        &meta_re(),
-        &marker,
-        &crate::fixture_context::test_variables(&[path.file_stem().unwrap().to_str().unwrap()]),
-    )?
-    .context("test must contain a SQL case")
-}
-
-#[test]
-fn query_stats_loader_rejects_expected_error_bypass_before_execution() {
-    let json = query_stats_loader_json();
-    for error in [
-        "expect_error=missing_function",
-        "expect_error_code=IcebergWriteDescriptorMismatch",
-        "expect_sql_code=sql.parse.unsupported_statement",
-    ] {
-        let raw = format!(
-            "-- @query_stats_contract={json}\n-- @{error}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT missing_function();\n"
-        );
-        let failure = load_query_stats_test_case(&raw).unwrap_err();
-        assert!(
-            format!("{failure:#}").contains("cannot be combined with error expectations"),
-            "{failure:#}"
-        );
-    }
-}
-
-#[test]
-fn query_stats_loader_rejects_side_effects_and_non_costs_ast() {
-    let json = query_stats_loader_json();
-    for sql in [
-        "CREATE TABLE forbidden (a INT)",
-        "INSERT INTO forbidden VALUES (1)",
-        "DROP TABLE forbidden",
-        "SELECT 1",
-        "EXPLAIN WITH SESSION novarocks_explain_detail='VERBOSE' SELECT 1",
-        "EXPLAIN (TYPE LOGICAL) SELECT 1",
-    ] {
-        let raw = format!("-- @query_stats_contract={json}\n{sql};\n");
-        let failure = load_query_stats_test_case(&raw).unwrap_err();
-        assert!(
-            format!("{failure:#}").contains("invalid @query_stats_contract SQL"),
-            "{sql}: {failure:#}"
-        );
-    }
-    // Markers keep both statements in one step: a valid first statement
-    // cannot authorize the following side effect.
-    let raw = format!(
-        "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\nINSERT INTO forbidden VALUES (1);\n-- query 2\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 2;\n"
-    );
-    assert!(load_query_stats_test_case(&raw).is_err());
-}
-
-#[test]
-fn query_stats_loader_validates_final_inherited_and_overridden_step() {
-    let json = query_stats_loader_json();
-    for override_meta in [String::new(), format!("-- @query_stats_contract={json}\n")] {
-        let raw = format!(
-            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\n-- query 2\n{override_meta}INSERT INTO forbidden VALUES (1);\n"
-        );
-        let failure = load_query_stats_test_case(&raw).unwrap_err();
-        assert!(format!("{failure:#}").contains("contract-2"), "{failure:#}");
-        assert!(format!("{failure:#}").contains("invalid @query_stats_contract SQL"));
-    }
-    let raw = format!(
-        "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\n-- query 2\n-- @query_stats_contract={json}\n-- @skip_result_check=true\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 2;\n"
-    );
-    let case = load_query_stats_test_case(&raw).unwrap();
-    assert_eq!(case.steps.len(), 2);
-    assert!(
-        case.steps
-            .iter()
-            .all(|step| step.meta.query_stats_contract.is_some())
-    );
-    assert!(case.steps[1].meta.skip_result_check);
-}
-
-#[test]
-fn query_stats_loader_accepts_broadcast_fixture_controls() {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../correctness/optimizer/sql");
-    let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
-    for (name, steps, contract_query) in [
-        ("broadcast_risk_fallback_large_build_rejected_dist", 6, 6),
-        ("broadcast_risk_zero_stats_dist", 6, 6),
-        ("broadcast_risk_narrow_build_medium_rows_kept_dist", 10, 10),
-        ("broadcast_risk_small_build_kept_dist", 11, 11),
-    ] {
-        let case = load_sql_case_from_file(
-            &suite.join(format!("{name}.sql")),
-            &meta_re(),
-            &marker,
-            &crate::fixture_context::test_variables(&[name]),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(case.steps.len(), steps, "{name}");
-        assert_eq!(
-            case.steps
-                .iter()
-                .filter(|step| step.meta.query_stats_contract.is_some())
-                .count(),
-            1,
-            "{name}"
-        );
-        assert!(
-            case.steps
-                .iter()
-                .any(|step| step.query_number == contract_query
-                    && step.meta.query_stats_contract.is_some()),
-            "{name}"
-        );
-    }
 }
 
 fn load_result_rows_test_case(raw: &str) -> Result<SqlCase> {

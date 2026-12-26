@@ -165,10 +165,10 @@ impl<'input> ByWindowInput<'input> {
             Self::Invocation(input) => input.full_input().logical_arguments(),
         }
     }
-    fn frames(self) -> &'input [WindowRowRange] {
+    fn retained_frames(self) -> novarocks_functions::WindowFrames<'input> {
         match self {
-            Self::Partition(input) => input.frames(),
-            Self::Invocation(input) => input.frames(),
+            Self::Partition(input) => input.retained_frames(),
+            Self::Invocation(input) => input.retained_frames(),
         }
     }
     fn frame_origin(
@@ -224,9 +224,6 @@ impl ByPartition<'_> {
     }
 }
 impl PreparedWindowKernel for TrackedByWindow {
-    fn original_partition_regroup_eligible(&self) -> bool {
-        true
-    }
     fn has_complete_carrier_handoff(&self) -> bool {
         true
     }
@@ -329,14 +326,17 @@ impl TrackedByWindow {
             let diagnostic_bytes = update_diagnostic_operation_bytes(&self.contract, context)?;
             work.flush()?;
             let mut output_values = WindowOutputScalars::try_new(rows, Arc::clone(&host), work)?;
-            for (frame_ordinal, frame) in input.frames().iter().enumerate() {
+            for (frame_ordinal, frame) in input.retained_frames().enumerate() {
                 let frame_origin = input.frame_origin(frame_ordinal, context);
                 work.flush()?;
                 let mut state = self
                     .aggregate
                     .create_state_with_allocator(Some(Arc::clone(&host)), control)?;
                 let result = (|| {
-                    for row in frame.start..frame.end {
+                    for row in frame
+                        .segments()
+                        .flat_map(|segment| segment.start..segment.end)
+                    {
                         work.flush()?;
                         let reservation = diagnostic_charge.reserve_operation(diagnostic_bytes)?;
                         work.flush()?;

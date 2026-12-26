@@ -20,10 +20,22 @@ use super::super::*;
 use crate::iceberg::spec::{DataContentType, DataFile, DataFileBuilder, Datum};
 use crate::typed_read::{IcebergReadSplit, IcebergRuntimeRelation};
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadConstraint, ConnectorReadDynamicFilterSnapshot, ConnectorSplitOpenRequest,
-    ConnectorSplitSource, adapter::ReadRuntimeAdapter,
+    ConnectorReadConstraint, ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit,
+    ConnectorSplitBatch, ConnectorSplitOpenRequest, ConnectorSplitSource,
+    adapter::ReadRuntimeAdapter,
 };
 use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, ValueSet};
+
+/// Wait on this thread for the next batch, as the coordinator's jobs do.
+pub(crate) fn next_batch(
+    source: &mut dyn ConnectorSplitSource,
+    max_size: usize,
+    filter: &ConnectorReadDynamicFilterSnapshot,
+) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
+    futures::executor::block_on(std::future::poll_fn(|cx| {
+        source.poll_next_batch(cx, max_size, filter)
+    }))
+}
 
 pub(crate) fn data_files(location: &str) -> Vec<DataFile> {
     [("L", vec![0, 1]), ("M", vec![4, 5]), ("H", vec![7, 9, 10])]
@@ -96,12 +108,18 @@ impl Selection {
         adapter: &ReadRuntimeAdapter<IcebergTypedBoundary>,
         session: ConnectorSession,
         table: &IcebergTableHandle,
+        snapshot: i64,
     ) -> (
         ConnectorSplitOpenRequest,
         ConnectorReadDynamicFilterSnapshot,
     ) {
         use Bound::{Inclusive, Unbounded};
         use ConnectorValue::BigInt;
+        // Every split of this request reads the scan handle's domain.
+        assert_eq!(
+            table.read_domain().unwrap().endpoint().snapshot_id(),
+            snapshot
+        );
         let column =
             IcebergColumnHandle::base_column_of(&table.parse_table_schema().unwrap(), 1).unwrap();
         assert_eq!(column.base_column_identity().name(), "id");
@@ -164,7 +182,6 @@ impl Selection {
         source: &mut dyn ConnectorSplitSource,
         filter: &ConnectorReadDynamicFilterSnapshot,
         location: &str,
-        snapshot: i64,
     ) {
         let kept: &[&str] = match self {
             Self::Extremes | Self::Combined => &["L", "H"],
@@ -175,13 +192,12 @@ impl Selection {
         };
         let mut actual = Vec::new();
         loop {
-            let batch = source.next_batch(1, filter).unwrap();
+            let batch = next_batch(source, 1, filter).unwrap();
             let end = batch.no_more_splits();
             for split in batch.into_splits() {
                 let IcebergReadSplit::Data(data) = adapter.split(&split).unwrap() else {
                     panic!("expected data split")
                 };
-                assert_eq!(data.read_domain().endpoint().snapshot_id(), snapshot);
                 assert_eq!(
                     data.file_statistics_domain().is_all(),
                     !matches!(self, Self::Dynamic)

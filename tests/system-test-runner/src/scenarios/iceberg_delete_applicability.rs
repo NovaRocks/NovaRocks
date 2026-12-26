@@ -342,7 +342,7 @@ impl Scenario for IcebergDeleteApplicability {
             .lock()
             .map_err(|_| anyhow::anyhow!("delete fixture lock poisoned"))?;
         ensure!(slot.is_none(), "delete fixture launched more than once");
-        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
+        let rest = IsolatedIcebergRestFixture::start_with_spark_until(root, deadline)?;
         let fixture = slot.insert(Fixture { rest, input: None });
         let rest = &fixture.rest;
         fs::write(

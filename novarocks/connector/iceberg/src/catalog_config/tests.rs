@@ -107,6 +107,50 @@ fn catalog_writer_defaults_and_byte_sizes_materialize() {
 }
 
 #[test]
+fn manifest_read_concurrency_accepts_counts_and_core_multiples() {
+    let base = [
+        ("iceberg.catalog.type".to_owned(), "rest".to_owned()),
+        ("uri".to_owned(), "http://rest:8181".to_owned()),
+    ];
+    let cores = available_cores();
+    let defaults = parse_catalog_configuration("reads", &base).unwrap();
+    assert_eq!(defaults.manifest_reads.planning, cores * 2);
+    assert_eq!(defaults.manifest_reads.split_manager, (cores * 2).min(32));
+
+    let parse = |property: &str, value: &str| {
+        let mut properties = base.to_vec();
+        properties.push((property.to_owned(), value.to_owned()));
+        parse_catalog_configuration("reads", &properties).map(|config| config.manifest_reads)
+    };
+    assert_eq!(parse(PLANNING_THREADS, "0").unwrap().planning, 0);
+    assert_eq!(parse(PLANNING_THREADS, "3C").unwrap().planning, cores * 3);
+    let scans = parse(SPLIT_MANAGER_THREADS, "64").unwrap();
+    assert_eq!(scans.split_manager, 64);
+    assert_eq!(scans.planning, cores * 2);
+
+    // Trino trims the multiplier but not a plain count.
+    for (value, expected) in [
+        ("0", Some(0)),
+        ("2147483647", Some(2_147_483_647)),
+        (" 2 C", Some(16)),
+        ("0C", None),
+        ("-1", None),
+        ("-1C", None),
+        ("2c", None),
+        (" 2", None),
+        ("1.5C", None),
+        ("2147483648", None),
+        ("268435456C", None),
+        ("", None),
+    ] {
+        assert_eq!(parse_thread_count_for(value, 8), expected, "{value:?}");
+    }
+    for property in [PLANNING_THREADS, SPLIT_MANAGER_THREADS] {
+        assert!(parse(property, "many").unwrap_err().contains(property));
+    }
+}
+
+#[test]
 fn file_size_follows_table_override_then_catalog_and_validates_metadata() {
     let config = IcebergCatalogWriteConfig {
         max_partitions_per_writer: 17,

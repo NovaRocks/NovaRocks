@@ -18,10 +18,12 @@
 //! Apply each result before consuming its physical join.
 
 use super::{fixtures::Logical, *};
+use crate::coordination::supervision::tests::{Retired, Rig};
 use novarocks_coordination_runtime::{JobExecutor, JobScope};
 use novarocks_coordination_types::QueryFailureReason;
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_logical_execution::input::{ActionResult, BackendFact};
+use novarocks_query::query_control::StatementDetailMissingReason;
 
 fn activation(script: &Logical) -> ActionResult {
     ActionResult::Backend(BackendFact::AttemptActivated {
@@ -94,4 +96,79 @@ async fn original_join_cannot_overtake_the_queued_result() {
     script.apply(LogicalInput::ActionExited { action: joined });
     assert_eq!(script.core.facts().outstanding_actions(), count - 1);
     assert!(scope.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn release_waits_for_the_collector_that_still_reads() {
+    let mut rig = Rig::new().await;
+    let (mut c, details) = rig.start_observed(None, false).await;
+    let root = c.root();
+    rig.worker(&c);
+    rig.peer
+        .enable_original_final_task_info(root, Vec::new(), false)
+        .unwrap();
+    let held = rig.peer.hold_final_task_info();
+    let slot = c.slot().slot.clone();
+    c.launch();
+    rig.drive(c.response()).await.unwrap();
+    rig.drive(async {
+        while !held.waiting() || !rig.peer.single_root_release_observed() {
+            tokio::task::yield_now().await;
+        }
+        // The remote node is closed. Only the read keeps the resources.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    })
+    .await;
+    assert!(futures::poll!(std::pin::pin!(slot.exit.wait())).is_pending());
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Pending);
+    drop(held);
+    rig.finish(c, Retired::ByWriter).await;
+    assert!(slot.exit.wait().await.is_ok());
+    assert_eq!(details.available(root).key().identity(), root);
+    rig.drain(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_registered_readiness_reaches_the_collector_once() {
+    let mut rig = Rig::new().await;
+    let (mut c, details) = rig.start_observed(None, true).await;
+    let (root, mut snapshot) = (c.root(), c.snapshot());
+    rig.worker(&c);
+    rig.peer
+        .enable_original_final_task_info(root, Vec::new(), false)
+        .unwrap();
+    c.launch();
+    rig.drive(c.response()).await.unwrap();
+    rig.drive(snapshot.changed()).await.unwrap();
+    let published = snapshot.published().expect("ready computation");
+    rig.finish(c, Retired::ByWriter).await;
+    // The sender left without a second snapshot.
+    assert!(snapshot.changed().await.is_err());
+    assert!(Arc::ptr_eq(&published, &snapshot.published().unwrap()));
+    assert_eq!(details.available(root).key().identity(), root);
+    rig.drain(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_cancelled_computation_has_no_credential_and_no_snapshot() {
+    let mut rig = Rig::new().await;
+    let (mut c, details) = rig.start_observed(None, true).await;
+    let (root, mut snapshot) = (c.root(), c.snapshot());
+    rig.worker(&c);
+    rig.peer.defer_single_root_terminal().unwrap();
+    rig.peer.defer_single_root_first_reply().unwrap();
+    c.launch();
+    rig.drive(async {
+        while !rig.peer.single_root_first_reply_waiting() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    c.cancel();
+    assert!(rig.drive(c.response()).await.is_err());
+    rig.finish(c, Retired::ByWriter).await;
+    assert!(snapshot.changed().await.is_err());
+    assert!(snapshot.published().is_none());
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
+    rig.drain(false).await;
 }

@@ -10,7 +10,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=20000}
+0:GATHER
+    Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -19,16 +20,20 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [lo.lo_orderkey, d.d_year] stats={rows=20000}
-  2:HASH JOIN (BROADCAST, INNER, eq: [lo.lo_datekey = d.d_datekey]) bcast_verdict=feasible stats={rows=20000}
-    3:SCAN ${case_db}.lineorder (alias=lo) stats={rows=20000}
+1:PROJECT [lo.lo_orderkey, d.d_year]
+    Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:HASH JOIN (BROADCAST, INNER, eq: [lo.lo_datekey = d.d_datekey])
+      Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    3:SCAN ${case_db}.lineorder (alias=lo)
+        Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
          TABLE: ${case_db}.lineorder
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: lo_orderkey, lo_datekey
          min-max stats
          predicates: lo.lo_datekey IS NOT NULL
-    4:BROADCAST EXCHANGE stats={rows=2}
+    4:BROADCAST EXCHANGE
+        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -37,7 +42,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: BROADCAST
-5:SCAN ${case_db}.date_dim (alias=d) stats={rows=2}
+5:SCAN ${case_db}.date_dim (alias=d)
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.date_dim
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -57,7 +63,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=20000}
+0:GATHER
+    Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -66,16 +73,20 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [lo.lo_orderkey, d.d_year] stats={rows=20000}
-  2:HASH JOIN (BROADCAST, INNER, eq: [d.d_datekey = lo.lo_datekey]) bcast_verdict=feasible stats={rows=20000}
-    3:SCAN ${case_db}.date_dim (alias=d) stats={rows=2}
+1:PROJECT [lo.lo_orderkey, d.d_year]
+    Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:HASH JOIN (BROADCAST, INNER, eq: [d.d_datekey = lo.lo_datekey])
+      Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    3:SCAN ${case_db}.date_dim (alias=d)
+        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
          TABLE: ${case_db}.date_dim
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: d_datekey, d_year
          min-max stats
          predicates: d.d_datekey IS NOT NULL
-    4:BROADCAST EXCHANGE stats={rows=20000}
+    4:BROADCAST EXCHANGE
+        Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -84,7 +95,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: BROADCAST
-5:SCAN ${case_db}.lineorder (alias=lo) stats={rows=20000}
+5:SCAN ${case_db}.lineorder (alias=lo)
+    Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.lineorder
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

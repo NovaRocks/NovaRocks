@@ -113,6 +113,9 @@ pub(crate) fn intern_project_item(
         output_column_id: item.output_column_id,
         expr_display: column_display_from_expr(&item.expr),
     };
+    if item.expr.is_constant_value() {
+        arena.constant_outputs.insert(item.output_column_id);
+    }
     arena.remember_project_output_display(item.output_column_id, None, item.output_name.clone());
     Ok(scalar_item)
 }
@@ -275,7 +278,11 @@ pub(crate) fn intern_window_expr(
         aggregate_binding: expr.aggregate_binding.clone(),
         partition_by: intern_exprs(arena, &expr.partition_by, control)?,
         order_by: intern_sort_items(arena, &expr.order_by, control)?,
-        window_frame: expr.window_frame.clone(),
+        window_frame: expr
+            .window_frame
+            .as_ref()
+            .map(|frame| frame.try_map(|e| intern_typed(arena, e, control)))
+            .transpose()?,
         ignore_nulls: expr.ignore_nulls,
     })
 }
@@ -333,7 +340,15 @@ pub(crate) fn materialize_window_expr(
         aggregate_binding: expr.aggregate_binding.clone(),
         partition_by: materialize_exprs(arena, &expr.partition_by, control)?,
         order_by: materialize_sort_keys(arena, &expr.order_by, control)?,
-        window_frame: expr.window_frame.clone(),
+        window_frame: expr
+            .window_frame
+            .as_ref()
+            .map(|frame| {
+                frame.try_map(|e| {
+                    materialize(arena, *e, control).map(novarocks_sql_parser::ast::AstBox::new)
+                })
+            })
+            .transpose()?,
         result_type: output_column.value_type.data_type().clone(),
         output_name: output_column.name.clone(),
         output_column_id: expr.output_column_id,
@@ -1055,6 +1070,7 @@ pub(crate) fn intern_typed(
         },
         ExprKind::Nested(expr) => ScalarNode::Nested(intern_typed(arena, expr, control)?),
         ExprKind::WindowCall {
+            key_sources: _,
             name,
             args,
             distinct,
@@ -1086,7 +1102,10 @@ pub(crate) fn intern_typed(
                 .iter()
                 .map(|item| intern_sort_item(arena, item, control))
                 .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?,
-            window_frame: window_frame.clone(),
+            window_frame: window_frame
+                .as_ref()
+                .map(|frame| frame.try_map(|e| intern_typed(arena, e, control)))
+                .transpose()?,
             ignore_nulls: *ignore_nulls,
         },
         ExprKind::SubqueryPlaceholder { .. } => {
@@ -1251,6 +1270,7 @@ pub(crate) fn materialize(
             window_frame,
             ignore_nulls,
         } => ExprKind::WindowCall {
+            key_sources: Default::default(),
             name: name.clone(),
             args: args
                 .iter()
@@ -1271,7 +1291,15 @@ pub(crate) fn materialize(
                 .iter()
                 .map(|key| materialize_sort_key(arena, key, control))
                 .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
-            window_frame: window_frame.clone(),
+            window_frame: window_frame
+                .as_ref()
+                .map(|frame| {
+                    frame.try_map(|e| {
+                        materialize(arena, *e, control).map(novarocks_sql_parser::ast::AstBox::new)
+                    })
+                })
+                .transpose()?
+                .map(Into::into),
             ignore_nulls: *ignore_nulls,
         },
         ScalarNode::Lambda { params, body } => ExprKind::Lambda {

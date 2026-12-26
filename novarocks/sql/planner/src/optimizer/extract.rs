@@ -35,15 +35,14 @@ use super::search::{EnforcerKind, Winner};
 use crate::common::OutputColumn;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
+use crate::optimizer::statistics::KnownCosts;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 /// Extract the best optimizer physical operator tree from the Memo.
 ///
 /// Walks the winner map starting from `root_group` with `required` properties.
-/// For each winner, if it has an enforcer, an enforcer OptimizedOperatorNode is
-/// created wrapping the recursive extraction with the enforcer's child props.
-/// Otherwise, the winner's physical expression is used directly with children
-/// extracted according to the child properties recorded by search.
+/// Extract the physical expression with its recorded children, then apply
+/// each enforcement step in the order priced by search.
 pub(crate) fn extract_best(
     memo: &mut Memo,
     root_group: GroupId,
@@ -51,7 +50,7 @@ pub(crate) fn extract_best(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
-    extract_group(memo, root_group, required, winners, control, false)
+    extract_group(memo, root_group, required, winners, control, false, 0)
 }
 
 fn extract_group(
@@ -61,6 +60,7 @@ fn extract_group(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
     join_key_project: bool,
+    window_partition_len: usize,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
     let cache_key = (root_group, required.clone());
@@ -138,6 +138,13 @@ fn extract_group(
             winners,
             control,
             projects_keys,
+            match &expr.op {
+                Operator::PhysicalWindow(window) => window
+                    .window_exprs
+                    .first()
+                    .map_or(0, |call| call.partition_by.len()),
+                _ => 0,
+            },
         )?;
         children.push(child_node);
     }
@@ -194,18 +201,30 @@ fn extract_group(
     let output_columns =
         output_columns_for_physical_expr(&op, &memo.scalars, output_columns, &children)?;
     let inner_output_property = winner
-        .enforcer
-        .as_ref()
+        .enforcers
+        .first()
         .map(|enforcer| enforcer.child_props.clone())
         .unwrap_or_else(|| winner.output.clone());
 
-    let inner_node = OptimizedOperatorNode {
+    let is_inner_join = match &op {
+        Operator::PhysicalHashJoin(join) => join.join_type == crate::analysis::JoinKind::Inner,
+        Operator::PhysicalNestLoopJoin(join) => join.join_type == crate::analysis::JoinKind::Inner,
+        _ => false,
+    };
+    // The root of a region can also hold a projection or a filter.
+    let reorder_cost = (is_inner_join
+        && memo.reordered_joins.contains(&root_group)
+        && group_stats.rows_known()
+        && winner.operator_cumulative_cost.known == KnownCosts::ALL)
+        .then(|| winner.operator_cumulative_cost.clone());
+
+    let mut inner_node = OptimizedOperatorNode {
         op,
         children,
         stats: group_stats.clone(),
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(winner.operator_cost_estimate.clone()),
-            broadcast_decision: winner.operator_broadcast_decision,
+            reorder_cost,
         },
         output_columns: output_columns.clone(),
         execution_props: PlanExecutionProps {
@@ -216,8 +235,7 @@ fn extract_group(
         },
     };
 
-    // If the winner has an enforcer, wrap the inner node.
-    if let Some(ref enforcer_info) = winner.enforcer {
+    for (index, enforcer_info) in winner.enforcers.iter().enumerate() {
         let enforcer_op = match &enforcer_info.kind {
             EnforcerKind::Distribution(spec) => {
                 Operator::PhysicalDistribution(PhysicalDistributionOp { spec: spec.clone() })
@@ -229,35 +247,42 @@ fn extract_group(
                     &inner_node.output_columns,
                     control,
                 )?;
-                // Sort enforcers inserted by the property-derivation pass are
-                // pure ORDER BY enforcers, not analytic precursor sorts —
-                // those come from `WindowToPhysical`. Leave the analytic
-                // partition tag empty so this Sort still requires Gather.
+                // A partitioned window can request a fresh ordering after
+                // pruning its first call. The sort enforcer preserves the
+                // child's distribution, so keep the partition prefix from
+                // window_ordering_from_scalar_keys instead of gathering.
+                let partition = items
+                    .get(..window_partition_len)
+                    .ok_or_else(|| "window ordering has no partition prefix".to_owned())?;
+                let analytic_partition_exprs = partition.iter().map(|key| key.expr).collect();
                 Operator::PhysicalSort(SortOp {
                     items,
-                    analytic_partition_exprs: Vec::new(),
+                    analytic_partition_exprs,
                     partition_limit: None,
                     topn_type: None,
                 })
             }
         };
 
-        return Ok(OptimizedOperatorNode {
+        inner_node = OptimizedOperatorNode {
             op: enforcer_op,
             children: vec![inner_node],
-            stats: group_stats,
+            stats: group_stats.clone(),
             explain_stats: OptimizerExplainStats {
-                cost_estimate: winner.enforcer_cost_estimate.clone(),
-                broadcast_decision: None,
+                cost_estimate: Some(enforcer_info.cost_estimate.clone()),
+                reorder_cost: None,
             },
-            output_columns,
+            output_columns: output_columns.clone(),
             execution_props: PlanExecutionProps {
-                output_property: winner.output.clone(),
-                child_output_properties: vec![inner_output_property],
+                output_property: winner
+                    .enforcers
+                    .get(index + 1)
+                    .map_or_else(|| winner.output.clone(), |next| next.child_props.clone()),
+                child_output_properties: vec![enforcer_info.child_props.clone()],
                 join_distribution: None,
                 scalar_arena: None,
             },
-        });
+        };
     }
 
     Ok(inner_node)

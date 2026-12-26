@@ -28,7 +28,6 @@ ANALYZE build_1000;
 SET SESSION cost_estimation_worker_count = 3;
 SET SESSION join_max_broadcast_table_size = '100MB';
 -- @explain_contains=HASH JOIN (BROADCAST
--- @explain_contains=bcast_verdict=feasible
 SELECT COUNT() AS cnt FROM probe_1m p JOIN build_1000 b ON p.k = b.k;
 
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'

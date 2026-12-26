@@ -86,11 +86,6 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
         },
     );
     assert!(host.task_runtime(producer).is_none());
-    assert!(
-        host.capture_receiver_after_removal(&descriptor)
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]
@@ -170,9 +165,4 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
         },
     );
     assert!(host.task_runtime(producer).is_none());
-    assert!(
-        host.capture_receiver_after_removal(&descriptor)
-            .unwrap()
-            .is_none()
-    );
 }

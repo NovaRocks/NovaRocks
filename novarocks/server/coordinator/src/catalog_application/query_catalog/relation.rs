@@ -18,7 +18,6 @@
 //! One exact control planning pin for an ordinary table/view or historical decision.
 
 use super::{CatalogResolutionError, CatalogResolutionResult, ConnectorQueryTableMaterialization};
-use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
@@ -43,112 +42,6 @@ pub struct ConnectorQueryViewMaterialization {
     pub(crate) current: Option<Arc<ConnectorCurrentView>>,
     // Retains the actual observation generation without granting a scan token.
     pub(crate) planning_pin: ConnectorControlPlanningPin,
-}
-
-impl ConnectorQueryViewMaterialization {
-    pub(crate) fn is_materialized(&self) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|view| matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }))
-    }
-
-    /// Bind the public declaration for column resolution only. No storage
-    /// pointer, stored SQL or base table participates in this decision.
-    pub(crate) fn bind_mv_declaration(
-        &self,
-        bindings: &super::super::query_bindings::QueryTableBindingStore,
-    ) -> Result<novarocks_sql::binding::SqlTableBindingId, String> {
-        use super::super::query_bindings::{
-            QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-        };
-        use novarocks_sql::column_value_type::ColumnValueType;
-        use novarocks_sql::planning::catalog::{
-            ConnectorReadTableFacts, materialize_connector_read_table,
-        };
-        let name = &self.definition.identity;
-        let key = QueryTableBindingKey::strict_base(&name.catalog, &name.namespace, &name.table);
-        bindings.resolve_or_insert_with_id(key, |binding| {
-            let columns = self
-                .definition
-                .columns
-                .iter()
-                .map(|column| {
-                    novarocks_catalog_types::schema::ColumnDef::from_value_type(
-                        column.name.to_string(),
-                        column.value_type.clone(),
-                        None,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?;
-            let fields = columns
-                .iter()
-                .map(|column| {
-                    arrow::datatypes::Field::new(
-                        &column.name,
-                        column.data_type.clone(),
-                        column.nullable,
-                    )
-                })
-                .collect::<Vec<_>>();
-            let resolved = materialize_connector_read_table(ConnectorReadTableFacts {
-                catalog: name.catalog.clone(),
-                namespace: name.namespace.clone(),
-                table: name.table.clone(),
-                columns,
-                iceberg_row_lineage_metadata_columns: Vec::new(),
-                binding,
-                selector: ConnectorReadSelector::Current,
-                schema: Arc::new(arrow::datatypes::Schema::new(fields)),
-                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
-            })?
-            .into_resolved_table();
-            Ok(QueryTableBinding {
-                resolved,
-                admission: QueryTableBindingAdmission::Exact(self.planning_pin.clone()),
-                statistics_pin: None,
-                source_metadata: None,
-                scan_materialization: None,
-                mv_target_read: None,
-                write_target_admission: None,
-                frozen_cohort_read: None,
-                frozen_snapshot_materializations: Default::default(),
-                prepared_source_reads: Default::default(),
-            })
-        })
-    }
-}
-
-/// Called after all SELECT checks. Clone the observation before inspecting
-/// its documents so no policy, Connector or I/O runs under the memo lock.
-pub(crate) async fn is_mv_data_read(
-    bindings: &super::super::query_bindings::QueryTableBindingStore,
-    relation: &novarocks_catalog_types::naming::TableIdentity,
-) -> Result<bool, novarocks_sql::compiler::SqlCompileError> {
-    let key = super::super::query_bindings::QueryTableBindingKey::strict_base(
-        &relation.catalog,
-        &relation.namespace,
-        &relation.table,
-    );
-    let observed = bindings
-        .observed_relations
-        .lock()
-        .await
-        .names
-        .get(&key)
-        .and_then(|result| result.as_ref().ok())
-        .cloned();
-    match observed {
-        Some(StatementRelationObservation::View(view)) => Ok(view.is_materialized()),
-        Some(StatementRelationObservation::Table(table)) => {
-            crate::mv::domain::iceberg_guard::is_managed_storage(
-                &table.planning_pin,
-                &table.original,
-                table.context.clone(),
-            )
-        }
-        None => Ok(false),
-    }
 }
 
 pub enum ConnectorQueryRelationMaterialization {
@@ -261,7 +154,6 @@ impl StatementRelationObservations {
 pub(in crate::catalog_application) enum StatementCatalogIo<'a> {
     Async,
     Governed(&'a MvRefreshPreparationIo),
-    Synchronous,
 }
 
 pub(in crate::catalog_application) async fn load_statement_relation(
@@ -591,10 +483,6 @@ async fn capture_statement_relation(
         (StatementCatalogIo::Async, false) => {
             schema::load_coordinator_table_async(metadata.as_ref(), request).await
         }
-        (StatementCatalogIo::Synchronous, true) => metadata
-            .prepare_complete_table_observation_sync(request, None)
-            .and_then(|prepared| create_prepared_table(metadata.as_ref(), prepared, &context)),
-        (StatementCatalogIo::Synchronous, false) => metadata.load_coordinator_table(request),
     };
     match loaded {
         Ok(original) if original.identity == identity => {
@@ -609,45 +497,43 @@ async fn capture_statement_relation(
                 .binding()
                 .view_metadata()
                 .ok_or_else(no_view_capability)?;
-            if !matches!(io, StatementCatalogIo::Synchronous) {
-                let request = ConnectorViewIdentity {
-                    catalog_name: identity.catalog_name.clone(),
-                    namespace: identity.namespace.clone(),
-                    view: identity.table.clone(),
-                };
-                let gate = match io {
-                    StatementCatalogIo::Governed(io) => Some(io),
-                    _ => None,
-                };
-                match observe_public_view(&planning_pin, request, context.clone(), gate).await {
-                    Ok(Some(current)) => {
-                        return project_current_view(current, planning_pin, &identity)
-                            .map(StatementRelationObservation::View);
-                    }
-                    Ok(None) => {
-                        return Err(classify_missing_statement_relation(
-                            need,
-                            io,
-                            &planning_pin,
-                            &identity,
-                            &context,
-                            error,
-                        )
-                        .await);
-                    }
-                    // Connectors with only the ordinary view preparation capability keep it.
-                    Err(error) if error.kind() == ConnectorErrorKind::Unsupported => {}
-                    Err(error) => {
-                        return Err(classify_missing_statement_relation(
-                            need,
-                            io,
-                            &planning_pin,
-                            &identity,
-                            &context,
-                            error,
-                        )
-                        .await);
-                    }
+            let request = ConnectorViewIdentity {
+                catalog_name: identity.catalog_name.clone(),
+                namespace: identity.namespace.clone(),
+                view: identity.table.clone(),
+            };
+            let gate = match io {
+                StatementCatalogIo::Governed(io) => Some(io),
+                _ => None,
+            };
+            match observe_public_view(&planning_pin, request, context.clone(), gate).await {
+                Ok(Some(current)) => {
+                    return project_current_view(current, planning_pin, &identity)
+                        .map(StatementRelationObservation::View);
+                }
+                Ok(None) => {
+                    return Err(classify_missing_statement_relation(
+                        need,
+                        io,
+                        &planning_pin,
+                        &identity,
+                        &context,
+                        error,
+                    )
+                    .await);
+                }
+                // Connectors with only the ordinary view preparation capability keep it.
+                Err(error) if error.kind() == ConnectorErrorKind::Unsupported => {}
+                Err(error) => {
+                    return Err(classify_missing_statement_relation(
+                        need,
+                        io,
+                        &planning_pin,
+                        &identity,
+                        &context,
+                        error,
+                    )
+                    .await);
                 }
             }
             let value = match io {
@@ -655,7 +541,7 @@ async fn capture_statement_relation(
                     io.view_metadata(&planning_pin, identity.clone(), context.clone())
                         .await
                 }
-                direct => {
+                StatementCatalogIo::Async => {
                     let request = ConnectorViewRequest {
                         view: ConnectorViewIdentity {
                             catalog_name: identity.catalog_name.clone(),
@@ -664,14 +550,7 @@ async fn capture_statement_relation(
                         },
                         context: context.clone(),
                     };
-                    match direct {
-                        StatementCatalogIo::Synchronous => {
-                            schema::load_coordinator_view(capability.as_ref(), request)
-                        }
-                        _ => {
-                            schema::load_coordinator_view_async(capability.as_ref(), request).await
-                        }
-                    }
+                    schema::load_coordinator_view_async(capability.as_ref(), request).await
                 }
             };
             match value {
@@ -729,14 +608,13 @@ async fn classify_missing_statement_relation(
     if let Err(error) = crate::connector::validate_request_context_typed(context) {
         return CatalogResolutionError::from_connector(error);
     }
-    let exists = match io {
-        StatementCatalogIo::Synchronous => metadata.namespace_exists(request),
-        _ => metadata.namespace_exists_async(request).await,
-    };
-    match exists.and_then(|exists| {
-        crate::connector::validate_request_context_typed(context)?;
-        Ok(exists)
-    }) {
+    match metadata
+        .namespace_exists_async(request)
+        .await
+        .and_then(|exists| {
+            crate::connector::validate_request_context_typed(context)?;
+            Ok(exists)
+        }) {
         Ok(true) => {
             super::connector_table_resolution_error(error, &identity.namespace, &identity.table)
         }
@@ -799,15 +677,6 @@ impl HeldTableObservation {
                                 .complete_table_observation(&self.original, context.clone())
                                 .await
                         }
-                        StatementCatalogIo::Synchronous => metadata
-                            .prepare_complete_table_observation_sync(
-                                ConnectorTableRequest {
-                                    table: self.original.identity.clone(),
-                                    context: context.clone(),
-                                    resolution: ConnectorTableResolution::StrictBaseTable,
-                                },
-                                Some(&self.original),
-                            ),
                     }
                     .map_err(CatalogResolutionError::from_connector)?;
                     create_prepared_table(metadata.as_ref(), prepared, context)
@@ -1092,16 +961,7 @@ fn load_relation(
     context: ConnectorRequestContext,
     need: &CatalogRelationNeed,
 ) -> CatalogResolutionResult<ConnectorQueryRelationMaterialization> {
-    let bindings = super::super::query_bindings::QueryTableBindingStore::try_new()
-        .map_err(CatalogResolutionError::failed)?;
-    futures::executor::block_on(load_statement_relation(
-        &bindings,
-        controls,
-        context,
-        need,
-        need.version().is_some(),
-        StatementCatalogIo::Synchronous,
-    ))
+    futures::executor::block_on(load_relation_async(controls, context, need))
 }
 
 #[cfg(test)]

@@ -56,23 +56,17 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::EvaluationDemand;
 
-use super::aggregate_fixture::PreparedUnitRecording;
+use super::aggregate_fixture::{PreparedUnitRecording, register};
 use super::family_fixture::{FixtureControl, cell, constant_policy, int64, values};
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
+use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::exchange::test_support::{Fixture, UnitLoopback};
-use crate::runtime::task::io::{ExchangeFrameTransmitter, ExchangeReceiverPort, NoopTaskEventSink};
+use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
 use crate::runtime::task::sink::materialize_compiled_sink;
 
 const SOURCE: FragmentId = FragmentId::new(1);
@@ -613,7 +607,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<L
     )
 }
 
-/// Delivers every encoded frame to the receiver port, as the data plane
+/// Delivers every encoded frame to the receive endpoint, as the data plane
 /// does after its wire hop, and records the rows each frame carried between
 /// each sender and destination instance.
 struct RecordingTransmitter {
@@ -664,7 +658,7 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
@@ -700,19 +694,12 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
     ) {
         self.unit
             .register_unit_demands(destination, entries, stop, activity, done)
-    }
-    fn notify_sender_stopped(
-        &self,
-        destination: &RuntimeEndpoint,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-    ) {
-        self.unit.notify_sender_stopped(destination, stream)
     }
     fn watch_unit_facts(
         &self,
@@ -774,44 +761,6 @@ fn run(
     .join()
     .expect("compiled split fragment runs");
 }
-
-/// The single receiver of `program`, registered for `instance` with
-/// `senders` expected senders.
-fn register(
-    fixture: &Fixture,
-    program: &LocalProgram,
-    instance: UniqueId,
-    sources: &[UniqueId],
-    port: &Arc<dyn ExchangeReceiverPort>,
-) -> ExchangeBindings {
-    let (_, input) = program
-        .exchange_inputs()
-        .iter()
-        .next()
-        .expect("one compiled exchange input");
-    let receiver = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        program,
-        Some(fixture.task(instance)),
-        &ExchangeInputAssignments::new(BTreeMap::from([(
-            receiver,
-            ExchangeInputAssignment::new(NonZeroUsize::new(sources.len()).unwrap()),
-        )])),
-        Arc::clone(port),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers");
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, sources);
-    }
-    bindings
-}
-
 fn destination(
     fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     instance: UniqueId,
@@ -914,16 +863,15 @@ fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Sp
     assert_eq!(partial.graph().profile().pipeline_dop().get(), PARTIAL_DOP);
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = Arc::new(RecordingTransmitter {
         unit: fixture.transport.clone(),
         rows: Mutex::default(),
         recordings: Mutex::default(),
     });
-    let partial_bindings = PARTIAL_FINSTS
-        .map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST], &port));
+    let partial_bindings =
+        PARTIAL_FINSTS.map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST]));
     // Both partial instances send to the one Final.
-    let final_bindings = register(&fixture, &last, FINAL_FINST, &PARTIAL_FINSTS, &port);
+    let final_bindings = register(&fixture, &last, FINAL_FINST, &PARTIAL_FINSTS);
 
     if keys.is_none() {
         assert_limit_pipeline_dop(

@@ -17,6 +17,7 @@
 
 //! One-shot interruptions at ownership transfers. Each belongs to one execution.
 
+use novarocks_logical_execution::input::LogicalInput;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 
@@ -28,30 +29,56 @@ pub(crate) enum Fault {
     HeaderRegistered,
     ReleaseRegistered,
     BeforeRelease,
-    Seal,
     BeforeStatement,
     BeforeEnd,
+    /// The result already failed when End reaches the consumer.
+    EndRefused,
+    /// The consumer itself failed and cannot even publish the failure.
+    ConsumerFailedBeforeEnd,
     AfterEnd,
     EndJob,
     RootAckClaimed,
     Supervisor,
     ActivateJob,
+    /// The collector already owns the Task's stop.
+    StopCollected,
+    /// The collector already owns the readiness credential.
+    ReadyCollected,
+    /// Activation returns an error instead of panicking.
+    RefuseActivation,
     SendBeforeReport,
     SendAfterReport,
     Reader,
     Diagnostic,
     Split,
+    SplitWoken,
+}
+
+/// A writer step that a test input can directly follow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Step {
+    EndSlotReady,
+    EndHandedOff,
 }
 
 #[derive(Default)]
 pub(crate) struct Probe {
+    /// Applied right behind the named step, as later messages of its batch.
+    pub(crate) behind: Mutex<Vec<(Step, LogicalInput)>>,
     pub(crate) scans: std::sync::OnceLock<Box<[novarocks_execution_types::PlanNodeId]>>,
     pub(crate) applied: std::sync::OnceLock<
         tokio::sync::mpsc::UnboundedSender<novarocks_attempt::input::ObservationEvent>,
     >,
     pub(crate) statement_until: std::sync::OnceLock<std::time::Instant>,
     pub(crate) detached: tokio::sync::Notify,
+    /// The writer applied the reader's report that it consumed End.
+    pub(crate) end_consumed: tokio::sync::Notify,
+    /// The split job may fail once the writer has seen the original Task run.
+    pub(crate) split_panic: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) ack_joined: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
+    /// Hold the supervisor's report after an interruption at the End handoff.
+    pub(crate) after_end: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,
 }
@@ -67,6 +94,13 @@ impl Probe {
         pending.pop_front();
         self.fired.lock().push(fault);
         true
+    }
+    pub(crate) fn followers(&self, step: Step) -> Vec<LogicalInput> {
+        self.behind
+            .lock()
+            .extract_if(.., |(at, _)| *at == step)
+            .map(|(_, input)| input)
+            .collect()
     }
     pub(crate) fn stop_at(&self, fault: Fault) {
         if self.take(fault) {

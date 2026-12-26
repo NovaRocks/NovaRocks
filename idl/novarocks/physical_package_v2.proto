@@ -473,15 +473,21 @@ message WindowFrame {
   WindowBound end = 3;
   WindowFrameExclusion exclusion = 4;
 }
+message WindowRangeOffset {
+  optional uint32 boundary_root = 1;
+  optional uint32 comparison_key_root = 2;
+}
 message WindowBound {
-  reserved 2, 4;
-  reserved "preceding_expr_id", "following_expr_id";
+  reserved 2, 4, 6, 7;
+  reserved "preceding_expr_id", "following_expr_id", "preceding", "following";
   oneof kind {
     novarocks.physical_control_v2.Empty unbounded_preceding = 1;
-    novarocks.call_request.ConstantReference preceding = 6;
     novarocks.physical_control_v2.Empty current_row = 3;
-    novarocks.call_request.ConstantReference following = 7;
     novarocks.physical_control_v2.Empty unbounded_following = 5;
+    uint32 preceding_count_root = 8;
+    uint32 following_count_root = 9;
+    WindowRangeOffset preceding_range = 10;
+    WindowRangeOffset following_range = 11;
   }
 }
 enum WindowFrameUnits {
@@ -1148,6 +1154,11 @@ enum ResultValueDomain {
   reserved "RESULT_VALUE_DOMAIN_HLL", "RESULT_VALUE_DOMAIN_BITMAP";
   RESULT_VALUE_DOMAIN_OBJECT = 5;
   RESULT_VALUE_DOMAIN_PERCENTILE = 6;
+  RESULT_VALUE_DOMAIN_HYPER_LOG_LOG = 7;
+  RESULT_VALUE_DOMAIN_Q_DIGEST_BIGINT = 8;
+  RESULT_VALUE_DOMAIN_Q_DIGEST_REAL = 9;
+  RESULT_VALUE_DOMAIN_Q_DIGEST_DOUBLE = 10;
+  RESULT_VALUE_DOMAIN_T_DIGEST = 11;
 }
 
 message FragmentCuts {

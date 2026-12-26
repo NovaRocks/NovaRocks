@@ -129,49 +129,29 @@ impl LogicalExecutionCore {
         attempt.relay_stopping = true;
         self.queue(LogicalEffectBody::Relay(RelayEffect::Stop { activation }));
     }
-    fn drive_read_seal(&mut self) -> Result<(), CoreFault> {
-        use novarocks_execution_types::root_lifetime::RootReadConvergence;
-        let attempt = &mut self.attempt;
-        if !attempt.activated
-            || !attempt.read_owner
-            || attempt.read_seal_issued
-            || attempt.closing.is_none()
-        {
-            return Ok(());
-        }
-        let root = attempt.root.as_ref().ok_or(CoreFault::UnexpectedInput)?;
-        let mut read = RootReadConvergence::new(root.root());
-        let terminated = attempt.read_termination_authorized || self.logical_failure.is_some();
-        let sealed = if terminated {
-            read.seal_terminated()
-        } else {
-            let Some(summary) = self.visibility.end(attempt.activation) else {
-                return Ok(());
-            };
-            if !root.finished() || attempt.relay_end_handoff != Some(summary.end) {
-                return Ok(());
+    /// Whether the nodes can be closed now. A failure or cancellation closes
+    /// them at once. After a normal conclusion the result must first be read to
+    /// its End and the Root must have finished. A relay that failed after the
+    /// success will never read End, so it does not hold the nodes open either.
+    fn may_begin_closing(&self) -> bool {
+        let attempt = &self.attempt;
+        match attempt.closing {
+            None => false,
+            Some(AttemptConvergenceMode::Cleanup) => true,
+            Some(AttemptConvergenceMode::Normal) => {
+                self.start.policy.output == LogicalOutputMode::CompletionOnly
+                    || attempt.read_termination_authorized
+                    || (attempt.root.as_ref().is_some_and(RootControl::finished)
+                        && self
+                            .visibility
+                            .end(attempt.activation)
+                            .is_some_and(|end| attempt.relay_end_handoff == Some(end.end)))
             }
-            read.consume_end(summary.end)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-            read.observe_root_finished();
-            read.seal_normal().map_err(|_| CoreFault::UnexpectedInput)?
-        };
-        attempt.read_seal_issued = true;
-        let activation = attempt.activation;
-        self.queue(LogicalEffectBody::Backend(BackendEffect::SealRootRead {
-            activation,
-            sealed,
-        }));
-        Ok(())
+        }
     }
     fn notify_convergence(&mut self) {
         let cancelled = self.cancellation.map(cancellation_decision);
-        let cut = self
-            .ready
-            .as_ref()
-            .and_then(InternalReady::accepted)
-            .map(|a| a.cut);
-        let retain_diagnostics = self.start.policy.retain_diagnostics;
+        let may_begin = self.may_begin_closing();
         let attempt = &mut self.attempt;
         if !attempt.activated || attempt.closing.is_none() {
             return;
@@ -185,7 +165,7 @@ impl LogicalExecutionCore {
             } else {
                 None
             };
-        let begin = if !attempt.closing_notified && (!attempt.read_owner || attempt.read_sealed) {
+        let begin = if !attempt.closing_notified && may_begin {
             attempt.closing_notified = true;
             Some((attempt.closing.unwrap(), attempt.remote_deadline.unwrap()))
         } else {
@@ -212,8 +192,6 @@ impl LogicalExecutionCore {
                 LogicalToAttemptBody::BeginConvergence {
                     mode,
                     remote_deadline,
-                    computation_ready: cut.filter(|c| c.activation == activation),
-                    retain_diagnostics,
                 },
             );
         }
@@ -225,7 +203,7 @@ impl LogicalExecutionCore {
                 .close_deadline
                 .expect("registry close has its original monotonic bound");
             let attempt = &mut self.attempt;
-            if !attempt.diagnostic_emitted
+            if !attempt.cleanup_complete()
                 && let Some(old) = attempt.remote_deadline
                 && bound < old
             {
@@ -294,8 +272,8 @@ impl LogicalExecutionCore {
             self.drive_root_control();
             return Ok(());
         }
-        // An issued activation can still return a live Root. Its original
-        // result decides whether to seal that reader or retire a dormant owner.
+        // An issued activation can still return a live attempt. Its original
+        // result decides whether to close its nodes or retire a dormant owner.
         if !attempt.activated
             && self.actions.values().any(|action| {
                 !action.result_received
@@ -310,9 +288,9 @@ impl LogicalExecutionCore {
                 tracking_complete: true,
             };
         }
-        self.drive_read_seal()?;
         self.notify_convergence();
-        if self.attempt.read_owner && !self.attempt.read_sealed {
+        // Without an activation there is no node to close and no notification.
+        if self.attempt.activated && !self.attempt.closing_notified {
             return Ok(());
         }
         let reserved = self.fresh_action();
@@ -359,22 +337,6 @@ impl LogicalExecutionCore {
                 return Ok(());
             }
         }
-        let attempt = &mut self.attempt;
-        if !attempt.diagnostic_emitted && attempt.convergence.cleanup_complete(attempt.remote) {
-            attempt.diagnostic_emitted = true;
-            let activation = attempt.activation;
-            let all_node_executions_closed = attempt.remote.closure_confirmed;
-            let runtime_filters = attempt.runtime_filters.clone();
-            let accepted_failure = self.state.accepted_failure().cloned();
-            self.queue(LogicalEffectBody::AttemptLifecycleDiagnostic(Box::new(
-                crate::effect::AttemptLifecycleDiagnostic {
-                    activation,
-                    accepted_failure,
-                    all_node_executions_closed,
-                    runtime_filters,
-                },
-            )));
-        }
         Ok(())
     }
     fn drive_observations(&mut self) {
@@ -391,22 +353,10 @@ impl LogicalExecutionCore {
         let snapshot = ConvergenceSnapshot {
             all_node_executions_closed: attempt.remote.closure_confirmed,
             remote_tracking_ended: attempt.remote.tracking_complete,
-            local_resources_exited: attempt.convergence.cleanup_complete(attempt.remote),
+            local_resources_exited: attempt.cleanup_complete(),
         };
-        let diagnostics_complete =
-            attempt.profile_published || !self.start.policy.retain_diagnostics;
         let ready = self.ready.as_mut().unwrap();
-        let diagnostics = ready.begin_diagnostics(self.now, diagnostics_complete);
-        let convergence = ready.begin_convergence(self.now, snapshot);
-        if diagnostics {
-            self.queue(LogicalEffectBody::Consumer(
-                ConsumerEffect::PublishDiagnostics {
-                    activation: accepted.cut.activation,
-                    deadline: accepted.cut.diagnostic_deadline,
-                },
-            ));
-        }
-        if convergence {
+        if ready.begin_convergence(self.now, snapshot) {
             self.queue(LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishConvergence {
                     activation: accepted.cut.activation,
@@ -420,7 +370,7 @@ impl LogicalExecutionCore {
     fn drive_final(&mut self) {
         if self.state.conclusion().is_none()
             || self.closing_pass
-            || !self.attempt.diagnostic_emitted
+            || !self.attempt.cleanup_complete()
             || !self.actions.is_empty()
             || !self.outbox.is_empty()
         {
@@ -435,9 +385,7 @@ impl LogicalExecutionCore {
             }
         }
         if self.ready.as_ref().is_some_and(|r| {
-            r.accepted().is_some()
-                && (r.diagnostics() != crate::ready::PublicationState::Published
-                    || r.convergence() != crate::ready::PublicationState::Published)
+            r.accepted().is_some() && r.convergence() != crate::ready::PublicationState::Published
         }) {
             return;
         }
@@ -471,7 +419,7 @@ impl LogicalExecutionCore {
     }
     pub(super) fn protocol_join_ready(&self) -> bool {
         self.state.conclusion().is_some()
-            && self.attempt.diagnostic_emitted
+            && self.attempt.cleanup_complete()
             && self.preparation_retired
             && self.stage_released
             && self.owner_completed
@@ -531,7 +479,7 @@ impl LogicalExecutionCore {
             return Err(InvariantViolation::State);
         }
         if self.retirable
-            && (!self.owner_completed || !self.attempt.diagnostic_emitted || !self.ingress_closed)
+            && (!self.owner_completed || !self.attempt.cleanup_complete() || !self.ingress_closed)
         {
             return Err(InvariantViolation::PrematureRetirement);
         }

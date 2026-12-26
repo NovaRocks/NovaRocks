@@ -725,6 +725,19 @@ impl ValueTypeRef {
             })
     }
 
+    /// Opaque SQL values have no equality or ordering even inside rows and arrays.
+    pub fn non_comparable_leaf(&self) -> Option<&'static str> {
+        match self.domain() {
+            Some(ValueLogicalType::JsonPath) => Some("JsonPath"),
+            Some(ValueLogicalType::HyperLogLog) => Some("HyperLogLog"),
+            Some(ValueLogicalType::QDigestBigint) => Some("qdigest(bigint)"),
+            Some(ValueLogicalType::QDigestReal) => Some("qdigest(real)"),
+            Some(ValueLogicalType::QDigestDouble) => Some("qdigest(double)"),
+            Some(ValueLogicalType::TDigest) => Some("tdigest"),
+            _ => (0..self.child_count()).find_map(|i| self.child_type_at(i)?.non_comparable_leaf()),
+        }
+    }
+
     pub fn contains_json_path_leaf(&self) -> bool {
         self.domain() == Some(ValueLogicalType::JsonPath)
             || (0..self.child_count()).any(|index| {

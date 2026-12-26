@@ -426,7 +426,7 @@ impl CoordinatorQueryCompiler {
             )),
         )
         .with_runtime_metadata(self.runtime_metadata.clone())
-        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy, None);
+        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy);
         #[cfg(test)]
         let owners = {
             let mut observed = owners;
@@ -462,11 +462,9 @@ pub(crate) fn explain_detail_mode(
     match detail {
         ExplainDetail::Normal => (ExplainLevel::Normal, false),
         ExplainDetail::Verbose => (ExplainLevel::Verbose, false),
-        ExplainDetail::Costs => (ExplainLevel::Costs, false),
         ExplainDetail::Contract => (ExplainLevel::Contract, false),
         ExplainDetail::Logical => (ExplainLevel::Normal, true),
         ExplainDetail::LogicalVerbose => (ExplainLevel::Verbose, true),
-        ExplainDetail::LogicalCosts => (ExplainLevel::Costs, true),
     }
 }
 
@@ -477,7 +475,7 @@ pub(super) struct ExplainInput {
 
 enum ExplainInputMode {
     SessionDetail,
-    Analyze,
+    Analyze { verbose: bool },
 }
 
 impl ExplainInput {
@@ -488,15 +486,15 @@ impl ExplainInput {
         }
     }
 
-    pub(super) fn analyze(query: Box<Query>) -> Self {
+    pub(super) fn analyze(query: Box<Query>, verbose: bool) -> Self {
         Self {
             query,
-            mode: ExplainInputMode::Analyze,
+            mode: ExplainInputMode::Analyze { verbose },
         }
     }
 
     pub(super) fn is_analyze(&self) -> bool {
-        matches!(self.mode, ExplainInputMode::Analyze)
+        matches!(self.mode, ExplainInputMode::Analyze { .. })
     }
 
     fn display(
@@ -505,7 +503,7 @@ impl ExplainInput {
     ) -> (ExplainLevel, bool) {
         match self.mode {
             ExplainInputMode::SessionDetail => explain_detail_mode(detail),
-            ExplainInputMode::Analyze => (ExplainLevel::Analyze, false),
+            ExplainInputMode::Analyze { verbose } => (ExplainLevel::Analyze { verbose }, false),
         }
     }
 }

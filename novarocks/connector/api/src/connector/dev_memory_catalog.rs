@@ -228,6 +228,8 @@ fn iceberg_key(key: &str) -> Option<&'static str> {
         "iceberg.add-files-procedure.enabled" => Some("iceberg.add-files-procedure.enabled"),
         "iceberg.max-partitions-per-writer" => Some("iceberg.max-partitions-per-writer"),
         "iceberg.target-max-file-size" => Some("iceberg.target-max-file-size"),
+        "iceberg.planning-threads" => Some("iceberg.planning-threads"),
+        "iceberg.split-manager-threads" => Some("iceberg.split-manager-threads"),
         "iceberg.expire-snapshots.min-retention" => Some("iceberg.expire-snapshots.min-retention"),
         "iceberg.remove-orphan-files.min-retention" => {
             Some("iceberg.remove-orphan-files.min-retention")
@@ -285,6 +287,7 @@ fn canonical_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
             value.trim().parse::<i32>().is_ok_and(|rows| rows > 0)
         }
         "iceberg.target-max-file-size" => target_file_size_literal(value),
+        "iceberg.planning-threads" | "iceberg.split-manager-threads" => thread_count_literal(value),
         "parquet.max-read-block-size" => {
             parse_airlift_data_size(value, || Ok(()), |_, _| ()).is_ok()
         }
@@ -334,6 +337,18 @@ fn uncredentialed_warehouse(value: &str) -> bool {
                 }
         }
         Err(_) => !value.contains("://"),
+    }
+}
+
+/// A count, or a multiple of the coordinator's cores such as `2C`. The
+/// connector checks the product, because only it knows the cores.
+fn thread_count_literal(value: &str) -> bool {
+    match value.strip_suffix('C') {
+        Some(multiplier) => multiplier
+            .trim()
+            .parse::<i32>()
+            .is_ok_and(|multiplier| multiplier > 0),
+        None => value.parse::<i32>().is_ok_and(|threads| threads >= 0),
     }
 }
 
@@ -522,6 +537,28 @@ mod tests {
             .unwrap_err();
             assert_eq!(error, expected);
             assert!(!error.to_string().contains(value));
+        }
+    }
+
+    #[test]
+    fn manifest_read_concurrency_accepts_counts_and_core_multiples() {
+        for key in ["iceberg.planning-threads", "iceberg.split-manager-threads"] {
+            let canonical = |value| {
+                canonical_dev_memory_catalog_properties(
+                    &iceberg(),
+                    [
+                        (ICEBERG_TYPE, "rest"),
+                        (REST_URI, "http://catalog.example"),
+                        (key, value),
+                    ],
+                )
+            };
+            for value in ["0", "16", "2C"] {
+                assert!(canonical(value).is_ok(), "{key}={value}");
+            }
+            for value in ["-1", "0C", "2c", "many"] {
+                assert_eq!(canonical(value).unwrap_err(), Error::InvalidValue(key));
+            }
         }
     }
 

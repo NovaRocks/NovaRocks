@@ -55,6 +55,7 @@ use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
 use crate::iceberg::spec::Type;
 use crate::manifest::{DataFileWithStats, extract_data_files_with_requested_average_sizes_at};
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
+use crate::read_snapshot::ObservationSource;
 use crate::statistics_ancestry::{AncestorNdvObservation, observe_ancestor_ndv_from_metadata};
 use crate::statistics_codec::{statistics_data_version, statistics_metric_column};
 #[path = "statistics/async_publication.rs"]
@@ -297,7 +298,6 @@ impl StatisticsReader for IcebergMetadata {
             // happened to measure, and letting its absence blank them out was how a
             // table with no Puffin ended up with no statistics at all.
             let table_for_files = physical.table.clone();
-            let control = request.context.clone();
             let average_size_columns = request
                 .metrics
                 .metrics()
@@ -310,7 +310,10 @@ impl StatisticsReader for IcebergMetadata {
             let files_result = extract_data_files_with_requested_average_sizes_at(
                 &table_for_files,
                 snapshot_id,
-                &control,
+                ObservationSource::Request {
+                    context: &request.context,
+                    jobs: self.runtime().planning_manifest_jobs(),
+                },
                 &average_size_columns,
             )
             .await;

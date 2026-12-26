@@ -210,7 +210,7 @@ SET TIME ZONE 'UTC';
 | UPDATE、DELETE、MERGE INTO、TRUNCATE TABLE | [变更数据](../connectors/iceberg/dml.md)。UPDATE 与 MERGE 要求 V3。没有 WHERE 的 DELETE 和 TRUNCATE 影响整个目标。 |
 | CREATE BRANCH、DROP BRANCH | [分支写入](../connectors/iceberg/branches-and-tags.md)。可用 `CREATE BRANCH dev IN TABLE t`。列举引用请查[元数据表](../connectors/iceberg/metadata-tables.md)，SHOW BRANCHES 和 FAST FORWARD 不支持。 |
 | CREATE VIEW、ALTER VIEW、SHOW CREATE VIEW、DROP VIEW | 缺省为 SECURITY DEFINER。用 SET AUTHORIZATION 更换所有者，切换模式用 CREATE OR REPLACE VIEW。普通视图不支持 ALTER VIEW RENAME 或 REFRESH。 |
-| CREATE、REFRESH、ALTER、DROP MATERIALIZED VIEW | [创建与刷新](../connectors/iceberg/materialized-views.md)。ALTER 的重命名、属性设置受定义和 Catalog 限制，不提供通用 ALTER MATERIALIZED VIEW EXECUTE。 |
+| CREATE、REFRESH、ALTER、DROP MATERIALIZED VIEW | [创建与刷新](../connectors/iceberg/materialized-views.md)。刷新从执行用户开始检查源对象权限。SET AUTHORIZATION 可更换所有者，不改变刷新身份。ALTER 的重命名、属性设置受定义和 Catalog 限制，不提供通用 ALTER MATERIALIZED VIEW EXECUTE。 |
 | COMMENT ON | 可对 TABLE、COLUMN 和 MATERIALIZED VIEW 注释，如 `COMMENT ON TABLE lake.demo_shop.sales IS 'demo'`。不支持普通 VIEW。 |
 | CREATE CATALOG、DROP CATALOG | [开发构建动态目录](../configuration/catalogs.md#开发动态目录)专用。发布构建部署角色文件。DROP CATALOG 不支持 CASCADE。 |
 | CALL | 只调用已注册的过程。例如 `CALL system.runtime.kill_query('查询ID')` 会中止目标，请限于自己有权停止的查询。部分维护任务有特定入口，见[物化视图运维](../administration/mv-management-continuation.md)。 |

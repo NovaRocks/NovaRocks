@@ -29,14 +29,14 @@ under the License.
 
 coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 worker。每个 Task 单独接管。
 收到 Release 或 Abort 确认表示该参与已封闭，不能据此判断所有工作都已退出。
-最终计数来自实际停止的 Task。运行时过滤器信息只在有需求、关闭已确认和计数齐备时按参与读取一次。
+最终计数来自实际停止的 Task。运行时过滤器信息只在有需求、关闭已确认和计数齐备时按参与短读，暂时没有得到回答时会在期限内重试。
 原语句可以先归还许可。统计缺项不会按零填充，迟到的详情也不改写已发布的终页。
 
 在各角色的 `config.properties` 中按需设置以下时长。使用默认值时无需显式添加。
 
 | 角色 | 属性 | 默认值 | 起算条件 |
 |---|---|---|---|
-| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。状态订阅从本轮首次失败起算，清理从首次清理决定起另计同长窗口 |
+| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。状态订阅和结果读取各从本轮首次失败起算，清理从首次清理决定起另计同长窗口，`EXPLAIN ANALYZE` 等待最终统计也以这个窗口为限 |
 | worker | `task.client.timeout` | `2m` | 没有有效订阅时，从断流和最近有效访问两者较晚的时刻起算 |
 | worker | `task.info.max-age` | `5m` | 对应终态信息首次记入，重放和读取不续期 |
 
@@ -65,6 +65,18 @@ coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 
 升级前保存原版本程序和各角色整套目录，按[升级集群](lifecycle.md#升级集群)切换。
 回退时先停止新请求并排空原查询，再整体恢复匹配的旧程序、角色配置和对应版本监控。
 核对各 worker 重新登记、清单和就绪状态，再恢复流量。避免混用两版角色或重放提交结果未知的写入。
+
+## 读取结果时 BE 断开
+
+负责返回结果的 BE 短暂断网时，FE 按 `query.remote-task.max-error-duration` 重试读取。恢复后查询继续，
+FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failures` 和 `elapsed_ms` 是本次中断的失败次数和时长。
+窗口期满仍未恢复时，查询按最后一次失败报错。
+
+| 错误名 | 含义 |
+|---|---|
+| `REMOTE_HOST_GONE` | 连接断开或被拒绝，BE 换了进程，或原来的执行已不在该 BE 上 |
+| `PAGE_TRANSPORT_TIMEOUT` | 读取一直超时 |
+| `PAGE_TRANSPORT_ERROR` | 其他传输错误。认证被拒绝也报这个错误，但不重试 |
 
 ## 查询详情与历史
 

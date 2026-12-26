@@ -41,7 +41,6 @@ use crate::dml::attempt::{
     DmlPublicationFinalization,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::task_execution::blocking_io::ConnectorSourceCloseResult;
 
 pub(crate) struct DeleteCommitInput {
     pub(crate) kernel: DmlExecutionKernel,
@@ -56,7 +55,6 @@ pub(crate) struct DeleteCommitInput {
 impl DeleteCommitInput {
     pub(crate) fn run(
         original: &mut Self,
-        _: &ConnectorSourceCloseResult<'_>,
     ) -> Option<Result<StatementCommandCompletion, QueryServiceError>> {
         Some(original.execute())
     }

@@ -411,10 +411,8 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::RunAttempt { activation: a })
         | LogicalEffectBody::Relay(RelayEffect::Start { activation: a }) if a == activation)));
-    // The absent read runtime cannot manufacture a close operation or a
-    // Backend exit. The existing terminal cut still belongs to this activation.
-    assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: a, .. }) if a == activation)));
+    // The absent read runtime cannot manufacture a Backend exit. The existing
+    // terminal cut still belongs to this activation.
     let cut = f.take(|body| matches!(body,
         LogicalEffectBody::Backend(BackendEffect::RecordTerminalCut { activation: a, .. }) if *a == activation));
     f.ack(cut.action, ActionResult::Backend(BackendFact::Applied));
@@ -430,7 +428,6 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         body: AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: Some(RemoteClosure::AllClosed),
-            lifecycle_runtime_filters: None,
         },
     })));
     let resolve = f.take(|body| matches!(body,
@@ -494,7 +491,7 @@ fn activation_cannot_start_protocol_before_running_work_registration() {
 }
 
 #[test]
-fn cancelled_registration_seals_the_original_reader_without_inventing_an_obligation() {
+fn cancelled_registration_closes_the_attempt_without_inventing_an_obligation() {
     for activation_first in [false, true] {
         let mut f = Fixture::new(LogicalOutputMode::ResultStream);
         f.send(LogicalInput::Started);
@@ -538,7 +535,6 @@ fn cancelled_registration_seals_the_original_reader_without_inventing_an_obligat
             e.body,
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )));
-        f.acknowledge_original_read_close(activation(1));
         f.all_closed();
         assert_eq!(
             f.core.facts().failure(),
@@ -560,4 +556,74 @@ fn cancelled_registration_seals_the_original_reader_without_inventing_an_obligat
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )));
     }
+}
+
+#[test]
+fn a_query_failure_closes_the_nodes_while_the_relay_is_still_reading() {
+    let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+    f.begin();
+    f.port(AttemptToLogicalBody::RootStatus(Box::new(
+        novarocks_coordination_types::AttemptRootProjection {
+            status: TaskStatus::try_new(
+                root(1),
+                TaskStatusVersion::new(4).unwrap(),
+                TaskState::Running,
+                None,
+                TaskOutputFacts::new(true),
+            )
+            .unwrap(),
+            failure: novarocks_coordination_types::AttemptRootFailure::None,
+        },
+    )));
+    let relay = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
+    f.port(AttemptToLogicalBody::AttemptTerminal(
+        AttemptTerminal::Failed(original_failure("a node failed behind a blocked read")),
+    ));
+    assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
+    assert!(f.began_closing());
+    assert!(
+        f.effects
+            .iter()
+            .any(|e| matches!(e.body, LogicalEffectBody::Relay(RelayEffect::Stop { .. })))
+    );
+    f.port(AttemptToLogicalBody::ConvergenceProgress {
+        closure: Some(RemoteClosure::AllClosed),
+        local_exited: true,
+    });
+    let resolve = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+        )
+    });
+    f.ack(
+        resolve.action,
+        ActionResult::Governance(GovernanceFact::ObligationResolved {
+            activation: activation(1),
+        }),
+    );
+    let finish = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        )
+    });
+    f.ack(finish.action, ActionResult::Backend(BackendFact::Applied));
+    let run = f.run.take().unwrap();
+    f.ack(
+        run,
+        ActionResult::Backend(BackendFact::RunCompleted {
+            activation: activation(1),
+        }),
+    );
+    // Only the end of the whole execution waits for the reader itself.
+    assert!(!f.core.facts().attempt().cleanup_complete);
+    f.ack(
+        relay.action,
+        ActionResult::Relay(RelayFact::Stopped {
+            activation: activation(1),
+            all_deliveries_settled: true,
+        }),
+    );
+    assert!(f.core.facts().attempt().cleanup_complete);
 }

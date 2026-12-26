@@ -21,9 +21,24 @@ use super::logical::infrastructure;
 use super::*;
 use crate::task_execution::send::{PreparedSendBatch, job::SendJob};
 use novarocks_attempt::{
-    effect::{DispatchBatch, EffectBody as Effect, OperationIntent, Publication, PumpKind},
+    effect::{DispatchBatch, EffectBody as Effect, OperationIntent, Publication},
     input::WithdrawalOutcome,
 };
+
+/// Runs a slow or foreign destructor away from the coordination thread.
+pub(super) fn dispose(
+    jobs: &mut Jobs,
+    output: &mut VecDeque<Request>,
+    drop: impl FnOnce() + Send + 'static,
+) {
+    jobs.disposals += 1;
+    output.push_back(Request {
+        key: JobKey::Dispose,
+        work: Work::Blocking(Box::new(drop)),
+        control: false,
+        closing: true,
+    });
+}
 
 impl Writer {
     fn request(
@@ -44,13 +59,7 @@ impl Writer {
     }
 
     pub(in crate::coordination) fn dispose(&mut self, drop: impl FnOnce() + Send + 'static) {
-        self.jobs.disposals += 1;
-        self.output.jobs.push_back(Request {
-            key: JobKey::Dispose,
-            work: Work::Blocking(Box::new(drop)),
-            control: false,
-            closing: true,
-        });
+        dispose(&mut self.jobs, &mut self.output.jobs, drop);
     }
 
     fn send(&mut self, id: AttemptActionId, batch: DispatchBatch) -> Result {
@@ -151,6 +160,7 @@ impl Writer {
             Effect::CloseObservations => {
                 self.observations_closed = true;
                 self.counter = None;
+                self.collector = None;
                 self.reception.close_all();
             }
             Effect::OpenSubscription(request) => {
@@ -194,43 +204,10 @@ impl Writer {
                 }
                 self.fact(fact)?;
             }
-            Effect::StartPump {
-                pump,
-                kind: PumpKind::SplitAssignment,
-            } => {
-                let split = self
-                    .active()
-                    .split
-                    .as_ref()
-                    .expect("split assignment was prepared")
-                    .clone();
-                if !self.stopped {
-                    self.request(
-                        id,
-                        AttemptJob::Split(pump),
-                        Work::Future(Box::pin(async move {
-                            split
-                                .run(
-                                    id,
-                                    Arc::new(move |event| sender.emit(Message::Supply(id, event))),
-                                )
-                                .await;
-                        })),
-                        false,
-                        false,
-                    );
-                }
-            }
-            Effect::StartPump {
-                kind: PumpKind::DynamicFilters,
-                ..
-            } => {}
+            // Its reads arrive as their own effects.
+            Effect::StartPump { .. } => {}
             Effect::StopPump { pump } => {
-                let active = self.active();
-                if let Some(split) = &active.split {
-                    split.request_stop();
-                }
-                if let Some(filters) = &active.filters
+                if let Some(filters) = &self.active().filters
                     && filters.reference() == pump
                 {
                     filters.close();
@@ -273,90 +250,45 @@ impl Writer {
                     .filters
                     .clone()
                     .expect("prepared dynamic filters");
+                let inquiries = match &self.active().split {
+                    Some(splits) => splits.open_inquiries(),
+                    None => Vec::new(),
+                };
                 self.request(
                     id,
                     AttemptJob::AdmitFilter(request, task),
                     Work::Blocking(Box::new(move || {
-                        let result = filters.admit(id, request, task, version, feedback);
+                        let result =
+                            filters.admit(id, request, task, version, feedback, &inquiries);
                         sender.emit(Message::Filter(id, Box::new(result)));
                     })),
                     false,
                     false,
                 );
             }
-            Effect::CollectNodeExecutionInfo {
-                request,
-                node_execution,
-                deadline,
-            } => {
-                let reads = self.active().diagnostics.clone();
-                self.request(
-                    id,
-                    AttemptJob::NodeInfo(request, node_execution),
-                    Work::Future(Box::pin(async move {
-                        let fact = reads.read_node(id, request, node_execution, deadline).await;
-                        sender.emit(Message::Diagnostic(id, Box::new(fact)));
-                    })),
-                    false,
-                    true,
-                );
-            }
-            Effect::CollectDiagnostics {
-                request,
-                task,
-                stop_version,
-                deadline,
-            } => {
-                let reads = self.active().diagnostics.clone();
-                self.request(
-                    id,
-                    AttemptJob::TaskInfo(request, task),
-                    Work::Future(Box::pin(async move {
-                        let fact = reads
-                            .read_task(id, request, task, stop_version, deadline)
-                            .await;
-                        sender.emit(Message::Diagnostic(id, Box::new(fact)));
-                    })),
-                    false,
-                    true,
-                );
-            }
-            Effect::DisposeDiagnosticInfo { information, .. } => {
-                let info = self.active().diagnostics.discard_information(information);
-                self.dispose(move || drop(info));
-            }
             Effect::ReleaseCreationPayload { task, payload } => {
                 let original = self.active().payloads.take(task, payload);
                 self.dispose(move || drop(original));
             }
-            Effect::Publish(Publication::Diagnostics(cut)) => {
-                let job = self.active().publications.prepare_profile(id, cut);
-                self.request(
-                    id,
-                    AttemptJob::Profile,
-                    Work::Blocking(Box::new(move || {
-                        sender.emit(Message::Profile(id, Box::new(job.run())));
-                    })),
-                    false,
-                    true,
-                );
-            }
+            Effect::Publish(Publication::Node(fact)) => self.collect(CollectorInput::Node(fact)),
             Effect::Publish(publication) => {
                 let result = self.active().publications.publish(id, &publication);
+                // The statement row must know the stop before its details arrive.
+                if let Publication::Counter(fact) = publication
+                    && result.cause.is_none()
+                {
+                    #[cfg(test)]
+                    let stopped = matches!(
+                        fact,
+                        novarocks_coordination_types::CounterObservation::Stopped(_)
+                    );
+                    self.collect(CollectorInput::Counter(fact));
+                    #[cfg(test)]
+                    if stopped {
+                        self.slot.probe.stop_at(Fault::StopCollected);
+                    }
+                }
                 self.published(result)?;
-            }
-            notice @ (Effect::PumpSplitProgress { .. }
-            | Effect::PumpUpdateAdmitted { .. }
-            | Effect::PumpOperationReleased { .. }
-            | Effect::PumpOperationSettled { .. }) => {
-                self.active()
-                    .split
-                    .as_ref()
-                    .expect("split notice requires assignment")
-                    .apply_notice(&notice)
-                    .map_err(|error| {
-                        QueryExecutionError::from_execution(error.preparation_input())
-                    })?;
             }
         }
         Ok(())

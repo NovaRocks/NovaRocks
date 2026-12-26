@@ -5,7 +5,7 @@ domain: [provider-spi, distributed-query-lifecycle, crate-boundary, table-mainte
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0190, ADR-0196, ADR-0321]
+partially-superseded-by: [ADR-0190, ADR-0196, ADR-0321, ADR-0408]
 partially-supersedes:
   - id: ADR-0118
     scope: "Unified Transaction and late SDK TableCommit carrier; provider-private catalog ownership and operation admission remain active"
@@ -38,6 +38,8 @@ code-anchors:
 外部变更已经发出后，语句取消、同步桥接错误、慢响应、缓存安装或对象构造失败都不能证明提交没有发生。多个适配器各自推断结果，会让同一请求同时成为“可以清理”和“可能已发布”，也会使维护重试、跨 generation 的 ref 保护及物理回收依赖不同的事实。
 
 ## 裁决
+
+[ADR-0408](ADR-0408-reclaim-expired-iceberg-files-by-physical-reference.md) 更新了第 4 条的回收期限和第 7 条的物理文件保护、逐个检查与新鲜度窗口。提交核实和收尾的独立期限保持不变。
 
 1. **一个会话权威。** REST generation 的 Provider 自有 HTTP/auth/session owner 成功建立一份配置 binding 并冻结路由、认证来源和能力；失败的初始化 attempt 退出后可开启新的初始化，不残留失败 binding。普通读取、受控发布、凭证取得共用该会话事实；生产 Provider 和 Server 的 normal/build 依赖闭包禁止 REST SDK，dev 互操作对照允许。HMS 保留 SDK 读取且始终拒绝变更。ADR-0175 的认证头唯一写者、公共路由上下文、服务端属性不覆盖认证和脱敏规则继续有效。
 2. **冻结请求先于外发。** namespace/table/view 和数据、ref、维护发布均先完成准入、语义验证、请求编码及归属计划。已有表冻结原 incarnation UUID 和必要 CAS，不能通过重新加载填补缺失身份。每次 attempt 的幂等 key、请求摘要和基线准确绑定；重准备保留固定操作意图、评价时间和 plan digest，但使用新的 attempt、请求和 key。

@@ -256,6 +256,8 @@ fn resolve_leaf(
             (ValueKind::Temporal(temporal), temporal.carrier())
         }
         "varbinary" => (ValueKind::Binary, Binary),
+        "hyperloglog" => (ValueKind::Nominal(ValueLogicalType::HyperLogLog), Binary),
+        "tdigest" => (ValueKind::Nominal(ValueLogicalType::TDigest), Binary),
         "jsonpath" => (ValueKind::Nominal(ValueLogicalType::JsonPath), LargeBinary),
         "json" => (ValueKind::Nominal(ValueLogicalType::Json), LargeBinary),
         "number" => (ValueKind::Nominal(ValueLogicalType::Number), LargeBinary),
@@ -327,7 +329,25 @@ fn resolve_leaf(
             }
             return Ok(scalar(Decimal128(precision as u8, scale as i8)));
         }
-        "ipaddress" | "hyperloglog" | "p4hyperloglog" | "qdigest" | "tdigest" => {
+        "qdigest" => {
+            let [ast::DataTypeParameter::Type(parameter)] = arguments else {
+                return Err(invalid(span, "qdigest requires exactly one type parameter"));
+            };
+            let ast::TypeKind::Generic(input) = &parameter.data_type.kind else {
+                return Err(invalid(span, "qdigest requires bigint, real, or double"));
+            };
+            if !input.arguments.is_empty() {
+                return Err(invalid(span, "qdigest requires bigint, real, or double"));
+            }
+            let domain = match input.name.value.to_ascii_lowercase().as_str() {
+                "bigint" => ValueLogicalType::QDigestBigint,
+                "real" => ValueLogicalType::QDigestReal,
+                "double" | "double precision" => ValueLogicalType::QDigestDouble,
+                _ => return Err(invalid(span, "qdigest requires bigint, real, or double")),
+            };
+            return Ok((ValueKind::Nominal(domain), Binary));
+        }
+        "ipaddress" | "p4hyperloglog" => {
             return Err(unsupported(
                 span,
                 format!("SQL type {name} is not supported"),
