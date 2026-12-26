@@ -32,6 +32,39 @@ use novarocks_scalar_types::{
     TypedValueBinding,
 };
 
+/// Remaining value checks after layout and selection bounds have been established.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequiredValueCheck {
+    None,
+    TopLevel,
+    Complete,
+}
+
+/// Ordinary flat carriers have no reachable children or encoded addresses.
+/// A semantic leaf alone does not establish that its actual array is flat.
+pub fn required_value_check(source: &ArrayRef, binding: &TypedValueBinding) -> RequiredValueCheck {
+    use novarocks_scalar_types::ValueKind;
+    let ty = source.data_type();
+    let value = binding.value_type();
+    let flat = ty.is_primitive() || ty.is_string() || ty.is_binary() || *ty == DataType::Boolean;
+    if !flat
+        || !matches!(
+            value.kind(),
+            ValueKind::Scalar(_)
+                | ValueKind::Temporal(_)
+                | ValueKind::String
+                | ValueKind::BoundedCharacter(_)
+                | ValueKind::Binary
+        )
+    {
+        RequiredValueCheck::Complete
+    } else if value.nullable() {
+        RequiredValueCheck::None
+    } else {
+        RequiredValueCheck::TopLevel
+    }
+}
+
 /// Validate original encoded keys independently of materialization, then enforce
 /// required values only under active ancestors. No metadata authors semantics,
 /// no decoded wrapper is needed, and inactive NULL keys are never dereferenced.

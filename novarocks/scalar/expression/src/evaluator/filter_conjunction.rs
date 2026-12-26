@@ -15,15 +15,96 @@
 // specific language governing permissions and limitations
 // under the License.
 //! One ordered Filter/Scan conjunct consumer over the actual original root sites.
-//! The expression evaluator and BooleanRows remain their sole existing authors.
-use super::boolean_region::BooleanRows;
+//! Direct slot predicates and general Boolean roots share one live selection.
+mod live_rows;
+use super::boolean_region::{boolean_values, decision};
 use super::*;
+use arrow::array::Array;
+use live_rows::LiveRows;
 use novarocks_scalar_types::EvaluationDemand;
 
 pub struct CompiledFilterConjunctionInstance {
-    roots: Vec<CompiledExpressionInstance>,
+    roots: Vec<FilterRoot>,
     failed: bool,
 }
+struct FilterRoot {
+    instance: CompiledExpressionInstance,
+    columns: Arc<InputColumnProjection>,
+    direct: Option<usize>,
+}
+
+fn direct_presence(program: &CompiledExprSet, root: &crate::CompiledRoot) -> Option<usize> {
+    if !matches!(
+        program.definitions().node(root.definition)?.kind(),
+        StaticExprKind::IsNotNull(_)
+    ) {
+        return None;
+    }
+    let uses = program.control_flow().uses();
+    let [child] = uses.get(&root.use_id)?.arguments.as_ref() else {
+        return None;
+    };
+    let definition = uses.get(child)?.definition;
+    if !matches!(
+        program.definitions().node(definition)?.kind(),
+        StaticExprKind::Input
+    ) {
+        return None;
+    }
+    input_ordinal(program, root.scope, *child)
+}
+
+// Logical NULL may require an address lookup even for a semantic leaf.
+fn physical_validity(ty: &DataType) -> bool {
+    !matches!(
+        ty,
+        DataType::Null
+            | DataType::Union(..)
+            | DataType::RunEndEncoded(..)
+            | DataType::Dictionary(..)
+    )
+}
+
+impl FilterRoot {
+    fn apply_direct(
+        &self,
+        input: FrameInput<'_>,
+        live: &mut LiveRows<'_>,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<bool, KernelFailure> {
+        let Some(ordinal) = self.direct else {
+            return Ok(false);
+        };
+        let layout = self
+            .instance
+            .program
+            .scope(self.instance.input)
+            .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
+        check_structure(input, layout, work)?;
+        check_columns(input, self.columns.ordinals().iter().copied(), work)?;
+        let array = input
+            .original_column(ordinal)
+            .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+        let ty = layout
+            .ordinal_type(ordinal)
+            .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+        work.step()?;
+        let check = required_value_check(array, ty.typed_binding());
+        if check == RequiredValueCheck::Complete || !physical_validity(array.data_type()) {
+            return Ok(false);
+        }
+        if let Some(nulls) = array.nulls() {
+            live.apply(nulls, check == RequiredValueCheck::TopLevel, work)?;
+        }
+        Ok(true)
+    }
+}
+
+enum FilterOutput {
+    Mask(ArrayRef),
+    RowError(RootOrdinal, RowDataError),
+}
+
 fn same_input_scope(
     left: &crate::ScopeLayout,
     right: &crate::ScopeLayout,
@@ -102,12 +183,23 @@ impl CompiledFilterConjunctionInstance {
                         "Filter predicate is not its original physical Boolean",
                     ));
                 }
-                let instance = CompiledExpressionInstance::try_new_with_allocator(
+                let mut referenced = BTreeSet::new();
+                let mut instance = CompiledExpressionInstance::prepare(
                     Arc::clone(program),
                     site,
-                    work.control,
-                    allocator.clone(),
+                    Some(&mut referenced),
+                    &mut work,
                 )?;
+                instance.allocator = allocator.clone();
+                let mut ordinals = Vec::with_capacity(referenced.len());
+                for ordinal in referenced {
+                    work.step()?;
+                    ordinals.push(ordinal);
+                }
+                let columns = Arc::new(InputColumnProjection::from_owned(
+                    ordinals,
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                ));
                 if program.scopes().is_empty() {
                     return Err(invalid("Filter predicate has no original input port"));
                 }
@@ -123,7 +215,11 @@ impl CompiledFilterConjunctionInstance {
                 } else {
                     actual_input = Some(input);
                 }
-                roots.push(instance);
+                roots.push(FilterRoot {
+                    instance,
+                    columns,
+                    direct: direct_presence(program, root),
+                });
                 work.step()?;
             }
             Ok(Self {
@@ -134,67 +230,66 @@ impl CompiledFilterConjunctionInstance {
         work.finish(result)
     }
     #[cfg(test)]
-    pub(crate) fn constructed_root_call_instances(&self, predicate: usize) -> usize {
-        self.roots[predicate].instances.len()
+    pub(super) fn direct_ordinal(&self, predicate: usize) -> Option<usize> {
+        self.roots[predicate].direct
     }
-    fn evaluate_once<'a, R>(
+
+    #[cfg(test)]
+    pub(super) fn has_instance(&self, predicate: usize, id: ExpressionUseId) -> bool {
+        self.roots[predicate].instance.instances.contains_key(&id)
+    }
+    #[cfg(test)]
+    pub(super) fn root_columns(&self, predicate: usize) -> &[usize] {
+        self.roots[predicate].columns.ordinals()
+    }
+    #[cfg(test)]
+    pub(crate) fn constructed_root_call_instances(&self, predicate: usize) -> usize {
+        self.roots[predicate].instance.instances.len()
+    }
+    fn evaluate_once<R>(
         &mut self,
         input: FrameInput<'_>,
-        selection: Selection<'a>,
+        selection: Selection<'_>,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<(SelectedValues<'a>, Box<[RootOrdinal]>), ExprEvaluationFailure<R>> {
+    ) -> Result<FilterOutput, ExprEvaluationFailure<R>> {
         if input.num_rows() != selection.batch_rows() {
             return Err(invalid("Filter selection differs from its actual batch").into());
         }
-        let mut boolean = BooleanRows::new(selection.len(), work)?;
-        let mut terminal = BTreeMap::new();
-        let mut origins = BTreeMap::new();
-        let mut remaining = Vec::with_capacity(selection.len());
-        for ordinal in 0..selection.len() {
-            remaining.push(ordinal);
-            work.step()?;
-        }
+        let mut live = LiveRows::new(selection);
+        let mut first_error: Option<(RootOrdinal, RowDataError)> = None;
         for root in &mut self.roots {
-            if remaining.is_empty() {
-                if selection.is_empty() {
-                    // A zero-row invocation validates the entire original port,
-                    // but the existing Frame enters no child/kernel constructor.
-                    let output = root
-                        .evaluate_input_controlled::<R>(
-                            input,
-                            selection,
-                            selection,
-                            novarocks_functions::ScalarInvocationActivation::ValidateOnly,
-                            work.control,
-                            work.scalar_host
-                                .as_deref_mut()
-                                .expect("Filter lends its scalar host"),
-                            false,
-                        )?
-                        .ordinary()?;
-                    work.flush()?;
-                    drop(output);
-                    work.flush()?;
-                    continue;
+            if live.is_empty() {
+                if !selection.is_empty() {
+                    break;
                 }
-                break;
-            }
-            let mut batch_rows = Vec::with_capacity(remaining.len());
-            for &parent in &remaining {
-                batch_rows.push(
-                    selection
-                        .row(parent)
-                        .ok_or_else(|| internal("Filter surviving ordinal has no batch row"))?,
-                );
+                // Empty on entry still requires a complete port for every root.
+                let layout = root
+                    .instance
+                    .program
+                    .scope(root.instance.input)
+                    .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
+                check_structure(input, layout, work)?;
+                check_columns(input, root.columns.ordinals().iter().copied(), work)?;
                 work.step()?;
+                continue;
             }
-            let actual_selection =
-                Selection::try_sparse_observed(input.num_rows(), &batch_rows, || work.step())?;
+            if root.apply_direct(input, &mut live, work)? {
+                continue;
+            }
+            let map = live.demand(work)?;
+            let demand = match &map {
+                None => selection,
+                Some(map) => {
+                    Selection::try_sparse_observed(input.num_rows(), &map.rows, || work.step())?
+                }
+            };
+            work.flush()?;
             let output = root
+                .instance
                 .evaluate_input_controlled::<R>(
-                    input,
+                    input.for_filter(&root.columns),
                     selection,
-                    actual_selection,
+                    demand,
                     novarocks_functions::ScalarInvocationActivation::Activated,
                     work.control,
                     work.scalar_host
@@ -203,43 +298,42 @@ impl CompiledFilterConjunctionInstance {
                     false,
                 )?
                 .ordinary()?;
-            for error in output.errors() {
-                let parent = *remaining.get(error.selected_ordinal()).ok_or_else(|| {
-                    internal("Filter child error ordinal is outside its actual selection")
-                })?;
-                origins.entry(parent).or_insert(root.root);
+            let values = boolean_values(&output)?;
+            let mut errors = output.errors().iter().peekable();
+            for ordinal in 0..demand.len() {
+                let parent = map.as_ref().map_or(ordinal, |map| map.parents[ordinal]);
+                if let Some(error) = errors.next_if(|err| err.selected_ordinal() == ordinal) {
+                    // The first error in original row order wins across roots.
+                    if first_error
+                        .as_ref()
+                        .is_none_or(|(_, prior)| parent < prior.selected_ordinal())
+                    {
+                        first_error =
+                            Some((root.instance.root, error.with_selected_ordinal(parent)));
+                    }
+                    live.reject(parent, work)?;
+                } else {
+                    let value = values.is_valid(ordinal).then(|| values.value(ordinal));
+                    if decision(
+                        value,
+                        ControlShape::Conjunction,
+                        EvaluationDemand::TruthOnly,
+                    )
+                    .is_some()
+                    {
+                        live.reject(parent, work)?;
+                    }
+                }
                 work.step()?;
             }
-            remaining = boolean.consume(
-                &output,
-                &remaining,
-                ControlShape::Conjunction,
-                EvaluationDemand::TruthOnly,
-                &mut terminal,
-                work,
-            )?;
             work.flush()?;
             drop(output);
             work.flush()?;
         }
-        let (values, errors) = boolean.finish(
-            ControlShape::Conjunction,
-            EvaluationDemand::TruthOnly,
-            terminal,
-            work,
-        )?;
-        let mut sites = Vec::with_capacity(errors.len());
-        for error in errors.iter() {
-            sites.push(
-                *origins.get(&error.selected_ordinal()).ok_or_else(|| {
-                    internal("required Filter error lost its original source site")
-                })?,
-            );
-            work.step()?;
+        if let Some((site, error)) = first_error {
+            return Ok(FilterOutput::RowError(site, error));
         }
-        let selected = SelectedValues::try_new(selection, &DataType::Boolean, values, errors)
-            .map_err(|_| internal("Filter conjunction produced invalid selected values"))?;
-        Ok((selected, sites.into_boxed_slice()))
+        Ok(FilterOutput::Mask(live.finish(work)?))
     }
     /// Public error publication occurs only after the complete legal region.
     /// It preserves the original predicate site and actual batch-row mapping.
@@ -270,20 +364,16 @@ impl CompiledFilterConjunctionInstance {
             self.evaluate_once::<R>(input, selection, &mut work)
         })();
         let result = work.finish_evaluation(result);
-        let result = result.and_then(|(selected, sites)| {
-            let (selection, values, errors) = selected.into_parts();
-            if let Some(error) = errors.into_vec().into_iter().next() {
-                let site = *sites
-                    .first()
-                    .ok_or_else(|| internal("required Filter error has no source site"))?;
-                return Err(RequiredExpressionRowError::try_new(site, selection, error)?.into());
+        let result = result.and_then(|output| match output {
+            FilterOutput::RowError(site, error) => {
+                Err(RequiredExpressionRowError::try_new(site, selection, error)?.into())
             }
-            Ok(values)
+            FilterOutput::Mask(values) => Ok(values),
         });
         if result.is_err() {
             self.failed = true;
             for root in &mut self.roots {
-                root.clear_dictionary_cache();
+                root.instance.clear_dictionary_cache();
             }
         }
         result
