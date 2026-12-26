@@ -233,3 +233,45 @@ fn map_payload_is_legal_but_no_ordering_port_accepts_a_map_key() {
         assert!(error.message().contains("orderable"), "{sql}: {error}");
     }
 }
+
+#[test]
+fn window_ordering_reuses_only_the_matching_null_position() {
+    for (inner, sorts) in [("ASC NULLS FIRST", 1), ("ASC", 2)] {
+        let source = compile(&format!(
+            "SELECT sum(k) OVER (ORDER BY a ASC NULLS FIRST ROWS UNBOUNDED PRECEDING)
+             FROM (SELECT a, k FROM fixture.source ORDER BY a {inner}) t"
+        ));
+        let actual: Vec<_> = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .filter_map(|node| match &node.kind {
+                NodeKind::Sort { order_by, .. } => Some(order_by[0].null_ordering),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actual.len(), sorts, "{inner}: {actual:?}");
+        assert!(actual.contains(&NullOrdering::First));
+        assert_eq!(actual.contains(&NullOrdering::Last), sorts == 2);
+    }
+}
+
+#[test]
+fn opposite_hidden_keys_have_distinct_inputs_and_only_selected_outputs() {
+    let source = compile(
+        "SELECT a, dense_rank() OVER (ORDER BY a + 1), dense_rank() OVER (ORDER BY 0 - a)
+        FROM fixture.source ORDER BY a + 1",
+    );
+    assert_eq!(source.plan().result_port().unwrap().fields.len(), 3);
+    let keys: Vec<_> = source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values())
+        .filter(|node| matches!(&node.kind, NodeKind::Window(_)))
+        .map(|node| node.required_inputs[0].ordering[0].value)
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+}
