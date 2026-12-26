@@ -54,7 +54,10 @@ def validate_development(data):
     data = dict(data)
     if 'work_disk' in data:
         disk = data.pop('work_disk')
-        fields(disk, ('zone_id', 'category', 'performance_level', 'size_gib', 'snapshots'), 'work_disk')
+        keys = ('zone_id', 'category', 'performance_level', 'size_gib', 'snapshots')
+        if isinstance(disk, dict) and 'snapshot_image' in disk:
+            keys += ('snapshot_image',)
+        fields(disk, keys, 'work_disk')
         positive(disk['size_gib'], 'work_disk.size_gib')
         if (not isinstance(disk['zone_id'], str) or not isinstance(data.get('region'), str)
                 or not re.fullmatch(re.escape(data['region']) + r'-[a-z0-9]+', disk['zone_id'])
@@ -106,8 +109,16 @@ def validate_development(data):
         raise ValueError('template mode must be cold or prebaked')
     if (template['mode'] == 'cold') != (template['image_id'] == data['base_image_id']):
         raise ValueError('cold requires the official base image and prebaked requires a derived image')
-    if disk and disk['snapshots'] and template['mode'] != 'prebaked':
-        raise ValueError('work_disk.snapshots requires a prebaked image with verified build tools')
+    if disk and disk['snapshots']:
+        if template['mode'] != 'prebaked':
+            raise ValueError('work_disk.snapshots requires a prebaked image with verified build tools')
+        image = disk.get('snapshot_image')
+        fields(image, ('image_id', 'preparation_sha', 'home', 'build_tools'), 'work_disk.snapshot_image')
+        if (image['image_id'] != template['image_id'] or image['preparation_sha'] != data['preparation_sha']
+                or not isinstance(image['build_tools'], dict) or not image['build_tools']):
+            raise ValueError('snapshot build tools must match the configured image and preparation commit')
+    elif disk and 'snapshot_image' in disk:
+        raise ValueError('work_disk.snapshot_image requires snapshot reuse')
     ssh = data['ssh']
     if not isinstance(ssh, dict) or not {'user', 'home'} <= set(ssh):
         raise ValueError('ssh requires a development account and its absolute home')

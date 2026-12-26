@@ -7,7 +7,7 @@ supersedes: []
 superseded-by: null
 partially-superseded-by:
   - id: ADR-0405
-    scope: "Rule 2 and its empty-disk and release assumptions for independent work disks. Image contents and qualification remain."
+    scope: "Rules 2 and 3 for independent work disks. Retain the disk and launch the configured image without requiring a qualification report."
     link: "ADR-0405-retain-development-work-disks-and-publish-verified-builds.md"
 date: 2026-12-04
 provenance:

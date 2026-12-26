@@ -74,14 +74,25 @@ def verify_work_disk(requested, disks):
     return disk
 
 
-def captured_image(ecs, region, candidate):
-    system_tools(candidate)
-    rows = ecs.call('DescribeImages', RegionId=region, ImageId=candidate['image_id'],
+def image_mappings(ecs, region, image_id):
+    rows = ecs.call('DescribeImages', RegionId=region, ImageId=image_id,
                     ImageOwnerAlias='self')['Images']['Image']
     if (len(rows) != 1 or tuple(rows[0].get(k) for k in ('ImageId', 'ImageOwnerAlias', 'Architecture', 'Status'))
-            != (candidate['image_id'], 'self', 'x86_64', 'Available')):
+            != (image_id, 'self', 'x86_64', 'Available')):
         raise ValueError('image is not the available self-owned amd64 capture')
-    mappings = rows[0]['DiskDeviceMappings']['DiskDeviceMapping']
+    return rows[0]['DiskDeviceMappings']['DiskDeviceMapping']
+
+
+def system_image(ecs, region, image_id, size):
+    mappings = image_mappings(ecs, region, image_id)
+    if (len(mappings) != 1 or mappings[0].get('Type') != 'system'
+            or not 0 < int(mappings[0]['Size']) <= size):
+        raise ValueError('independent work disks require a system-only image that fits the template')
+
+
+def captured_image(ecs, region, candidate):
+    system_tools(candidate)
+    mappings = image_mappings(ecs, region, candidate['image_id'])
     disks = candidate['disks']
     if (sum(d.get('Type') == 'system' for d in disks) != 1 or any(d.get('Type') not in ('system', 'data') for d in disks)
             or len({d['Device'] for d in disks}) != len(disks) or len({d['SnapshotId'] for d in disks}) != len(disks)

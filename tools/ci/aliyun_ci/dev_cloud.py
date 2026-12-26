@@ -184,11 +184,11 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
     if builder:
         opening['storage_layout'] = image_binding.SYSTEM_TOOLS
     elif settings:
-        if opening['template']['mode'] == 'prebaked':
+        if qualifier:
             key = image_binding.target_root(config, opening['template']) + '/binding.json'
             bound = optional(oss, key)
             if not bound or bound.get('data_disks') != [] or bound.get('storage_layout') != image_binding.SYSTEM_TOOLS:
-                raise ValueError('independent disk requires a qualified system-only image binding')
+                raise ValueError('qualification requires a system-only image binding')
             opening['image_binding'] = bound
         opening['disk_owner'] = number
         opening['record_build'] = True
@@ -198,9 +198,7 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, 
             from .instance import dev_build
             if not source or not re.fullmatch('[0-9a-f]{40}', sha or '') or ecs is None:
                 raise ValueError('snapshot selection requires the committed candidate and ECS inventory')
-            image = optional(oss, image_binding.image_root(config, opening['template']['image_id']) + '/candidate.json')
-            if not image or image_binding.digest(image) != opening['image_binding']['candidate_sha256']:
-                raise ValueError('snapshot lookup requires the original bound development image')
+            image = settings['snapshot_image']
             compatibility = dev_build.candidate(source, sha, image, opening['ssh']['home'])
             selection = dev_snapshot.select(config, ecs, compatibility, data_disk_size_gib or settings['size_gib'])
             if (closed and selection['source'] == 'snapshot'
@@ -272,6 +270,7 @@ def validate_launch(config, ecs, oss, opening):
     region, template = opening['region'], opening['template']
     launch = template_data(ecs, region, template)
     bound = opening.get('image_binding')
+    direct = 'disk_owner' in opening and template['mode'] == 'prebaked' and not opening['qualify']
     if 'compute_zone' in opening:
         dev_disk.validate_template(launch, opening)
     elif 'work_disk' in opening:
@@ -280,12 +279,14 @@ def validate_launch(config, ecs, oss, opening):
             raise ValueError('work disk no longer matches the original fixed template selection')
     allowed_images = ((None, '', bound['template_image_id']) if bound else
                       (None, '', opening['base_image_id']) if template['mode'] == 'cold' else (template['image_id'],))
-    if launch.get('ImageId') not in allowed_images or launch.get('RamRoleName') not in (None, '', opening['role_name']):
+    if ((not direct and launch.get('ImageId') not in allowed_images)
+            or launch.get('RamRoleName') not in (None, '', opening['role_name'])):
         raise ValueError('launch template image or instance role differs')
     overrides = launch_parameters(opening)
     # A temporary on-demand request keeps the original numeric spot template intact.
     if any(launch.get(key) not in (None, '', value) for key, value in overrides.items()
-           if not (bound and key in ('ImageId','DataDisk'))
+           if not (direct and key == 'ImageId')
+           and not (bound and key in ('ImageId','DataDisk'))
            and not (key == 'SpotStrategy' and value == 'NoSpot' and 'compute_zone' in opening)):
         raise ValueError('explicit development bindings conflict with the fixed template')
     groups = launch.get('SecurityGroupIds', {})
@@ -297,6 +298,23 @@ def validate_launch(config, ecs, oss, opening):
     if not (opening['ssh'].get('transport') == 'workbench' or opening['ssh'].get('public_key')
             or overrides.get('KeyPairName') or launch.get('KeyPairName') or launch.get('UserData')):
         raise ValueError('bind an SSH public_key_file, regional key pair or trusted SSH bootstrap before allocation')
+    if direct:
+        image_binding.system_image(ecs, region, template['image_id'], launch['SystemDisk.Size'])
+    else:
+        validate_template_image(config, ecs, oss, opening, launch)
+    fields = ('ImageId', 'InstanceType', 'ZoneId', 'VSwitchId', 'SecurityGroupId', 'RamRoleName',
+              'SystemDisk', 'SystemDisk.Size', 'SystemDisk.Category', 'SystemDisk.PerformanceLevel',
+              'SystemDisk.DeleteWithInstance', 'DataDisks', 'VpcId', 'SpotStrategy', 'SpotDuration', 'InstanceChargeType', 'InternetMaxBandwidthOut')
+    if 'compute_zone' in opening:
+        fields += ('SecurityGroupIds',)
+    return {'template_id': template['id'], 'template_version': template['version'],
+            'launch': {k: launch[k] for k in fields if k in launch}, 'overrides': overrides, 'base_image_id': opening['base_image_id']}
+
+
+def validate_template_image(config, ecs, oss, opening, launch):
+    """Validate cold installs, explicit qualification and template-attached storage."""
+    region, template = opening['region'], opening['template']
+    bound = opening.get('image_binding')
     official = {opening['base_image_id']} - {None}
     if bound:
         root = image_binding.target_root(config, template)
@@ -319,18 +337,11 @@ def validate_launch(config, ecs, oss, opening):
                 or images[0].get('ImageFamily') != 'acs:ubuntu_24_04_x64'):
             raise ValueError('base image is not the official Ubuntu 24.04 x86_64 release')
     if template['mode'] == 'prebaked' and not opening['qualify']:
-        # Existing warm templates embedded the custom image and its snapshots directly.
+        # Legacy templates restore their own attached data disks.
         root = image_binding.target_root(config, template) if bound else image_binding.image_root(config, template['image_id'])
         key = root + '/qualified.json'
         release = optional(oss, key)
         image_binding.verify_release(config, release, template, opening['base_image_id'], opening['preparation_sha'], bound)
-    fields = ('ImageId', 'InstanceType', 'ZoneId', 'VSwitchId', 'SecurityGroupId', 'RamRoleName',
-              'SystemDisk', 'SystemDisk.Size', 'SystemDisk.Category', 'SystemDisk.PerformanceLevel',
-              'SystemDisk.DeleteWithInstance', 'DataDisks', 'VpcId', 'SpotStrategy', 'SpotDuration', 'InstanceChargeType', 'InternetMaxBandwidthOut')
-    if 'compute_zone' in opening:
-        fields += ('SecurityGroupIds',)
-    return {'template_id': template['id'], 'template_version': template['version'],
-            'launch': {k: launch[k] for k in fields if k in launch}, 'overrides': overrides, 'base_image_id': opening['base_image_id']}
 
 
 def launch_parameters(opening):
@@ -339,6 +350,8 @@ def launch_parameters(opening):
     overrides = {'RamRoleName': opening['role_name'], **{fields[k]: v for k, v in opening['launch_overrides'].items()}}
     if opening['template']['mode'] == 'cold':
         overrides['ImageId'] = opening['base_image_id']
+    elif 'disk_owner' in opening:
+        overrides['ImageId'] = opening['template']['image_id']
     elif bound := opening.get('image_binding'):
         overrides['ImageId'] = bound['image_id']
         if bound['data_disks']:

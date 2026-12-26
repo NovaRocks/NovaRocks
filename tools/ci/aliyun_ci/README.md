@@ -37,7 +37,9 @@ local `deploy render/plan/apply/check` 仅管理独立安全组和实例执行�
 
 ## Ubuntu 24.04 OSS 开发任务的工作盘
 
-新部署见 `config.dev.example.json`。计算模板只带系统盘。控制端先记录原始 UUID 和创盘请求，再核对独立盘 ID，随后启动并挂载，要求 `DeleteWithInstance=false`。工作盘容纳固定 checkout、编译产物、依赖缓存和各轮证据。省略 `--data-disk-size-gib` 时采用 `work_disk.size_gib`。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
+新部署见 `config.dev.example.json`。计算模板只带系统盘。独立工作盘部署设置 `template.mode=prebaked`，由 `template.image_id` 指定实际启动镜像。控制端通过 ECS 核对该镜像，首次申请和换机均不读取 OSS 镜像记录。`dev-image qualify` 可独立运行。任务记录和测试数据仍使用 OSS。
+
+控制端先记录原始 UUID 和创盘请求，再核对独立盘 ID，随后启动并挂载，要求 `DeleteWithInstance=false`。工作盘容纳固定 checkout、编译产物、依赖缓存和各轮证据。省略 `--data-disk-size-gib` 时采用 `work_disk.size_gib`。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
 
 ```bash
 cd tools/ci
@@ -46,11 +48,11 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
   --data-disk-size-gib 80
 ```
 
-需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。改变独立盘容量需新任务。原机断线先 `dev-status --task "$task" --follow`，确认已释放后 `dev-resume --task "$task"` 按原盘接回现场。普通关闭在受管回归仍活动时返回占用，只有退出、清理和归档已核实才正常卸载。分别回查实例释放和原盘保留，保留盘继续计费。受管输入和凭据边界见[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#受管运行)。旧版双盘镜像继续按原数据快照恢复。
+需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量可共用同一镜像和模板版本。控制端将容量写入任务尝试记录，之后各轮可省略该参数。改变独立盘容量需新任务。原机断线先 `dev-status --task "$task" --follow`，确认已释放后 `dev-resume --task "$task"` 按原盘接回现场。普通关闭在受管回归仍活动时返回占用，只有退出、清理和归档已核实才正常卸载。分别回查实例释放和原盘保留，保留盘继续计费。受管输入和凭据边界见[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#受管运行)。旧版双盘镜像继续按原数据快照恢复。
 
 ### 复用已发布的编译快照
 
-预制镜像仅提供系统工具及默认 CI 的 OSS 服务输入。北京 F 区独立计算模板 `lt-2ze35zyxh9agmeeoynic` 固定第 1 版。开启 `work_disk.snapshots` 后，新任务按工具链、目标、路径和构建配置选键内最新基线。没有匹配项或容量明确不足时用空盘。已有任务固定原盘 ID。每次新构建保护各键的最新基线，只清理可确认闲置的旧快照。重连不重复清理。编译器换代会隔离旧增量目录。
+预制镜像仅提供系统工具及默认 CI 的 OSS 服务输入。北京 F 区独立计算模板 `lt-2ze35zyxh9agmeeoynic` 固定第 1 版。按[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#镜像资格与编译快照)启用 `work_disk.snapshots` 并从制镜回执填入 `work_disk.snapshot_image` 后，新任务按工具链、目标、路径和构建配置选键内最新基线。没有匹配项或容量明确不足时用空盘。已有任务固定原盘 ID。每次新构建保护各键的最新基线，只清理可确认闲置的旧快照。重连不重复清理。编译器换代会隔离旧增量目录。
 
 `dev-snapshot-publish` 接受受管轮次或手动构建回执。先估算并单独授权，再用整理盘离线重放、发布盘封存和试创盘验证。所有临时盘独立保留并计费。用 `dev-snapshot-status --request-id "$request_id"` 回查，删盘另需逐 ID 授权。详见[命令、权限和收费边界](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#镜像资格与编译快照)和 [ADR-0405](../../../docs/adr/ADR-0405-retain-development-work-disks-and-publish-verified-builds.md)。
 

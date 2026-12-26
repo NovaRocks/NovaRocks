@@ -43,6 +43,12 @@ def compatibility(channel='1.100.1', home='/home/ubuntu', linker='ld'):
                                dict(channel=channel, profile={'incremental': True}, command=build.COMMAND))
 
 
+def enable_snapshots(data):
+    image = dict(image_id=data['template']['image_id'], preparation_sha=data['preparation_sha'],
+                 home=data['ssh']['home'], build_tools=compatibility()['fields']['tools'])
+    data['work_disk'].update(snapshots=True, snapshot_image=image)
+
+
 def native(tags):
     return {'Tag': [dict(TagKey=key, TagValue=value) for key, value in tags.items()]}
 
@@ -99,7 +105,7 @@ class SnapshotTest(unittest.TestCase):
     def setUp(self):
         data = example()
         data['template'].update(mode='prebaked', image_id='m-proven')
-        data['work_disk']['snapshots'] = True
+        enable_snapshots(data)
         self.cfg = validate_config(data)
         self.ecs = ECS(self.cfg)
         self.first = compatibility()

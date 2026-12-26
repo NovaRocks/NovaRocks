@@ -450,7 +450,7 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
                 extra, timeline, guest_factory, now, sleep, build_preparation):
     task, sha = opening['task'], manifest['sha']
     if test == 'regression' and ('disk_owner' not in opening or opening['template']['mode'] != 'prebaked'):
-        raise ValueError('regression requires a qualified system image on independent storage')
+        raise ValueError('regression requires a prebaked system image on independent storage')
     saved = None
     if 'disk_owner' in opening:
         saved = cloud.optional(oss, cloud.attempt_root(config, opening) + '/instance.json')

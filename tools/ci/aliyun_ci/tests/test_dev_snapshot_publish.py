@@ -31,7 +31,7 @@ from aliyun_ci.lifecycle import tags_of
 from aliyun_ci.plan import timestamp
 from aliyun_ci.ports import APIError
 from aliyun_ci.sdk import rpc_parameters
-from .test_dev_snapshot import ECS, compatibility, example, native, VOLUME
+from .test_dev_snapshot import ECS, compatibility, enable_snapshots, example, native, VOLUME
 
 
 REQUEST = 'build-example'
@@ -190,7 +190,7 @@ class PublicationTest(unittest.TestCase):
     def setUp(self):
         data = example()
         data['template'].update(mode='prebaked', image_id='m-proven')
-        data['work_disk']['snapshots'] = True
+        enable_snapshots(data)
         self.config = validate_config(data)
         self.ecs = Compute(self.config)
         self.source = dict(instance_id='i-source', request_id=REQUEST, build_record='/home/ubuntu/build.json',

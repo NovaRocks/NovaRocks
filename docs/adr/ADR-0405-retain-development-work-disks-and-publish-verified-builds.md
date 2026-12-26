@@ -7,7 +7,7 @@ supersedes: []
 superseded-by: null
 partially-supersedes:
   - id: ADR-0299
-    scope: "Rule 2 and its empty-disk and release assumptions for independent work disks. Image contents and qualification remain."
+    scope: "Rules 2 and 3 for independent work disks. Retain the disk and launch the configured image without requiring a qualification report."
     link: "ADR-0299-separate-development-images-from-task-work-disks.md"
 date: 2026-12-26
 provenance:
@@ -28,7 +28,7 @@ code-anchors:
 
 | 对象 | 识别依据 | 可以恢复的内容 |
 |---|---|---|
-| 系统镜像 | 镜像、数字模板版本、准备提交和资格记录 | 安装在固定路径的工具和默认测试服务镜像 |
+| 系统镜像 | 部署指定的镜像 ID、数字模板版本和准备提交 | 安装在固定路径的工具和默认测试服务镜像 |
 | 计算尝试 | 任务名、尝试号、申请 token 和实例 ID | OSS 原轮次、派发及退出记录 |
 | 任务工作盘 | 可用区、云盘 ID、设备序列号、ext4 UUID 和账户 | 已落盘的文件、Git 状态、依赖、编译目录和任务材料 |
 | 已发布快照 | 部署、仓库、构建兼容键、快照 ID 和盘内清单 | 经核实的源码和构建输入输出，供新任务独立创盘 |
@@ -49,6 +49,7 @@ Cargo 依据文件时间、依赖图和工具链判断哪些单元需要重编�
 3. **发布只接受已验证构建。** 将成功编译绑定到源码、工具和原工作盘。按清单将文件送入独立整理盘，以开发账户在隔离环境中补编并复验。保留同代可信增量目录，换代隔离旧目录。用独立发布盘封存，卸载脱离后拍快照。试创盘只读核实通过并脱离后才写入和回查发布标签。各类盘都单独核算，删盘逐 ID 授权。
 4. **按键独立选盘。** 新任务显式启用后，按固定路径、编译工具、目标和构建参数选兼容键内最新的已发布基线。创建时间相同按快照 ID 排序。保留每个键的基线，只尝试普通删除已核实空闲的较旧快照。清理失败与测试结论分列。已有申请沿用原选择。
 5. **明确拒绝才能重新选择。** 仅当创盘明确报告所选快照已消失，且能排除本次盘和实例已创建，才按原尝试封存未启动记录。新尝试重新选盘和生成 token。结果未知时按原请求查证。
+6. **独立盘开发机直接使用指定镜像。** 控制端通过 ECS 核对镜像可用性、架构及系统盘布局，按配置传入镜像 ID，换机沿用任务记录。镜像验证可单独执行，启动无需读取 OSS 上的镜像记录。任务记录和测试对象仍使用 OSS。选用编译快照时，部署配置携带制镜时观察到的工具版本，来宾核对盘内清单和实际环境。
 
 ## 接受的妥协（诚实记录）
 
