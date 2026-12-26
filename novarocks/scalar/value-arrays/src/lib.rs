@@ -59,6 +59,7 @@ pub mod storage;
 pub mod decode;
 
 pub mod hash_eq;
+pub mod ordered;
 
 pub mod compact;
 

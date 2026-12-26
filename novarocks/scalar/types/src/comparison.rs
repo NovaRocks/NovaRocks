@@ -128,6 +128,33 @@ fn key_leaf_in_relation(
     Ok(Some(leaf))
 }
 
+/// Ordering depends on the full declaration, including children that a
+/// particular input batch might never reach (for example, an empty ARRAY).
+pub fn is_orderable_observed<E>(
+    ty: &ValueTypeRef,
+    mut observe: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    fn visit<E>(
+        ty: &ValueTypeRef,
+        observe: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        observe(1)?;
+        match key_leaf(ty) {
+            Ok(Some(_)) => return Ok(true),
+            Err(_) => return Ok(false),
+            Ok(None) if matches!(ty.kind(), ValueKind::Map { .. }) => return Ok(false),
+            Ok(None) => {}
+        }
+        for index in 0..ty.child_count() {
+            if !visit(ty.child_type_at(index).expect("declared child"), observe)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    visit(ty, &mut observe)
+}
+
 impl KeyRelation {
     /// Validate the entire typed domain independently of any sampled values.
     /// The nested result keeps capability refusal separate from caller control.

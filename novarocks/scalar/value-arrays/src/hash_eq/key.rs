@@ -46,6 +46,7 @@ use crate::{
 };
 
 mod canonical;
+pub(crate) mod order;
 mod probe;
 mod retained;
 pub use canonical::{KeyWriter, VariantLeafWriter};
