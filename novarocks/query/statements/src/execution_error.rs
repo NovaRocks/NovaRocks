@@ -173,6 +173,11 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator) {
             K::QueryQueueFull
+        } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_workload_control::NON_POSITIVE_QUERY_PRIORITY
+            && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
+            && matches!(self.site(), ExecutionFailureSite::Coordinator) {
+            K::NonPositiveQueryPriority
         } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
@@ -508,6 +513,7 @@ pub enum SqlExecutionErrorKind {
     Unsupported,
     ResourceExhausted,
     QueryQueueFull,
+    NonPositiveQueryPriority,
     ExceededGlobalMemoryLimit,
     ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
@@ -545,6 +551,9 @@ impl SqlExecutionErrorDescriptor {
             UnsupportedCompiledShape => ("UnsupportedCompiledShape", 1105, "HY000"),
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
+            NonPositiveQueryPriority => {
+                ("query.execution.non_positive_query_priority", 1105, "HY000")
+            }
             QueryQueueFull => ("query.execution.query_queue_full", 1041, "HY000"),
             ExceededGlobalMemoryLimit => (
                 "query.execution.exceeded_global_memory_limit",
@@ -611,6 +620,8 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::QueryQueueFull).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NonPositiveQueryPriority)
+        .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededGlobalMemoryLimit)
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ClusterOutOfMemory).descriptor,
@@ -653,6 +664,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         Unsupported,
         ResourceExhausted,
         QueryQueueFull,
+        NonPositiveQueryPriority,
         ExceededGlobalMemoryLimit,
         ClusterOutOfMemory,
         ExceededLocalMemoryLimit,

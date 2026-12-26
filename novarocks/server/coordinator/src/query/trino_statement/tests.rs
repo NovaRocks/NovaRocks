@@ -44,10 +44,7 @@ pub(in crate::query) async fn execute(
     session: &Arc<CoordinatorQuerySession>,
     sql: &str,
 ) -> Result<(), QueryServiceError> {
-    let (output, terminal) = session
-        .execute_trino_one_statement(Arc::from(sql))
-        .await?
-        .into_parts();
+    let (output, terminal) = session.execute_trino_one_statement(sql).await?.into_parts();
     let result = match output {
         StatementResult::GovernedCompletion(result) => {
             let (_, mut owner) = result.into_parts();
@@ -279,6 +276,204 @@ async fn denied_statement_never_reaches_the_connector_or_the_mutation_owner() {
                     matches!(call, Call::Catalog(catalog, _) if catalog == "lake")
                 });
                 assert!(checked, "{sql}");
+            }
+        },
+    )
+    .await;
+}
+
+fn finish_rejected_statement(
+    outcome: Result<QuerySessionStatement, QueryServiceError>,
+) -> QueryServiceError {
+    match outcome {
+        Err(error) => error,
+        Ok(result) => {
+            let (output, terminal) = result.into_parts();
+            let StatementResult::GovernedError(failed) = output else {
+                panic!("statement unexpectedly succeeded");
+            };
+            let (error, mut owner) = failed.into_parts();
+            let _ = owner.fail();
+            terminal.complete();
+            error
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type() {
+    use novarocks_access_control::SystemAction;
+    use novarocks_query::session_value::{PreparedStatementDefinition, PreparedStatementSnapshot};
+    use novarocks_resource_group_types::QueryType;
+
+    crate::server::with_statement_service(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, workload, request| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            let snapshot = PreparedStatementSnapshot::new(vec![(
+                "p".into(),
+                PreparedStatementDefinition::new(Arc::from(
+                    "WITH SESSION query_priority = 7 SELECT 1",
+                )),
+            )])
+            .unwrap();
+            for raw in [
+                "EXECUTE p",
+                "EXECUTE p  ",
+                "EXECUTE p\n",
+                "/* original */ WITH SESSION query_priority = 7 SELECT 1;  ",
+                "EXECUTE IMMEDIATE 'WITH SESSION query_priority = ? SELECT 1' USING 7",
+            ] {
+                let policy = Arc::new(TestPolicy::default());
+                policy.decide(|_, call| match call {
+                    Call::System(SystemAction::SetSystemSessionProperty(_)) => {
+                        Err(AccessError::Denied("assignment".into()))
+                    }
+                    _ => Ok(()),
+                });
+                let (id, identity, value) = request(&service.query_control, "alice").into_parts();
+                let input = StatementSessionRequest::new(
+                    id,
+                    identity,
+                    value.with_prepared_statements(snapshot.clone()),
+                    policy,
+                );
+                let session = service.open_coordinator_statement_session(input).unwrap();
+                let error = finish_rejected_statement(session.execute_statement(raw).await);
+                assert_eq!(
+                    error.kind(),
+                    QueryServiceErrorKind::PermissionDenied,
+                    "{raw:?} {error:?}"
+                );
+                assert_eq!(
+                    *session.selected_queries.lock().unwrap(),
+                    [(raw.to_owned(), Some(QueryType::Select))]
+                );
+                session.close();
+            }
+            let session = service
+                .open_coordinator_statement_session(request(&service.query_control, "alice"))
+                .unwrap();
+            assert!(session.execute_statement("EXECUTE missing").await.is_err());
+            assert!(session.selected_queries.lock().unwrap().is_empty());
+            session.close();
+            assert_eq!(workload.snapshot().admitted_queries, 0);
+            assert_eq!(workload.snapshot().queued_queries, 0);
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claimed_query_property_authorization_cancels_before_queue() {
+    use novarocks_access_control::SystemAction;
+    use novarocks_query::query_control::{
+        ClientQueryConclusion, ClientQueryStart, ClientQueryTime, ManagementCancellationRequest,
+    };
+    crate::server::with_statement_service(
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            ..Default::default()
+        },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, workload, request| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            let control = &service.query_control;
+            for (sql, blocked) in [
+                ("WITH SESSION query_priority = 7 SELECT 1", "query_priority"),
+                (
+                    "WITH SESSION query_priority = 7, novarocks_pipeline_dop = 2 SELECT 1",
+                    "novarocks_pipeline_dop",
+                ),
+            ] {
+                let policy = Arc::new(TestPolicy::default());
+                let (id, identity, value) = request(control, "alice").into_parts();
+                let registration = control
+                    .register_client_query(
+                        id.clone(),
+                        identity.clone(),
+                        None,
+                        None,
+                        ClientQueryTime::now(),
+                    )
+                    .unwrap();
+                let ClientQueryStart::Claimed(claim) =
+                    control.claim_client_query(&registration, ClientQueryTime::now())
+                else {
+                    panic!("original claim missing");
+                };
+                let input =
+                    StatementSessionRequest::new(id.clone(), identity, value, policy.clone())
+                        .with_client_query_claim(claim);
+                let session = service.open_coordinator_statement_session(input).unwrap();
+                let property =
+                    |name: &str| Call::System(SystemAction::SetSystemSessionProperty(name.into()));
+                let (entered, release) = policy.suspend(property(blocked));
+                let run = session.execute_statement(sql);
+                tokio::pin!(run);
+                tokio::select! {
+                    entered = entered => entered.unwrap(),
+                    _ = &mut run => panic!("statement escaped property authorization"),
+                }
+                assert!(registration.admission().is_none());
+                assert_eq!(workload.snapshot().admitted_queries, 0);
+                assert_eq!(workload.snapshot().queued_queries, 0);
+                let checked = control
+                    .authorize_query_cancellation(
+                        &session.access,
+                        id.as_str(),
+                        ManagementCancellationRequest::Cancel {
+                            user: "alice".into(),
+                        },
+                        ClientQueryTime::now(),
+                    )
+                    .await
+                    .unwrap();
+                let receipt = control
+                    .cancel_authorized_query(checked, ClientQueryTime::now())
+                    .unwrap()
+                    .unwrap();
+                // Cancellation may already have dropped the pending policy future.
+                let _ = release.send(Ok(()));
+                let error = finish_rejected_statement(run.await);
+                assert_eq!(
+                    error.kind(),
+                    QueryServiceErrorKind::Interrupted,
+                    "{sql} {error:?}"
+                );
+                let calls = policy.calls();
+                for name in ["query_priority", "novarocks_pipeline_dop"] {
+                    assert_eq!(
+                        calls
+                            .iter()
+                            .filter(|(_, call)| *call == property(name))
+                            .count(),
+                        usize::from(name == "query_priority" || name == blocked),
+                        "{sql} {calls:?}"
+                    );
+                }
+                assert!(registration.admission().is_none());
+                assert_eq!(session.selected_queries.lock().unwrap().len(), 1);
+                session.close();
+                assert_eq!(
+                    control.settle_client_query(
+                        &registration,
+                        ClientQueryConclusion::Finished,
+                        ClientQueryTime::now()
+                    ),
+                    Some(ClientQueryConclusion::ManagementCancellation(receipt))
+                );
+                assert_eq!(workload.snapshot().admitted_queries, 0);
+                assert_eq!(workload.snapshot().queued_queries, 0);
+                let successor = service
+                    .open_coordinator_statement_session(request(control, "alice"))
+                    .unwrap();
+                execute(&successor, "SET SESSION query_priority = 1")
+                    .await
+                    .unwrap();
+                successor.close();
+                assert_eq!(workload.snapshot().admitted_queries, 0);
             }
         },
     )

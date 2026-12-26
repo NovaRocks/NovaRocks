@@ -21,6 +21,7 @@ use crate::{
     result_window::{adopt_window, count_window, uncount_window},
     scope::{Inner, State, WorkloadConfig},
 };
+use novarocks_resource_group_types::{QueryPriority, SelectionCriteria};
 use std::{
     future::Future,
     ops::Bound::{Excluded, Unbounded},
@@ -46,6 +47,26 @@ impl ResourceGroup {
             Self::Global => "global",
         }
     }
+}
+
+/// Default mode has one configured group. Selection never occupies a place.
+pub fn select_resource_group(_criteria: SelectionCriteria<'_>) -> ResourceGroup {
+    ResourceGroup::Global
+}
+
+/// Only the selection result and the effective priority cross the queue boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatementScheduling {
+    pub group: ResourceGroup,
+    pub priority: QueryPriority,
+}
+
+impl StatementScheduling {
+    /// For work submitted without a client session.
+    pub const GLOBAL_DEFAULT: Self = Self {
+        group: ResourceGroup::Global,
+        priority: QueryPriority::DEFAULT,
+    };
 }
 
 /// Read-only admission facts. History may retain these without keeping a root,
@@ -323,7 +344,14 @@ impl WorkScope {
     /// Only an original statement root can queue. Child work inherits its
     /// parent's grant, including while the parent is waiting on that work.
     pub fn admit_statement(&self, group: ResourceGroup) -> Result<QueryAdmission, WorkError> {
-        self.queue_query(group, None, None)
+        self.queue_query(
+            StatementScheduling {
+                group,
+                priority: QueryPriority::DEFAULT,
+            },
+            None,
+            None,
+        )
     }
 
     pub fn statement_admission(&self) -> Option<StatementAdmission> {
@@ -347,14 +375,14 @@ impl WorkScope {
             return Err(WorkError::Conflict);
         }
         Ok(ResultQueryAdmission {
-            inner: self.queue_query(ResourceGroup::Global, Some(class), None)?,
+            inner: self.queue_query(StatementScheduling::GLOBAL_DEFAULT, Some(class), None)?,
         })
     }
 
     // Design: ADR-0335 (docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)
     fn queue_query(
         &self,
-        group: ResourceGroup,
+        StatementScheduling { group, priority }: StatementScheduling,
         window: Option<ResultWindowClass>,
         place: Option<&StatementPlace>,
     ) -> Result<QueryAdmission, WorkError> {
@@ -395,6 +423,8 @@ impl WorkScope {
                 Some(WorkError::Closed)
             } else if !runnable && state.query_queue.len() >= config.waiting_limit {
                 Some(WorkError::QueryQueueFull(group))
+            } else if !runnable && priority.value <= 0 {
+                Some(WorkError::NonPositiveQueryPriority)
             } else {
                 None
             };
@@ -467,12 +497,13 @@ impl StatementPlace {
     pub fn queue(
         self: &Arc<Self>,
         scope: &WorkScope,
+        scheduling: StatementScheduling,
         class: Option<ResultWindowClass>,
     ) -> Result<StatementClaim, WorkError> {
         if class == Some(ResultWindowClass::Closing) {
             return Err(WorkError::Conflict);
         }
-        let request = scope.queue_query(ResourceGroup::Global, class, Some(self))?;
+        let request = scope.queue_query(scheduling, class, Some(self))?;
         Ok(StatementClaim {
             request,
             place: self.clone(),

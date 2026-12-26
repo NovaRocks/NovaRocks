@@ -88,8 +88,8 @@ use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
 #[cfg(test)]
 use novarocks_workload_control::WorkRequest;
+use novarocks_workload_control::{ResourceGroup, StatementScheduling, WorkError, WorkOwner};
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, RootAdmissionHandle};
-use novarocks_workload_control::{WorkError, WorkOwner};
 
 pub(crate) mod analyze_property_computation;
 mod catalog_action;
@@ -1216,13 +1216,13 @@ impl CoordinatorQueryService {
     // Design: ADR-0203 (docs/adr/ADR-0203-client-result-presentation-and-trino-paged-delivery.md)
     pub(crate) fn open_coordinator_statement_session(
         &self,
-        request: StatementSessionRequest,
+        mut request: StatementSessionRequest,
     ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
         let admission = request.admission();
         let access = request.access();
         let execution_authorization = request.execution_authorization();
+        let selection_inputs = Arc::new(request.take_selection_inputs());
         let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
-        let principal = Arc::clone(statement.user());
         let prepared_statements = value.prepared_statements().clone();
         let state = SessionSqlState::from_session_value(
             value,
@@ -1230,7 +1230,7 @@ impl CoordinatorQueryService {
             self.session_catalog_resolver.as_ref(),
         )?
         .with_client_identity(statement.effective.clone());
-        let identity = SessionIdentity::client_statement(query_id.clone(), statement);
+        let identity = SessionIdentity::client_statement(query_id.clone(), statement.clone());
         let lease = self
             .serving_admission
             .register_session(|| match claim {
@@ -1252,7 +1252,10 @@ impl CoordinatorQueryService {
             state: Arc::new(Mutex::new(state)),
             prepared_statements: Mutex::new(prepared_statements),
 
-            principal,
+            identity: statement,
+            selection_inputs,
+            #[cfg(test)]
+            selected_queries: Mutex::default(),
             admission: Mutex::new(admission),
             output_shape: Mutex::new(None),
         }))
@@ -1300,10 +1303,23 @@ pub(crate) struct CoordinatorQuerySession {
     state: Arc<Mutex<SessionSqlState>>,
     prepared_statements: Mutex<PreparedStatementSnapshot>,
 
-    /// The original effective user, independent of connection or SQL arguments.
-    principal: Arc<str>,
+    identity: Arc<novarocks_query::identity::StatementIdentity>,
+    selection_inputs: Arc<novarocks_query::session::StatementSelectionInputs>,
+    #[cfg(test)]
+    selected_queries: Mutex<Vec<(String, Option<novarocks_resource_group_types::QueryType>)>>,
     admission: Mutex<novarocks_query::session::StatementAdmissionPublisher>,
     output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
+}
+
+fn statement_scheduling(
+    group: ResourceGroup,
+    state: &SessionSqlState,
+) -> Result<StatementScheduling, QueryServiceError> {
+    let priority = state
+        .property_inputs()
+        .query_priority()
+        .map_err(novarocks_query::sql::session::session_property_error)?;
+    Ok(StatementScheduling { group, priority })
 }
 
 /// Keep the original SQL prefix for exact error locations.
@@ -1367,6 +1383,7 @@ impl CoordinatorQuerySession {
         &self,
         source: Arc<str>,
         action: TrinoSessionAction,
+        group: ResourceGroup,
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<QuerySessionStatement, QueryServiceError> {
@@ -1374,7 +1391,7 @@ impl CoordinatorQuerySession {
         let shape = StatementOutputShape::Empty;
         self.publish_admission(StatementAdmission { kind, shape })?;
 
-        let (governed, deadline) = self.begin_session_action(&source).await?;
+        let (governed, deadline) = self.begin_session_action(&source, group).await?;
         let output = match work {
             TrinoSessionWork::Use {
                 catalog,
@@ -1456,10 +1473,14 @@ impl CoordinatorQuerySession {
     async fn begin_session_action(
         &self,
         source: &Arc<str>,
+        group: ResourceGroup,
     ) -> Result<(GovernedQueryStatementOwner, Option<Instant>), QueryServiceError> {
-        let (deadline, timeout_ms) = {
+        let ((deadline, timeout_ms), scheduling) = {
             let state = self.state.lock().map_err(poisoned_state)?;
-            governed_query_deadline(&state)?
+            (
+                governed_query_deadline(&state)?,
+                statement_scheduling(group, &state)?,
+            )
         };
         let governed = self
             .service
@@ -1471,6 +1492,7 @@ impl CoordinatorQuerySession {
                 timeout_ms,
                 Some(Arc::clone(source)),
                 ResultWindowClass::Local,
+                scheduling,
             )
             .await
             .map_err(|error| self.governed_statement_begin_error(error))?;
@@ -1630,8 +1652,7 @@ impl QuerySession for CoordinatorQuerySession {
         &self,
         statement: &str,
     ) -> Result<novarocks_query::session::QuerySessionStatement, QueryServiceError> {
-        self.execute_trino_one_statement(Arc::from(statement_execution_source(statement)))
-            .await
+        self.execute_trino_one_statement(statement).await
     }
 
     fn cancel_current(&self, reason: QueryCancellationReason) {

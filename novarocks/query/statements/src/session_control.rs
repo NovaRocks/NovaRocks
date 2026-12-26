@@ -52,11 +52,12 @@ use crate::query_control::{
     ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
     ManagementCancellationRequest,
 };
+use novarocks_resource_group_types::QueryPriority;
 use novarocks_workload_control::{
-    CancellationReason, CancellationView, PendingQueryRoot, ResultClosingCut, ResultWindowAlias,
-    ResultWindowClass, ResultWindowGrant, RootAdmissionHandle, StatementPlace,
-    WorkCancellationRequestOutcome, WorkClass, WorkError, WorkOwner, WorkRequest, WorkScope,
-    WorkSuccessSealer,
+    CancellationReason, CancellationView, PendingQueryRoot, ResourceGroup, ResultClosingCut,
+    ResultWindowAlias, ResultWindowClass, ResultWindowGrant, RootAdmissionHandle, StatementPlace,
+    StatementScheduling, WorkCancellationRequestOutcome, WorkClass, WorkError, WorkOwner,
+    WorkRequest, WorkScope, WorkSuccessSealer,
 };
 
 /// Query-application identity, never reused during this control owner's lifetime.
@@ -885,6 +886,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             None,
+            StatementScheduling::GLOBAL_DEFAULT,
         )
         .await
     }
@@ -900,6 +902,7 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         class: ResultWindowClass,
+        scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         self.begin_queued(
             session,
@@ -908,6 +911,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             Some(class),
+            scheduling,
         )
         .await
     }
@@ -920,6 +924,7 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
         window: Option<ResultWindowClass>,
+        scheduling: StatementScheduling,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         let mut request = WorkRequest::new(WorkClass::Query);
         request.deadline = deadline;
@@ -938,7 +943,7 @@ impl QueryControlService {
                 None
             };
             Ok::<_, WorkError>((
-                queue_original_query(&registration.decision.place, &scope, window)?,
+                queue_original_query(&registration.decision.place, &scope, window, scheduling)?,
                 retention,
             ))
         })();
@@ -989,6 +994,7 @@ impl QueryControlService {
         admission: &RootAdmissionHandle,
         statement_text: Arc<str>,
         class: ResultWindowClass,
+        group: ResourceGroup,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
         if class == ResultWindowClass::Closing {
             return Err(GovernedQueryStatementBeginError::Admission(
@@ -1013,6 +1019,7 @@ impl QueryControlService {
         owner.result_window = Some(StatementResultCapacity::RootRetention(retention));
         owner.session_query_admission = Some(SessionQueryAdmissionSlots {
             class,
+            group,
             queue_started: false,
         });
         Ok(owner)
@@ -1387,9 +1394,10 @@ fn queue_original_query(
     place: &Arc<StatementPlace>,
     scope: &WorkScope,
     class: Option<ResultWindowClass>,
+    scheduling: StatementScheduling,
 ) -> Result<SessionQueryAdmission, WorkError> {
     let window = class.filter(|class| *class != ResultWindowClass::Internal);
-    let pending = place.queue(scope, window)?;
+    let pending = place.queue(scope, scheduling, window)?;
     let place = place.clone();
     Ok(Box::pin(async move {
         let window = pending.await?;
@@ -1398,6 +1406,7 @@ fn queue_original_query(
 }
 
 struct SessionQueryAdmissionSlots {
+    group: ResourceGroup,
     class: ResultWindowClass,
     queue_started: bool,
 }
@@ -1543,6 +1552,7 @@ impl<'a> GovernedActionContext<'a> {
     pub fn queue_after_session_preparation(
         &mut self,
         timeout: Option<Duration>,
+        priority: QueryPriority,
     ) -> Result<SessionQueryAdmission, SessionQueryAdmissionError> {
         let slots = self
             .session_query_admission
@@ -1566,7 +1576,15 @@ impl<'a> GovernedActionContext<'a> {
             .decision
             .map(|decision| &decision.place)
             .ok_or(SessionQueryAdmissionError::Queue(WorkError::Conflict))?;
-        let result = queue_original_query(place, self.scope, Some(slots.class));
+        let result = queue_original_query(
+            place,
+            self.scope,
+            Some(slots.class),
+            StatementScheduling {
+                group: slots.group,
+                priority,
+            },
+        );
         if let Some(admission) = self.scope.statement_admission()
             && let Some(visibility) = &self.visibility
             && let Some(lifecycle) = visibility.service.port().client_query_lifecycle()

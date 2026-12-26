@@ -305,6 +305,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.session_catalog_not_found" => "CATALOG_NOT_FOUND",
         "sql.admit.kill_denied" => "PERMISSION_DENIED",
         "sql.analyze.internal"
+        | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
         | "query.execution.control"
@@ -2343,6 +2344,21 @@ fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
         );
         assert_eq!(projected.message, message);
     }
+}
+
+#[test]
+fn non_positive_priority_uses_only_the_public_queue_message() {
+    let error = novarocks_query::session_outcome::governed_statement_begin_error(
+        novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(
+            novarocks_workload_control::WorkError::NonPositiveQueryPriority,
+        ),
+    );
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SELECT 1",
+    });
+    assert_wire(&wire, "GENERIC_INTERNAL_ERROR");
+    assert_eq!(wire.message, "Query priority must be positive");
 }
 
 #[test]
