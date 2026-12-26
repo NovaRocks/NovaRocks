@@ -472,3 +472,115 @@ fn original_domain_nested_if_uses_its_immediate_filtered_parent_rows() {
     );
     assert!(output.errors().is_empty());
 }
+
+#[test]
+fn narrowed_filter_keeps_actual_invocation_rows_and_required_failures() {
+    use novarocks_expression::testkit::frame_fixtures::array::sparse_filter_input;
+    use novarocks_expression_types::RootOrdinal;
+    let selected = Selection::try_sparse(7, &[1, 3, 5]).unwrap();
+    for mode in [
+        SourceMode::Computed,
+        SourceMode::RequiredError,
+        SourceMode::NestedIf,
+        SourceMode::Slot,
+    ] {
+        let p = if mode == SourceMode::Slot {
+            // The original array owner reports arity against its actual invocation domain.
+            invocation_program(crate::catalogue::array_source(), 3, Guard::Filter)
+        } else {
+            original_source_program(crate::catalogue::array_source(), "ID", Guard::Filter, mode)
+        };
+        let batch = sparse_filter_input(&p);
+        let tracker = Arc::new(CountingAllocator::new(usize::MAX));
+        let mut filter = CompiledFilterConjunctionInstance::try_new_with_allocator(
+            &[
+                (p.unit.clone(), RootOrdinal::new(0)),
+                (p.unit.clone(), p.root),
+            ],
+            &Control,
+            Some(tracker.clone()),
+        )
+        .unwrap();
+        let result = filter.evaluate(
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            },
+            selected,
+            &Control,
+            &mut PassThroughCallHost,
+        );
+        match mode {
+            SourceMode::RequiredError => {
+                let ExprEvaluationFailure::RequiredRow(row) = result.unwrap_err() else {
+                    panic!("expected required argument failure")
+                };
+                assert_eq!(row.root(), p.root);
+                assert_eq!(row.batch_row(), 1);
+                assert_eq!(row.error().selected_ordinal(), 0);
+                assert!(row.error().message().contains("zero"));
+            }
+            SourceMode::Slot => {
+                let data = data(
+                    result.unwrap_err(),
+                    "array_struct_subfield expects 2 to 2 arguments, got 3",
+                );
+                assert_eq!(data.batch_rows(), 7);
+                assert_eq!(data.source_len(), 3);
+                assert_eq!(
+                    [0, 1, 2].map(|i| data.source_row(i)),
+                    [Some(1), Some(3), Some(5)]
+                );
+            }
+            _ => {
+                assert_eq!(
+                    novarocks_expression::testkit::filter_conjunction_fixture::bits(
+                        &result.unwrap()
+                    ),
+                    [Some(false), Some(false), Some(mode == SourceMode::NestedIf)]
+                );
+            }
+        }
+        drop(filter);
+        assert_eq!(tracker.outstanding(), 0);
+    }
+}
+
+#[test]
+fn ordinary_condition_skips_the_same_modulo_on_a_rejected_row() {
+    use novarocks_expression::testkit::{
+        filter_conjunction_fixture::bits, frame_fixtures::array::sparse_filter_input,
+    };
+    use novarocks_expression_types::RootOrdinal;
+    let p = original_source_program(
+        crate::catalogue::array_source(),
+        "ID",
+        Guard::Filter,
+        SourceMode::RequiredError,
+    );
+    let batch = sparse_filter_input(&p);
+    let tracker = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut filter = CompiledFilterConjunctionInstance::try_new_with_allocator(
+        &[
+            (p.unit.clone(), RootOrdinal::new(0)),
+            (p.unit.clone(), RootOrdinal::new(1)),
+        ],
+        &Control,
+        Some(tracker.clone()),
+    )
+    .unwrap();
+    let output = filter
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            },
+            Selection::try_sparse(7, &[1, 3, 5]).unwrap(),
+            &Control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert_eq!(bits(&output), [Some(false), Some(true), Some(true)]);
+    drop(filter);
+    assert_eq!(tracker.outstanding(), 0);
+}

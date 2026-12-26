@@ -452,10 +452,10 @@ impl ControlSource {
                     )));
                 }
                 use crate::catalog_application::query_catalog::relation::{
-                    NamedViewStorage, observe_drop_storage,
+                    NamedViewStorage, observe_storage_ownership,
                 };
                 if let NamedViewStorage::Managed { documents, .. } =
-                    observe_drop_storage(&planning, &current, context.clone())
+                    observe_storage_ownership(&planning, &current, context.clone())
                         .await
                         .map_err(document_failure)?
                 {

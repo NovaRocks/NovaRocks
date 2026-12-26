@@ -456,7 +456,7 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
     let table = fixture.table(metadata, current);
     let metrics = fixture
         .scan()
-        .execute(&table, &object_id(&table), CUTOFF)
+        .execute(&table, &object_id(&table), CUTOFF, None)
         .await
         .unwrap()
         .unwrap();
@@ -502,7 +502,7 @@ async fn empty_table_never_sends() {
     assert_eq!(
         fixture
             .scan()
-            .execute(&table, &object_id(&table), CUTOFF)
+            .execute(&table, &object_id(&table), CUTOFF, None)
             .await
             .unwrap(),
         None
@@ -547,7 +547,7 @@ async fn missing_manifest_fails_before_any_delete() {
     let table = fixture.table(metadata, "metadata/current.metadata.json");
     let error = fixture
         .scan()
-        .execute(&table, &object_id(&table), CUTOFF)
+        .execute(&table, &object_id(&table), CUTOFF, None)
         .await
         .unwrap_err();
     assert_eq!(error.failure_fact().reason(), ICEBERG_INVALID_METADATA);
@@ -735,7 +735,7 @@ async fn replaced_guarded_object_is_refused_before_listing_or_deleting() {
     let original = ConnectorTableObjectId::try_new(Bytes::from_static(b"old table uuid")).unwrap();
     let error = fixture
         .scan()
-        .execute(&table, &original, CUTOFF)
+        .execute(&table, &original, CUTOFF, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -778,7 +778,7 @@ async fn listing_reaches_the_tail_after_a_thousand_entry_batch() {
         .scope(requests.clone(), async {
             fixture
                 .scan()
-                .execute(&table, &object_id(&table), CUTOFF)
+                .execute(&table, &object_id(&table), CUTOFF, None)
                 .await
         })
         .await
@@ -817,7 +817,7 @@ async fn denied_child_directory_is_a_filesystem_failure() {
     let can_open = std::fs::read_dir(&denied).is_ok();
     let result = fixture
         .scan()
-        .execute(&table, &object_id(&table), CUTOFF)
+        .execute(&table, &object_id(&table), CUTOFF, None)
         .await;
     std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
     if can_open {
@@ -838,3 +838,5 @@ fn listed_file_without_modification_time_is_rejected() {
     let error = required_file_facts(&incomplete, "n.t").unwrap_err();
     assert_eq!(error.failure_fact().reason(), ICEBERG_FILESYSTEM_ERROR);
 }
+
+mod mv;

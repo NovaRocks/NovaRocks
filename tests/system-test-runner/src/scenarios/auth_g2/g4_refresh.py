@@ -31,6 +31,12 @@ def refreshes(p, c):
     read = f"SELECT region,s FROM {at(c, 'totals')} ORDER BY region NULLS LAST"
     admin.expect(read, [["east", 10], ["west", 20], [None, 30]])
     prior = head(p, storage(p, "totals")) if c.nova else None
+    maintain = f"ALTER MATERIALIZED VIEW {at(c, 'totals')} EXECUTE optimize"
+    for restriction in [rule("totals", where=EAST), rule("totals", masks={"s": "0"})]:
+        apply(p, restriction)
+        c.sql(maintain, "NOT_SUPPORTED")
+        if c.nova:
+            check(head(p, storage(p, "totals")) == prior, "denied maintenance changed storage")
     apply(p, rule("totals"))
     c.denied(sql)
     apply(p, rule("totals"), rule(where="("))

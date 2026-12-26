@@ -59,7 +59,7 @@ async fn stop_drops_inflight_view_or_storage_read_before_retirement() {
             .unwrap()
             .unwrap();
         assert_eq!(f.sources.index.partition_counts(), [(name.clone(), id, 1)]);
-        f.controls.retire_current(&name).unwrap();
+        novarocks_catalog::test_support::retire_current(&f.controls, &name).unwrap();
         assert!(binding.upgrade().is_none());
         held.release();
     }

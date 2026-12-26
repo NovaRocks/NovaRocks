@@ -298,6 +298,15 @@ impl CoordinatorSystemTableFacts {
         self.scope.bindings.seal_catalog_observations().await;
         snapshots
     }
+    fn catalog_application(
+        &self,
+    ) -> Result<&dyn novarocks_catalog::CatalogApplicationPort, SystemTableError> {
+        self.owners
+            .catalog_application
+            .as_deref()
+            .ok_or_else(|| SystemTableError::Internal("catalog application is unavailable".into()))
+    }
+
     fn pin(&self, catalog: &str) -> Result<Arc<PinnedCatalogListing>, SystemTableError> {
         {
             let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
@@ -321,6 +330,25 @@ impl CoordinatorSystemTableFacts {
             self.owners.connector_control.as_ref(),
             catalog,
         )?;
+        // A named system relation was admitted during SQL binding. Independent
+        // inventory enumeration does not establish a statement catalog binding.
+        let name = &pin.binding().descriptor().catalog_name;
+        if self.scope.bindings.bound_catalog(name).is_some() {
+            let current = self
+                .catalog_application()?
+                .admit_catalog_configuration(name)
+                .require_ready(name)
+                .map_err(|error| SystemTableError::Internal(error.to_string()))?;
+            if pin.control_runtime_id() != current.control_runtime_id {
+                return Err(SystemTableError::Internal(
+                    "catalog generation changed while acquiring its planning pin".into(),
+                ));
+            }
+            self.scope
+                .bindings
+                .bind_catalog(&current.runtime)
+                .map_err(|error| SystemTableError::Internal(error.into()))?;
+        }
         let pin = Arc::new(PinnedCatalogListing::new(
             pin,
             self.scope.connector_context.clone(),
@@ -1209,12 +1237,14 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
 
         let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
-        let registry = self.owners.catalog_service.registry().read().map_err(|_| {
-            SystemTableError::Internal("catalog declaration registry lock poisoned".into())
-        })?;
+        let names = self
+            .catalog_application()?
+            .current_catalog_names()
+            .map_err(|error| SystemTableError::Internal(error.to_string()))?;
         MetadataNames::copy(&window, &self.scope.connector_context, || {
-            registry
-                .names()
+            names
+                .iter()
+                .map(|name| name.as_str())
                 .filter(|name| !matches!(*name, DEFAULT_CATALOG | SYSTEM_CATALOG))
                 .chain([DEFAULT_CATALOG, SYSTEM_CATALOG])
         })

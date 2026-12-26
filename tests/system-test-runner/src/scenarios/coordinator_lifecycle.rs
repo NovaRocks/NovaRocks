@@ -239,7 +239,7 @@ impl Scenario for StaticFileDisposableCarrier {
         let catalog_admission = [
             (new_catalog.as_str(), 13, "NOT_SUPPORTED"),
             ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
-            (reserved_catalog.as_str(), 12, "ALREADY_EXISTS"),
+            (reserved_catalog.as_str(), 13, "NOT_SUPPORTED"),
             (
                 "CREATE CATALOG cfg3c_static_admission USING iceberg WITH (warehouse = DEFAULT)",
                 124,

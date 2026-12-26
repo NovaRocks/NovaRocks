@@ -46,6 +46,16 @@ pub struct ConnectorViewCapabilities {
     pub storage_table: bool,
 }
 
+/// Actual connector location. Paths can contain credentials or signed queries.
+#[derive(Clone, Eq, PartialEq)]
+pub struct ConnectorStorageLocation(pub Arc<str>);
+
+impl std::fmt::Debug for ConnectorStorageLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConnectorStorageLocation(<redacted>)")
+    }
+}
+
 /// A load can identify a view even if its SQL definition cannot be consumed
 /// locally. In particular, a foreign dialect never prevents metadata DDL.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,6 +64,10 @@ pub struct ConnectorCurrentView {
     pub version: ConnectorIcebergViewVersion,
     pub version_timestamp_ms: Option<i64>,
     pub kind: ConnectorObjectKind,
+    /// None when the response could only be identified.
+    pub metadata_location: Option<ConnectorStorageLocation>,
+    /// Connector provenance used only to reconcile the original CREATE.
+    pub creation_operation: Option<crate::ConnectorMutationOperationId>,
     pub storage_catalog_present: bool,
     pub metadata: Result<ConnectorViewMetadataValue, ConnectorError>,
 }

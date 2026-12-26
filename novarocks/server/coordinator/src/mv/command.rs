@@ -320,6 +320,22 @@ impl MvCommandExecutor {
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
         novarocks_query::session_error::QueryServiceError,
     > {
+        self.trino_target_planning(name, context, source)
+            .map(|(_, pin)| pin)
+    }
+
+    pub(crate) fn trino_target_planning(
+        &self,
+        name: &ObjectName,
+        context: &RequestContext,
+        source: &str,
+    ) -> Result<
+        (
+            crate::mv::domain::refresh::target::IcebergMvTarget,
+            novarocks_connector_api::connector::ConnectorControlPlanningPin,
+        ),
+        novarocks_query::session_error::QueryServiceError,
+    > {
         use novarocks_connector_api::connector::ConnectorControlResolver;
         use novarocks_connector_types::CatalogName;
         use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
@@ -349,6 +365,7 @@ impl MvCommandExecutor {
         services
             .connector_control
             .acquire_current(&selected_catalog_name)
+            .map(|pin| (target, pin))
             .map_err(|error| {
                 QueryServiceError::from_failure_cause(
                     novarocks_failure_types::SharedFailureCause::new(error),
@@ -389,6 +406,18 @@ impl MvCommandExecutor {
     {
         let request = alter_command_for_target(target, statement)?;
         self.prepare_command_request(request, context, command_context)
+    }
+
+    pub(crate) fn begin_maintenance(
+        &self,
+    ) -> Result<novarocks_mv::activity::MvActivityPermit, CommandError> {
+        let (product, _) = self.refresh_service.original_refresh_ports();
+        product.begin_activity().map_err(|_| {
+            CommandError::new(
+                CommandErrorKind::Rejected,
+                "MV activity admission is closed",
+            )
+        })
     }
 
     fn prepare_command_request(

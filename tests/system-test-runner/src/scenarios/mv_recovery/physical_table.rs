@@ -24,7 +24,7 @@
 
 mod compaction;
 
-pub(super) use compaction::{Compaction, compact_table};
+pub(super) use compaction::{Compaction, compact_table, compact_table_at};
 
 use super::{ManagedMvRestFixture, ScenarioContext, load_metadata};
 use anyhow::{Context, Result, bail, ensure};
@@ -481,7 +481,7 @@ impl PhysicalTable {
         Ok(self.snapshot(snapshot)?.schema(&self.metadata)?)
     }
 
-    fn manifests(&self, snapshot: i64) -> Result<Vec<ManifestFile>> {
+    pub(super) fn manifests(&self, snapshot: i64) -> Result<Vec<ManifestFile>> {
         let snapshot = self.snapshot(snapshot)?;
         self.copy(snapshot.manifest_list())?;
         let list = self

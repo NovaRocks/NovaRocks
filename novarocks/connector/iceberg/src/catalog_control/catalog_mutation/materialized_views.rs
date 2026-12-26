@@ -314,6 +314,10 @@ async fn prepare(
             context,
         )?;
         properties.insert(RUN_AS_OWNER.to_owned(), owner.to_string());
+        properties.insert(
+            current::MV_CREATE_OPERATION.to_owned(),
+            Uuid::from_bytes(operation_id.to_bytes()).to_string(),
+        );
         let storage =
             view_request::owned_storage_table(storage_table).map_err(PreparationFailure)?;
         let creation = view_request::ViewCreate::validate(

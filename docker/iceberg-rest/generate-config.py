@@ -180,7 +180,9 @@ def render_spark(output, name, storage, endpoints):
 
 def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None, render=True):
     exclusive_suffix = "-exclusive" if exclusive else ""
-    compose_env = output / f"compose{exclusive_suffix}.env"
+    # Both OSS projects use the same verified images, with separate ports,
+    # networks, volumes and warehouse prefixes.
+    compose_env = output / ("compose.env" if cloud else f"compose{exclusive_suffix}.env")
     values = read_compose_env(compose_env) | os.environ
     if exclusive:
         # The Compose project has its own overrides even when the caller has
@@ -204,7 +206,9 @@ def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None, 
     if cloud:
         base = cloud_base(cloud)
         fixture_root = base + "worktrees/" + env_id
-        server_root = base + "fixtures/shared"
+        server_root = base + "fixtures/" + group
+        if exclusive:
+            fixture_root = server_root + "/worktrees/" + env_id
         rest_warehouse, rest_mv_warehouse = fixture_root + "/rest", fixture_root + "/rest-mv"
         extra_warehouse = fixture_root + "/novarocks-sql-test-iceberg-extra"
         benchmark_root = base + "benchmarks"
@@ -297,7 +301,7 @@ def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None, 
                       MINIO_ROOT_USER=storage["access_key"], MINIO_ROOT_PASSWORD=storage["secret_key"],
                       AWS_S3_ACCESS_KEY_ID=storage["access_key"], AWS_S3_SECRET_ACCESS_KEY=storage["secret_key"],
                       NOVA_ENV_MINIO_PORT=ports["minio"], NOVA_ENV_MINIO_CONSOLE_PORT=ports["console"])
-    if exclusive:
+    if exclusive and not cloud:
         hook_port = port(values, "NOVA_ENV_HOOK_CONTROL_PORT", 29005)
         env["publication_hook_control_uri"] = f"http://127.0.0.1:{hook_port}"
         common.update(NOVA_ENV_HOOK_CONTROL_PORT=hook_port,
@@ -371,9 +375,13 @@ def generate(workspace, output, *, include_exclusive, object_store_config, datas
     append_section(sections, "cluster", {"host": "127.0.0.1", "trino_port": str(ports["fe_http"]), "user": "root"})
     append_section(sections, "env", shared)
     if include_exclusive:
-        exclusive, exclusive_exports, _ = fixture_inputs(output, fixture_dir, env_id, exclusive=True)
-        for key in ("NOVA_FIXTURE_EXCLUSIVE_OSS_AK", "NOVA_FIXTURE_EXCLUSIVE_OSS_SK"):
-            exports[key] = exclusive_exports[key]
+        exclusive, exclusive_exports, _ = fixture_inputs(output, fixture_dir, env_id, exclusive=True, cloud=cloud)
+        if cloud:
+            exclusive.update({f"{name}_etc_dir": str(path) for name, path in role_paths.items()})
+            exclusive_exports["NOVA_ENV_OBJECT_STORE_CONFIG"] = object_store_config
+        else:
+            for key in ("NOVA_FIXTURE_EXCLUSIVE_OSS_AK", "NOVA_FIXTURE_EXCLUSIVE_OSS_SK"):
+                exports[key] = exclusive_exports[key]
         write_shell(output, "env-exclusive.sh", exclusive_exports)
         append_section(sections, "exclusive_fixture", exclusive)
     for suite, scales in resolve_datasets(workspace, output, datasets, benchmark_root).items():

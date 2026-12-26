@@ -244,6 +244,8 @@ fn fixture_view_with_observation(
                 catalog: None,
             },
         },
+        creation_operation: None,
+        metadata_location: None,
         storage_catalog_present: false,
         metadata: Ok(ConnectorViewMetadataValue {
             execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,

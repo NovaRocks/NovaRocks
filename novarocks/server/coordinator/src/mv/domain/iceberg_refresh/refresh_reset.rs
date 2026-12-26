@@ -44,10 +44,7 @@ pub(super) fn requires_result_reset(
         .view
         .as_ref()
         .ok_or_else(|| RefreshError::user("S root has no public definition proof"))?;
-    if definition
-        .view_uuid
-        .is_some_and(|uuid| uuid != public.version.uuid)
-    {
+    if definition.view_uuid != Some(public.version.uuid) {
         return Err(RefreshError::user(
             "MV storage is bound to a different public view",
         ));
@@ -307,6 +304,13 @@ async fn prepare_aggregate_layout(
         return Ok(None);
     };
     let planning = result.planning_pin();
+    let staged = planning.derive_staged_create_lease()?;
+    let result_locations = staged.mv_storage_locations(planning, result.metadata(), context)?;
+    let view_metadata = result
+        .require_public_view()?
+        .metadata_location
+        .as_ref()
+        .ok_or_else(|| RefreshError::user("MV reset lacks the public metadata location"))?;
     let prior = current
         .root_aggregate_state_binding()
         .map_err(|error| RefreshError::user(error.to_string()))?;
@@ -316,6 +320,7 @@ async fn prepare_aggregate_layout(
                 source,
                 planning,
                 &current.view,
+                (result_locations, view_metadata.clone()),
                 layout,
                 operation,
                 Arc::new(session_properties.cloned().unwrap_or_default()),
@@ -328,6 +333,8 @@ async fn prepare_aggregate_layout(
     let metadata = io
         .source_table_metadata(planning, context.clone(), &table.namespace, &table.table)
         .await?;
+    let peer = staged.mv_storage_locations(planning, &metadata, context)?;
+    staged.validate_mv_storage_locations(&result_locations, Some(&peer), Some(view_metadata))?;
     let documents = planning.derive_document_storage_lease()?;
     let observed = documents
         .project_keyed_documents_from_observed(&metadata, context.clone())

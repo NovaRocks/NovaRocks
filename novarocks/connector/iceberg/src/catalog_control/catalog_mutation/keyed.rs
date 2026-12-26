@@ -52,11 +52,14 @@ pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOpera
     }
 }
 
-fn validate_version_carry_base(
+fn validate_fixed_metadata_base(
     frozen: &FrozenRequest,
     documents: &KeyedMutationIntent,
 ) -> crate::iceberg::Result<()> {
-    if !matches!(&documents.mutation, KeyedMutation::CarryMvViewVersion(_)) {
+    if !matches!(
+        &documents.mutation,
+        KeyedMutation::CarryMvViewVersion(_) | KeyedMutation::BindMvCreate(_)
+    ) {
         return Ok(());
     }
     let expected_location =
@@ -88,6 +91,41 @@ fn prepare_storage_prefix(
     metadata: &crate::iceberg::spec::TableMetadata,
     original_prefix: PreparedChange,
 ) -> Result<(PreparedChange, Option<[u8; 32]>), ConnectorError> {
+    if let KeyedMutation::BindMvCreate(binding) = &documents.mutation {
+        let original = keyed::view::parse_properties(metadata.properties())
+            .map_err(observation::keyed_read_error)?;
+        let initial = binding.initial.identity();
+        if metadata.current_snapshot_id().is_some()
+            || original
+                .roots
+                .get(MV_RESULT_DOCUMENT_OWNER)
+                .is_none_or(|root| root.dangling || root.identity != initial)
+            || original.versions.get(&initial) != Some(&binding.initial)
+        {
+            return Err(invalid(
+                "MV creation binding lost its unpublished storage root",
+            ));
+        }
+        let publication = novarocks_connector_api::connector::KeyedPublication {
+            versions: vec![binding.bound.clone()],
+            roots: std::collections::BTreeMap::from([(
+                MV_RESULT_DOCUMENT_OWNER.to_owned(),
+                binding.bound.identity(),
+            )]),
+            records: Vec::new(),
+        };
+        let updates = keyed::write::publication_updates(metadata, &publication)?.updates;
+        return Ok((
+            PreparedChange {
+                updates,
+                requirements: vec![crate::iceberg::TableRequirement::RefSnapshotIdMatch {
+                    r#ref: "main".into(),
+                    snapshot_id: None,
+                }],
+            },
+            None,
+        ));
+    }
     if let KeyedMutation::StorageReset(reset) = &documents.mutation {
         let payload = reset.layout.payload();
         payload.validate_owner(documents.admission.owner())?;
@@ -289,6 +327,11 @@ fn mutation_intent(
                 CommitProtocol::MvAlterProperties { slots },
             )
         }
+        KeyedMutation::BindMvCreate(_) => (
+            RequestShape::MvCreateBinding,
+            vec![Dependency::RefUnchanged],
+            CommitProtocol::Legacy,
+        ),
         KeyedMutation::CarryMvViewVersion(_) => (
             RequestShape::SnapshotProducing,
             Vec::new(),
@@ -465,7 +508,7 @@ pub(super) fn execute(
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
                 KeyedMutation::CarryMvViewVersion(_) => {
-                    validate_version_carry_base(frozen, &preflight_documents)?;
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
                     let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
                         document_error(internal("MV version carry lost its selected snapshot"))
                     })?;
@@ -481,6 +524,14 @@ pub(super) fn execute(
                             "MV version carry lost its exact operation witness",
                         )));
                     }
+                    IcebergMutationEvidenceTarget::Unattributable {
+                        namespace: target.namespace.to_string(),
+                        name: target.table.to_string(),
+                        expected_uuid: Some(*uuid),
+                    }
+                }
+                KeyedMutation::BindMvCreate(_) => {
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
                     IcebergMutationEvidenceTarget::Unattributable {
                         namespace: target.namespace.to_string(),
                         name: target.table.to_string(),
@@ -549,7 +600,7 @@ pub(super) fn execute(
                 carry: carry.as_ref().clone(),
             },
         )),
-        KeyedMutation::Expiry(_) => None,
+        KeyedMutation::BindMvCreate(_) | KeyedMutation::Expiry(_) => None,
     };
     let run_operation = operation.clone();
     let result = operation.runtime().block_on(async move {
@@ -830,7 +881,7 @@ pub(super) async fn execute_async(
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
                 KeyedMutation::CarryMvViewVersion(_) => {
-                    validate_version_carry_base(frozen, &preflight_documents)?;
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
                     let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
                         document_error(internal("MV version carry lost its selected snapshot"))
                     })?;
@@ -846,6 +897,14 @@ pub(super) async fn execute_async(
                             "MV version carry lost its exact operation witness",
                         )));
                     }
+                    IcebergMutationEvidenceTarget::Unattributable {
+                        namespace: target.namespace.to_string(),
+                        name: target.table.to_string(),
+                        expected_uuid: Some(*uuid),
+                    }
+                }
+                KeyedMutation::BindMvCreate(_) => {
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
                     IcebergMutationEvidenceTarget::Unattributable {
                         namespace: target.namespace.to_string(),
                         name: target.table.to_string(),
@@ -913,7 +972,7 @@ pub(super) async fn execute_async(
                 carry: carry.as_ref().clone(),
             },
         )),
-        KeyedMutation::Expiry(_) => None,
+        KeyedMutation::BindMvCreate(_) | KeyedMutation::Expiry(_) => None,
     };
     let preparers: Vec<&dyn Preparer> = preparer
         .as_ref()

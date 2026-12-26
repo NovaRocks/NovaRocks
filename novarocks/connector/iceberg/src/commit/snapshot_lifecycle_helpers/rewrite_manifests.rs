@@ -738,12 +738,18 @@ pub(crate) fn execute_metrics(
 pub(crate) struct RewriteManifestsPreparer {
     request: Option<ConnectorRequestContext>,
     sql_execute: bool,
+    result_maintenance: bool,
 }
 impl RewriteManifestsPreparer {
-    pub(crate) fn for_request(request: ConnectorRequestContext, sql_execute: bool) -> Self {
+    pub(crate) fn for_request(
+        request: ConnectorRequestContext,
+        sql_execute: bool,
+        result_maintenance: bool,
+    ) -> Self {
         Self {
             request: Some(request),
             sql_execute,
+            result_maintenance,
         }
     }
     #[cfg(test)]
@@ -751,6 +757,7 @@ impl RewriteManifestsPreparer {
         Self {
             request: None,
             sql_execute: false,
+            result_maintenance: false,
         }
     }
 }
@@ -765,9 +772,11 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         use crate::commit::staging::PreparedChange;
         let metadata = view.metadata();
         view.artifacts().check_active()?;
-        let carry = crate::commit::slot_change::carry_records_and_closure(metadata, || {
-            view.artifacts().check_active()
-        })?;
+        let carry = crate::commit::slot_change::carry_for_rewrite(
+            metadata,
+            || view.artifacts().check_active(),
+            self.result_maintenance,
+        )?;
         let parent = metadata.snapshot_for_ref(intent.target_ref());
         let no_op = || PreparedChange {
             requirements: vec![TableRequirement::RefSnapshotIdMatch {

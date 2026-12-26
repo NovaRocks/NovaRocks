@@ -134,8 +134,16 @@ impl ConnectorPreparedCreateFieldBinding {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvStorageLocations {
+    pub root: super::ConnectorStorageLocation,
+    pub data: Option<super::ConnectorStorageLocation>,
+    pub metadata: Option<super::ConnectorStorageLocation>,
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorPreparedCreateDocumentTarget {
+    locations: Option<ConnectorMvStorageLocations>,
     owner: LocalConnectorBindingKey,
     catalog_handle: CatalogHandle,
     operation_id: ConnectorStagedCreateOperationId,
@@ -232,6 +240,7 @@ impl ConnectorPreparedCreateDocumentTarget {
             operation_id,
             target,
             object_id,
+            locations: None,
             schema_version,
             partition_spec_version,
             sort_order_version,
@@ -259,6 +268,15 @@ impl ConnectorPreparedCreateDocumentTarget {
 
     pub const fn object_id(&self) -> &ConnectorTableObjectId {
         &self.object_id
+    }
+
+    pub fn with_locations(mut self, locations: ConnectorMvStorageLocations) -> Self {
+        self.locations = Some(locations);
+        self
+    }
+
+    pub fn locations(&self) -> Option<&ConnectorMvStorageLocations> {
+        self.locations.as_ref()
     }
 
     pub const fn schema_version(&self) -> &Bytes {
@@ -292,6 +310,19 @@ impl ConnectorPreparedCreateDocumentTarget {
         hasher.update(self.operation_id.to_bytes());
         digest_bytes(hasher, self.target.namespace.as_bytes());
         digest_bytes(hasher, self.target.table.as_bytes());
+        if let Some(locations) = &self.locations {
+            hasher.update(b"storage-locations");
+            for location in [
+                Some(&locations.root),
+                locations.data.as_ref(),
+                locations.metadata.as_ref(),
+            ] {
+                hasher.update([u8::from(location.is_some())]);
+                if let Some(location) = location {
+                    digest_bytes(hasher, location.0.as_bytes());
+                }
+            }
+        }
         digest_bytes(hasher, self.object_id.as_bytes());
         digest_bytes(hasher, &self.schema_version);
         digest_bytes(hasher, &self.partition_spec_version);
@@ -1426,6 +1457,28 @@ pub trait ConnectorStagedCreate: Send + Sync {
         ))
     }
 
+    fn mv_storage_locations(
+        &self,
+        _planning: &super::ConnectorControlPlanningPin,
+        _table: &super::ConnectorTableMetadata,
+        _context: &ConnectorRequestContext,
+    ) -> Result<ConnectorMvStorageLocations, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Connector does not provide MV storage locations",
+        ))
+    }
+    fn validate_mv_storage_locations(
+        &self,
+        _table: &ConnectorMvStorageLocations,
+        _peer: Option<&ConnectorMvStorageLocations>,
+        _view_metadata: Option<&super::ConnectorStorageLocation>,
+    ) -> Result<(), ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Connector does not provide MV storage locations",
+        ))
+    }
     /// Connector declarations exposed by this exact retained generation.
     fn mv_storage_property_declarations(
         &self,
@@ -1702,6 +1755,24 @@ impl ConnectorStagedCreateSession {
         control.check_active()
     }
 
+    pub fn mv_storage_locations(
+        &self,
+        planning: &super::ConnectorControlPlanningPin,
+        table: &super::ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<ConnectorMvStorageLocations, ConnectorError> {
+        self.capability
+            .mv_storage_locations(planning, table, context)
+    }
+    pub fn validate_mv_storage_locations(
+        &self,
+        table: &ConnectorMvStorageLocations,
+        peer: Option<&ConnectorMvStorageLocations>,
+        view_metadata: Option<&super::ConnectorStorageLocation>,
+    ) -> Result<(), ConnectorError> {
+        self.capability
+            .validate_mv_storage_locations(table, peer, view_metadata)
+    }
     pub fn mv_storage_property_declarations(
         &self,
     ) -> Result<Vec<DdlPropertyDeclaration>, ConnectorError> {

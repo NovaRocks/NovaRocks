@@ -131,3 +131,51 @@ fn sorted_by_explains_which_write_capability_is_required() {
     );
     assert!(user.location().is_some());
 }
+
+#[test]
+fn materialized_view_optimize_uses_the_table_threshold_and_refuses_explicit_sorting() {
+    use crate::sql::trino_table_command::bind_trino_materialized_view_execute;
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    for (tail, expected) in [
+        ("optimize('1.5MB')", Some(1_572_864)),
+        ("optimize(file_size_threshold => '0B')", Some(0)),
+        ("optimize(sorted_by => ARRAY['a'])", None),
+        ("optimize('1MB', ARRAY['a'])", None),
+    ] {
+        let source = format!("ALTER MATERIALIZED VIEW v EXECUTE {tail}");
+        let TrinoStatement::MaterializedViewExecute(statement) = parse_statement(&source).unwrap()
+        else {
+            panic!("expected a materialized view procedure");
+        };
+        let bound = bind_trino_materialized_view_execute(
+            &source,
+            &statement,
+            &connector,
+            &mut StringConstant,
+            "lake",
+            &SqlCompileControl::unbounded(),
+        );
+        if let Some(expected) = expected {
+            let bound = bound.unwrap();
+            let (_, argument) = bound.arguments().next().unwrap();
+            let BoundProcedureArgument::Present {
+                value: BoundProcedureValue::FileSizeThreshold(value),
+                ..
+            } = argument
+            else {
+                panic!("expected a byte count");
+            };
+            assert_eq!(value.bytes(), expected, "{source}");
+        } else {
+            let error = bound.unwrap_err();
+            let user = error.user_error().unwrap();
+            assert_eq!(user.code().as_str(), "sql.admit.unsupported_statement");
+            assert!(user.message().contains("sorted_by"));
+            let argument = statement.arguments.last().unwrap();
+            assert_eq!(
+                user.location(),
+                Some(&argument.span.to_user_error_location(&source))
+            );
+        }
+    }
+}

@@ -17,6 +17,12 @@
 
 //! Trino-compatible orphan enumeration for the original explicit cleanup Source.
 
+mod locations;
+
+use super::staged_create::mv_storage_locations;
+use locations::StorageRoot;
+pub use locations::validate_mv_storage_locations;
+
 use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU64;
@@ -28,11 +34,11 @@ use novarocks_connector_api::connector::{
     ConnectorListingPageSize, ConnectorMetadataCpuPort, ConnectorOperationControl,
     ConnectorOriginalResultScope, ConnectorPublication, ConnectorRequestContext,
 };
-use novarocks_connector_types::ConnectorOrphanCleanupMetrics;
 use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention,
     ConnectorTableObjectId, LakePublicationDisposition, LocalConnectorBindingEpoch,
 };
+use novarocks_connector_types::{ConnectorOrphanCleanupMetrics, ConnectorStorageLocation};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
 use novarocks_scalar_types::owned_resources::{hashmap::entry_layout, vec::original_resize_growth};
@@ -148,6 +154,29 @@ impl DecodeWork {
     }
 }
 
+pub(super) struct MvCleanup<'a> {
+    pub(super) view_metadata: &'a ConnectorStorageLocation,
+    pub(super) peer: Option<(&'a Table, &'a ConnectorTableObjectId)>,
+}
+
+/// Peer preflight streams full paths without retaining a second set of names.
+struct RetainedFiles<'a> {
+    excluded: Option<&'a StorageRoot>,
+    names: Option<&'a mut FileNames>,
+}
+
+impl RetainedFiles<'_> {
+    async fn protect(&mut self, path: &str, budget: &mut Budget<'_>) -> Result<(), ConnectorError> {
+        if let Some(root) = self.excluded {
+            root.exclude(path)?;
+        }
+        if let Some(names) = &mut self.names {
+            names.insert(file_name(path), budget).await?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct OrphanScan<'a> {
     pub(super) context: &'a ConnectorRequestContext,
     pub(super) scope: &'a ConnectorOriginalResultScope,
@@ -169,6 +198,7 @@ impl OrphanScan<'_> {
         table: &Table,
         expected_object: &ConnectorTableObjectId,
         older_than_ms: i64,
+        mv: Option<MvCleanup<'_>>,
     ) -> Result<Option<ConnectorOrphanCleanupMetrics>, ConnectorError> {
         self.check_active()?;
         let metadata = table.metadata();
@@ -187,49 +217,72 @@ impl OrphanScan<'_> {
                 crate::catalog_config::REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
             ),
         )?;
-        if metadata.current_snapshot().is_none() {
+        let has_snapshot = metadata.current_snapshot().is_some();
+        if !has_snapshot && mv.is_none() {
             return Ok(None);
         }
 
         let _retention = self.context.retain_owned_metadata()?;
         let mut budget = Budget::new(self.context);
-        let root = metadata.location();
-        let access = resolve_request_access_for_location(root, self.binding)
-            .await
-            .map_err(|error| self.file_error(error))?;
-        let storage = ScanStorage::new(access, self.table_name, &mut budget).await?;
-        let cutoff = Timestamp::from_millisecond(older_than_ms)
-            .map_err(|_| filesystem_error(self.table_name))?;
-        let metadata_location = table.metadata_location().ok_or_else(|| {
-            invalid_metadata("Iceberg table has no current metadata file location")
-        })?;
-
+        let storage = if has_snapshot {
+            let root = metadata.location();
+            let access = resolve_request_access_for_location(root, self.binding)
+                .await
+                .map_err(|error| self.file_error(error))?;
+            let storage = ScanStorage::new(access, self.table_name, &mut budget).await?;
+            let cutoff = Timestamp::from_millisecond(older_than_ms)
+                .map_err(|_| filesystem_error(self.table_name))?;
+            Some((storage, cutoff))
+        } else {
+            None
+        };
+        // Each step observes both original objects again. A changed root or
+        // advanced snapshot must not inherit an earlier preflight.
+        let peer_root = if let Some(mv) = mv {
+            let peer_locations = if let Some((peer, expected)) = mv.peer {
+                crate::document_storage::observation::validate_expected_object(
+                    expected,
+                    peer.metadata(),
+                )?;
+                Some(mv_storage_locations(peer.metadata()))
+            } else {
+                None
+            };
+            let (root, peer_root) = locations::checked_roots(
+                &mv_storage_locations(metadata),
+                peer_locations.as_ref(),
+                Some(mv.view_metadata),
+            )?;
+            if let Some((peer, _)) = mv.peer {
+                self.protect_files(
+                    peer,
+                    RetainedFiles {
+                        excluded: Some(&root),
+                        names: None,
+                    },
+                    &mut budget,
+                )
+                .await?;
+            }
+            peer_root
+        } else {
+            None
+        };
         let mut valid = FileNames::default();
-        let mut processed_manifests = 0u64;
-        // Read every dependency before establishing the first delete obligation.
-        self.protect_snapshot_files(table, &mut valid, &mut processed_manifests, &mut budget)
+        let processed_manifests = self
+            .protect_files(
+                table,
+                RetainedFiles {
+                    excluded: peer_root.as_ref(),
+                    names: has_snapshot.then_some(&mut valid),
+                },
+                &mut budget,
+            )
             .await?;
-        for path in std::iter::once(metadata_location)
-            .chain(
-                metadata
-                    .metadata_log()
-                    .iter()
-                    .map(|log| log.metadata_file.as_str()),
-            )
-            .chain(
-                metadata
-                    .statistics_iter()
-                    .map(|stats| stats.statistics_path.as_str()),
-            )
-            .chain(
-                metadata
-                    .partition_statistics_iter()
-                    .map(|stats| stats.statistics_path.as_str()),
-            )
-        {
-            self.check_active()?;
-            valid.insert(file_name(path), &mut budget).await?;
-        }
+        let Some((storage, cutoff)) = storage else {
+            return Ok(None);
+        };
+
         let active_files = valid.names.len() as u64;
         let scanned_files = self
             .scan_storage(&storage, cutoff, &valid, &mut budget)
@@ -244,18 +297,23 @@ impl OrphanScan<'_> {
         }))
     }
 
-    async fn protect_snapshot_files(
+    async fn protect_files(
         &self,
         table: &Table,
-        valid: &mut FileNames,
-        processed_manifests: &mut u64,
+        mut files: RetainedFiles<'_>,
         budget: &mut Budget<'_>,
-    ) -> Result<(), ConnectorError> {
+    ) -> Result<u64, ConnectorError> {
+        let metadata = table.metadata();
+        let metadata_location = table.metadata_location().ok_or_else(|| {
+            invalid_metadata("Iceberg table has no current metadata file location")
+        })?;
+
+        let mut processed_manifests = 0u64;
         let mut visited = FileNames::default();
         for snapshot in table.metadata().snapshots() {
             self.check_active()?;
             let path = snapshot.manifest_list();
-            valid.insert(file_name(path), budget).await?;
+            files.protect(path, budget).await?;
             let (bytes, list_bytes) = self.read_object(table.file_io(), path, budget).await?;
             let Decoded::List(list) = self
                 .decode(DecodeInput::List(bytes, table.metadata_ref()), path)
@@ -276,7 +334,7 @@ impl OrphanScan<'_> {
                 if !visited.insert(path, budget).await? {
                     continue;
                 }
-                valid.insert(file_name(path), budget).await?;
+                files.protect(path, budget).await?;
                 let (bytes, manifest_bytes) =
                     self.read_object(table.file_io(), path, budget).await?;
                 let Decoded::Manifest(manifest) =
@@ -292,17 +350,40 @@ impl OrphanScan<'_> {
                 budget.release(manifest_bytes);
                 for entry in manifest.entries().iter().filter(|entry| entry.is_alive()) {
                     self.check_active()?;
-                    valid.insert(file_name(entry.file_path()), budget).await?;
+                    files.protect(entry.file_path(), budget).await?;
                 }
                 drop(manifest);
                 budget.release(manifest_decoded);
-                *processed_manifests = processed_manifests.checked_add(1).ok_or_else(resource)?;
+                processed_manifests = processed_manifests.checked_add(1).ok_or_else(resource)?;
             }
             drop(list);
             budget.release(list_decoded);
         }
-        budget.release(visited.backing);
-        Ok(())
+        let backing = visited.backing;
+        drop(visited);
+        budget.release(backing);
+        for path in std::iter::once(metadata_location)
+            .chain(
+                metadata
+                    .metadata_log()
+                    .iter()
+                    .map(|log| log.metadata_file.as_str()),
+            )
+            .chain(
+                metadata
+                    .statistics_iter()
+                    .map(|stats| stats.statistics_path.as_str()),
+            )
+            .chain(
+                metadata
+                    .partition_statistics_iter()
+                    .map(|stats| stats.statistics_path.as_str()),
+            )
+        {
+            self.check_active()?;
+            files.protect(path, budget).await?;
+        }
+        Ok(processed_manifests)
     }
 
     async fn read_object(
@@ -369,6 +450,8 @@ impl OrphanScan<'_> {
                 .run_wait_for_exit(self.context, async {
                     self.check_active()?;
                     let _io = self.binding.admit_non_http_io(&storage.full_root).await?;
+                    #[cfg(test)]
+                    crate::fs_io::note_test_storage_request("orphan_list", &storage.full_root);
                     operator
                         .lister_with(&directory)
                         .recursive(storage.recursive)

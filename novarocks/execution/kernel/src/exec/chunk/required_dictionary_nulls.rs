@@ -219,6 +219,19 @@ mod tests {
     }
 
     #[test]
+    fn ingress_rejects_required_revenue_before_predicate_selection() {
+        let revenue = ValueTypeRef::try_new(
+            ValueKind::Scalar(DataType::Int32),
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let column = Arc::new(Int32Array::from(vec![None, Some(2), Some(3)]));
+        let error = ingress(column, revenue).expect_err("required revenue");
+        assert_required_null(&error);
+    }
+
+    #[test]
     fn safe_array_data_required_dictionary_child_is_rejected_at_actual_typed_ingress() {
         let (array, value) = required_struct(vec![1, 0], None);
         let error = ingress(array, value).unwrap_err();

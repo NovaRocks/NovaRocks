@@ -1497,9 +1497,7 @@ impl CoordinatorApplicationHost {
     }
 
     pub fn catalog_application_port(&self) -> Arc<dyn novarocks_catalog::CatalogApplicationPort> {
-        let application = self.catalog_role_runtime().catalog_application_port();
-        self.catalog_runtime_projection
-            .bind_application(application)
+        self.catalog_role_runtime().catalog_application_port()
     }
 
     /// Observe the role-owned service without retaining its resources

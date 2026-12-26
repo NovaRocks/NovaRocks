@@ -999,6 +999,7 @@ mod recovery_tests {
                 },
                 operation: if guard.is_some() {
                     ConnectorCatalogMutationOperation::SetTableProperties {
+                        mv_scope: None,
                         expected_mv: None,
                         table: ConnectorTableIdentity {
                             catalog_name: self.descriptor.catalog_name.clone(),

@@ -77,6 +77,18 @@ pub enum TableProcedureKind {
     AddEqualityDelete,
 }
 
+impl TableProcedureKind {
+    pub fn supports_materialized_view(self) -> bool {
+        matches!(
+            self,
+            Self::Optimize
+                | Self::OptimizeManifests
+                | Self::ExpireSnapshots
+                | Self::RemoveOrphanFiles
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcedureArgumentType {
     Value(DdlPropertyType),

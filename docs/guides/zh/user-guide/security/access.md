@@ -172,7 +172,7 @@ security.refresh-period=1m
 | INSERT | 按补齐默认值和转换类型后的每一行检查过滤。一行不符合就整句失败。需要目标文件路径等尚不存在的值时报 `NOT_SUPPORTED` |
 | DELETE | 只删除符合行过滤和 WHERE 的行。省略 WHERE 仍受过滤限制 |
 | 目标有列掩码 | INSERT 和 DELETE 均拒绝，省略被掩码的列也无效 |
-| UPDATE、MERGE、表过程 | 目标有行过滤或列掩码时返回 `NOT_SUPPORTED` |
+| UPDATE、MERGE、表过程和物化视图维护 | 目标有行过滤或列掩码时返回 `NOT_SUPPORTED`。维护物化视图时检查公开视图的策略 |
 | TRUNCATE TABLE | **有 DELETE 权即可清空全表，包括不可见的行。** 需要按行限制删除时请勿授予此权限 |
 | ANALYZE、SHOW STATS、EXPLAIN | ANALYZE 采集原表。受限 SHOW STATS 展示计划输出的估计，缺失值为 NULL。EXPLAIN 可显示策略表达式 |
 

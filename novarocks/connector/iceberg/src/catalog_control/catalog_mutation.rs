@@ -609,11 +609,50 @@ fn execute_existing_publication(
                         }
                         ConnectorCatalogMutationOperation::SetTableProperties {
                             properties,
+                            mv_scope,
                             expected_mv,
                             ..
                         } => {
                             validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
-                            prepare_set_table_properties(metadata, properties, &request.context)?
+                            let change = prepare_set_table_properties(
+                                metadata,
+                                properties,
+                                &request.context,
+                            )?;
+                            if let Some(scope) = mv_scope {
+                                let other = if let Some(peer) = &scope.peer {
+                                    let peer_table = connector
+                                        .runtime()
+                                        .observe_table_classified_for_request_with_snapshots(
+                                            &peer.table.namespace,
+                                            &peer.table.table,
+                                            &request.context,
+                                            crate::catalog::SnapshotLoading::Refs,
+                                        )
+                                        .map_err(|(kind, message)| {
+                                            ConnectorError::new(kind, message)
+                                        })?
+                                        .into_table();
+                                    crate::document_storage::observation::validate_expected_object(
+                                        &peer.object,
+                                        peer_table.metadata(),
+                                    )?;
+                                    Some(
+                                        crate::catalog_control::staged_create::mv_storage_locations(
+                                            peer_table.metadata(),
+                                        ),
+                                    )
+                                } else {
+                                    None
+                                };
+                                check_mv_property_locations(
+                                    metadata,
+                                    &change,
+                                    other.as_ref(),
+                                    &scope.view_metadata,
+                                )?;
+                            }
+                            change
                         }
                         ConnectorCatalogMutationOperation::AlterProperties {
                             changes,
@@ -710,7 +749,10 @@ fn view_properties(
     let mut validated = BTreeMap::new();
     for (key, value) in properties {
         crate::document_storage::keyed::write::reject_reserved_property(key)?;
-        if matches!(key.as_ref(), "engine-name" | RUN_AS_OWNER) || reserved_property(key).is_some()
+        if matches!(
+            key.as_ref(),
+            "engine-name" | RUN_AS_OWNER | super::views::current::MV_CREATE_OPERATION
+        ) || reserved_property(key).is_some()
         {
             return Err(invalid(format!(
                 "Iceberg view property `{key}` is reserved for connector or engine provenance"
@@ -1891,6 +1933,33 @@ fn prepare_property_change(
         updates: property_updates(metadata, changes, authority)?,
         requirements,
     })
+}
+
+fn check_mv_property_locations(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    change: &crate::commit::staging::PreparedChange,
+    peer: Option<&novarocks_connector_api::connector::ConnectorMvStorageLocations>,
+    view: &novarocks_connector_types::ConnectorStorageLocation,
+) -> Result<(), ConnectorError> {
+    let mut effective = super::staged_create::mv_storage_locations(metadata);
+    for update in &change.updates {
+        match update {
+            TableUpdate::SetProperties { updates } => {
+                if let Some(path) = updates.get("write.data.path") {
+                    effective.data = Some(novarocks_connector_types::ConnectorStorageLocation(
+                        path.as_str().into(),
+                    ));
+                }
+            }
+            TableUpdate::RemoveProperties { removals }
+                if removals.iter().any(|key| key == "write.data.path") =>
+            {
+                effective.data = None
+            }
+            _ => {}
+        }
+    }
+    super::orphan_files::validate_mv_storage_locations(&effective, peer, Some(view))
 }
 
 fn validate_mv_property_target(
@@ -4049,6 +4118,7 @@ mod tests {
             ),
             (
                 ConnectorCatalogMutationOperation::SetTableProperties {
+                    mv_scope: None,
                     expected_mv: None,
                     table: table.clone(),
                     properties: Arc::from([]),
@@ -6370,6 +6440,7 @@ mod tests {
                     changes: vec![schema_change()],
                 },
                 "partition" => ConnectorCatalogMutationOperation::SetTableProperties {
+                    mv_scope: None,
                     expected_mv: None,
                     table,
                     properties: partitioning_property(&["bucket(id, 4)"]),
@@ -7181,6 +7252,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::SetTableProperties {
+                mv_scope: None,
                 expected_mv: None,
                 table: table.clone(),
                 properties: Arc::from([("extra_properties".into(), DdlPropertyChange::Set(value))]),
@@ -7330,6 +7402,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::SetTableProperties {
+                mv_scope: None,
                 expected_mv: None,
                 table,
                 properties: Arc::from([
@@ -7423,6 +7496,7 @@ mod tests {
                 }],
             },
             ConnectorCatalogMutationOperation::SetTableProperties {
+                mv_scope: None,
                 expected_mv: None,
                 table: table.clone(),
                 properties: partitioning_property(&["renamed"]),
@@ -8872,6 +8946,7 @@ mod tests {
         }];
         let operations = [
             ConnectorCatalogMutationOperation::SetTableProperties {
+                mv_scope: None,
                 expected_mv: None,
                 table: table.clone(),
                 properties: partitioning_property(&["id", "bucket(id, 4)"]),
@@ -11169,6 +11244,7 @@ mod tests {
                     policy: CreatePolicy::FailIfExists,
                 },
             );
+            let creation = uuid::Uuid::from_bytes(request.operation_id.to_bytes());
             let receiving = ConnectorCatalogMutationReceiving::new();
             executor
                 .block_on(lease.execute_async_in(request, &receiving))
@@ -11188,7 +11264,11 @@ mod tests {
                 );
                 assert_eq!(
                     wire["properties"],
-                    serde_json::json!({"comment": "original", "trino.run-as-owner": "Dana"})
+                    serde_json::json!({
+                        "comment": "original",
+                        "trino.run-as-owner": "Dana",
+                        "novarocks.mv.create-operation": creation.to_string(),
+                    })
                 );
                 assert!(
                     wire["view-version"]["summary"]

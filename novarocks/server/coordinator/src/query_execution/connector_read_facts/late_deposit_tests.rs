@@ -794,7 +794,8 @@ fn original_connector_completion_fixture(
             .unwrap(),
     );
     let host = Arc::new(ConnectorControlHost::new());
-    host.register_role_binding(
+    novarocks_catalog::test_support::register_role_binding(
+        &host,
         ConnectorControlRoleBinding::try_new(
             std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
             NormalizedCatalogProperties::try_new(props).unwrap(),
@@ -1032,7 +1033,8 @@ fn original_connector_completion_fixture(
     control.expire_deadlines();
     // Retiring the original generation forbids new acquisition; it must not
     // substitute a new generation for the lease the in-flight read already owns.
-    let retired = host.retire_current(&selected_catalog_name).is_ok();
+    let retired =
+        novarocks_catalog::test_support::retire_current(&host, &selected_catalog_name).is_ok();
     let no_new_generation = host.acquire_current(&selected_catalog_name).is_err();
     waiter.abort();
     let joined =
@@ -1284,7 +1286,8 @@ fn frozen_mv_target_routing_preserves_exact_connector_facts_and_generic_history(
             .unwrap(),
     );
     let host = ConnectorControlHost::new();
-    host.register_role_binding(
+    novarocks_catalog::test_support::register_role_binding(
+        &host,
         ConnectorControlRoleBinding::try_new(
             std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
             NormalizedCatalogProperties::try_new(props).unwrap(),
@@ -1593,7 +1596,8 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
             .unwrap(),
     );
     let host = ConnectorControlHost::new();
-    host.register_role_binding(
+    novarocks_catalog::test_support::register_role_binding(
+        &host,
         ConnectorControlRoleBinding::try_new(
             std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
             NormalizedCatalogProperties::try_new(props).unwrap(),

@@ -218,6 +218,13 @@ async fn run_direct_product(
             .await
             .map_err(from_connector_cause)?;
         let domain = upgrade_original(&source)?;
+        if let Some(step) = &input.engine.mv_step
+            && step.target.object() != &binding.object_id
+        {
+            return Err(TerminalError::pre_effect_failed(
+                "MV maintenance storage object changed before rewrite",
+            ));
+        }
         domain.lock().await.expected_object_id = Some(binding.object_id.clone());
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &input.controls
@@ -289,7 +296,12 @@ impl DirectRewriteAction {
         }
         // Local output is separately admitted under THIS Root before any
         // write dispatch. Internal computation capacity is not a Local ticket.
-        if self.local.is_none() {
+        if self.local.is_none()
+            && self
+                .starting
+                .as_ref()
+                .is_some_and(|start| start.engine.mv_step.is_none())
+        {
             let grant = owner
                 .scope()
                 .result_capacity()
@@ -395,6 +407,10 @@ impl DirectRewriteAction {
                 )));
             }
         };
+        if let Some(step) = self.input.as_ref().and_then(|i| i.engine.mv_step.as_ref()) {
+            self.delivered = true;
+            return Poll::Ready(step.output.complete(outcome));
+        }
         let report = self
             .local
             .take()

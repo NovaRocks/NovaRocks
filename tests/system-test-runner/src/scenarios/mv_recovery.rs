@@ -1,6 +1,7 @@
 mod comment_carry;
 #[path = "mv_control_plan.rs"]
 pub(super) mod control_plan;
+mod manual_maintenance;
 pub(super) mod private_aggregate;
 mod private_aggregate_concurrent;
 mod private_aggregate_maintenance;
@@ -83,6 +84,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvFirstRefreshStaging::default()),
         Box::new(MvBaseIdentityReplacement::default()),
     ];
+    entries.extend(manual_maintenance::scenarios());
     entries.extend(reconciliation::scenarios());
     entries
 }
@@ -511,11 +513,13 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
         let invalid = conn
             .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
-            .expect_err("the retired procedure must fail during admission");
+            .expect_err("unregistered procedures must fail before maintenance");
         let error = mv_public_error(&invalid)?;
         ensure!(
-            error.error_name == "NOT_SUPPORTED"
-                && error.message.contains("sql.admit.unsupported_statement"),
+            error.error_name == "PROCEDURE_NOT_FOUND"
+                && error
+                    .message
+                    .contains("sql.admit.table_procedure_not_found"),
             "unexpected procedure refusal: {error:?}"
         );
         ensure!(
@@ -2387,7 +2391,30 @@ fn verify_management_receipts(
     )?;
     let storage = current_mv_storage_name(context, rest, "ns", "receipt_mv")?;
     let created = load_metadata(context, rest, "ns", &storage)?;
+    manual_maintenance::require_bound_create(
+        context,
+        rest,
+        proxy,
+        "receipt_mv",
+        &storage,
+        &created,
+    )?;
     let (state, state_uuid) = private_aggregate::state_binding(&created)?;
+    let private = load_metadata(context, rest, "ns", &state)?;
+    ensure!(private["table-uuid"] == state_uuid);
+    *conn = manual_maintenance::reopen(
+        context,
+        "system_mv_name_grace",
+        "reopen a bound CREATE before its first publication",
+    )?;
+    let reads = proxy.request_observations()?.len();
+    let result = conn.execute("ALTER MATERIALIZED VIEW receipt_mv EXECUTE optimize_manifests")?;
+    manual_maintenance::require_metrics(&result, &[])?;
+    require_read_only_catalog_requests(proxy, reads)?;
+    ensure!(
+        created == load_mv_storage_metadata(context, rest, "ns", "receipt_mv")?
+            && private == load_metadata(context, rest, "ns", &state)?
+    );
     refresh(context, conn, "receipt_mv")?;
     let initial = load_metadata(context, rest, "ns", &storage)?;
     let initial_state = load_metadata(context, rest, "ns", &state)?;

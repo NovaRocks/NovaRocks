@@ -41,7 +41,7 @@ novarocks-connector-api.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-connector-types.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "macros", "time"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 

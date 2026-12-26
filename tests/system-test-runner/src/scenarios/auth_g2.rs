@@ -56,7 +56,7 @@ use std::{
 use tempfile::TempDir;
 
 const SRC: &str = "tests/system-test-runner/src/scenarios";
-const CASES: [(&str, &str, &[&str]); 25] = [
+const CASES: [(&str, &str, &[&str]); 26] = [
     (
         "auth-g2/rule-lifecycle",
         "role.configuration",
@@ -108,6 +108,15 @@ const CASES: [(&str, &str, &[&str]); 25] = [
         "auth-g3/mv-ownership",
         "mv.lifecycle",
         &["view-mv-ownership"],
+    ),
+    (
+        "auth-g3/mv-maintenance",
+        "mv.admission",
+        &[
+            "view-mv-maintenance",
+            "view-mv-maintenance-limited",
+            "view-mv-maintenance-read-only",
+        ],
     ),
     ("auth-g4/policy-read", "filter", &["g4-read"]),
     ("auth-g4/policy-context", "catalog.view", &["g4-context"]),
@@ -353,6 +362,13 @@ impl Scenario for AuthorizationScenario {
                     "trino.interop",
                 ],
                 "mv-ownership" => &["iceberg.rest", "sql.syntax", "trino.interop"],
+                "mv-maintenance" => &[
+                    "mv.storage",
+                    "table-maintenance",
+                    "sql.session",
+                    "trino.interop",
+                    "trino.protocol",
+                ],
                 "policy-read" => &["projection", "iceberg.ddl", "trino.interop"],
                 "policy-context" => &["sql.prepared", "subquery"],
                 "policy-errors" => &["projection", "filter"],
@@ -732,7 +748,46 @@ impl Fixture {
             self.root.join(format!("{stage}-config.json")),
             cluster.effective_launch_config_evidence().artifact_bytes(),
         )?;
-        self.invoke(stage, deadline)?;
+        // The two later policies reuse the exact files published by the first
+        // deployment. A REST head alone cannot show a deletion without a commit.
+        if matches!(
+            stage,
+            "view-mv-maintenance-limited" | "view-mv-maintenance-read-only"
+        ) {
+            let rest = self
+                .rest
+                .as_ref()
+                .context("missing private lake")?
+                .rest_fixture();
+            let paths: Vec<String> =
+                serde_json::from_slice(&fs::read(self.root.join("maintenance-files.json"))?)?;
+            ensure!(!paths.is_empty(), "missing MV maintenance inventory");
+            let observe = |phase: &str| -> Result<_> {
+                let mut observed = BTreeMap::new();
+                for path in &paths {
+                    observed.insert(path, rest.read_object_digest(path)?);
+                }
+                fs::write(
+                    self.root.join(format!("{stage}-{phase}.json")),
+                    serde_json::to_vec_pretty(&observed)?,
+                )?;
+                ensure!(
+                    observed.values().all(Option::is_some),
+                    "missing MV storage file during {stage}"
+                );
+                Ok(observed)
+            };
+            let before = observe("before")?;
+            let invoked = self.invoke(stage, deadline);
+            let after = observe("after")?;
+            ensure!(
+                before == after,
+                "MV maintenance changed a retained file in {stage}"
+            );
+            invoked?;
+        } else {
+            self.invoke(stage, deadline)?;
+        }
         ensure!(cluster.recheck_live_process_launch_identities()? == roles);
         Ok(())
     }
@@ -805,7 +860,7 @@ impl Fixture {
         }
         install_role_local_catalogs(&root, &mut cfg, &catalogs)?;
         let overlay = &mut cfg.config_overlay;
-        if stage == "read-only" {
+        if matches!(stage, "read-only" | "view-mv-maintenance-read-only") {
             overlay.read_only_topology = Some(crate::runner::read_only_topology);
         }
         let auth = matches!(stage, "queries" | "default" | "actions" | "connector");
@@ -863,7 +918,7 @@ impl Fixture {
                 );
             }
             let source = match stage {
-                "read-only" => Some(path("readonly.properties")),
+                "read-only" | "view-mv-maintenance-read-only" => Some(path("readonly.properties")),
                 "connector" | "catalog-only" | "view-catalog" | "view-mv-catalog" | "default"
                 | "seed" | "mv-seed" | "other-file" | "other-read-only" | "g4-branch" => None,
                 "sources" => Some(format!(
@@ -906,7 +961,32 @@ impl Fixture {
 #[test]
 fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
     let cases = scenarios();
-    assert_eq!(cases.len(), 25);
+    assert_eq!(cases.len(), 26);
+    let maintenance = cases
+        .iter()
+        .find(|case| case.name() == "auth-g3/mv-maintenance")
+        .unwrap();
+    assert!(
+        maintenance
+            .declaration()
+            .owned_inputs
+            .iter()
+            .any(|input| input.path.ends_with("auth_g2/mv_maintenance.py")
+                && matches!(input.kind, InputKind::Member))
+    );
+    let stages = CASES
+        .iter()
+        .find(|(id, _, _)| *id == maintenance.name())
+        .unwrap()
+        .2;
+    assert_eq!(
+        stages,
+        &[
+            "view-mv-maintenance",
+            "view-mv-maintenance-limited",
+            "view-mv-maintenance-read-only"
+        ]
+    );
     for case in cases {
         let d = case.declaration();
         assert!(d.check_fixed_inputs(1).is_err());

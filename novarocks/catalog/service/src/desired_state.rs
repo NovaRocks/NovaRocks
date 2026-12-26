@@ -17,12 +17,11 @@
 
 //! The single typed contract for catalog desired state.
 //!
-//! A deployment selects exactly one [`CatalogDesiredStateSourceMode`] before
-//! startup produces any side effect, and every mode answers the same question
-//! in the same type: what is the *complete* set of catalogs this deployment
-//! wants, right now.  That answer is a [`CatalogDesiredStateSnapshot`], and it
-//! is the only input the projection materializes from.
-//!
+//! Static deployments reconcile a complete [`CatalogDesiredStateSnapshot`].
+//! Development SQL prepares a private candidate for one CREATE. The control
+//! host owns the published set for the lifetime of the coordinator.
+//! Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
@@ -39,7 +38,7 @@ use uuid::Uuid;
 use crate::{CatalogApplicationError, CatalogApplicationErrorKind};
 
 mod dev_memory;
-pub use dev_memory::{DevMemoryCatalogEntry, DevMemoryCatalogSource, PreparedDevMemoryCatalog};
+pub use dev_memory::{DevMemoryCatalogSource, PreparedDevMemoryCatalog};
 
 /// Domain separator for the snapshot identity digest.
 const SNAPSHOT_IDENTITY_DOMAIN: &[u8] = b"novarocks/coordinator/catalog/desired-state/snapshot/v3";
@@ -62,7 +61,7 @@ const STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION: u8 = 1;
 // Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogDesiredStateSourceMode {
-    /// Development SQL writes a process-local source bound to this FE identity.
+    /// Development SQL prepares candidates bound to this FE identity.
     DevMemory,
     /// Pre-deployment configuration files are the authority.
     StaticFile,
@@ -624,14 +623,8 @@ impl CatalogDesiredStateSource {
     pub fn enumerate(&self) -> Result<CatalogDesiredStateSnapshot, CatalogApplicationError> {
         match &self.authority {
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.clone()),
-            CatalogDesiredStateAuthority::DevMemory(source) => {
-                CatalogDesiredStateSnapshot::try_new(
-                    self.mode,
-                    source
-                        .snapshot()?
-                        .into_iter()
-                        .map(|entry| entry.desired().clone()),
-                )
+            CatalogDesiredStateAuthority::DevMemory(_) => {
+                CatalogDesiredStateSnapshot::try_new(self.mode, std::iter::empty())
             }
         }
     }
@@ -642,9 +635,7 @@ impl CatalogDesiredStateSource {
     ) -> Result<Option<CatalogDesiredStateEntry>, CatalogApplicationError> {
         match &self.authority {
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(catalog_name)),
-            CatalogDesiredStateAuthority::DevMemory(source) => Ok(source
-                .locate(catalog_name)?
-                .map(|entry| entry.desired().clone())),
+            CatalogDesiredStateAuthority::DevMemory(_) => Ok(None),
         }
     }
 
@@ -767,11 +758,14 @@ mod tests {
         .unwrap();
         let prepared = desired.prepare_create(config).unwrap();
         assert!(source.enumerate().unwrap().is_empty());
-        let entry = desired.publish(prepared).unwrap();
-        let enumerated = source.enumerate().unwrap().catalog_properties().unwrap();
-        assert_eq!(enumerated.as_slice(), &[entry.properties().clone()]);
-        let located = source.locate(&name).unwrap().unwrap();
-        assert_eq!(located.identity(), entry.desired().identity());
+        assert!(source.locate(&name).unwrap().is_none());
+        assert_eq!(
+            prepared
+                .desired()
+                .catalog_properties(source.mode())
+                .unwrap(),
+            *prepared.properties()
+        );
 
         let restarted = CatalogDesiredStateSource::development_memory(
             novarocks_cluster_types::testkit::coordinator_process_id(),

@@ -587,21 +587,6 @@ pub fn session_catalog_resolver(
     )
 }
 
-/// Bind the Coordinator-owned publication projection to the query catalog before
-/// any startup restore can resolve externally attached catalog names.
-///
-/// The projection and control registry are distinct startup leaves: this
-/// helper deliberately neither publishes a runtime nor creates a catalog
-/// controller.
-pub fn bind_catalog_runtime_projection(
-    projection: &crate::catalog_application::CatalogRuntimeProjection,
-    catalog_service: Arc<QueryCatalogService>,
-) -> Result<(), String> {
-    projection
-        .bind_query_catalog(catalog_service)
-        .map_err(|error| format!("bind catalog runtime projection failed: {error}"))
-}
-
 /// Exact query and MV leaves needed to activate a previously admitted MV
 /// write.  This is intentionally separate from the interactive MV command
 /// capability: durable refresh activation must not acquire a command router.

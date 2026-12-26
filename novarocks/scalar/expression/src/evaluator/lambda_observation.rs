@@ -84,7 +84,10 @@ fn observe<T>(run: impl FnOnce() -> T) -> (T, Vec<Event>) {
     )
 }
 
-fn program(text: &str, columns: &[(&str, ArrayRef, bool)]) -> (Arc<CompiledExprSet>, RecordBatch) {
+pub(super) fn program(
+    text: &str,
+    columns: &[(&str, ArrayRef, bool)],
+) -> (Arc<CompiledExprSet>, RecordBatch) {
     let typed_columns = columns
         .iter()
         .enumerate()

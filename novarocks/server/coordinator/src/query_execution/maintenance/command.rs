@@ -28,7 +28,9 @@ use novarocks_query::api::CommandError;
 use novarocks_table_maintenance::runtime::TerminalError;
 
 mod table_execute;
-pub(crate) use table_execute::{PreparedTableExecute, PreparedTableProcedureMutation};
+pub(crate) use table_execute::{
+    BoundMaintenanceProcedure, PreparedTableExecute, PreparedTableProcedureMutation,
+};
 
 /// Foreground maintenance command capability.  Each invocation creates a
 /// short-lived engine carrying only the Coordinator-composed maintenance ports
@@ -226,6 +228,7 @@ impl MetadataProductPreparation {
             self.execution,
             connector.clone(),
         )
+        .with_mv_step(retained.mv_step)
         .with_metadata_target(retained.target, retained.planning);
         let call =
             crate::connector::metadata_maintenance::MetadataMaintenanceCall::try_new_on_session(
@@ -238,6 +241,7 @@ impl MetadataProductPreparation {
                 connector,
             )
             .map_err(|error| TerminalError::from(format!("{error:?}")))?;
+        engine.trace_mv_operation(call.operation_id());
         original.install_call(call).map_err(TerminalError::from)?;
         original
             .install_engine(engine.clone())

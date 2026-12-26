@@ -66,7 +66,8 @@ pub use catalog_runtime::{CatalogRuntime, CatalogRuntimeMaterializer};
 pub use cleanup_maintenance::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncOutput,
     ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart, ConnectorCleanupMaintenance,
-    ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession,
+    ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession, ConnectorMvPeer,
+    ConnectorMvStorageScope,
 };
 pub use codec::{
     ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
@@ -168,7 +169,8 @@ pub use metadata_maintenance::{
     ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest,
     ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary,
     ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession,
-    EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
+    ConnectorMvMaintenanceTarget, ConnectorMvStorageRole, EXPIRE_TABLE_VERSIONS_KIND,
+    MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
     MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES, REWRITE_METADATA_LAYOUT_KIND,
 };
 pub use mutation::{
@@ -232,12 +234,13 @@ pub use row_mutation::{
 };
 pub use scoped_begin::ConnectorScopedBeginCause;
 pub use staged_create::{
-    CONNECTOR_STAGED_CREATE_CONTRACT_VERSION, ConnectorPreparedCreateDocumentTarget,
-    ConnectorPreparedCreateFieldBinding, ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome,
-    ConnectorStagedCreateAbortRequest, ConnectorStagedCreateMode,
-    ConnectorStagedCreateNeededCommitted, ConnectorStagedCreateOperationId,
-    ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
-    ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome,
+    CONNECTOR_STAGED_CREATE_CONTRACT_VERSION, ConnectorMvStorageLocations,
+    ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding,
+    ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest,
+    ConnectorStagedCreateMode, ConnectorStagedCreateNeededCommitted,
+    ConnectorStagedCreateOperationId, ConnectorStagedCreatePrepareOutcome,
+    ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication,
+    ConnectorStagedCreatePublicationAdjudicationOutcome,
     ConnectorStagedCreatePublicationAdjudicationRequest,
     ConnectorStagedCreatePublicationObservation, ConnectorStagedCreatePublicationPayload,
     ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublicationRecorder,
@@ -311,9 +314,10 @@ use novarocks_connector_types::{
 };
 use novarocks_connector_types::{
     ConnectorColumnDefinition, ConnectorCommittedVersion, ConnectorCurrentView,
-    ConnectorObjectKind, ConnectorPartitionTransform, ConnectorStorageTableIdentifier,
-    ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy,
-    MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES, StatisticsDataVersion,
+    ConnectorObjectKind, ConnectorPartitionTransform, ConnectorStorageLocation,
+    ConnectorStorageTableIdentifier, ConnectorViewColumn, ConnectorViewDefinition,
+    ConnectorViewIdentity, CreatePolicy, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+    StatisticsDataVersion,
 };
 #[cfg(test)]
 use novarocks_connector_types::{ConnectorViewDialect, StatisticsScanColumn};

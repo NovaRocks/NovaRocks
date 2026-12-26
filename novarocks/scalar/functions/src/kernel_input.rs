@@ -256,6 +256,37 @@ pub fn validate_argument_observed(
     work.finish_result(result)
 }
 
+pub use novarocks_value_arrays::hydrate::{RequiredValueCheck, required_value_check};
+
+pub fn required_input_null() -> KernelFailure {
+    invalid("non-null argument contains a selected SQL NULL")
+}
+
+fn check_top_level(
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    for row in selection.iter() {
+        if logical_is_null(array.as_ref(), row, 1, work)? {
+            return Err(required_input_null());
+        }
+    }
+    Ok(())
+}
+
+/// The proven flat input has only a top-level non-null promise.
+pub fn validate_non_null_input_observed(
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<(), KernelFailure> {
+    control.checkpoint(0)?;
+    let mut work = EvaluationCheckpoints::new(control);
+    let result = check_top_level(array, selection, &mut work);
+    work.finish_result(result)
+}
+
 /// Validate the demanded values of the original root input after its physical
 /// carrier was proved. The batch proof is independent of this row selection.
 pub fn validate_required_input_rows_observed(
@@ -268,11 +299,7 @@ pub fn validate_required_input_rows_observed(
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
         if !ty.nullable() {
-            for row in selection.iter() {
-                if logical_is_null(array.as_ref(), row, 1, &mut work)? {
-                    return Err(invalid("non-null argument contains a selected SQL NULL"));
-                }
-            }
+            check_top_level(array, selection, &mut work)?;
         }
         novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
             array,

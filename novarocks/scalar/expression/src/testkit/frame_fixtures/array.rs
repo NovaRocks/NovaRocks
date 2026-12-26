@@ -130,6 +130,7 @@ fn invocation_program_with(
             ExprKind::Constant(register_constant(&mut source_pools, &name)),
         )
         .unwrap();
+    let mut ordinary_condition = None;
     if source_mode == SourceMode::Computed {
         data = builder
             .add(
@@ -192,6 +193,7 @@ fn invocation_program_with(
             ),
             vec![condition, data, data],
         );
+        ordinary_condition = Some(condition);
     }
     if matches!(
         source_mode,
@@ -425,6 +427,47 @@ fn invocation_program_with(
     };
     let parameters = SemanticParameters::try_new([]).unwrap();
     let demand = if matches!(guard, Guard::Filter) {
+        // Keep a separate original predicate site for multi-root filtering.
+        let flag = builder
+            .add(None, columns[1].1.clone(), ExprKind::input(columns[1].0))
+            .unwrap();
+        let present = builder
+            .add(
+                None,
+                FunctionValueType::new(DataType::Boolean, false),
+                ExprKind::IsNull {
+                    expr: flag,
+                    negated: true,
+                },
+            )
+            .unwrap();
+        builder
+            .root(
+                present,
+                EvaluationDemand::TruthOnly,
+                novarocks_expression_types::RootScope::Port(0),
+            )
+            .unwrap();
+        if let Some(condition) = ordinary_condition {
+            // Compare ordinary demand with the same computation inside a required argument.
+            let valid = builder
+                .add(
+                    None,
+                    FunctionValueType::new(DataType::Boolean, false),
+                    ExprKind::IsNull {
+                        expr: condition,
+                        negated: true,
+                    },
+                )
+                .unwrap();
+            builder
+                .root(
+                    valid,
+                    EvaluationDemand::TruthOnly,
+                    novarocks_expression_types::RootScope::Port(0),
+                )
+                .unwrap();
+        }
         EvaluationDemand::TruthOnly
     } else {
         EvaluationDemand::Value
@@ -525,4 +568,24 @@ pub fn sliced_full_child_batch(program: &FrameFixture, flags: Vec<Option<bool>>)
         ],
     )
     .unwrap()
+}
+
+/// The initial selection includes row 1. Only the leading flag removes it.
+pub fn sparse_filter_input(program: &FrameFixture) -> RecordBatch {
+    let batch = input(
+        program,
+        vec![
+            Some(true),
+            None,
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(false),
+            Some(true),
+        ],
+        false,
+    );
+    let mut columns = batch.columns().to_vec();
+    columns[2] = Arc::new(Int64Array::from(vec![1, 0, 1, 1, 1, 1, 1]));
+    RecordBatch::try_new(program.schema.clone(), columns).unwrap()
 }

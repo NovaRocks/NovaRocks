@@ -1047,6 +1047,117 @@ async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
     fixture.registry.finalize().await;
 }
 
+async fn wait_for_driver_outcome(entry: &QueryEntry) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let progress = entry.progress.notified();
+            tokio::pin!(progress);
+            progress.as_mut().enable();
+            if entry.production.lock().unwrap().outcome.is_some() {
+                return;
+            }
+            progress.await;
+        }
+    })
+    .await
+    .expect("the driver must hand off its original outcome");
+}
+
+#[tokio::test(start_paused = true)]
+async fn management_kill_before_empty_drop_confirmation_preserves_commit_on_replay() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use novarocks_query::api::{
+        PublicationFacts, StatementExternalEffectDisposition::KnownCommitted,
+    };
+
+    let unit = "中😀\"\\\n";
+    let long_reason = unit.repeat(MAX_MESSAGE_JSON_BYTES / unit.len());
+    assert!(serde_json::to_string(&long_reason).unwrap().len() > MAX_MESSAGE_JSON_BYTES);
+    for (sql, reason, effect) in [
+        ("DROP CATALOG IF EXISTS absent", "stop", None),
+        (
+            "DROP CATALOG warehouse",
+            long_reason.as_str(),
+            Some(KnownCommitted),
+        ),
+    ] {
+        let fixture = Fixture::configured(
+            true,
+            false,
+            OutputMode::DropCatalog,
+            Duration::from_secs(60),
+            None,
+        );
+        let (entry, _) = fixture.register_sql(sql.into(), None);
+        let pending = get(&fixture.registry, &entry, 0).await;
+        let token = next(&pending);
+        drop(pending);
+        let decision = entry.registration().decision().unwrap();
+        if let Some(committed) = effect {
+            let operation = decision.operation().unwrap();
+            assert!(operation.authorize());
+            operation.observe(
+                PublicationFacts {
+                    disposition: Some(committed),
+                    confirmed_deletion: false,
+                },
+                true,
+            );
+        }
+        // The driver can transfer the empty command result while the registry
+        // waits for this lock to seal its success on the original statement.
+        let state = entry.state.lock().await;
+        fixture.release_execute();
+        wait_for_driver_outcome(&entry).await;
+        assert!(decision.first().is_none());
+        assert_eq!(decision.facts().disposition, effect);
+        assert_eq!(entry.external_effect_disposition(), effect);
+        fixture.assert_live_original();
+        let (requester, owner) = fixture.management_requester();
+        crate::fixtures::kill(
+            &fixture.state.control,
+            requester.token(),
+            entry.id.as_str(),
+            Some(reason),
+        )
+        .await
+        .unwrap();
+        drop((owner, requester, state));
+
+        let terminal = get(&fixture.registry, &entry, token).await;
+        let frozen = bytes(&terminal);
+        let wire = json(&terminal);
+        assert_eq!(wire["stats"]["state"], "FAILED");
+        assert!(wire.get("nextUri").is_none());
+        assert!(wire.get("data").is_none());
+        assert!(wire.get("updateCount").is_none());
+        assert_eq!(wire["error"]["errorCode"], 38);
+        assert_eq!(wire["error"]["errorName"], ADMINISTRATIVELY_KILLED.name);
+        assert_eq!(wire["error"]["errorType"], "USER_ERROR");
+        let message = wire["error"]["message"].as_str().unwrap();
+        let body = format!("Query killed by user 'root'. Message: {reason}");
+        if effect.is_some() {
+            let suffix = " (external effect disposition=KnownCommitted do_not_retry=true; do not retry statement)";
+            let prefix = message
+                .strip_suffix(suffix)
+                .expect("complete commit warning");
+            assert!(prefix.starts_with("Query killed by user 'root'. Message: 中😀"));
+            assert!(body.starts_with(prefix));
+            assert_eq!(message.matches("do_not_retry=true").count(), 1);
+            assert!(serde_json::to_string(message).unwrap().len() <= MAX_MESSAGE_JSON_BYTES);
+        } else {
+            assert_eq!(message, body);
+        }
+        let replay = get(&fixture.registry, &entry, token).await;
+        assert_eq!(bytes(&replay), frozen);
+        assert_eq!(fixture.state.opened.load(Ordering::Acquire), 1);
+        fixture.assert_decided();
+        drop((terminal, replay));
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn interrupted_get_observes_empty_completion_or_cancellation_after_buffered_end() {
     for empty in [true, false] {
@@ -1067,19 +1178,7 @@ async fn interrupted_get_observes_empty_completion_or_cancellation_after_buffere
         if !empty {
             // End alone does not publish any row. A stopped client cannot
             // prevent an original cancellation from ending this wait.
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let progress = entry.progress.notified();
-                    tokio::pin!(progress);
-                    progress.as_mut().enable();
-                    if entry.production.lock().unwrap().outcome.is_some() {
-                        break;
-                    }
-                    progress.await;
-                }
-            })
-            .await
-            .unwrap();
+            wait_for_driver_outcome(&entry).await;
             assert!(fixture.registry.heartbeat(&entry, 0).await);
             assert!(entry.state.lock().await.retained.is_none());
             fixture.assert_live_original();

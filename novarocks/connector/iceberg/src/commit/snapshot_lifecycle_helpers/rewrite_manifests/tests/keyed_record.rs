@@ -176,6 +176,15 @@ impl crate::commit::model::ArtifactWriter for RewriteArtifacts {
 
 #[tokio::test]
 async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operation_manifests() {
+    exercise_record_carry(false).await;
+}
+
+#[tokio::test]
+async fn managed_rewrite_preserves_distinct_binding_and_publication_through_expiration() {
+    exercise_record_carry(true).await;
+}
+
+async fn exercise_record_carry(managed: bool) {
     use crate::commit::model::*;
     use crate::commit::mv_view_version_carry::{
         VERSION_CARRY_WITNESS, VersionCarryPreparer, ViewVersionConfirmation,
@@ -270,6 +279,24 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         crate::document_storage::refresh_state::SUMMARY_KEY.into(),
         r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[]}"#.into(),
     );
+    let current_binding = if managed {
+        let current = version(
+            "binding",
+            vec![
+                ("definition".into(), d.identity()),
+                ("interpretation".into(), l.identity()),
+            ],
+            b"new management binding",
+        );
+        let key = keys::version_key(current.identity());
+        setup.insert(key.clone(), envelope::encode_version(&current).unwrap());
+        setup.insert(root.clone(), current.identity().to_hex());
+        expected_closure.insert(key, envelope::encode_version(&current).unwrap());
+        expected_closure.remove(&root);
+        current.identity()
+    } else {
+        b.identity()
+    };
     let base = TableMetadataBuilder::new(
         schema,
         PartitionSpec::unpartition_spec(),
@@ -374,7 +401,30 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     .await
     .unwrap();
     seed.stage_change(external_replacement).unwrap();
+    if managed {
+        let change = crate::commit::overwrite::prepare_snapshot_change(
+            &seed.view(),
+            &seed_intent,
+            79,
+            Operation::Replace,
+            committed_manifests.entries().to_vec(),
+            HashMap::from([(annotation.clone(), expected_records[&annotation].clone())]),
+            false,
+        )
+        .await
+        .unwrap();
+        seed.stage_change(change).unwrap();
+    }
     let parent = seed.metadata().clone();
+    let parent_id = parent.current_snapshot_id();
+    if managed {
+        assert_eq!(
+            crate::commit::slot_change::result_publication_path(&parent, || Ok(()))
+                .unwrap()
+                .protected(),
+            std::collections::BTreeSet::from([77, 78, 79])
+        );
+    }
     let intent = OperationIntent::new(OperationIntentParts {
         target,
         target_ref: "main".into(),
@@ -390,7 +440,25 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         token: artifacts.token,
     })
     .unwrap();
-    let preparer = RewriteManifestsPreparer::new();
+    let preparer = RewriteManifestsPreparer {
+        sql_execute: managed,
+        result_maintenance: managed,
+        ..RewriteManifestsPreparer::new()
+    };
+    if managed {
+        let mut broken = serde_json::to_value(&parent).unwrap();
+        broken["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&keys::version_key(b.identity()));
+        let mut engine = StagingEngine::begin(
+            existing(serde_json::from_value(broken).unwrap()),
+            &intent,
+            &artifacts,
+        )
+        .unwrap();
+        assert!(engine.stage(&preparer).await.is_err());
+    }
     let mut paths = Vec::new();
     let mut lists = Vec::new();
     for attempt in 1..=2 {
@@ -401,18 +469,60 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         let after = engine.metadata().clone();
         let snapshot = after.current_snapshot().unwrap();
         assert_eq!(snapshot.summary().operation, Operation::Replace);
-        assert_eq!(snapshot.parent_snapshot_id(), Some(78));
+        assert_eq!(snapshot.parent_snapshot_id(), parent_id);
         for (key, value) in &expected_records {
             assert_eq!(
                 snapshot.summary().additional_properties.get(key),
                 Some(value)
             );
         }
-        assert_eq!(after.properties().get(&root), Some(&b.identity().to_hex()));
+        assert_eq!(
+            after.properties().get(&root),
+            Some(&current_binding.to_hex())
+        );
         let list = crate::manifest::load_manifest_list(snapshot, &artifacts.io, &after)
             .await
             .unwrap();
         assert_eq!(list.entries().len(), 1);
+        if managed {
+            use crate::commit::snapshot_lifecycle_helpers::retention::RetentionPlan;
+            let path = crate::commit::slot_change::result_publication_path(&after, || Ok(()))
+                .unwrap()
+                .protected();
+            assert_eq!(
+                path,
+                std::collections::BTreeSet::from([snapshot.snapshot_id()])
+            );
+            let cutoff = snapshot.timestamp_ms() + 1;
+            let plan = RetentionPlan::compute_execute(&after, cutoff, cutoff, 1, path).unwrap();
+            let mut builder = after.clone().into_builder(None);
+            for update in plan.updates() {
+                builder = update.apply(builder).unwrap();
+            }
+            let cold: TableMetadata = serde_json::from_value(
+                serde_json::to_value(builder.build().unwrap().metadata).unwrap(),
+            )
+            .unwrap();
+            for id in [77, 78, 79] {
+                assert!(cold.snapshot_by_id(id).is_none());
+            }
+            let carried =
+                crate::commit::slot_change::carry_for_rewrite(&cold, || Ok(()), true).unwrap();
+            assert_eq!(carried.properties, expected_closure);
+            assert_eq!(carried.summary, expected_records);
+            assert_eq!(cold.properties()[&root], current_binding.to_hex());
+            // With a single small manifest, checking the same closure needs no commit.
+            use crate::commit::staging::Preparer;
+            let unchanged = StagingEngine::begin(existing(cold), &intent, &artifacts).unwrap();
+            assert!(
+                preparer
+                    .prepare(&unchanged.view(), &intent)
+                    .await
+                    .unwrap()
+                    .updates
+                    .is_empty()
+            );
+        }
         paths.push(list.entries()[0].manifest_path.clone());
         lists.push(snapshot.manifest_list().to_string());
         let merged = ObjectIdentity::new(paths.last().unwrap().clone()).unwrap();
@@ -439,7 +549,7 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         );
         let cas = TableRequirement::RefSnapshotIdMatch {
             r#ref: "main".into(),
-            snapshot_id: Some(78),
+            snapshot_id: parent_id,
         };
         assert_eq!(request.requirements().iter().filter(|requirement|
             matches!(requirement, TableRequirement::RefSnapshotIdMatch { r#ref, .. } if r#ref == "main")
@@ -465,6 +575,9 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         1
     );
 
+    if managed {
+        return;
+    }
     let owner = LocalConnectorBindingKey {
         catalog_name: CatalogName::parse("rewrite-test").unwrap(),
         incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),

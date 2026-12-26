@@ -1632,7 +1632,8 @@ impl IcebergStagedCreateAdapter {
                                 &finalization_context,
                             )?,
                             payload.clone(),
-                        )?;
+                        )?
+                        .with_locations(mv_storage_locations(staged.table.metadata()));
                         ConnectorStagedTableHandle::try_new_document_managed(
                             self.owner(),
                             request.operation_id,
@@ -2135,6 +2136,25 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         prepare_ctas_definition(table, columns, storage, control).map(|_| ())
     }
 
+    fn mv_storage_locations(
+        &self,
+        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorMvStorageLocations, ConnectorError>
+    {
+        Ok(mv_storage_locations(
+            &crate::storage_inspector::decoded_table(planning, table, context)?,
+        ))
+    }
+    fn validate_mv_storage_locations(
+        &self,
+        table: &novarocks_connector_api::connector::ConnectorMvStorageLocations,
+        peer: Option<&novarocks_connector_api::connector::ConnectorMvStorageLocations>,
+        view_metadata: Option<&novarocks_connector_types::ConnectorStorageLocation>,
+    ) -> Result<(), ConnectorError> {
+        super::orphan_files::validate_mv_storage_locations(table, peer, view_metadata)
+    }
     fn mv_storage_property_declarations(
         &self,
     ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
@@ -2391,7 +2411,8 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                                 &finalization_context,
                             )?,
                             payload.clone(),
-                        )?;
+                        )?
+                        .with_locations(mv_storage_locations(staged.table.metadata()));
                         ConnectorStagedTableHandle::try_new_document_managed(
                             self.owner(),
                             request.operation_id,
@@ -3212,6 +3233,23 @@ pub fn staged_create_async_source_bytes() -> Result<u64, ConnectorError> {
         .and_then(|bytes| bytes.checked_add(frames))
         .ok_or_else(|| internal("staged-create fixed source quote overflow"))?;
     u64::try_from(bytes).map_err(|_| internal("CTAS source quote exceeds u64"))
+}
+
+pub(super) fn mv_storage_locations(
+    metadata: &crate::iceberg::spec::TableMetadata,
+) -> novarocks_connector_api::connector::ConnectorMvStorageLocations {
+    use novarocks_connector_types::ConnectorStorageLocation;
+    let path = |key: &str| {
+        metadata
+            .properties()
+            .get(key)
+            .map(|s| ConnectorStorageLocation(s.as_str().into()))
+    };
+    novarocks_connector_api::connector::ConnectorMvStorageLocations {
+        root: ConnectorStorageLocation(metadata.location().into()),
+        data: path("write.data.path"),
+        metadata: path("write.metadata.path"),
+    }
 }
 
 #[cfg(test)]

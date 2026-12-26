@@ -37,8 +37,8 @@ use crate::catalog::{CatalogCommitBase, CatalogTableName};
 use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{FormatVersion, TableMetadata};
 use crate::metadata_context::IcebergMetadataContext;
-pub(crate) use reachability::FormatHint;
 use reachability::{ExpiredFiles, FileRoots, ReadJobs, ReadProgress};
+pub(crate) use reachability::{FormatHint, ObjectKey};
 
 const MARKER: &str = "novarocks.connector.maintenance.v2";
 

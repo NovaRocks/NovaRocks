@@ -70,6 +70,7 @@ pub enum StatementKind {
     CommentMaterializedView,
     AlterMaterializedViewRefresh,
     AlterMaterializedViewProperties,
+    MaterializedViewExecute,
     PauseMaterializedViewRefresh,
     ResumeMaterializedViewRefresh,
     RepartitionMaterializedView,
@@ -158,6 +159,7 @@ impl StatementKind {
             | Self::RenameMaterializedView
             | Self::CommentMaterializedView
             | Self::AlterMaterializedViewRefresh
+            | Self::MaterializedViewExecute
             | Self::AlterMaterializedViewProperties
             | Self::PauseMaterializedViewRefresh
             | Self::ResumeMaterializedViewRefresh

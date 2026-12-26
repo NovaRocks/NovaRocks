@@ -192,14 +192,13 @@ impl InstalledIcebergCatalog {
         let projection = CatalogRuntimeProjection::new();
         let service =
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
-        projection.bind_query_catalog(service.clone()).unwrap();
         let owner = Arc::new(CatalogApplicationService::new(
             source,
             controls.clone(),
             projection.publisher(),
             tokio::runtime::Handle::current(),
         ));
-        let application = projection.bind_application(owner.clone());
+        let application: Arc<dyn novarocks_catalog::CatalogApplicationPort> = owner.clone();
         owner.reconcile(1).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !matches!(
@@ -538,9 +537,11 @@ async fn quoted_metadata_fences_displaced_catalog_and_wrong_planning_pin_before_
 
     let replacement_reads = Arc::new(Counts::default());
     let alternate_host = ConnectorControlHost::new();
-    alternate_host
-        .register(binding_at_epoch(1, replacement_reads.clone()))
-        .unwrap();
+    novarocks_catalog::test_support::register_binding(
+        &alternate_host,
+        binding_at_epoch(1, replacement_reads.clone()),
+    )
+    .unwrap();
     let wrong_controls = CountedInstalledControls::new(&alternate_host);
     let wrong = installed.materializer(&wrong_controls, context(), &bindings);
     assert_catalog_refusal(
@@ -550,11 +551,12 @@ async fn quoted_metadata_fences_displaced_catalog_and_wrong_planning_pin_before_
     );
     assert_eq!(wrong_controls.acquired.lock().unwrap().len(), 1);
 
-    installed.controls.retire_current(&ice()).unwrap();
-    installed
-        .controls
-        .register(binding_at_epoch(2, replacement_reads.clone()))
-        .unwrap();
+    novarocks_catalog::test_support::retire_current(&installed.controls, &ice()).unwrap();
+    novarocks_catalog::test_support::register_binding(
+        &installed.controls,
+        binding_at_epoch(2, replacement_reads.clone()),
+    )
+    .unwrap();
     let controls = CountedInstalledControls::new(&installed.controls);
     let displaced = installed.materializer(&controls, context(), &bindings);
     assert_catalog_refusal(
@@ -562,8 +564,8 @@ async fn quoted_metadata_fences_displaced_catalog_and_wrong_planning_pin_before_
             .resolve_relation_fact_async(need)
             .await
             .unwrap_err(),
-        CatalogApplicationErrorKind::Unavailable,
-        "catalog control binding changed during configuration admission",
+        CatalogApplicationErrorKind::Conflict,
+        "catalog generation changed while resolving a metadata alias",
     );
     assert!(controls.acquired.lock().unwrap().is_empty());
 

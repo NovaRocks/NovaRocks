@@ -89,7 +89,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=2
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=2
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 9
@@ -104,7 +104,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 11
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=2
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=2
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 12
@@ -129,7 +129,7 @@ test "$current" = "$(cat "$checkpoint")"
 echo ORDERS_PUBLICATION_UNCHANGED
 
 -- query 16
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,logical-rows=2
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
@@ -137,7 +137,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=3,full-refreshes=2,source=orders,full-refresh-last=true,logical-rows=3,total-records=3
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=4,full-refreshes=2,source=orders,full-refresh-last=true,logical-rows=3,total-records=3
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 18

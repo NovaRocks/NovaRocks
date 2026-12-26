@@ -48,8 +48,11 @@ use novarocks_query::engine_error::EngineError;
 /// exact maintenance lease.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MetadataMaintenanceIntent {
-    TrinoOptimizeManifests,
+    TrinoOptimizeManifests {
+        mv_target: Option<novarocks_connector_api::connector::ConnectorMvMaintenanceTarget>,
+    },
     TrinoExpireSnapshots {
+        mv_target: Option<novarocks_connector_api::connector::ConnectorMvMaintenanceTarget>,
         older_than_ms: i64,
         retain_last: Option<u32>,
         inputs: ConnectorExpireSnapshotsExecute,
@@ -81,19 +84,30 @@ impl MetadataMaintenanceIntent {
         table: ConnectorTableHandle,
     ) -> Result<ConnectorMetadataMaintenanceOperation, ConnectorError> {
         match self {
-            Self::TrinoOptimizeManifests => Ok(
-                ConnectorMetadataMaintenanceOperation::optimize_manifests(table),
-            ),
+            Self::TrinoOptimizeManifests { mv_target } => {
+                let operation = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
+                Ok(match mv_target {
+                    Some(target) => operation.with_mv_target(target),
+                    None => operation,
+                })
+            }
             Self::TrinoExpireSnapshots {
+                mv_target,
                 older_than_ms,
                 retain_last,
                 inputs,
-            } => ConnectorMetadataMaintenanceOperation::expire_snapshots(
-                table,
-                older_than_ms,
-                retain_last,
-                inputs,
-            ),
+            } => {
+                let operation = ConnectorMetadataMaintenanceOperation::expire_snapshots(
+                    table,
+                    older_than_ms,
+                    retain_last,
+                    inputs,
+                )?;
+                Ok(match mv_target {
+                    Some(target) => operation.with_mv_target(target),
+                    None => operation,
+                })
+            }
             Self::RewriteMetadataLayout => {
                 ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table)
             }
@@ -111,18 +125,10 @@ impl MetadataMaintenanceIntent {
 
 #[derive(Clone, Debug)]
 pub struct CompletedMetadataMaintenance {
-    #[allow(dead_code)]
     pub effect: ExternalMutationEffect,
     pub receipt: ConnectorMetadataMaintenanceReceipt,
     pub finalization: ExternalMutationFinalization,
     /// Diagnostic cleanup, independent of necessary business finalization.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Retains the independent cleanup diagnostic in the committed outcome"
-        )
-    )]
     pub cleanup: ExternalMutationFinalization,
 }
 
@@ -320,7 +326,7 @@ impl MetadataMaintenanceCall {
 
     pub(crate) fn trino_execute(&self) -> Option<&MetadataMaintenanceIntent> {
         match &self.intent {
-            MetadataMaintenanceIntent::TrinoOptimizeManifests
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { .. }
             | MetadataMaintenanceIntent::TrinoExpireSnapshots { .. } => Some(&self.intent),
             _ => None,
         }
@@ -1077,19 +1083,7 @@ mod tests {
             if !self.ready.load(Ordering::SeqCst) {
                 return R::Retained;
             }
-            match &self.result {
-                Ok(
-                    ExternalMutationOutcome::KnownCommitted {
-                        cleanup: ExternalMutationFinalization::Complete,
-                        ..
-                    }
-                    | ExternalMutationOutcome::KnownUncommitted {
-                        cleanup: ExternalMutationFinalization::Complete,
-                        ..
-                    },
-                ) => R::Disposed,
-                _ => R::Retained,
-            }
+            R::Disposed
         }
         fn poll_result(
             &self,
@@ -1709,13 +1703,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn original_cleanup_observation_keeps_failed_and_unknown_responsibility_without_reexecution()
-     {
+    async fn exited_original_releases_failed_and_unknown_calls_without_reexecution() {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         for (mode, expected, calls) in [
             (Mode::Committed, R::Disposed, 1),
-            (Mode::CommittedCleanupFailed, R::Retained, 1),
-            (Mode::UnknownStaysUnknown, R::Retained, 1),
+            (Mode::CommittedCleanupFailed, R::Disposed, 1),
+            (Mode::UnknownStaysUnknown, R::Disposed, 1),
             (Mode::PlanningFailure, R::Disposed, 0),
         ] {
             let connector = FakeConnector::new(mode);

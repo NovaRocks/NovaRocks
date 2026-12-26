@@ -74,6 +74,7 @@ pub(crate) struct ObservedViewIdentity {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ViewMetadata {
+    pub(crate) metadata_location: novarocks_connector_types::ConnectorStorageLocation,
     view_uuid: Uuid,
     current_version_id: i32,
     versions: Vec<ViewVersion>,
@@ -364,7 +365,8 @@ pub(crate) fn decode_view_full(
         std::str::from_utf8(bytes).map_err(|_| corrupt(view, "invalid REST response"))?,
     )
     .map_err(|_| corrupt(view, "invalid field `metadata-location`"))?;
-    let _: String = required(response.metadata_location, view, "metadata-location")?;
+    let metadata_location: String =
+        required(response.metadata_location, view, "metadata-location")?;
 
     let fields: MetadataFields<'_> = object(metadata, view, "metadata")?;
     let current_version_id = required(fields.current_version_id, view, "current-version-id")?;
@@ -418,6 +420,9 @@ pub(crate) fn decode_view_full(
         .map(|entry| object(entry, view, "version-log"))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ViewMetadata {
+        metadata_location: novarocks_connector_types::ConnectorStorageLocation(
+            metadata_location.into(),
+        ),
         view_uuid: required(fields.view_uuid, view, "view-uuid")?,
         current_version_id,
         versions,
@@ -697,6 +702,11 @@ mod tests {
     fn appendix_example_preserves_all_storage_identifier_fields() {
         for (bytes, catalog) in [(SPEC_EXAMPLE, None), (CATALOG_EXAMPLE, Some("prod"))] {
             let metadata = decode_view_full(bytes, &ident()).unwrap();
+            let envelope: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(
+                metadata.metadata_location.0.as_ref(),
+                envelope["metadata-location"].as_str().unwrap()
+            );
             assert_eq!(
                 metadata.current_version().storage_table(),
                 Some(&pointer(catalog))

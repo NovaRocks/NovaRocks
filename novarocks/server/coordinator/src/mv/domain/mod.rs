@@ -27,6 +27,7 @@ pub mod iceberg_join_branch;
 pub mod iceberg_refresh;
 pub(crate) mod lake_rebuild;
 pub(crate) mod lifecycle;
+pub(crate) mod maintenance;
 pub mod model;
 pub(crate) mod partition;
 pub(crate) mod persistence;

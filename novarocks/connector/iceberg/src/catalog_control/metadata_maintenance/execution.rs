@@ -26,7 +26,6 @@ type PhysicalFuture = Pin<
     Box<dyn Future<Output = Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>> + Send>,
 >;
 type Active = Mutex<HashMap<ConnectorMutationOperationId, Arc<MaintenanceExecution>>>;
-type Terminal = Mutex<HashMap<ConnectorMutationOperationId, TerminalRecord>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -42,16 +41,13 @@ struct ExecutionState {
     phase: Phase,
     result: Option<Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>>,
     failure: Option<ConnectorError>,
-    retiring_terminal: Option<TerminalRecord>,
     operation: Option<IcebergCommitOperation>,
     journal: Option<PublicationJournal<MaintenancePublication>>,
 }
 
 pub(super) struct MaintenanceExecution {
     pub(super) operation: ConnectorMutationOperationId,
-    plan_digest: [u8; 32],
     active: Weak<Active>,
-    terminal: Arc<Terminal>,
     state: Mutex<ExecutionState>,
 }
 
@@ -83,23 +79,15 @@ impl FailureProjection for MaintenancePanic {
 }
 
 impl MaintenanceExecution {
-    pub(super) fn new(
-        operation: ConnectorMutationOperationId,
-        plan_digest: [u8; 32],
-        active: Weak<Active>,
-        terminal: Arc<Terminal>,
-    ) -> Self {
+    pub(super) fn new(operation: ConnectorMutationOperationId, active: Weak<Active>) -> Self {
         Self {
             operation,
-            plan_digest,
             active,
-            terminal,
             state: Mutex::new(ExecutionState {
                 future: None,
                 phase: Phase::Waiting,
                 result: None,
                 failure: None,
-                retiring_terminal: None,
                 operation: None,
                 journal: None,
             }),
@@ -124,14 +112,6 @@ impl MaintenanceExecution {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(state.operation.is_none() && state.journal.is_none());
         state.operation = Some(operation);
-        state.journal = Some(journal);
-    }
-    pub(super) fn retain_journal(&self, journal: PublicationJournal<MaintenancePublication>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(state.journal.is_none());
         state.journal = Some(journal);
     }
     fn poison(&self, panic: Box<dyn Any + Send>, future: Option<PhysicalFuture>) -> ConnectorError {
@@ -166,22 +146,9 @@ impl ConnectorMetadataMaintenanceExecutionSource for MaintenanceExecution {
         if state.phase != Phase::Closed || state.failure.is_some() {
             return R::Retained;
         }
-        // Borrow the exact already-retained outcome. The same row still owns
-        // its original operation/journal and full cleanup report, not a copy
-        // hidden in a diagnostic string or the unbounded replay cache.
-        match &state.result {
-            Some(Ok(
-                ExternalMutationOutcome::KnownCommitted {
-                    cleanup: ExternalMutationFinalization::Complete,
-                    ..
-                }
-                | ExternalMutationOutcome::KnownUncommitted {
-                    cleanup: ExternalMutationFinalization::Complete,
-                    ..
-                },
-            )) => R::Disposed,
-            _ => R::Retained,
-        }
+        // Business failure and incomplete file deletion do not keep an exited
+        // source alive. Its exact outcome and journal stay on this row.
+        R::Disposed
     }
     fn poll_result(
         &self,
@@ -238,40 +205,9 @@ impl ConnectorMetadataMaintenanceExecutionSource for MaintenanceExecution {
                     state.result = Some(result.clone());
                     state.phase = Phase::TerminalSaved;
                 }
-                let retired_terminal = if let Ok(outcome) = &result {
-                    self.terminal
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(
-                            self.operation,
-                            TerminalRecord {
-                                plan_digest: self.plan_digest,
-                                outcome: outcome.clone(),
-                            },
-                        )
-                } else {
-                    None
-                };
-                {
-                    let mut state = self
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.retiring_terminal = retired_terminal;
-                }
                 // Destructors, polling and notifications never run under the
-                // active/terminal/row mutex. A failed Drop does not retire row.
+                // active/row mutex. A failed Drop does not retire row.
                 if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(future))) {
-                    return Poll::Ready(Err(self.poison(panic, None)));
-                }
-                let retired_terminal = {
-                    self.state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .retiring_terminal
-                        .take()
-                };
-                if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(retired_terminal))) {
                     return Poll::Ready(Err(self.poison(panic, None)));
                 }
                 {
@@ -312,18 +248,11 @@ impl ConnectorMetadataMaintenanceExecutionSource for MaintenanceExecution {
         }
         // This reads the ORIGINAL journal, outside the row lock. It performs no
         // I/O and never turns failed frame exit into permission to send.
-        journal.map(|journal| {
-            Ok(public_outcome(match operation {
-                Some(operation) => journal.bridge_failure(
-                    &operation,
-                    "Maintenance execution frame did not prove actual exit".into(),
-                ),
-                None => journal.catalog_entry_outcome(
-                    journal
-                        .current_entry()
-                        .expect("replay retains its original entry"),
-                ),
-            }))
+        operation.zip(journal).map(|(operation, journal)| {
+            Ok(public_outcome(journal.bridge_failure(
+                &operation,
+                "Maintenance execution frame did not prove actual exit".into(),
+            )))
         })
     }
 }
