@@ -152,6 +152,23 @@ remove the generated runtime directory.
 
 `policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
 
+## 受保护部署的显式验收
+
+`auth-g5/` 下的 `remote-auth`、`proxy`、`objects`、`views-mv`、`policies`、`nodes`、`gateway` 和 `errors` 都使用[四机指南](../../docs/guides/zh/user-guide/deployment/linux-cluster.md#四台主机启用密码与加密)的角色目录。每组独立创建临时凭据和私有 REST 湖。通过 `--list-declarations` 确认输入，先逐组加 `--check-run-inputs` 预检，再以相同选择和独立的空目录运行。例如在仓库根目录执行下面的代理检查，`runner` 指向开发构建的 System runner，`server` 指向解包后的正式程序。
+
+```bash
+args=(--binary "$server" --cluster-size 3 --timeout-secs 900
+      --role-template-dir docs/guides/zh/user-guide/security/security-example
+      --only auth-g5/proxy)
+"$runner" "${args[@]}" --check-run-inputs
+"$runner" "${args[@]}" --artifact-root "$attempt/proxy"
+```
+
+- `remote-auth` 需要已供应的 LDAP 镜像回执 `NOVA_AUTH_LDAP_RESULT`、Trino 484 和 JDBC 驱动。缺省 `NOVA_AUTH_G5_JWKS_SEQUENCE=initial` 只检查首次加载和短流程。正式运行设为 `loss-and-removal`，并为两次真实刷新留足时间，建议使用 `--timeout-secs 3600`。
+- `objects`、`views-mv` 和 `policies` 使用独立的 Trino 484，只有 `objects` 的变更区间需要 Spark。
+- `gateway` 使用两套集群和[单独供应的 Gateway 与数据库](../../docker/fixture-inputs/README.md)。`auth-8/gateway-startup` 只在支持启动停点的开发程序上运行，单列两次启动状态观察。
+- 核对本次程序身份、每组角色记录、保密检查 `confidentiality.json`、场景结论和清理记录。单独的预检、开发对照或短流程都不能证明正式验收通过。
+
 ## In CI
 
 默认场景 `query-cancel/client-abandonment` 在无数据 fixture 的真实 1FE+3BE

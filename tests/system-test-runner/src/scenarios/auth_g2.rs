@@ -444,6 +444,7 @@ impl Scenario for AuthorizationScenario {
             d.owned_inputs.extend(
                 [
                     "auth_g1/IdentityProbe.java",
+                    "auth_g2/query_controls.py",
                     "trino_protocol/query_observation.rs",
                 ]
                 .map(shared),
