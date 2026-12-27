@@ -173,43 +173,7 @@ impl OriginalHandoffBindingGate {
     }
 }
 
-/// Blocks the caller of `wait` until the test releases it.
-#[derive(Default)]
-pub(crate) struct HoldGate {
-    entered: AtomicBool,
-    calls: std::sync::atomic::AtomicUsize,
-    released: Mutex<bool>,
-    changed: std::sync::Condvar,
-}
-impl HoldGate {
-    pub(crate) fn entered(&self) -> bool {
-        self.entered.load(Ordering::Acquire)
-    }
-    pub(crate) fn calls(&self) -> usize {
-        self.calls.load(Ordering::Acquire)
-    }
-    pub(crate) fn release(&self) {
-        *self.released.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
-    pub(crate) fn release_guard(self: &Arc<Self>) -> HoldRelease {
-        HoldRelease(self.clone())
-    }
-    pub(crate) fn wait(&self) {
-        self.calls.fetch_add(1, Ordering::AcqRel);
-        self.entered.store(true, Ordering::Release);
-        let mut released = self.released.lock().unwrap();
-        while !*released {
-            released = self.changed.wait(released).unwrap();
-        }
-    }
-}
-pub(crate) struct HoldRelease(Arc<HoldGate>);
-impl Drop for HoldRelease {
-    fn drop(&mut self) {
-        self.0.release();
-    }
-}
+pub(crate) use novarocks_query::coordination::release::testing::{HoldGate, HoldRelease};
 impl RecipeObservation {
     pub(crate) fn release_activation(&self) {
         self.released.store(true, Ordering::Release);

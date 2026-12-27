@@ -18,9 +18,7 @@
 //! Install the role's RPC implementation for each attempt.
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_coordinator_rpc::{
-    send::SendEnv, task_result_transport::RpcTaskResultTransport, transport::Client,
-};
+use novarocks_coordinator_rpc::{send::SendEnv, transport::Client};
 use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
 use std::sync::Arc;
@@ -33,10 +31,11 @@ use release::{ReleaseInputs, ResourceExit};
 #[cfg(test)]
 pub(crate) type ActivationSlot =
     novarocks_coordination::runtime::activation::ActivationSlot<crate::coordination::Coordinator>;
+#[cfg(test)]
 pub(crate) type Activation<'a> = novarocks_query::coordination::activation::Activation<
     'a,
     CoordinatorDataRuntime,
-    RpcTaskResultTransport,
+    novarocks_coordinator_rpc::task_result_transport::RpcTaskResultTransport,
 >;
 
 impl novarocks_query::coordination::activation::AttemptTransport for CoordinatorDataRuntime {

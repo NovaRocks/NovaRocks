@@ -52,7 +52,7 @@ use tokio::sync::{oneshot, watch};
 
 /// The role installs the same wire implementation for initial planning and later sends.
 pub trait AttemptTransport {
-    type Backend;
+    type Backend: novarocks_coordination::send::job::ApplyPort;
     fn backend(
         &self,
         workers: Arc<[WorkerProcessDescriptor]>,

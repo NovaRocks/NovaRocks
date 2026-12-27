@@ -36,6 +36,7 @@ mod error;
 #[cfg(test)]
 pub(crate) mod filters;
 
+#[cfg(test)]
 pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnostics;
 #[cfg(test)]
 mod publish;

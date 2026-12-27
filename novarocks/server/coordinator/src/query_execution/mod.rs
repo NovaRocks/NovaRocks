@@ -19,6 +19,7 @@
 mod artifact;
 #[cfg(test)]
 mod assembly;
+#[cfg(test)]
 pub(crate) mod attempt_initialization;
 pub(crate) mod backend_execution_adapter;
 
@@ -31,6 +32,7 @@ mod dependency_artifact_records;
 #[cfg(test)]
 mod dependency_artifact_storage;
 pub use novarocks_table_write::execution as dml;
+#[cfg(test)]
 pub(crate) mod internal_consumer;
 pub(crate) use novarocks_query::internal_result_cpu;
 pub mod kernels;

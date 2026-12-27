@@ -236,3 +236,43 @@ impl OriginalInstallProbe {
         row
     }
 }
+
+use novarocks_execution_types::NodeExecutionRef;
+use novarocks_query::{
+    coordination::projection::testing::{InstallProbe, Row},
+    preparation::artifact::TaskManifestBinding,
+};
+use std::pin::Pin;
+impl InstallProbe<RpcBoundedRootReadPort> for OriginalInstallProbe {
+    fn candidate<'a>(
+        &'a self,
+        manifest: &'a Arc<TaskManifestBinding>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let candidate = self.capture_candidate(manifest);
+            std::future::poll_fn(|cx| candidate.poll_released(cx)).await;
+        })
+    }
+    fn capture<'a>(
+        &'a self,
+        activation: AttemptActivationIdentity,
+        graph: &'a novarocks_coordination::graph::TaskGraph,
+        credentials: Weak<AttemptCredentialStorage>,
+        root: Weak<RpcBoundedRootReadPort>,
+    ) -> Pin<Box<dyn Future<Output = Arc<dyn Row>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = self.capture(activation, graph, credentials, root);
+            row.wait_for_release().await;
+            row as Arc<dyn Row>
+        })
+    }
+}
+impl Row for OriginalInstallRow {
+    fn install(&self, exit: ResourceExit) -> (Option<Arc<HeaderPause>>, Option<Weak<HoldGate>>) {
+        self.bind_actual_exit(exit);
+        (
+            self.original_establish_handoff(),
+            self.original_disposal_gate(),
+        )
+    }
+}

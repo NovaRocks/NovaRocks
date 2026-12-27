@@ -43,4 +43,6 @@ pub mod binding;
 pub mod publish;
 
 pub mod activation;
+pub mod projection;
+pub mod release;
 pub mod split_supply;
