@@ -1864,7 +1864,7 @@ impl CoordinatorQuerySession {
             input.command.scope().clone(),
             window.clone(),
         );
-        let maintenance = self.service.maintenance_command.clone();
+        let maintenance = self.service.maintenance_command.maintenance.clone();
         let request = input.request.clone();
         let command = input.command.clone();
         let statement_started_at = input.statement_started_at;
@@ -1898,7 +1898,7 @@ impl CoordinatorQuerySession {
         node: ast::TrinoTableExecute,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use super::maintenance_action::{PreparedTrinoTableExecute, prepare_trino_table_execute};
+        use super::table_operation::{PreparedTrinoTableExecute, prepare_trino_table_execute};
 
         let CommandEntry {
             mut statement,
@@ -2015,7 +2015,7 @@ impl CoordinatorQuerySession {
             ));
         };
         let byte_author = crate::dml::add_files::registration_byte_author(window.clone());
-        use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
+        use novarocks_table_write::execution::add_files::AddFilesReport;
         let result_producer = match local_command_producer(&input.request) {
             Ok(producer) => producer,
             Err(error) => return Ok(self.governed_typed_error(error, statement)),
@@ -2042,11 +2042,8 @@ impl CoordinatorQuerySession {
                 )
             },
             move |prepared| {
-                let report = PreparedMaintenanceReport::prepare(
-                    result_producer,
-                    MaintenanceReportShape::AddFiles,
-                )
-                .map_err(RoutedExecutionError::Application)?;
+                let report = AddFilesReport::prepare(result_producer)
+                    .map_err(RoutedExecutionError::Application)?;
                 let count = add_files_dml_result(
                     dml.execute_prepared_add_files(engine.as_ref(), prepared, byte_author),
                     &dispatch_cancellation,
@@ -2054,7 +2051,7 @@ impl CoordinatorQuerySession {
                 let effect =
                     novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted;
                 report
-                    .finish_add_files(count)
+                    .finish(count)
                     .map(|result| StatementResult::Local(result, Some(effect)))
                     .map_err(|error| {
                         RoutedExecutionError::Application(

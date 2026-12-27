@@ -158,17 +158,7 @@ fn mv_write_description(
     )
 }
 
-pub(crate) fn encode_compile_error(
-    error: novarocks_plan_codec::PhysicalEncodeError,
-) -> novarocks_sql::compiler::SqlCompileError {
-    match error {
-        novarocks_plan_codec::PhysicalEncodeError::Control(error) => error.into(),
-        other => novarocks_sql::compiler::SqlCompileError::CompilationSource(
-            novarocks_failure_types::SharedFailureCause::new(other),
-        ),
-    }
-}
-
+pub(crate) use novarocks_table_write::rewrite::encode_compile_error;
 /// Connector activation and fragment preparation for a SQL-shaped
 /// refresh artifact. The coordinator owns intent persistence, write-session
 /// admission, assembly, execution, commit, publication, and cleanup;

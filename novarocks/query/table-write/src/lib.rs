@@ -40,3 +40,5 @@ pub mod write_target;
 
 #[cfg(test)]
 mod test_functions;
+
+pub mod rewrite;

@@ -340,20 +340,20 @@ async fn build_coordinator_role_products(
         ),
     );
     let maintenance_ports = core_capabilities::MaintenanceCommandPorts::new(
-        Arc::clone(&function_catalog),
-        Arc::clone(&catalog_service),
         Some(Arc::clone(&catalog_application)),
         Arc::clone(&connector_control),
         Arc::clone(&connector_control_host),
         Arc::clone(&mv_storage_observation),
         Arc::clone(&maintenance_service),
-        host.constant_policy(),
-        host.static_plan_carrier(),
-        host.required_constant_interpreter().sealed_functions(),
     )
     .with_rewrite_runtime(crate::query_execution::kernels::MaintenanceRewriteRuntime {
-        launcher: logical_execution_launcher.clone(),
-        completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
+
+        blocking: host.connector_blocking_io_supervisor(),
+        writers: Arc::new(crate::query_execution::rewrite_adapter::Writers(novarocks_table_write::rewrite::RewriteServices {
+        functions:function_catalog.clone(),sealed_functions:host.required_constant_interpreter().sealed_functions(),
+        policy:host.constant_policy(),carrier:host.static_plan_carrier(),launcher:logical_execution_launcher.clone(),
+        blocking:host.connector_blocking_io_supervisor(),
+        source:{let owners=crate::query_execution::completion_facts::CompletionFactOwners::new(
             apply_operations_bytes,
             catalog_service.clone(),
             Some(catalog_application.clone()),
@@ -366,11 +366,9 @@ async fn build_coordinator_role_products(
             view_service.clone(),
             system_relations.clone(),
             host.required_constant_interpreter(),
-        ),
-        execution: (
-            host.connector_blocking_io_supervisor(),
-            host.write_data_runtime(),
-        ),
+        );
+        Arc::new(move ||Arc::new(crate::query_execution::completion_facts::write::InstalledWriteFacts{custody:crate::query_execution::completion_facts::CoordinatorCompletionCustody::new(),owners:Ok(owners.clone())}))},
+        })),
     });
 
     let statistics_connector_control = Arc::clone(&connector_control)

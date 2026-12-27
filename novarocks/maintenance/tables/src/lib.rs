@@ -15,16 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Application-owned table-maintenance primitives.
-//!
-//! This crate owns no SQL session, connector client, executor, or workload
-//! policy. Products supply their exact target binding and execution adapter;
-//! this crate supplies the single target conflict gate and rewrite/cleanup
-//! state machines shared by SQL and MV.
-
+//! One operation owns admission, target checks, publication and cleanup.
+//! The rewrite writer is supplied at composition and borrowed across groups.
 pub mod activity;
+pub mod execution;
+pub mod kernel;
+pub mod metadata_action;
+pub mod metadata_maintenance;
 pub mod product;
 pub mod runtime;
+pub mod statement;
 
 /// Stable product identity of one external table-maintenance target.
 ///

@@ -39,6 +39,23 @@ pub(crate) struct InstalledWriteFacts {
 }
 #[async_trait::async_trait]
 impl WriteFacts for InstalledWriteFacts {
+    fn install_rewrite(
+        &self,
+        access: novarocks_query::preparation::CompilationAccess<
+            novarocks_table_write::planning::WriteBindings,
+        >,
+        session: ConnectorSession,
+        properties: Arc<SessionPropertyInputs>,
+    ) -> Result<(), String> {
+        install_coordinator_fact_source(
+            &self.custody,
+            self.owners.clone()?,
+            StatementFactScope::from_access(access.with_storage(Default::default())),
+            session,
+            properties,
+        )
+    }
+
     fn install(
         &self,
         input: WriteSnapshot,

@@ -192,3 +192,38 @@ pub fn product_command_error(error: CommandError) -> RoutedExecutionError {
 pub fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
+
+use crate::protocol_delivery::QuerySessionOutput as StatementResult;
+/// The worker may have selected an execution failure before cleanup outlived
+/// the caller deadline. A local timeout cannot replace that accepted input.
+/// Publication and rich control facts remain independent sidecars when the
+/// original caller cancellation is selected as the fallback.
+pub fn selected_execution_or_worker_fallback(
+    result: Result<StatementResult, RoutedExecutionError>,
+    fallback: QueryServiceError,
+) -> QueryServiceError {
+    match result {
+        Err(
+            error @ (RoutedExecutionError::Application(_) | RoutedExecutionError::Execution { .. }),
+        ) => routed_execution_service_error(error),
+        Err(RoutedExecutionError::ExternalEffect {
+            disposition,
+            compile_control,
+            ..
+        }) => fallback
+            .with_compile_control(compile_control)
+            .attach_external_effect_disposition(disposition),
+        Err(RoutedExecutionError::Publication {
+            terminal,
+            compile_control,
+            ..
+        }) => fallback
+            .with_compile_control(compile_control)
+            .attach_publication_terminal(terminal),
+        Err(RoutedExecutionError::Control(control)) => fallback.with_compile_control(Some(control)),
+        Ok(StatementResult::Local(_, Some(effect))) => {
+            fallback.attach_external_effect_disposition(effect)
+        }
+        _ => fallback,
+    }
+}

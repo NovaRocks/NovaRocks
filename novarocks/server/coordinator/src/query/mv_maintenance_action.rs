@@ -183,7 +183,8 @@ impl Action {
                 self.procedure,
                 self.family,
                 Some(MvMaintenanceStep {
-                    target: owned.clone(),
+                    table: owned.table().clone(),
+                    target: owned.constraint(),
                     scope,
                     output: output.clone(),
                 }),
@@ -194,7 +195,7 @@ impl Action {
         let action = match prepared {
             PreparedTableExecute::Action(action) => action,
             PreparedTableExecute::Metadata(call) => {
-                super::maintenance_action::prepare_metadata_action(
+                novarocks_table_maintenance::metadata_action::prepare_metadata_action(
                     &self.request,
                     &self.command,
                     self.family,
@@ -202,11 +203,6 @@ impl Action {
                     || Ok(call),
                 )
                 .map_err(product_command_service_error)?
-            }
-            _ => {
-                return Err(internal_error(
-                    "MV procedure did not prepare a maintenance action",
-                ));
             }
         };
         Ok(Step { action, output })

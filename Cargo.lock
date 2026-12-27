@@ -4975,11 +4975,35 @@ dependencies = [
 name = "novarocks-table-maintenance"
 version = "0.1.0"
 dependencies = [
+ "arrow",
+ "async-trait",
+ "bytes",
+ "futures",
+ "novarocks-catalog",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination",
  "novarocks-coordination-types",
+ "novarocks-dev-controls",
+ "novarocks-execution-types",
  "novarocks-failure-types",
  "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "novarocks-result-types",
  "novarocks-scalar-types",
+ "novarocks-sql",
+ "novarocks-sql-parser",
+ "novarocks-table-write",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -5004,6 +5028,7 @@ dependencies = [
  "novarocks-conversion-functions",
  "novarocks-coordination",
  "novarocks-coordination-types",
+ "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-expression-types",

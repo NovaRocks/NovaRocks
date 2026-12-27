@@ -532,3 +532,119 @@ mod tests {
         ));
     }
 }
+
+pub fn project_arguments(
+    bound: novarocks_query::sql::table_procedure::BoundTableProcedure<'_>,
+) -> Result<AddFilesArguments, novarocks_query::session_error::QueryServiceError> {
+    use novarocks_connector_types::DdlPropertyValue;
+    use novarocks_query::sql::{
+        table_operation::declaration_mismatch as invariant,
+        table_procedure::{BoundProcedureArgument, BoundProcedureValue},
+    };
+    let mut arguments = AddFilesArguments::default();
+    for (slot, value) in bound.into_arguments() {
+        match (slot.name, value) {
+            (
+                "location",
+                BoundProcedureArgument::Present {
+                    value: BoundProcedureValue::Value(DdlPropertyValue::Varchar(location)),
+                    ..
+                },
+            ) => arguments.location = Some(location.into()),
+            (
+                "format",
+                BoundProcedureArgument::Present {
+                    value: BoundProcedureValue::AddFilesFormat(format),
+                    ..
+                },
+            ) => arguments.format = Some(format),
+            (
+                "recursive_directory",
+                BoundProcedureArgument::Present {
+                    value: BoundProcedureValue::AddFilesRecursion(recursion),
+                    ..
+                },
+            ) => arguments.recursion = recursion,
+            (_, BoundProcedureArgument::Omitted | BoundProcedureArgument::ExplicitDefault(_)) => {}
+            _ => return Err(invariant()),
+        }
+    }
+    Ok(arguments)
+}
+
+/// The result window must be reserved before sending a file registration.
+pub struct AddFilesReport(novarocks_query::metric_rows::PreparedMetricRows);
+impl AddFilesReport {
+    pub fn prepare(
+        producer: novarocks_query::api::LocalResultProducer,
+    ) -> Result<Self, novarocks_query::session_error::QueryServiceError> {
+        use novarocks_query::metric_rows::{MetricLayout, PreparedMetricRows};
+        PreparedMetricRows::prepare(producer, &["added_data_files"], MetricLayout::NullableUnset)
+            .map(Self)
+    }
+    pub fn finish(
+        mut self,
+        count: u32,
+    ) -> Result<
+        novarocks_query::api::OwnedLocalResult,
+        novarocks_query::session_error::QueryServiceError,
+    > {
+        let (values, validity) = self.0.values();
+        values[0] = i64::from(count);
+        validity.expect("prepared ADD FILES bitmap")[0] = 1;
+        self.0.finish()
+    }
+}
+#[test]
+fn add_files_returns_trino_metric_name_and_bigint_count() {
+    use novarocks_query::api::{LocalColumnKind, LocalResultProducer};
+    for count in [0, 2] {
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        use novarocks_query_results::ResultWindowClass;
+        use novarocks_result_types::ClientPresentationFamily;
+
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+
+        control.admission.open();
+        let (root, grant) = control.test_window(ResultWindowClass::Local);
+        let window = grant.retain_alias();
+        let producer = LocalResultProducer::try_new_with_error(
+            &root.statement.clone(),
+            window.clone(),
+            ClientPresentationFamily::TrinoJson(Default::default()),
+        )
+        .unwrap();
+
+        {
+            let result = AddFilesReport::prepare(producer)
+                .unwrap()
+                .finish(count)
+                .unwrap();
+            assert_eq!(result.row_count(), 1);
+            assert_eq!(
+                result
+                    .columns()
+                    .map(|c| (c.name, c.kind, c.nullable))
+                    .collect::<Vec<_>>(),
+                [
+                    ("metric_name", LocalColumnKind::Utf8, false),
+                    ("metric_value", LocalColumnKind::Int64, true)
+                ]
+            );
+            let mut cursor = result.into_cursor();
+            let mut output = [0; 256];
+            let turn = cursor.step(&mut output).unwrap();
+            let row = format!(r#"["added_data_files",{count}]"#);
+            assert_eq!(turn.completed_rows, 1);
+            assert_eq!(
+                &output[..turn.emitted_bytes],
+                &[&(row.len() as u32).to_le_bytes()[..], row.as_bytes()].concat()
+            );
+        }
+        assert_eq!(window.retained_payload_bytes(), 0);
+        drop((grant, window));
+        root.statement.settle();
+    }
+}

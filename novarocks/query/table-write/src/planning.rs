@@ -102,6 +102,12 @@ pub type WriteEncoding =
 pub type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 #[async_trait::async_trait]
 pub trait WriteFacts: Send + Sync {
+    fn install_rewrite(
+        &self,
+        access: CompilationAccess<WriteBindings>,
+        session: ConnectorSession,
+        properties: Arc<SessionPropertyInputs>,
+    ) -> Result<(), String>;
     fn install(
         &self,
         input: WriteSnapshot,

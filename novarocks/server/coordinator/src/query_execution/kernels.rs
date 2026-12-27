@@ -24,17 +24,17 @@
 use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
-use crate::query_execution::maintenance::TableMaintenanceService;
 use novarocks_catalog::CatalogApplicationPort;
-use novarocks_catalog::ConnectorControlHost;
 use novarocks_connector_api::connector::ConnectorControlRegistry;
-use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
+pub(crate) use novarocks_table_maintenance::kernel::{
+    MaintenanceExecutionKernel, MaintenanceRewriteRuntime,
+};
 
 /// Query compilation and distributed-query preparation dependencies.
 ///
@@ -118,117 +118,6 @@ impl QueryPreparationKernel {
 
 pub use novarocks_table_write::kernel::{DmlExecutionKernel, DmlPlanningServices};
 
-/// Table-maintenance command dependencies.
-#[derive(Clone)]
-pub struct MaintenanceExecutionKernel {
-    rewrite_runtime: Option<MaintenanceRewriteRuntime>,
-    constant_policy: novarocks_functions::ConstantValidation,
-    functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    static_plan_carrier: CompiledPackageCarrier,
-    catalog_service: Arc<QueryCatalogService>,
-    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    connector_control: Arc<dyn ConnectorControlRegistry>,
-    connector_control_host: Arc<ConnectorControlHost>,
-    mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    service: Arc<dyn TableMaintenanceService>,
-}
-
-/// The exact existing host leaves used by one maintenance Action. This owns
-/// neither a new Root nor a runtime, and exposes no caller-selected CPU work.
-#[derive(Clone)]
-pub(crate) struct MaintenanceRewriteRuntime {
-    pub(crate) launcher:
-        Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
-    pub(crate) completion: crate::query_execution::completion_facts::CompletionFactOwners,
-    pub(crate) execution: (
-        crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        crate::rpc::data_runtime::CoordinatorDataRuntime,
-    ),
-}
-
-impl MaintenanceExecutionKernel {
-    pub fn new(
-        functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
-        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        connector_control: Arc<dyn ConnectorControlRegistry>,
-        connector_control_host: Arc<ConnectorControlHost>,
-        mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        service: Arc<dyn TableMaintenanceService>,
-        constant_policy: novarocks_functions::ConstantValidation,
-        static_plan_carrier: CompiledPackageCarrier,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    ) -> Self {
-        Self {
-            rewrite_runtime: None,
-            constant_policy,
-            functions,
-            sealed_functions,
-            static_plan_carrier,
-            catalog_service,
-            catalog_application,
-            connector_control,
-            connector_control_host,
-            mv_storage_observation,
-            service,
-        }
-    }
-
-    pub(crate) fn sealed_functions(&self) -> &Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        &self.sealed_functions
-    }
-
-    pub(crate) fn with_rewrite_runtime(mut self, original: MaintenanceRewriteRuntime) -> Self {
-        self.rewrite_runtime = Some(original);
-        self
-    }
-    pub(crate) fn rewrite_runtime(
-        &self,
-    ) -> Result<&MaintenanceRewriteRuntime, novarocks_query::statement_error::StatementError> {
-        self.rewrite_runtime
-            .as_ref()
-            .ok_or(novarocks_query::statement_error::StatementError::NotReady)
-    }
-
-    pub(crate) fn function_catalog(&self) -> &Arc<novarocks_functions::EngineFunctionCatalog> {
-        &self.functions
-    }
-
-    /// The static carrier this kernel freezes completed plans into.
-    pub(crate) const fn static_plan_carrier(&self) -> &CompiledPackageCarrier {
-        &self.static_plan_carrier
-    }
-
-    /// The connector controls a maintenance-owned read may resolve.
-    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
-        &self.connector_control_host
-    }
-
-    pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
-        &self.catalog_service
-    }
-
-    pub(crate) fn catalog_application(&self) -> Option<&Arc<dyn CatalogApplicationPort>> {
-        self.catalog_application.as_ref()
-    }
-
-    pub(crate) fn connector_control(&self) -> &Arc<dyn ConnectorControlRegistry> {
-        &self.connector_control
-    }
-
-    pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
-        &self.mv_storage_observation
-    }
-
-    pub(crate) fn service(&self) -> &Arc<dyn TableMaintenanceService> {
-        &self.service
-    }
-    pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy
-    }
-}
-
 // Ownership: `CatalogAdmission` is Core's contract for target resolution, but
 // each `impl` belongs to the value that holds the port. These blocks therefore
 // live beside the kernels and move to Coordinator together with them.
@@ -243,8 +132,6 @@ macro_rules! impl_kernel_catalog_admission {
 }
 
 impl_kernel_catalog_admission!(QueryPreparationKernel);
-
-impl_kernel_catalog_admission!(MaintenanceExecutionKernel);
 
 /// Session catalog admission and namespace lookup.
 ///

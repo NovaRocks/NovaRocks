@@ -537,3 +537,48 @@ fn quoted_metadata_name_preserves_parser_identity() {
         r#""orders$files""#
     );
 }
+
+pub(crate) struct MaintenanceProtection(
+    pub Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
+);
+#[async_trait::async_trait]
+impl novarocks_table_maintenance::kernel::MaintenanceProtection for MaintenanceProtection {
+    async fn check(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        context: ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
+            self.0.as_ref(),
+            pin,
+            target,
+            IcebergMvUserMutation::Maintenance,
+            context,
+        )
+        .await
+    }
+    async fn guarded_object(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        context: ConnectorRequestContext,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> Result<Option<ConnectorTableObjectId>, novarocks_query::session_error::QueryServiceError>
+    {
+        guarded_iceberg_table_object_with_cpu(
+            pin,
+            target,
+            IcebergMvUserMutation::Maintenance,
+            context,
+            cpu,
+        )
+        .await
+    }
+    fn connector_error(
+        &self,
+        error: novarocks_connector_types::ConnectorError,
+    ) -> novarocks_query::session_error::QueryServiceError {
+        super::application::connector_application_error(error)
+    }
+}

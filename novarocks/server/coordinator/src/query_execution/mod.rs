@@ -30,7 +30,6 @@ pub(crate) mod connector_read_facts;
 mod dependency_artifact_records;
 #[cfg(test)]
 mod dependency_artifact_storage;
-pub mod distributed_rewrite;
 pub use novarocks_table_write::execution as dml;
 pub(crate) mod internal_consumer;
 pub(crate) use novarocks_query::internal_result_cpu;
@@ -43,7 +42,7 @@ pub(crate) mod like_source_read;
 pub(crate) mod logical_execution;
 #[cfg(test)]
 pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
-pub mod maintenance;
+pub use novarocks_table_maintenance::execution as maintenance;
 pub(crate) mod metadata_capture;
 pub mod mv_assembly;
 pub mod mv_write;
@@ -57,7 +56,6 @@ pub(crate) mod package_reads;
 mod package_writes;
 #[cfg(test)]
 pub(crate) mod physical_encoding;
-pub(crate) mod pinned_connector_read;
 #[cfg(test)]
 mod planning;
 
@@ -79,3 +77,5 @@ pub(crate) use novarocks_table_write::write_session;
 pub mod compiler;
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod rewrite_adapter;

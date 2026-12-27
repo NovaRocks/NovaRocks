@@ -62,7 +62,7 @@ pub use server::{
 
 pub(crate) use novarocks_statistics as statistics;
 pub(crate) mod system_tables;
-pub(crate) mod table_maintenance;
+pub(crate) use novarocks_table_maintenance::statement as table_maintenance;
 pub(crate) mod task_execution;
 pub(crate) mod topology;
 

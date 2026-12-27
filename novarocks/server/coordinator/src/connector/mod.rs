@@ -15,10 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub mod metadata_maintenance;
 pub use novarocks_catalog::connector::mutation;
-
-pub use novarocks_table_write::write_target;
 
 #[cfg(test)]
 mod application;

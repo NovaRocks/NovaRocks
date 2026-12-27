@@ -26,19 +26,11 @@ pub use novarocks_table_write::compiler::*;
 use crate::catalog_application::query_catalog::{CatalogServiceSource, catalog_service_snapshot};
 use crate::query_execution::kernels as domain;
 
-macro_rules! impl_kernel_catalog_service_source {
-    ($kernel:ty) => {
-        impl CatalogServiceSource for $kernel {
-            fn catalog_service(&self) -> &Arc<QueryCatalogService> {
-                self.catalog_service()
-            }
-        }
-    };
+impl CatalogServiceSource for domain::QueryPreparationKernel {
+    fn catalog_service(&self) -> &Arc<QueryCatalogService> {
+        self.catalog_service()
+    }
 }
-
-impl_kernel_catalog_service_source!(domain::QueryPreparationKernel);
-
-impl_kernel_catalog_service_source!(domain::MaintenanceExecutionKernel);
 
 /// Freeze the catalog source for one Coordinator-admitted query.  The returned
 /// value is owned by the caller so the paired materializer can borrow the

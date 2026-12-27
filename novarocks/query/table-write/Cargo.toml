@@ -14,6 +14,7 @@ doctest = false
 test-support = ["novarocks-catalog/test-support", "novarocks-query/test-support"]
 
 [dependencies]
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
 chrono.workspace = true
 recursive.workspace = true
 novarocks-query-admission.workspace = true

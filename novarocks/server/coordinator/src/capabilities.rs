@@ -388,11 +388,6 @@ pub fn iceberg_ref_command_executor(
 #[derive(Clone)]
 pub struct MaintenanceCommandPorts {
     rewrite_runtime: Option<domain::MaintenanceRewriteRuntime>,
-    constant_policy: novarocks_functions::ConstantValidation,
-    functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    static_plan_carrier: CompiledPackageCarrier,
-    catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
     connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
@@ -402,24 +397,14 @@ pub struct MaintenanceCommandPorts {
 
 impl MaintenanceCommandPorts {
     pub fn new(
-        functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
         connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         service: Arc<dyn TableMaintenanceService>,
-        constant_policy: novarocks_functions::ConstantValidation,
-        static_plan_carrier: CompiledPackageCarrier,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
             rewrite_runtime: None,
-            constant_policy,
-            functions,
-            sealed_functions,
-            static_plan_carrier,
-            catalog_service,
             catalog_application,
             connector_control,
             connector_control_host,
@@ -438,16 +423,13 @@ impl MaintenanceCommandPorts {
 
     fn kernel(&self) -> domain::MaintenanceExecutionKernel {
         let kernel = domain::MaintenanceExecutionKernel::new(
-            Arc::clone(&self.functions),
-            Arc::clone(&self.catalog_service),
             self.catalog_application.clone(),
             Arc::clone(&self.connector_control),
             Arc::clone(&self.connector_control_host),
-            Arc::clone(&self.mv_storage_observation),
+            Arc::new(crate::mv::domain::iceberg_guard::MaintenanceProtection(
+                self.mv_storage_observation.clone(),
+            )),
             Arc::clone(&self.service),
-            self.constant_policy,
-            self.static_plan_carrier.clone(),
-            Arc::clone(&self.sealed_functions),
         );
         match self.rewrite_runtime.as_ref() {
             Some(runtime) => kernel.with_rewrite_runtime(runtime.clone()),
@@ -458,8 +440,13 @@ impl MaintenanceCommandPorts {
 
 pub fn maintenance_command_executor(
     ports: MaintenanceCommandPorts,
-) -> maintenance_command::MaintenanceCommandExecutor {
-    maintenance_command::MaintenanceCommandExecutor::new(ports.kernel())
+) -> crate::query::table_operation::TableProcedures {
+    crate::query::table_operation::TableProcedures {
+        maintenance: maintenance_command::MaintenanceCommandExecutor::new(ports.kernel()),
+        catalog: ports.catalog_application,
+        controls: ports.connector_control,
+        protection: Arc::new(crate::mv::domain::iceberg_guard::PrivateTableProtection),
+    }
 }
 
 /// Leaf ports for MV metadata and refresh execution.

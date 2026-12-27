@@ -85,6 +85,7 @@ pub mod session_control;
 pub mod statement_workers;
 
 pub mod command_result;
+pub mod metric_rows;
 /// Static system-table registration and statement-scoped snapshot contracts.
 pub mod system_tables;
 pub mod view;

@@ -105,7 +105,7 @@ pub(crate) use explain_action::prepare_delete_explain;
 pub(crate) use query_session_action::QueryActionEnvironment;
 mod command_task;
 
-mod maintenance_action;
+pub(crate) mod table_operation;
 
 pub(crate) mod mv_action;
 mod mv_maintenance_action;
@@ -499,37 +499,8 @@ impl StatisticsCommandConsumer for CoordinatorStatisticsCommandConsumer {
     }
 }
 
-pub(crate) fn maintenance_command_error(
-    error: novarocks_table_maintenance::runtime::TerminalError,
-) -> CommandError {
-    use novarocks_connector_types::LakePublicationDisposition;
-    use novarocks_table_maintenance::runtime::MaintenanceJobState;
-    // Only the publication owner's original terminal state provides this fact.
-    // A capability refusal cannot prove that a publication was uncommitted.
-    let disposition = match error.state {
-        MaintenanceJobState::KnownUncommitted => Some(LakePublicationDisposition::KnownUncommitted),
-        MaintenanceJobState::CommitUnknown => Some(LakePublicationDisposition::CommitUnknown),
-        MaintenanceJobState::KnownCommittedFinalizationFailed => {
-            Some(LakePublicationDisposition::KnownCommitted)
-        }
-        _ => None,
-    };
-    let control = error.compile_control;
-    let command = if let Some(cause) = error.failure_cause {
-        CommandError::from_failure_cause(cause)
-    } else if let Some(input) = error.execution_failure {
-        CommandError::from_execution_failure(input)
-    } else {
-        match control.clone() {
-            Some(control) => CommandError::from_compile_control(control),
-            None => CommandError::from(error.message),
-        }
-    };
-    command
-        .with_compile_control(control)
-        .with_external_effect_disposition(disposition.map(external_effect_from_lake))
-}
-
+#[cfg(test)]
+use novarocks_table_maintenance::execution::command::maintenance_command_error;
 /// Builds the role-local product adapters at Coordinator role composition.
 ///
 /// Query Application owns the closed command router and selects a consumer
@@ -646,41 +617,8 @@ fn routed_distributed_query_failure(
     }
 }
 
+use novarocks_query::command_result::selected_execution_or_worker_fallback;
 use novarocks_table_write::actions::dml_result;
-/// The worker may have selected an execution failure before cleanup outlived
-/// the caller deadline. A local timeout cannot replace that accepted input.
-/// Publication and rich control facts remain independent sidecars when the
-/// original caller cancellation is selected as the fallback.
-fn selected_execution_or_worker_fallback(
-    result: Result<StatementResult, RoutedExecutionError>,
-    fallback: QueryServiceError,
-) -> QueryServiceError {
-    match result {
-        Err(
-            error @ (RoutedExecutionError::Application(_) | RoutedExecutionError::Execution { .. }),
-        ) => routed_execution_service_error(error),
-        Err(RoutedExecutionError::ExternalEffect {
-            disposition,
-            compile_control,
-            ..
-        }) => fallback
-            .with_compile_control(compile_control)
-            .attach_external_effect_disposition(disposition),
-        Err(RoutedExecutionError::Publication {
-            terminal,
-            compile_control,
-            ..
-        }) => fallback
-            .with_compile_control(compile_control)
-            .attach_publication_terminal(terminal),
-        Err(RoutedExecutionError::Control(control)) => fallback.with_compile_control(Some(control)),
-        Ok(StatementResult::Local(_, Some(effect))) => {
-            fallback.attach_external_effect_disposition(effect)
-        }
-        _ => fallback,
-    }
-}
-
 /// Execute one synchronous command stage with the original statement owner.
 async fn execute_synchronous_stage<T, F>(
     executor: DispatchExecutor,
@@ -891,7 +829,7 @@ pub struct CoordinatorQueryService {
     alter_mv_guard: table_mutation_action::AlterTableMvGuard,
     statistics_command: crate::statistics::command::StatisticsCommandExecutor,
     iceberg_ref_command: IcebergRefCommandExecutor,
-    maintenance_command: MaintenanceCommandExecutor,
+    maintenance_command: table_operation::TableProcedures,
     query_control: QueryControlService,
     logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
     statement_service: StatementService,
@@ -947,7 +885,7 @@ impl CoordinatorQueryService {
         alter_mv_guard: table_mutation_action::AlterTableMvGuard,
         statistics_command: crate::statistics::command::StatisticsCommandExecutor,
         iceberg_ref_command: IcebergRefCommandExecutor,
-        maintenance_command: MaintenanceCommandExecutor,
+        maintenance_command: table_operation::TableProcedures,
         view_command_executor: ViewCommandExecutor,
         mv_command_executor: MvCommandExecutor,
         query_control: QueryControlService,
@@ -2947,5 +2885,3 @@ mod product_user_error_projection_tests {
         }
     }
 }
-
-use novarocks_query::preparation::request::external_effect_from_lake;
