@@ -1131,6 +1131,30 @@ fn column(column: &OutputColumn) -> TypedExpr {
     }
 }
 
+// The private table admits NULL from a future mask even when this refresh
+// groups by a required input. Widen only the stored key, after grouping.
+fn stored_key(
+    key: TypedExpr,
+    overflow: DecimalOverflowPolicy,
+) -> Result<TypedExpr, SqlCompileError> {
+    if key.value_type.nullable() {
+        return Ok(key);
+    }
+    let value_type = key
+        .value_type
+        .with_nullable(true)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(TypedExpr {
+        kind: ExprKind::Cast {
+            cast_mode: None,
+            target: key.value_type.data_type().clone(),
+            expr: ast::AstBox::new(key),
+            decimal_overflow_policy: overflow,
+        },
+        value_type,
+    })
+}
+
 fn kernel_args(arguments: &[TypedExpr]) -> Vec<FunctionArgument> {
     arguments
         .iter()
@@ -1484,7 +1508,7 @@ fn build_state_branch(
             .find(|col| col.column_id == id)
             .ok_or_else(|| invalid("private state build key lacks an actual grouped output"))?;
         keys.push(id);
-        output[key.column] = Some(column(declared));
+        output[key.column] = Some(stored_key(column(declared), overflow)?);
     }
     let mut component_rows = HashMap::new();
     let mut additional = Vec::new();

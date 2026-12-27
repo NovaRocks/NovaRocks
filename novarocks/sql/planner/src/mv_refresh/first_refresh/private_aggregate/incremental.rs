@@ -1126,7 +1126,7 @@ impl Author<'_> {
         input: LogicalPlanNode,
         layout: &SqlMvAggregateStateTableLayout,
         old: &[OutputColumn],
-        new: Vec<Option<TypedExpr>>,
+        mut new: Vec<Option<TypedExpr>>,
         old_rows: TypedExpr,
         new_rows: TypedExpr,
     ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -1161,7 +1161,16 @@ impl Author<'_> {
                 flag(false),
             ],
         ];
-        let global = relation(layout)?.group_keys.is_empty();
+        let keys = &relation(layout)?.group_keys;
+        for key in keys {
+            if layout.state_columns[key.column].value_type.nullable() {
+                new[key.column] = new[key.column]
+                    .take()
+                    .map(|expr| stored_key(expr, self.overflow))
+                    .transpose()?;
+            }
+        }
+        let global = keys.is_empty();
         if !global {
             rows.extend([
                 vec![
