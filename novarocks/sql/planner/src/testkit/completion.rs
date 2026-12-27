@@ -143,7 +143,7 @@ pub fn exact_profile(
             fragment.nodes().keys().map(|node_id| {
                 (
                     SqlExplainNodeKey::new(*fragment_id, *node_id),
-                    operator_metrics,
+                    operator_metrics.clone(),
                 )
             })
         })

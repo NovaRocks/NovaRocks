@@ -220,6 +220,9 @@ pub(crate) struct PlanProjectNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PlanSortNode {
+    /// Distinguishes a window's ordering requirement (even for empty P)
+    /// from a semantic ORDER BY that survives local planning.
+    pub for_window: bool,
     pub items: Vec<SortItem>,
     pub analytic_partition_by: Vec<TypedExpr>,
     pub output_columns: Vec<OutputColumn>,
@@ -231,6 +234,7 @@ pub(crate) struct PlanSortNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PlanLimitNode {
+    pub requires_order: bool,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -260,6 +264,8 @@ pub(crate) struct PlanRepeatNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PlanWindowNode {
+    pub planning: WindowPlanning,
+    pub local: Option<Box<crate::planner::physical::LocalWindowPlan>>,
     pub window_exprs: Vec<WindowExpr>,
     pub output_columns: Vec<OutputColumn>,
 }
@@ -389,6 +395,16 @@ pub(crate) struct PlanCTEConsumeNode {
     pub alias: String,
     pub output_columns: Vec<crate::analysis::OutputColumn>,
     pub producer_column_ids: Vec<crate::column_id::ColumnId>,
+}
+
+/// Shared across the logical and physical bridges. The first original result
+/// identifies the SELECT even if pruning later removes that call.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowPlanning {
+    pub layer: Option<ColumnId>,
+    pub unordered_row_number: bool,
+    pub row_number_limit: Option<std::num::NonZeroU64>,
+    pub effective_keys: Vec<ColumnId>,
 }
 
 /// A single window function expression with its OVER specification.

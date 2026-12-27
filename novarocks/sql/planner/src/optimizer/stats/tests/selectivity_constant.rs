@@ -667,6 +667,7 @@ fn timestamp_bounds_do_not_cross_a_date_cast_or_a_project_boundary() {
                 output_qualifier: None,
             }),
             Operator::LogicalLimit(LimitOp {
+                requires_order: false,
                 limit: Some(10),
                 offset: None,
             }),

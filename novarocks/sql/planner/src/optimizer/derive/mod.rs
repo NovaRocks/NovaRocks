@@ -126,39 +126,6 @@ pub(super) fn ordering_from_scalar_sort_keys(
     }
 }
 
-pub(super) fn window_ordering_from_scalar_keys(
-    scalars: &ScalarArena,
-    partition_by: &[ScalarId],
-    order_by: &[ScalarSortKey],
-) -> OrderingSpec {
-    let mut keys = Vec::with_capacity(partition_by.len() + order_by.len());
-    for expr in partition_by {
-        let Some(column) = scalar_expr_to_column_id(scalars, *expr) else {
-            return OrderingSpec::Any;
-        };
-        keys.push(SortKey {
-            column,
-            asc: true,
-            nulls_first: true,
-        });
-    }
-    for sort_key in order_by {
-        let Some(column) = scalar_expr_to_column_id(scalars, sort_key.expr) else {
-            return OrderingSpec::Any;
-        };
-        keys.push(SortKey {
-            column,
-            asc: sort_key.asc,
-            nulls_first: sort_key.nulls_first,
-        });
-    }
-    if keys.is_empty() {
-        OrderingSpec::Any
-    } else {
-        OrderingSpec::Required(keys)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Dispatchers
 // ---------------------------------------------------------------------------
@@ -324,7 +291,11 @@ pub(crate) fn needed_enforcers(
         return enforcers;
     }
     if !provided.distribution_satisfies_in_group(required, group) {
-        enforcers.push(EnforcerKind::Distribution(required.distribution.clone()));
+        let exchange = match &required.distribution {
+            DistributionSpec::Window(keys) => DistributionSpec::shuffle_agg(keys.iter().copied()),
+            spec => spec.clone(),
+        };
+        enforcers.push(EnforcerKind::Distribution(exchange));
     }
     let exchanged;
     let input = if let Some(step) = enforcers.first() {

@@ -912,10 +912,7 @@ fn tag_cte_anchor_unions_multi_consumer_producer_ids() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn tag_window_passes_none_to_child_keeps_all_input_cols() {
-    // Window node must pass None to its child because window output_columns
-    // carry fresh ColumnIds distinct from the child's ids — any attempt to
-    // remap them risks under-tagging.  The safe fallback is None (keep all).
+fn tag_window_passes_requested_inputs_and_call_keys_to_child() {
     let arena_rc = make_arena();
     let mut arena_mut = arena_rc.borrow_mut();
     let part_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(2));
@@ -924,6 +921,7 @@ fn tag_window_passes_none_to_child_keeps_all_input_cols() {
 
     let window = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            planning: Default::default(),
             window_exprs: vec![ScalarWindowSpec {
                 output_column_id: ColumnId::new_for_test(301),
                 name: "row_number".to_string(),
@@ -965,7 +963,7 @@ fn tag_window_passes_none_to_child_keeps_all_input_cols() {
     );
     let input = tagged.unary_input();
     assert!(matches!(&input.op, Operator::LogicalScan(_)));
-    // Child got None → Scan expands to all its columns.
+    // Parent reads a, while the partition and ordering require b and c.
     let req = required_columns(input);
     assert_eq!(req.len(), 3, "scan keeps all 3 input columns");
     assert!(req.contains(&ColumnId::new_for_test(1)));
@@ -983,6 +981,7 @@ fn tag_window_with_none_parent_child_also_keeps_all() {
 
     let window = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            planning: Default::default(),
             window_exprs: vec![ScalarWindowSpec {
                 output_column_id: ColumnId::new_for_test(301),
                 name: "row_number".to_string(),
@@ -1069,6 +1068,7 @@ fn tag_limit_passes_needed_through() {
     let arena_rc = make_arena();
     let limit = OptExpr::new(
         Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(10),
             offset: None,
         }),

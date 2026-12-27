@@ -256,6 +256,7 @@ fn optimize_limited_values(
     }));
     let rows = |rows, input| {
         let op = LimitOp {
+            requires_order: false,
             limit: Some(rows),
             offset: None,
         };

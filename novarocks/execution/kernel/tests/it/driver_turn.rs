@@ -40,7 +40,12 @@ use novarocks_execution::{
             step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason},
         },
     },
-    runtime::{observable::Observable, runtime_state::RuntimeState, task::ExecutionResult},
+    runtime::{
+        observable::Observable,
+        profile::{OperatorProfiles, RuntimeProfile},
+        runtime_state::RuntimeState,
+        task::ExecutionResult,
+    },
 };
 use novarocks_local_program::SlotId;
 
@@ -169,7 +174,7 @@ impl SinkKernel for Receiver {
     }
 }
 
-fn driver(admission: Admission) -> (Driver, Trace, Weak<dyn Array>) {
+fn driver(admission: Admission) -> (Driver, Trace, Weak<dyn Array>, RuntimeProfile) {
     let trace = Trace::default();
     let array: ArrayRef = Arc::new(Int64Array::from(vec![42]));
     let original = Arc::downgrade(&array);
@@ -184,6 +189,7 @@ fn driver(admission: Admission) -> (Driver, Trace, Weak<dyn Array>) {
     );
     let batch = RecordBatch::try_new(schema.arrow_schema_ref(), vec![array]).unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
+    let profile = RuntimeProfile::new("driver");
     let driver = Driver::new(
         1,
         vec![
@@ -197,12 +203,15 @@ fn driver(admission: Admission) -> (Driver, Trace, Weak<dyn Array>) {
                 trace: trace.clone(),
             })),
         ],
-        None,
-        Vec::new(),
+        Some(profile.clone()),
+        vec![
+            OperatorProfiles::new(profile.child("source")),
+            OperatorProfiles::new(profile.child("receiver")),
+        ],
         Arc::new(RuntimeState::default()),
         None,
     );
-    (driver, trace, original)
+    (driver, trace, original, profile)
 }
 
 fn finish(driver: &mut Driver) {
@@ -220,7 +229,7 @@ fn finish(driver: &mut Driver) {
 fn zero_slice_wait_retains_raw_input_until_the_original_wake() {
     let changed = Arc::new(Observable::new());
     let open = Arc::new(AtomicBool::new(false));
-    let (mut driver, trace, original) = driver(Admission::Wait {
+    let (mut driver, trace, original, profile) = driver(Admission::Wait {
         changed: changed.clone(),
         open: open.clone(),
         notify_during_admission: false,
@@ -234,9 +243,15 @@ fn zero_slice_wait_retains_raw_input_until_the_original_wake() {
     );
     assert_eq!(*trace.lock().unwrap(), [Event::Produced, Event::Deferred]);
     assert!(original.upgrade().is_some());
+    let source = profile.child("source").child("CommonMetrics");
+    let receiver = profile.child("receiver").child("CommonMetrics");
+    assert_eq!(source.counter_value("PullRowNum"), Some(1));
+    assert_eq!(receiver.counter_value("PushRowNum"), Some(0));
     open.store(true, Ordering::Release);
     changed.notify_observers();
     finish(&mut driver);
+    assert_eq!(source.counter_value("PullRowNum"), Some(1));
+    assert_eq!(receiver.counter_value("PushRowNum"), Some(1));
     assert_eq!(
         *trace.lock().unwrap(),
         [
@@ -251,7 +266,7 @@ fn zero_slice_wait_retains_raw_input_until_the_original_wake() {
 
 #[test]
 fn zero_slice_does_not_park_on_an_already_notified_admission_generation() {
-    let (mut driver, trace, original) = driver(Admission::Wait {
+    let (mut driver, trace, original, _) = driver(Admission::Wait {
         changed: Arc::new(Observable::new()),
         open: Arc::new(AtomicBool::new(false)),
         notify_during_admission: true,
@@ -271,7 +286,7 @@ fn zero_slice_does_not_park_on_an_already_notified_admission_generation() {
 
 #[test]
 fn zero_slice_resumes_the_original_continuation_before_accepting_input() {
-    let (mut driver, trace, original) = driver(Admission::Resume { completed: false });
+    let (mut driver, trace, original, _) = driver(Admission::Resume { completed: false });
     finish(&mut driver);
     assert_eq!(
         *trace.lock().unwrap(),

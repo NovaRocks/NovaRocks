@@ -367,21 +367,38 @@ fn tag_aggregate(
 }
 
 fn tag_window(
-    mut expr: OptExpr,
+    expr: OptExpr,
     arena: &ScalarArena,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
-    debug_assert!(matches!(expr.op, Operator::LogicalWindow(_)));
-    expr.required_output_columns = parent_needed.clone();
-    // Window output columns carry fresh ColumnIds (allocated by the planner)
-    // that are distinct from the child's ids, so we cannot reliably map
-    // parent_needed back to child column ids.  Pass None to the child so all
-    // input columns are preserved and no column is spuriously dropped.
+    let Operator::LogicalWindow(window) = &expr.op else {
+        unreachable!()
+    };
+    // Only results defined by this group have fresh ids. Preserve all call
+    // inputs, including frame and function ordering, but propagate demand
+    // for passthrough columns so an earlier group can prune unused calls.
+    let child_needed = parent_needed.as_ref().map(|needed| {
+        let mut child = needed.clone();
+        for call in &window.window_exprs {
+            child.remove(&call.output_column_id);
+            let inputs = call
+                .args
+                .iter()
+                .chain(&call.partition_by)
+                .chain(call.order_by.iter().map(|item| &item.expr))
+                .chain(call.function_order_by.iter().map(|item| &item.expr))
+                .chain(call.window_frame.iter().flat_map(|frame| frame.inputs()));
+            for &input in inputs {
+                child.extend(collect_column_ids(arena, input));
+            }
+        }
+        child
+    });
     let mut children = expr.children;
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag_required_columns(input, arena, None)],
+        children: vec![tag_required_columns(input, arena, child_needed)],
         required_output_columns: parent_needed,
     }
 }

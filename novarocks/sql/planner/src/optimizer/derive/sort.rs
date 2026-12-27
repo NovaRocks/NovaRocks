@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Sort: top-level ORDER BY (Gather + Required) or analytic precursor
-//! (Hash(partition_cols) + Required).
+//! Semantic ORDER BY needs a gathered input. Partition ranking requires
+//! co-location, leaving the choice of local streams to the selected plan.
 
 use crate::optimizer::operator::SortOp;
 use crate::optimizer::property::{DistributionSpec, OrderingSpec, PhysicalPropertySet};
@@ -41,7 +41,12 @@ impl DeriveOutput for SortOp {
         };
         PhysicalPropertySet {
             distribution,
-            ordering: ordering_from_scalar_sort_keys(scalars, &self.items),
+            ordering: if self.analytic_partition_exprs.is_empty() {
+                ordering_from_scalar_sort_keys(scalars, &self.items)
+            } else {
+                // Per-lane ranking cannot satisfy global ORDER BY.
+                OrderingSpec::Any
+            },
         }
     }
 }
@@ -65,7 +70,6 @@ mod tests {
     use super::*;
     use crate::analysis::{ExprKind, SortItem, TypedExpr};
     use crate::column_id::ColumnId;
-    use crate::optimizer::property::HashSource;
     use crate::planner::optimizer_bridge::scalar::intern_sort_items;
     use crate::planner::optimizer_bridge::scalar::intern_typed;
 
@@ -104,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn analytic_sort_requires_shuffle_agg_on_partition_columns() {
+    fn analytic_sort_accepts_existing_colocation() {
         let partition = TypedExpr {
             kind: ExprKind::ColumnRef {
                 column_id: ColumnId(7),
@@ -138,17 +142,16 @@ mod tests {
 
         let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
         assert_eq!(reqs.len(), 1);
-        match &reqs[0].distribution {
-            DistributionSpec::HashPartitioned { cols, source } => {
-                assert_eq!(*source, HashSource::ShuffleAgg);
-                assert_eq!(cols.as_slice(), &[ColumnId(7), ColumnId(8)]);
-            }
-            other => panic!("expected ShuffleAgg([c7,c8]), got {other:?}"),
-        }
+        assert_eq!(
+            reqs[0].distribution,
+            DistributionSpec::Window(vec![ColumnId(7), ColumnId(8)])
+        );
+        assert!(PhysicalPropertySet::gather().satisfies(&reqs[0]));
         let input = PhysicalPropertySet {
             distribution: DistributionSpec::shuffle_join([ColumnId(7)]),
             ordering: OrderingSpec::Any,
         };
+        assert!(input.satisfies(&reqs[0]));
         assert_eq!(
             op.derive_output(&scalars, &[&input]).distribution,
             input.distribution

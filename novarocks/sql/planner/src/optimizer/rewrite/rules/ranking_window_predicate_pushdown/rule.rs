@@ -16,17 +16,16 @@
 // under the License.
 
 use crate::compiler::SqlCompileError;
-use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
 use crate::common::BinOp;
-use crate::optimizer::operator::{Operator, ScalarWindowSpec, SortOp, WindowOp};
+use crate::optimizer::operator::{Operator, ScalarWindowSpec, SortOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
-use crate::optimizer::scalar::{ScalarArena, ScalarId};
+use crate::optimizer::scalar::{ScalarArena, ScalarId, SortKey};
 use crate::optimizer::scalar_expr;
 
 pub(crate) struct RankingWindowPredicatePushdownRule;
@@ -43,49 +42,29 @@ fn ranking_topn_type(name: &str) -> Option<crate::common::SqlTopNType> {
     }
 }
 
-#[derive(Debug, Hash, PartialEq, Eq)]
-struct WindowSignatureKey {
-    partition_by: Vec<ScalarId>,
-    order_by: Vec<(ScalarId, bool, bool)>,
-    window_frame: String,
-}
-
-impl From<&ScalarWindowSpec> for WindowSignatureKey {
-    fn from(expr: &ScalarWindowSpec) -> Self {
-        Self {
-            partition_by: expr.partition_by.clone(),
-            order_by: expr
-                .order_by
-                .iter()
-                .map(|item| (item.expr, item.asc, item.nulls_first))
-                .collect(),
-            window_frame: format!("{:?}", expr.window_frame),
-        }
-    }
-}
-
-/// Returns the number of distinct (partition_by, order_by, frame) groups.
-fn count_unique_signatures(window_exprs: &[ScalarWindowSpec]) -> usize {
-    window_exprs
-        .iter()
-        .map(WindowSignatureKey::from)
-        .collect::<HashSet<_>>()
-        .len()
+fn same_order(left: &[SortKey], right: &[SortKey]) -> bool {
+    let signature = |item: &SortKey| (item.expr, item.asc, item.nulls_first);
+    left.iter().map(signature).eq(right.iter().map(signature))
 }
 
 // Design: ADR-0236 (docs/adr/ADR-0236-installed-optimization-domains-and-partition-rank-retention.md)
-fn sort_matches_window_signature(sort: &SortOp, signature: &WindowSignatureKey) -> bool {
-    let partition_len = signature.partition_by.len();
-    sort.analytic_partition_exprs == signature.partition_by
-        && sort.items.len() == partition_len + signature.order_by.len()
+fn sort_matches_window_signature(sort: &SortOp, calls: &[ScalarWindowSpec]) -> bool {
+    let Some((first, rest)) = calls.split_first() else {
+        return false;
+    };
+    let partition_len = first.partition_by.len();
+    sort.analytic_partition_exprs == first.partition_by
+        && sort.items.len() == partition_len + first.order_by.len()
         && sort.items[..partition_len]
             .iter()
-            .zip(&signature.partition_by)
+            .zip(&first.partition_by)
             .all(|(item, partition)| item.expr == *partition && item.asc && item.nulls_first)
-        && sort.items[partition_len..]
-            .iter()
-            .map(|item| (item.expr, item.asc, item.nulls_first))
-            .eq(signature.order_by.iter().copied())
+        && same_order(&sort.items[partition_len..], &first.order_by)
+        && rest.iter().all(|call| {
+            call.partition_by == first.partition_by
+                && call.window_frame == first.window_frame
+                && same_order(&call.order_by, &first.order_by)
+        })
 }
 
 impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
@@ -97,253 +76,135 @@ impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
         RewritePhase::StructuralRewrite
     }
 
-    // Keep the default Leaf pattern: this rule accepts multiple paths
-    // (`Filter -> Window` over Sort, or `Filter -> Project -> Window -> Sort`)
-    // plus deeper field guards. Pattern has no optional/intermediate
-    // alternative for this shape today.
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
         let Operator::LogicalFilter(_) = &expr.op else {
             return false;
         };
-        let Some(filter_child) = expr.children.first() else {
+        let Some(child) = expr.children.first() else {
             return false;
         };
-        let window_expr = match &filter_child.op {
-            Operator::LogicalWindow(_) => filter_child,
-            Operator::LogicalProject(_) => {
-                let Some(w) = filter_child.children.first() else {
-                    return false;
-                };
-                if !matches!(&w.op, Operator::LogicalWindow(_)) {
-                    return false;
-                }
-                w
-            }
-            _ => return false,
+        let window = if matches!(child.op, Operator::LogicalProject(_)) {
+            let Some(window) = child.children.first() else {
+                return false;
+            };
+            window
+        } else {
+            child
         };
-        let Some(sort_child) = window_expr.children.first() else {
+        let Operator::LogicalWindow(group) = &window.op else {
             return false;
         };
-        let Operator::LogicalSort(sort) = &sort_child.op else {
-            return false;
-        };
-        if sort.analytic_partition_exprs.is_empty() {
-            return false;
-        }
-        // Check all window exprs are ranking functions (need arena for nothing here,
-        // the name field is directly on ScalarWindowSpec).
-        let Operator::LogicalWindow(window) = &window_expr.op else {
-            return false;
-        };
-        if window.window_exprs.is_empty() {
-            return false;
-        }
-        // matches() is a quick structural check — full all-ranking guard is in apply().
-        let _ = ctx;
-        true
+        group.unordered_row_number(&ctx.scalar_arena().borrow())
+            || matches!(window.children.first().map(|node| &node.op),
+                Some(Operator::LogicalSort(sort)) if !sort.analytic_partition_exprs.is_empty())
     }
 
     fn apply(
         &self,
-        expr: OptExpr,
+        mut expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        // --- Step 1: Destructure Filter -> optional Project -> Window -> Sort ---
-        let Operator::LogicalFilter(ref filter_op) = expr.op else {
+        let Operator::LogicalFilter(filter) = &expr.op else {
             return Ok(RewriteResult::Unchanged);
         };
-        let filter_predicate_id = filter_op.predicate;
-
-        let filter_child = match expr.children.first() {
-            Some(c) => c,
-            None => return Ok(RewriteResult::Unchanged),
+        let Some(child) = expr.children.first_mut() else {
+            return Ok(RewriteResult::Unchanged);
         };
-
-        // Resolve: Filter -> Window, or Filter -> Project -> Window
-        let (has_project, window_expr_ref, project_expr_ref) = match &filter_child.op {
-            Operator::LogicalWindow(_) => (false, filter_child, None),
-            Operator::LogicalProject(_) => {
-                let Some(w) = filter_child.children.first() else {
+        let (project, window) = match child {
+            OptExpr {
+                op: Operator::LogicalProject(project),
+                children,
+                ..
+            } => {
+                let Some(window) = children.first_mut() else {
                     return Ok(RewriteResult::Unchanged);
                 };
-                if !matches!(&w.op, Operator::LogicalWindow(_)) {
-                    return Ok(RewriteResult::Unchanged);
-                }
-                (true, w, Some(filter_child))
+                (Some(&*project), window)
             }
-            _ => return Ok(RewriteResult::Unchanged),
+            direct => (None, direct),
         };
-
-        let Operator::LogicalWindow(window_op) = &window_expr_ref.op else {
+        let Operator::LogicalWindow(group) = &mut window.op else {
             return Ok(RewriteResult::Unchanged);
         };
-        let sort_expr_ref = match window_expr_ref.children.first() {
-            Some(s) => s,
-            None => return Ok(RewriteResult::Unchanged),
-        };
-        let Operator::LogicalSort(sort_op) = &sort_expr_ref.op else {
-            return Ok(RewriteResult::Unchanged);
-        };
+        let arena = ctx.scalar_arena();
+        let arena = arena.borrow();
+        let counter = group.unordered_row_number(&arena);
 
-        // A partition limit removes rows before the retained Filter/Project.
-        // Preserve throwing expressions at their original evaluation boundary.
-        let arena_rc = ctx.scalar_arena();
-        {
-            let arena = arena_rc.borrow();
-            if !arena
-                .effects(filter_predicate_id)
-                .expression
-                .permits_earlier_evaluation()
-                || project_expr_ref.is_some_and(|expr| {
-                    let Operator::LogicalProject(project) = &expr.op else {
-                        return false;
-                    };
-                    project.items.iter().any(|item| {
-                        !arena
-                            .effects(item.expr)
-                            .expression
-                            .permits_earlier_evaluation()
-                    })
+        // Dropping a row must not hide effects from any part of the retained
+        // predicate or projection. A counter only crosses a direct projection.
+        if !arena
+            .effects(filter.predicate)
+            .expression
+            .permits_earlier_evaluation()
+            || project.is_some_and(|project| {
+                project.items.iter().any(|item| {
+                    !arena
+                        .effects(item.expr)
+                        .expression
+                        .permits_earlier_evaluation()
+                        || (counter && scalar_expr::column_id(&arena, item.expr).is_none())
                 })
-            {
+            })
+        {
+            return Ok(RewriteResult::Unchanged);
+        }
+
+        let bound = |id: ColumnId| {
+            if let Some(project) = project {
+                project
+                    .items
+                    .iter()
+                    .filter(|item| scalar_expr::column_id(&arena, item.expr) == Some(id))
+                    .filter_map(|item| {
+                        rank_upper_bound(&arena, filter.predicate, item.output_column_id)
+                    })
+                    .min()
+            } else {
+                rank_upper_bound(&arena, filter.predicate, id)
+            }
+        };
+
+        if counter {
+            if group.planning.row_number_limit.is_some() {
                 return Ok(RewriteResult::Unchanged);
             }
+            let Some(k) = bound(group.window_exprs[0].output_column_id) else {
+                return Ok(RewriteResult::Unchanged);
+            };
+            group.planning.row_number_limit = std::num::NonZeroU64::new(k as u64);
+            return Ok(RewriteResult::Changed(expr));
         }
 
-        // --- Step 2: Idempotency guard ---
-        if sort_op.partition_limit.is_some() {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        // --- Step 3: All-ranking guard ---
-        if window_op.window_exprs.is_empty()
-            || window_op
-                .window_exprs
-                .iter()
-                .any(|w| ranking_topn_type(&w.name).is_none())
-        {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        // --- Step 3b: Single-signature guard ---
-        if count_unique_signatures(&window_op.window_exprs) != 1 {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        // --- Step 4: Non-empty partition guard ---
-        if sort_op.analytic_partition_exprs.is_empty() {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        // A finer ordering would split peers before the retained Window ranks
-        // them. Only prune with the exact partition and peer signature.
-        let signature = WindowSignatureKey::from(&window_op.window_exprs[0]);
-        if !sort_matches_window_signature(sort_op, &signature) {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        // --- Step 5: Find a ranking window expr with a finite upper bound ---
-        // Window output columns are laid out as input columns followed by one
-        // result column for each window expression. Keep this in sync with
-        // scalar_bridge::materialize_window_exprs.
-        let Some(window_output_start) = window_op
-            .output_columns
-            .len()
-            .checked_sub(window_op.window_exprs.len())
+        // Only a blocking, exact ranking operation can discard rows for
+        // ordered rankings. A stronger ordinary ordering would split peers.
+        let Some(OptExpr {
+            op: Operator::LogicalSort(sort),
+            ..
+        }) = window.children.first_mut()
         else {
             return Ok(RewriteResult::Unchanged);
         };
-        let found = {
-            let arena = arena_rc.borrow();
-            window_op
+        if sort.partition_limit.is_some()
+            || sort.analytic_partition_exprs.is_empty()
+            || group
                 .window_exprs
                 .iter()
-                .enumerate()
-                .find_map(|(i, w_expr)| {
-                    let window_output_col_id = window_op
-                        .output_columns
-                        .get(window_output_start + i)
-                        .map(|oc| oc.column_id)
-                        .unwrap_or(ColumnId::UNSET);
-                    if window_output_col_id == ColumnId::UNSET {
-                        return None;
-                    }
-
-                    // Determine which ColumnId the filter predicate references for this expr.
-                    let filter_col_id = if let Some(project_expr) = project_expr_ref {
-                        let Operator::LogicalProject(project_op) = &project_expr.op else {
-                            return None;
-                        };
-                        project_op.items.iter().find_map(|item| {
-                            if scalar_expr::column_id(&arena, item.expr)
-                                == Some(window_output_col_id)
-                            {
-                                return Some(item.output_column_id);
-                            }
-                            None
-                        })?
-                    } else {
-                        window_output_col_id
-                    };
-
-                    let k = rank_upper_bound(&arena, filter_predicate_id, filter_col_id)?;
-                    Some((
-                        k,
-                        ranking_topn_type(&w_expr.name).expect("all-ranking guard passed"),
-                    ))
-                })
-        };
-
-        let Some((k, topn_type)) = found else {
+                .any(|call| ranking_topn_type(&call.name).is_none())
+            || !sort_matches_window_signature(sort, &group.window_exprs)
+        {
+            return Ok(RewriteResult::Unchanged);
+        }
+        let Some((k, kind)) = group.window_exprs.iter().find_map(|call| {
+            Some((
+                bound(call.output_column_id)?,
+                ranking_topn_type(&call.name)?,
+            ))
+        }) else {
             return Ok(RewriteResult::Unchanged);
         };
-
-        // --- Step 6: Rebuild the tree with partition_limit / topn_type on the Sort ---
-        // Clone sort's children (the subtree below Sort stays the same).
-        let sort_children = sort_expr_ref.children.clone();
-        let sort_required = sort_expr_ref.required_output_columns.clone();
-        let new_sort = OptExpr {
-            op: Operator::LogicalSort(SortOp {
-                items: sort_op.items.clone(),
-                analytic_partition_exprs: sort_op.analytic_partition_exprs.clone(),
-                partition_limit: Some(k),
-                topn_type: Some(topn_type),
-            }),
-            children: sort_children,
-            required_output_columns: sort_required,
-        };
-
-        // Rebuild Window over the new Sort.
-        let window_required = window_expr_ref.required_output_columns.clone();
-        let new_window = OptExpr {
-            op: Operator::LogicalWindow(WindowOp {
-                window_exprs: window_op.window_exprs.clone(),
-                output_columns: window_op.output_columns.clone(),
-            }),
-            children: vec![new_sort],
-            required_output_columns: window_required,
-        };
-
-        // Rebuild Project (if present) over the new Window.
-        let mid = if has_project {
-            let project_expr = project_expr_ref.unwrap();
-            OptExpr {
-                op: project_expr.op.clone(),
-                children: vec![new_window],
-                required_output_columns: project_expr.required_output_columns.clone(),
-            }
-        } else {
-            new_window
-        };
-
-        // Rebuild Filter over mid.
-        let new_filter = OptExpr {
-            op: expr.op.clone(),
-            children: vec![mid],
-            required_output_columns: expr.required_output_columns,
-        };
-
-        Ok(RewriteResult::Changed(new_filter))
+        sort.partition_limit = Some(k);
+        sort.topn_type = Some(kind);
+        Ok(RewriteResult::Changed(expr))
     }
 }
 

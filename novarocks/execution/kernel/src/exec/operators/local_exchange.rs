@@ -50,25 +50,11 @@ use tracing::debug;
 static NEXT_EXCHANGE_ID: AtomicUsize = AtomicUsize::new(1);
 const LOCAL_EXCHANGE_NOTIFY_LOG_EVERY: u64 = 1024;
 static LOCAL_EXCHANGE_NOTIFY_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
-// Notify on every push to avoid missed wakeups with edge-triggered signaling.
-const LOCAL_EXCHANGE_NOTIFY_EVERY: u64 = 1;
-static LOCAL_EXCHANGE_NOTIFY_COUNT: AtomicU64 = AtomicU64::new(0);
 
 fn should_log_notify() -> bool {
     LOCAL_EXCHANGE_NOTIFY_LOG_COUNT
         .fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(LOCAL_EXCHANGE_NOTIFY_LOG_EVERY)
-}
-
-fn should_notify_on_push() -> bool {
-    if LOCAL_EXCHANGE_NOTIFY_EVERY <= 1 {
-        LOCAL_EXCHANGE_NOTIFY_COUNT.fetch_add(1, Ordering::Relaxed);
-        return true;
-    }
-    let every = LOCAL_EXCHANGE_NOTIFY_EVERY.max(2);
-    LOCAL_EXCHANGE_NOTIFY_COUNT
-        .fetch_add(1, Ordering::Relaxed)
-        .is_multiple_of(every)
 }
 
 struct LocalExchangeState {
@@ -106,7 +92,8 @@ pub(crate) struct LocalExchange {
     consumer_count: usize,
     partition_spec: LocalExchangePartitionSpec,
     memory_manager: ChunkBufferMemoryManager,
-    source_observable: Arc<Observable>,
+    /// Handoff readers compete on the same physical queue and share its event.
+    readable: Box<[Arc<Observable>]>,
     sink_observable: Arc<Observable>,
     /// Notified once, when every consumer has left.
     closed_observable: Arc<Observable>,
@@ -208,7 +195,9 @@ impl LocalExchange {
             consumer_count,
             partition_spec,
             memory_manager: ChunkBufferMemoryManager::new(watermark),
-            source_observable: Arc::new(Observable::new()),
+            readable: (0..partition_count)
+                .map(|_| Arc::new(Observable::new()))
+                .collect(),
             sink_observable: Arc::new(Observable::new()),
             closed_observable: Arc::new(Observable::new()),
             closed_partitions,
@@ -327,22 +316,24 @@ impl LocalExchange {
     }
 
     pub(crate) fn finish_producer(&self) -> bool {
-        let notify = self.source_observable.defer_notify();
         // Serialize the last close with the last shared dequeue. Whichever
         // makes EOF observable wakes readers after unlocking.
-        let _guard = self.inner.lock().expect("local exchange lock");
+        let guard = self.inner.lock().expect("local exchange lock");
         let current = self.remaining_producers();
         if current == 0 {
             return true;
         }
         self.remaining_producers
             .store(current - 1, Ordering::Release);
+        drop(guard);
         if current == 1 {
             debug!(
                 "LocalExchange all producers finished: exchange_id={}",
                 self.exchange_id
             );
-            notify.arm();
+            for queue in &self.readable {
+                queue.notify_observers();
+            }
         }
         current == 1
     }
@@ -423,7 +414,7 @@ impl LocalExchange {
             shape::SourceDrain,
             step::{WaitFact, WaitReason},
         };
-        let observable = self.source_observable();
+        let observable = self.source_observable(partition);
         let observed_generation = observable.generation();
         let guard = self.inner.lock().expect("local exchange lock");
         if guard.partitions[partition].is_empty() {
@@ -458,8 +449,8 @@ impl LocalExchange {
         }
     }
 
-    pub(crate) fn source_observable(&self) -> Arc<Observable> {
-        Arc::clone(&self.source_observable)
+    pub(crate) fn source_observable(&self, partition: usize) -> Arc<Observable> {
+        Arc::clone(&self.readable[partition])
     }
 
     pub(crate) fn sink_observable(&self) -> Arc<Observable> {
@@ -831,7 +822,7 @@ impl LocalExchange {
     ) -> crate::exec::pipeline::shape::SourceRead {
         use crate::exec::pipeline::shape::SourceRead;
         let notify = self.sink_observable.defer_notify();
-        let finished = self.source_observable.defer_notify();
+        let finished = self.readable[partition].defer_notify();
         let mut guard = self.inner.lock().expect("local exchange lock");
         let queue = &mut guard.partitions[partition];
         let Some(entry) = queue.pop_front() else {
@@ -867,9 +858,8 @@ impl LocalExchange {
         chunk: Chunk,
         step: Option<&DriverStep<'_>>,
     ) -> ExecutionResult<()> {
-        let notify = self.source_observable.defer_notify();
         let row_count = chunk.len();
-        let (notify_source, buffered_after) = {
+        let buffered_after = {
             let mut guard = self.inner.lock().expect("local exchange lock");
             if self.partition_closed(partition) {
                 // Nobody reads this partition any more; late pushes must not refill it.
@@ -881,9 +871,8 @@ impl LocalExchange {
                 .partitions
                 .get_mut(partition)
                 .expect("local exchange partition");
-            let was_empty = queue.is_empty();
             self.memory_manager.publish(step, queue, chunk)?;
-            (was_empty, queue.len())
+            queue.len()
         };
         if let Some(counter) = self.pushed_rows.get(partition) {
             counter.fetch_add(row_count as u64, Ordering::Relaxed);
@@ -891,18 +880,16 @@ impl LocalExchange {
         if let Some(counter) = self.pushed_chunks.get(partition) {
             counter.fetch_add(1, Ordering::Relaxed);
         }
-        if notify_source || should_notify_on_push() {
-            if should_log_notify() {
-                debug!(
-                    "LocalExchange notify source: exchange_id={} partition={} buffered_chunks={} remaining_producers={}",
-                    self.exchange_id,
-                    partition,
-                    buffered_after,
-                    self.remaining_producers.load(Ordering::Acquire)
-                );
-            }
-            notify.arm();
+        if should_log_notify() {
+            debug!(
+                "LocalExchange notify source: exchange_id={} partition={} buffered_chunks={} remaining_producers={}",
+                self.exchange_id,
+                partition,
+                buffered_after,
+                self.remaining_producers.load(Ordering::Acquire)
+            );
         }
+        self.readable[partition].notify_observers();
         Ok(())
     }
 }

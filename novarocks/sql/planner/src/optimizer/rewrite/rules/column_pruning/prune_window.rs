@@ -157,6 +157,13 @@ impl LogicalRewriteRule for PruneWindowColumns {
 
         if retained_window_exprs.is_empty() {
             let mut input = input;
+            // A removed group must not leave its ordering requirement
+            // between a filter and the next surviving window.
+            if matches!(&input.op, Operator::LogicalSort(sort)
+                if !sort.analytic_partition_exprs.is_empty() && sort.partition_limit.is_none())
+            {
+                input = input.children.remove(0);
+            }
             input.required_output_columns = Some(
                 needed
                     .iter()

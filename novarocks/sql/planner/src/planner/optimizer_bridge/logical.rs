@@ -263,6 +263,12 @@ fn to_optimizer_expr_unchecked(
             OptExpr::new(op, vec![left, right])
         }
 
+        // With no partition a precursor cannot carry a ranking cap.
+        // Leave the order on the Window and let local planning use the
+        // actual single input, including any prefix delivered by TopN.
+        LogicalPlanKind::Sort(node) if node.for_window && node.analytic_partition_by.is_empty() => {
+            return to_optimizer_expr_unchecked(plan.unary_input(), scalars, work);
+        }
         LogicalPlanKind::Sort(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             let op = Operator::LogicalSort(SortOp {
@@ -281,6 +287,7 @@ fn to_optimizer_expr_unchecked(
         LogicalPlanKind::Limit(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             let op = Operator::LogicalLimit(LimitOp {
+                requires_order: node.requires_order,
                 limit: node.limit,
                 offset: node.offset,
             });
@@ -388,6 +395,7 @@ fn to_optimizer_expr_unchecked(
         LogicalPlanKind::Window(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             let op = Operator::LogicalWindow(WindowOp {
+                planning: node.planning.clone(),
                 window_exprs: intern_window_exprs(scalars, &node.window_exprs, control)?,
                 output_columns: node.output_columns.clone(),
             });
@@ -664,6 +672,7 @@ pub(crate) fn to_logical_plan(
         Operator::LogicalSort(op) => {
             let items: Vec<SortItem> = materialize_sort_keys(arena, &op.items, control)?;
             LogicalPlanKind::Sort(PlanSortNode {
+                for_window: !op.analytic_partition_exprs.is_empty(),
                 items,
                 analytic_partition_by: materialize_exprs(
                     arena,
@@ -677,6 +686,7 @@ pub(crate) fn to_logical_plan(
             })
         }
         Operator::LogicalLimit(op) => LogicalPlanKind::Limit(PlanLimitNode {
+            requires_order: op.requires_order,
             limit: op.limit,
             offset: op.offset,
         }),
@@ -734,6 +744,8 @@ pub(crate) fn to_logical_plan(
             let window_exprs =
                 materialize_window_exprs(arena, &op.window_exprs, &op.output_columns, control)?;
             LogicalPlanKind::Window(PlanWindowNode {
+                planning: op.planning.clone(),
+                local: None,
                 window_exprs,
                 output_columns: op.output_columns,
             })
@@ -917,6 +929,7 @@ mod tests {
     fn to_optimizer_expr_ignores_sort_output_and_offset_sidecars() {
         let sort = LogicalPlanNode::new(
             LogicalPlanKind::Sort(PlanSortNode {
+                for_window: false,
                 items: vec![],
                 analytic_partition_by: vec![],
                 output_columns: dummy_output_columns(),

@@ -1071,6 +1071,8 @@ mod tests {
                 Box::new(|plan| {
                     aggregate_child_mut(plan).children[0].kind =
                         PhysicalPlanKind::Window(PlanWindowNode {
+                            planning: Default::default(),
+                            local: None,
                             window_exprs: Vec::new(),
                             output_columns: Vec::new(),
                         })

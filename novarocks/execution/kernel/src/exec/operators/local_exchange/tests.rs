@@ -188,10 +188,10 @@ fn natural_end_of_one_consumer_does_not_close_a_shared_handoff_queue() {
 #[test]
 fn observable_identity_is_stable_for_the_local_exchange_lifetime() {
     let local_exchange = local_exchange();
-    let source = local_exchange.source_observable();
+    let source = local_exchange.source_observable(0);
     let sink = local_exchange.sink_observable();
 
-    assert!(Arc::ptr_eq(&source, &local_exchange.source_observable()));
+    assert!(Arc::ptr_eq(&source, &local_exchange.source_observable(0)));
     assert!(Arc::ptr_eq(&sink, &local_exchange.sink_observable()));
     assert!(!Arc::ptr_eq(&source, &sink));
 }

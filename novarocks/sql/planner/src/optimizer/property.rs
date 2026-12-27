@@ -287,6 +287,9 @@ impl HashSource {
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub(crate) enum DistributionSpec {
+    /// Requirement only. A single copy on one instance or any compatible
+    /// non-empty subset of these keys keeps complete SQL partitions together.
+    Window(Vec<ColumnId>),
     Any,
     Gather,
     Broadcast,
@@ -351,6 +354,15 @@ impl DistributionSpec {
 
     pub fn satisfies(&self, required: &DistributionSpec) -> bool {
         match required {
+            DistributionSpec::Window(keys) => match self {
+                Self::Gather => true,
+                Self::HashPartitioned { cols, source } => {
+                    source.hash_compatible(HashSource::ShuffleAgg)
+                        && !cols.is_empty()
+                        && hash_cols_subset(cols, keys)
+                }
+                _ => false,
+            },
             DistributionSpec::Any => true,
             DistributionSpec::Gather => matches!(self, DistributionSpec::Gather),
             DistributionSpec::Broadcast => matches!(self, DistributionSpec::Broadcast),

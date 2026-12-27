@@ -17,6 +17,7 @@
 
 //! Planner-owned physical stage IR and vocabulary.
 
+mod local_window;
 pub(crate) mod node;
 pub(crate) mod required_repair_scope;
 pub(crate) mod runtime_filter;
@@ -25,6 +26,7 @@ mod stats;
 pub(super) mod topn_runtime_filter_placement;
 pub(crate) mod vocab;
 
+pub(crate) use local_window::*;
 pub(crate) use node::*;
 pub(crate) use runtime_filter::JoinExecutionMode;
 pub(crate) use stats::{

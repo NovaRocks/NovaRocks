@@ -90,6 +90,7 @@ impl Rule for AllocatingLimitRule {
         });
         Ok(vec![NewExpr {
             op: Operator::PhysicalLimit(LimitOp {
+                requires_order: false,
                 limit: limit.limit,
                 offset: limit.offset,
             }),
@@ -126,6 +127,7 @@ impl Rule for LimitToPhysicalWithOriginalChildren {
         };
         Ok(vec![NewExpr {
             op: Operator::PhysicalLimit(LimitOp {
+                requires_order: false,
                 limit: limit.limit,
                 offset: limit.offset,
             }),
@@ -149,6 +151,7 @@ fn logical_limit(child: usize) -> MExpr {
     MExpr {
         id: 0,
         op: Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(1),
             offset: Some(0),
         }),
@@ -363,6 +366,7 @@ impl Rule for MergeNestedLimit {
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         Ok(vec![NewExpr {
             op: Operator::LogicalLimit(LimitOp {
+                requires_order: false,
                 limit: Some(7),
                 offset: None,
             }),

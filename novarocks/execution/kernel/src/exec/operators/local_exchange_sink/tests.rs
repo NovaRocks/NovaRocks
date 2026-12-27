@@ -427,7 +427,7 @@ fn buffered_queue_wakes_on_push_capacity_recovery_and_last_producer_eos() {
     install_actual_creator(second.as_mut(), &rt);
     let mut source =
         LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange)).create(1, 0);
-    let readable = local_exchange.source_observable();
+    let readable = local_exchange.source_observable(0);
     let writable = local_exchange.sink_observable();
     let before_push = readable.generation();
     let idle = source_step(&mut source, &rt);
@@ -890,4 +890,60 @@ fn conditional_bypass_cursor_is_per_producer_and_persists_across_batches() {
         found.push(rows);
     }
     assert_eq!(found, vec![vec![0, 3, 100], vec![1, 101], vec![2]]);
+}
+
+#[test]
+fn only_the_destination_becomes_readable_until_the_last_producer_exits() {
+    use crate::exec::pipeline::{shape::SourceDrain, step::NextStep};
+    use novarocks_scalar_types::FunctionValueType;
+    let rt = RuntimeState::default();
+    let exchange = LocalExchange::with_watermark(
+        4,
+        2,
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+            SlotId::new(1),
+            FunctionValueType::new(DataType::Int32, false),
+        )]),
+        1 << 20,
+    );
+    let sinks = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&exchange));
+    let mut first = sinks.create(2, 0);
+    let mut last = sinks.create(2, 1);
+    install_actual_creator(first.as_mut(), &rt);
+    install_actual_creator(last.as_mut(), &rt);
+    let factory = LocalExchangeSourceOperatorFactory::new(-1, 4, Arc::clone(&exchange));
+    let mut sources = (0..4).map(|i| factory.create(4, i)).collect::<Vec<_>>();
+    let waiting = sources
+        .iter_mut()
+        .enumerate()
+        .map(|(lane, source)| {
+            let NextStep::Wait(wait) = source_step(source, &rt).next else {
+                panic!("empty input")
+            };
+            let SourceDrain::Wait { fact, .. } = exchange.observe_partition_drain(lane) else {
+                panic!("empty drain")
+            };
+            assert!(Arc::ptr_eq(&wait.observable, &fact.observable));
+            assert!(!wait.is_ready());
+            wait
+        })
+        .collect::<Vec<_>>();
+    push(&mut first, &rt, &[7, 7]);
+    finish_sink(&mut first, &rt);
+    assert_eq!(waiting.iter().filter(|wait| wait.is_ready()).count(), 1);
+    for (source, wait) in sources.iter_mut().zip(&waiting) {
+        if wait.is_ready() {
+            assert_eq!(pull(source, &rt).unwrap().len(), 2);
+        }
+        assert!(matches!(source_step(source, &rt).next, NextStep::Wait(_)));
+    }
+    let before = waiting
+        .iter()
+        .map(|wait| wait.observable.generation())
+        .collect::<Vec<_>>();
+    finish_sink(&mut last, &rt);
+    for ((source, wait), version) in sources.iter_mut().zip(&waiting).zip(before) {
+        assert!(wait.observable.generation() > version);
+        assert!(matches!(source_step(source, &rt).next, NextStep::Finished));
+    }
 }

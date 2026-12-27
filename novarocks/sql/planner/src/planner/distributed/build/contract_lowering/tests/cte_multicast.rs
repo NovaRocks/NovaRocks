@@ -737,6 +737,7 @@ fn a_fused_receiver_records_the_estimate_of_its_exchange() {
     };
     let limit = |child: PhysicalPlanNode| PhysicalPlanNode {
         kind: PhysicalPlanKind::Limit(crate::planner::payload::PlanLimitNode {
+            requires_order: false,
             limit: Some(1),
             offset: None,
         }),

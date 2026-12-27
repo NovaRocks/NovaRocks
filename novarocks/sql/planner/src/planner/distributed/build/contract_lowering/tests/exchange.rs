@@ -252,6 +252,7 @@ fn project_drops_incomplete_hash_keys_and_keeps_the_ordering_prefix() {
 
     let sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
+            for_window: false,
             items: vec![
                 sort_item(&first, true, false),
                 sort_item(&second, false, true),

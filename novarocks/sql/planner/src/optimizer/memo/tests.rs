@@ -103,6 +103,7 @@ fn logical_and_physical_lists_are_deduplicated_separately() {
     let mut memo = Memo::new();
     let child = values_group(&mut memo);
     let limit = LimitOp {
+        requires_order: false,
         limit: Some(1),
         offset: None,
     };

@@ -151,7 +151,7 @@ impl SourceKernel for LocalExchangeSourceOperator {
         if self.finished {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
-        let observable = self.local_exchange.source_observable();
+        let observable = self.local_exchange.source_observable(self.partition);
         let observed_generation = observable.generation();
         let read = self.local_exchange.next_chunk(self.partition);
         if let SourceRead::Chunk(chunk) = read {

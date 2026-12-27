@@ -405,6 +405,7 @@ mod tests {
         );
         let inner = LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
+                requires_order: false,
                 limit: None,
                 offset: None,
             }),
@@ -413,6 +414,7 @@ mod tests {
         );
         let outer = LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
+                requires_order: false,
                 limit: None,
                 offset: None,
             }),

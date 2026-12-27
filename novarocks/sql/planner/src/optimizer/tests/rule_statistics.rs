@@ -27,6 +27,7 @@ use std::sync::Mutex;
 
 fn limit(limit: i64) -> Operator {
     Operator::LogicalLimit(LimitOp {
+        requires_order: false,
         limit: Some(limit),
         offset: None,
     })

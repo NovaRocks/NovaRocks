@@ -301,6 +301,7 @@ fn find_residual_apply_finds_apply_nested_under_unary() {
     // recursive descent, not just the root case.
     let plan = LogicalPlanNode::new(
         LogicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit: Some(1),
             offset: None,
         }),

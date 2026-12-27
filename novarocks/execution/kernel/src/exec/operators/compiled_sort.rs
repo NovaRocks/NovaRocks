@@ -30,7 +30,8 @@
 //!
 //! Partition and ordering values are direct inputs, already evaluated in
 //! their original scope. On arrival, encode the prefix and suffix separately.
-//! Segments and incremental candidates reuse the encoded bytes through EOF.
+//! With a known ordered prefix, each distinct prefix closes the preceding
+//! range. Its runs store only the remaining keys. Ranks always use all keys.
 //!
 //! Semantics: rows are ordered by the keys with each key's direction and
 //! NULL placement, ties keep arrival order (stable), and the output is the
@@ -60,7 +61,7 @@ use super::sort::{
     creation::SortCreation,
     cursor::{Read, Runs, SortedCursor},
     keys::OrderKey,
-    segment::Encoder,
+    segment::{Encoder, RangePrefix},
 };
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputEncodingPolicy, Operator};
@@ -86,6 +87,8 @@ pub struct SortOperatorFactory {
     program: Arc<LocalProgram>,
     keys: Arc<[OrderKey]>,
     partition_keys: usize,
+    known_prefix: usize,
+    prompt: bool,
     retention: Option<RankRetention>,
     offset: usize,
     output_node: ProgramNodeId,
@@ -111,6 +114,10 @@ impl SortOperatorFactory {
             ));
         };
         let at = node.index();
+        let known_prefix = match mode {
+            LocalSortMode::Partitioned { known_prefix, .. } => *known_prefix,
+            _ => 0,
+        };
         let partition_exprs = mode.partition_by();
         // The analytic sort contract also supplies partition/peer boundaries.
         let (offset, retention) = match mode {
@@ -164,11 +171,18 @@ impl SortOperatorFactory {
             program,
             keys: keys.into(),
             partition_keys,
+            known_prefix,
+            prompt: false,
             retention,
             offset,
             output_node: node,
             error,
         })
+    }
+
+    pub(crate) fn with_prompt(mut self, prompt: bool) -> Self {
+        self.prompt = prompt && self.known_prefix != 0;
+        self
     }
 }
 
@@ -187,6 +201,8 @@ impl OperatorFactory for SortOperatorFactory {
             program: self.program.clone(),
             keys: self.keys.clone(),
             partition_keys: self.partition_keys,
+            known_prefix: self.known_prefix,
+            prompt: self.prompt,
             retention: self.retention,
             offset: self.offset,
             output_node: self.output_node,
@@ -195,10 +211,8 @@ impl OperatorFactory for SortOperatorFactory {
             control: RuntimeKernelControl::new(self.error.clone())
                 .at_expression_node(self.output_node),
             input: None,
-            encoder: Encoder::default(),
+            range: SortRange::default(),
             memory: None,
-            builder: None,
-            cursor: None,
             page: PageGather::default(),
             eof: false,
         }))
@@ -210,12 +224,51 @@ enum Builder {
     Top(Candidates),
 }
 
+#[derive(Default)]
+struct SortRange {
+    prefix: RangePrefix,
+    builder: Option<Builder>,
+    cursor: Option<SortedCursor>,
+    // The boundary row belongs to the next range, even across a stalled seal.
+    encoder: Encoder,
+}
+
+impl SortRange {
+    fn seal(
+        &mut self,
+        suffix: &[OrderKey],
+        remaining_partition_keys: usize,
+        offset: usize,
+        work: &mut StepWork,
+        limit: usize,
+        gate: &mut GrowthGate<'_>,
+        memory: Option<MemoryTrackingContext>,
+    ) -> ExecutionResult<bool> {
+        let cursor = match self.builder.take().expect("open range") {
+            Builder::Runs(mut runs) => {
+                let Some(cursor) =
+                    runs.finish(suffix, remaining_partition_keys, work, limit, gate, memory)?
+                else {
+                    self.builder = Some(Builder::Runs(runs));
+                    return Ok(false);
+                };
+                cursor
+            }
+            Builder::Top(rows) => SortedCursor::top(rows, offset, memory),
+        };
+        self.cursor = Some(cursor);
+        Ok(true)
+    }
+}
+
 // Design: ADR-0417 (docs/adr/ADR-0417-merge-stable-segments-and-gather-ordered-pages.md)
 struct SortOperator {
     name: String,
     program: Arc<LocalProgram>,
     keys: Arc<[OrderKey]>,
     partition_keys: usize,
+    known_prefix: usize,
+    prompt: bool,
     retention: Option<RankRetention>,
     offset: usize,
     output_node: ProgramNodeId,
@@ -223,10 +276,8 @@ struct SortOperator {
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
     input: Option<Arc<Chunk>>,
-    encoder: Encoder,
+    range: SortRange,
     memory: Option<MemoryTrackingContext>,
-    builder: Option<Builder>,
-    cursor: Option<SortedCursor>,
     page: PageGather,
     eof: bool,
 }
@@ -294,10 +345,11 @@ impl SortOperator {
         input: Option<Chunk>,
     ) -> ExecutionResult<StepResult> {
         let rows = input.as_ref().map_or(0, |chunk| chunk.len() as u64);
-        if self.builder.is_none() && input.as_ref().is_some_and(|chunk| !chunk.is_empty()) {
+        if self.memory.is_none() && input.as_ref().is_some_and(|chunk| !chunk.is_empty()) {
             self.bind_owner()?;
         }
         let memory = self
+            .range
             .cursor
             .as_ref()
             .map_or(&self.memory, |cursor| &cursor.memory)
@@ -337,126 +389,144 @@ impl SortOperator {
             .ok_or(ConstructionFailure::MissingOwner)?;
         let creation = SortCreation::new(factory, output);
         let limit = pages.rows();
-        let runnable = || StepResult::new(None, NextStep::Runnable, 0);
+        let range = &mut self.range;
         if let Some(chunk) = input.filter(|c| !c.is_empty()) {
             creation.verify_chunks(std::slice::from_ref(&chunk))?;
             let chunk = row_gather::align(chunk, output, factory, &self.control)?;
-            let builder = self.builder.get_or_insert_with(|| match self.retention {
+            self.input = Some(Arc::new(if self.retention.is_none() {
+                creation.retain_ordered_range(&chunk, 0, chunk.len(), &self.control)?
+            } else {
+                chunk
+            }));
+            range.encoder.row = 0;
+        }
+
+        // Bind once for all the ranges processed in this step. Neither
+        // reading a cursor nor waiting for its construction needs a rebind.
+        let mut bound = None;
+        let mut checks = EvaluationCheckpoints::new(&self.control);
+        let yielded = (NextStep::Runnable, false);
+        let page = (NextStep::Runnable, true);
+        let (next, publish) = loop {
+            if let Some(cursor) = &mut range.cursor {
+                match cursor.read(&mut self.page, &self.control, work, pages)? {
+                    Read::Yield => break yielded,
+                    Read::Page => break page,
+                    Read::End => {
+                        // The gather has taken the accepted references. A
+                        // short page can outlive any number of cursors.
+                        range.cursor = None;
+                        if self.eof {
+                            break (NextStep::Finished, true);
+                        }
+                        range.prefix.begin_next(&mut range.encoder);
+                        if self.prompt && !self.page.is_empty() {
+                            break page;
+                        }
+                    }
+                }
+            }
+
+            if self.eof && range.builder.is_none() {
+                // Empty input.
+                break (NextStep::Finished, true);
+            }
+            if self.eof || range.prefix.at_boundary() {
+                if !range.seal(
+                    &self.keys[self.known_prefix..],
+                    self.partition_keys.saturating_sub(self.known_prefix),
+                    self.offset,
+                    work,
+                    limit,
+                    gate,
+                    self.memory.clone(),
+                )? {
+                    break yielded;
+                }
+                continue;
+            }
+
+            let Some(source) = &self.input else {
+                break (NextStep::NeedInput, false);
+            };
+            let builder = range.builder.get_or_insert_with(|| match self.retention {
                 None => Builder::Runs(Runs::new(&self.control)),
                 Some(rank) => Builder::Top(Candidates::new(rank.rank, rank.keep)),
             });
-            self.input = Some(Arc::new(match builder {
-                Builder::Runs(_) => {
-                    creation.retain_ordered_range(&chunk, 0, chunk.len(), &self.control)?
-                }
-                Builder::Top(_) => chunk,
-            }));
-            self.encoder.row = 0;
-        }
-
-        if let Some(source) = &self.input {
-            let builder = self.builder.as_mut().expect("retained input has a builder");
-            if self.encoder.row < source.len() {
-                let mut checks = EvaluationCheckpoints::new(&self.control);
-                let bound = self
-                    .keys
-                    .iter()
-                    .map(|k| k.bind(source.columns(), &mut checks))
-                    .collect::<ExecutionResult<Vec<_>>>()?;
-                while self.encoder.row < source.len() {
-                    if let Builder::Runs(runs) = builder
-                        && runs.full(pages)
-                        && !runs.seal(work, limit, gate)?
-                    {
-                        break;
-                    }
-                    if !self.encoder.encode(
-                        &bound,
-                        self.partition_keys,
-                        &mut checks,
-                        work,
-                        limit,
-                    )? {
-                        break;
-                    }
-                    let accepted = match builder {
-                        Builder::Runs(runs) => {
-                            runs.append(source, &self.encoder, work, pages, gate)?
-                        }
-                        Builder::Top(rows) => {
-                            self.control.checkpoint_execution()?;
-                            let done = rows.insert(
-                                source,
-                                self.encoder.row,
-                                &mut self.encoder.key,
-                                work,
-                                limit,
-                                gate,
-                            )?;
-                            self.control.checkpoint_execution()?;
-                            done
-                        }
-                    };
-                    if !accepted {
-                        break;
-                    }
-                    self.encoder.advance();
-                }
-                checks.finish()?;
-                if self.encoder.row < source.len() {
-                    return Ok(runnable());
-                }
+            if let Builder::Runs(runs) = builder
+                && runs.full(pages)
+                && !runs.seal(work, limit, gate)?
+            {
+                break yielded;
             }
-            let done = match builder {
-                Builder::Runs(runs) => !runs.full(pages) || runs.seal(work, limit, gate)?,
-                Builder::Top(rows) => {
-                    rows.finish_batch(source, &creation, &self.control, work, limit, gate)?
+            if range.encoder.row == source.len() {
+                if let Builder::Top(rows) = builder
+                    && !rows.finish_batch(source, &creation, &self.control, work, limit, gate)?
+                {
+                    break yielded;
                 }
+                break (NextStep::NeedInput, false);
+            }
+
+            let keys = match &mut bound {
+                Some(keys) => keys,
+                None => bound.insert(
+                    self.keys
+                        .iter()
+                        .map(|k| k.bind(source.columns(), &mut checks))
+                        .collect::<ExecutionResult<Vec<_>>>()?,
+                ),
             };
-            if !done {
-                return Ok(runnable());
+            if self.known_prefix != 0 {
+                if !range.prefix.inspect(
+                    &mut range.encoder,
+                    &keys[..self.known_prefix],
+                    &mut checks,
+                    work,
+                    limit,
+                )? {
+                    break yielded;
+                }
+                if range.prefix.at_boundary() {
+                    continue;
+                }
             }
-            self.input = None;
-        }
-        if !self.eof {
-            return Ok(StepResult::new(None, NextStep::NeedInput, 0));
-        }
-
-        if let Some(builder) = self.builder.take() {
-            self.encoder = Encoder::default();
-            let cursor = match builder {
-                Builder::Runs(mut runs) => {
-                    let Some(cursor) = runs.finish(
-                        &self.keys,
-                        self.partition_keys,
+            if !range
+                .encoder
+                .encode(keys, self.partition_keys, &mut checks, work, limit)?
+            {
+                break yielded;
+            }
+            let accepted = match builder {
+                Builder::Runs(runs) => runs.append(source, &range.encoder, work, pages, gate)?,
+                Builder::Top(rows) => {
+                    self.control.checkpoint_execution()?;
+                    let done = rows.insert(
+                        source,
+                        range.encoder.row,
+                        &mut range.encoder.key,
                         work,
                         limit,
                         gate,
-                        self.memory.clone(),
-                    )?
-                    else {
-                        self.builder = Some(Builder::Runs(runs));
-                        return Ok(runnable());
-                    };
-                    cursor
+                    )?;
+                    self.control.checkpoint_execution()?;
+                    done
                 }
-                Builder::Top(rows) => SortedCursor::top(rows, self.offset, self.memory.clone()),
             };
-            self.memory = None;
-            self.cursor = Some(cursor);
-        }
-        let Some(cursor) = &mut self.cursor else {
-            return Ok(StepResult::new(None, NextStep::Finished, 0));
-        };
-        let next = match cursor.read(&mut self.page, &self.control, work, pages)? {
-            Read::Yield => return Ok(runnable()),
-            Read::Page => NextStep::Runnable,
-            Read::End => {
-                self.cursor = None;
-                NextStep::Finished
+            if !accepted {
+                break yielded;
+            }
+            range.encoder.advance();
+            if self.known_prefix != 0 {
+                range.prefix.advance();
             }
         };
-        let output = (!self.page.is_empty())
+        checks.finish()?;
+        drop(bound);
+        if matches!(next, NextStep::NeedInput) {
+            self.input = None;
+        }
+        let output = (publish && !self.page.is_empty())
             .then(|| self.page.finish(&creation, &self.control))
             .transpose()?;
         Ok(StepResult::new(output, next, 0))
@@ -476,6 +546,8 @@ impl TransformKernel for SortOperator {
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.eof = true;
+        self.range.encoder = Encoder::default();
+        self.range.prefix = RangePrefix::default();
         self.advance(ctx, None)
     }
 }

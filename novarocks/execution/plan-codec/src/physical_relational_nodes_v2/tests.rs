@@ -1480,6 +1480,12 @@ fn relational_unknown_enums_missing_required_payload_and_refs_fail() {
         &c,
         |values, expressions, read, functions, aggregates| {
             let mut cases = Vec::new();
+            let mut invalid_layout = expected(2);
+            invalid_layout.output_properties.as_mut().unwrap().local =
+                Some(wire::physical_properties::Local::Hash(wire::ValueIds {
+                    value_ids: vec![99],
+                }));
+            cases.push(invalid_layout);
             let mut node = expected(3);
             let Some(wire::physical_node::Kind::Sort(sort)) = node.kind.as_mut() else {
                 unreachable!()

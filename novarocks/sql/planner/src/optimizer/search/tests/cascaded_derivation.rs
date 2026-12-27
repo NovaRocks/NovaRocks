@@ -176,6 +176,7 @@ fn memo_window_over_broadcast_join(keys: &[u32]) -> (Memo, GroupId, GroupId) {
         result_type: DataType::Int64,
     };
     let window = Operator::PhysicalWindow(WindowOp {
+        planning: Default::default(),
         window_exprs: intern_window_exprs(
             &mut memo.scalars,
             &[window_expr],
@@ -232,11 +233,8 @@ fn window_keeps_the_probe_partition_when_only_sorting_is_needed() {
             child.output.distribution.hash_cols(),
             Some(&[ColumnId(expected)][..])
         );
-        assert_eq!(child.enforcers.len(), if needs_exchange { 2 } else { 1 });
+        assert_eq!(child.enforcers.len(), usize::from(needs_exchange));
         assert_eq!(child.output.ordering, window.child_props[0].ordering);
-        let sort = child.enforcers.last().unwrap();
-        assert!(matches!(sort.kind, EnforcerKind::Sort(_)));
-        assert_eq!(sort.child_props.distribution, child.output.distribution);
         let total = child
             .enforcers
             .iter()
@@ -249,12 +247,6 @@ fn window_keeps_the_probe_partition_when_only_sorting_is_needed() {
                 &child.enforcers.first().unwrap().kind,
                 EnforcerKind::Distribution(_)
             ));
-        } else {
-            assert!(matches!(
-                &child.enforcers.first().unwrap().kind,
-                EnforcerKind::Sort(_)
-            ));
-            assert_eq!(child.output.ordering, window.child_props[0].ordering);
         }
         let enforcer = window.enforcers.first().unwrap();
         assert!(matches!(enforcer.kind, EnforcerKind::Distribution(_)));

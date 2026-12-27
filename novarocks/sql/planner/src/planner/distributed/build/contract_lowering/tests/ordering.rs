@@ -25,6 +25,7 @@ use novarocks_physical_plan::NodeKind;
 fn limit_plan(child: PhysicalPlanNode, limit: Option<i64>, offset: i64) -> PhysicalPlanNode {
     PhysicalPlanNode {
         kind: PhysicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit,
             offset: Some(offset),
         }),
@@ -347,6 +348,7 @@ fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
     let input = column(1, "number", DataType::Int64, false);
     let sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
+            for_window: false,
             items: vec![sort_item(&input, false, true)],
             analytic_partition_by: Vec::new(),
             output_columns: vec![input.clone()],
@@ -361,6 +363,7 @@ fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
     };
     let limit = PhysicalPlanNode {
         kind: PhysicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit: Some(5),
             offset: Some(2),
         }),
@@ -494,6 +497,7 @@ fn partition_sort_fails_without_exact_ordering_facts() {
 
     let partition_sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
+            for_window: false,
             items: vec![sort_item(&input, true, false)],
             analytic_partition_by: vec![column_ref(&input)],
             output_columns: vec![input.clone()],

@@ -29,9 +29,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::runtime::profile::{
-    OPERATOR_PEAK_MEMORY_USAGE, ProfileCounter, ProfileNode, ProfileUnit, RuntimeProfileTree,
+    OPERATOR_PEAK_MEMORY_USAGE, OperatorLane, ProfileCounter, ProfileNode, ProfileUnit,
+    RuntimeProfileTree,
 };
-use crate::task_execution::status::{OperatorCounter, OperatorStats, SafeDetail};
+use crate::task_execution::status::{LaneInputStats, OperatorCounter, OperatorStats, SafeDetail};
 
 /// The child profile that carries every operator's shared counters.
 ///
@@ -109,9 +110,31 @@ impl OperatorStatsProjection {
 /// so this returns every attributable operator in a stable order and lets that
 /// one owner decide what fits.
 pub fn project_operator_stats(tree: &RuntimeProfileTree) -> OperatorStatsProjection {
+    project_operator_stats_with_lanes(tree, |_| {})
+}
+
+/// An observation borrows its identity from this Task's unmerged tree. The
+/// caller supplies the Task identity and decides whether to emit any details.
+#[derive(Debug)]
+pub struct OperatorLaneDetail<'a> {
+    pub node: i32,
+    pub lane: &'a OperatorLane,
+    pub input_rows: Option<u64>,
+    pub output_rows: Option<u64>,
+}
+
+pub fn project_operator_stats_with_lanes(
+    tree: &RuntimeProfileTree,
+    mut observe: impl FnMut(OperatorLaneDetail<'_>),
+) -> OperatorStatsProjection {
     let mut merged: BTreeMap<OperatorKey, MergedOperator> = BTreeMap::new();
     let mut unattributed_operators = 0_usize;
-    visit(&tree.root, &mut merged, &mut unattributed_operators);
+    visit(
+        &tree.root,
+        &mut merged,
+        &mut unattributed_operators,
+        &mut observe,
+    );
 
     let statistics = merged
         .into_iter()
@@ -131,6 +154,10 @@ struct OperatorKey {
 
 #[derive(Clone, Debug, Default)]
 struct MergedOperator {
+    lane_inputs: Option<LaneInputStats>,
+    // The operator may be installed on more than one pipeline. Check
+    // coverage against each actual width, without retaining a lane array.
+    pipeline_counts: BTreeMap<i32, (i32, i32)>,
     input_rows: Option<u64>,
     output_rows: Option<u64>,
     wall_time_nanos: Option<u64>,
@@ -225,6 +252,23 @@ impl MergedOperator {
         }
     }
 
+    fn absorb_lane(&mut self, detail: &OperatorLaneDetail<'_>) {
+        let lane = detail.lane;
+        let (observed, _) = self
+            .pipeline_counts
+            .entry(lane.pipeline)
+            .or_insert((0, lane.dop));
+        *observed += 1;
+        let sample = if lane.has_input {
+            detail
+                .input_rows
+                .map_or(LaneInputStats::Incomplete, LaneInputStats::single)
+        } else {
+            LaneInputStats::NotApplicable
+        };
+        self.lane_inputs = Some(self.lane_inputs.map_or(sample, |prev| prev.merge(sample)));
+    }
+
     fn finish(self, key: OperatorKey) -> OperatorStats {
         let mut statistics = OperatorStats::new(
             key.plan_node_id,
@@ -233,6 +277,16 @@ impl MergedOperator {
             // better than losing the whole entry.
             SafeDetail::truncating(&key.operator),
         );
+        if let Some(mut inputs) = self.lane_inputs {
+            if self
+                .pipeline_counts
+                .values()
+                .any(|(observed, dop)| observed != dop)
+            {
+                inputs = LaneInputStats::Incomplete;
+            }
+            statistics = statistics.with_lane_inputs(inputs);
+        }
         if let Some(input_rows) = self.input_rows {
             statistics = statistics.with_input_rows(input_rows);
         }
@@ -261,6 +315,7 @@ fn visit(
     node: &ProfileNode,
     merged: &mut BTreeMap<OperatorKey, MergedOperator>,
     unattributed_operators: &mut usize,
+    observe: &mut dyn FnMut(OperatorLaneDetail<'_>),
 ) {
     // The memory hierarchy is a different tier of the same fragment, and it
     // names its accounts after the operators that charge them -- an operator's
@@ -286,6 +341,24 @@ fn visit(
                     operator: label,
                 };
                 let entry = merged.entry(key).or_default();
+                if let Some(lane) = &node.lane {
+                    let detail = OperatorLaneDetail {
+                        node: plan_node_id,
+                        lane,
+                        input_rows: if lane.has_input {
+                            counter_sum(common, INPUT_ROWS_COUNTER)
+                        } else {
+                            None
+                        },
+                        output_rows: if lane.has_output {
+                            counter_sum(common, OUTPUT_ROWS_COUNTER)
+                        } else {
+                            None
+                        },
+                    };
+                    entry.absorb_lane(&detail);
+                    observe(detail);
+                }
                 entry.absorb(common);
                 // The operator node's own counters, then the private structure
                 // beneath it.
@@ -302,7 +375,7 @@ fn visit(
     }
 
     for child in &node.children {
-        visit(child, merged, unattributed_operators);
+        visit(child, merged, unattributed_operators, observe);
     }
 }
 
@@ -433,6 +506,38 @@ mod tests {
         assert_eq!(entries[0].input_rows(), Some(0));
         assert_eq!(entries[0].output_rows(), Some(500));
         assert_eq!(entries[0].wall_time(), Some(Duration::from_nanos(7_000)));
+    }
+
+    #[test]
+    fn lane_inputs_remain_incomplete_after_losing_a_counter_or_a_driver() {
+        use super::{LaneInputStats, OperatorLane};
+        let root = RuntimeProfile::new("task");
+        for ordinal in 0..2 {
+            let driver = root.child(format!("driver {}", ordinal + 37));
+            let operator = "sort (plan_node_id=4)";
+            driver.child(operator).set_lane(OperatorLane {
+                pipeline: 9,
+                ordinal,
+                driver: 37 + ordinal,
+                dop: 2,
+                operator: "sort".into(),
+                has_input: true,
+                has_output: true,
+            });
+            add_operator(&driver, operator, 1, 1, 1);
+        }
+        let mut tree = root.to_tree();
+        let mut missing = tree.clone();
+        missing.root.children[0].children[0].children[0]
+            .counters
+            .retain(|counter| counter.name != INPUT_ROWS_COUNTER);
+        tree.root.children.pop();
+        for partial in [tree, missing] {
+            assert_eq!(
+                project_operator_stats(&partial).statistics()[0].lane_inputs(),
+                Some(LaneInputStats::Incomplete)
+            );
+        }
     }
 
     #[test]

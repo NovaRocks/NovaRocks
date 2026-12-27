@@ -47,10 +47,10 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "PredicatePushdownPostJoin",
             "PredicateMoveAround",
             "PredicatePushdownAfterMoveAround",
-            "RankingWindowPredicatePushdown",
             "AggregatePushdown",
             "TagRequiredColumns",
             "ColumnPruning",
+            "RankingWindowPredicatePushdown",
         ]
     );
 

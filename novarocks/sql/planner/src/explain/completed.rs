@@ -250,8 +250,60 @@ impl SqlExplainNodeKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// One actual operator's distribution over all of the fragment's Tasks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqlExplainLaneInput {
+    NotApplicable,
+    Unavailable,
+    Incomplete,
+    Complete {
+        instances: u64,
+        nonempty: u64,
+        sum: u128,
+        sum_squares: u128,
+    },
+}
+
+impl SqlExplainLaneInput {
+    pub fn mean(&self) -> Option<f64> {
+        match *self {
+            Self::Complete { sum, instances, .. } if instances > 0 => {
+                Some(sum as f64 / instances as f64)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn relative_stddev_percent(&self) -> Option<f64> {
+        let Self::Complete {
+            instances,
+            sum,
+            sum_squares,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        if sum == 0 || instances == 0 {
+            return None;
+        }
+        // CV = sqrt(N * sum(x^2) - sum(x)^2) / sum(x). Subtract
+        // exactly when both products fit. The moments themselves may
+        // occupy all 128 bits, so larger products use floating point.
+        let numerator = match (
+            sum_squares.checked_mul(u128::from(instances)),
+            sum.checked_mul(sum),
+        ) {
+            (Some(a), Some(b)) => a.checked_sub(b)? as f64,
+            _ => (sum_squares as f64 * instances as f64 - (sum as f64).powi(2)).max(0.0),
+        };
+        Some(100.0 * numerator.sqrt() / sum as f64)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SqlExplainOperatorMetrics {
+    lane_inputs: BTreeMap<String, SqlExplainLaneInput>,
     output_rows: i64,
     total_time_ns: i64,
     peak_mem_bytes: Option<u64>,
@@ -271,8 +323,18 @@ pub struct SqlExplainOperatorMetrics {
 }
 
 impl SqlExplainOperatorMetrics {
+    pub fn lane_inputs(&self) -> &BTreeMap<String, SqlExplainLaneInput> {
+        &self.lane_inputs
+    }
+
+    pub fn with_lane_inputs(mut self, inputs: BTreeMap<String, SqlExplainLaneInput>) -> Self {
+        self.lane_inputs = inputs;
+        self
+    }
+
     pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
         Self {
+            lane_inputs: BTreeMap::new(),
             output_rows,
             total_time_ns,
             peak_mem_bytes,

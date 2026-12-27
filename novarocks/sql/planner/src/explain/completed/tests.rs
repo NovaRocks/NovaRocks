@@ -1109,7 +1109,7 @@ fn analyze_profile_is_bound_to_plan_version_and_exact_node_key() {
         profile
             .operators
             .iter()
-            .map(|(key, metrics)| (*key, *metrics))
+            .map(|(key, metrics)| (*key, metrics.clone()))
             .collect(),
         profile
             .fragments

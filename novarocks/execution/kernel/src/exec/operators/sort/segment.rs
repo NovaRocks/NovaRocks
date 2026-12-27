@@ -25,7 +25,7 @@ use crate::exec::{
 use crate::runtime::task::ExecutionResult;
 use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_functions::{EvaluationCheckpoints, KernelFailure};
-use std::{cmp::Ordering, sync::Arc};
+use std::{cmp::Ordering, mem, sync::Arc};
 
 #[derive(Default)]
 pub(crate) struct Encoded {
@@ -82,6 +82,76 @@ impl Encoder {
         self.key.clear();
         self.field = 0;
         self.row += 1;
+    }
+}
+
+/// Only one copy of the known prefix is live per range. The next row can
+/// pause in its prefix, in a long comparison, or after closing the old range.
+#[derive(Default)]
+pub(in crate::exec::operators) struct RangePrefix {
+    bytes: Vec<u8>,
+    comparison: Comparison,
+    position: PrefixPosition,
+}
+
+#[derive(Default)]
+enum PrefixPosition {
+    #[default]
+    First,
+    Comparing,
+    Boundary,
+    Suffix,
+}
+
+impl RangePrefix {
+    /// Encode only as far as the boundary decision. When the prefix changes,
+    /// leave the suffix untouched until the old range has drained.
+    pub(in crate::exec::operators) fn inspect(
+        &mut self,
+        row: &mut Encoder,
+        prefix: &[BoundKey<'_>],
+        checks: &mut EvaluationCheckpoints<'_>,
+        work: &mut StepWork,
+        limit: usize,
+    ) -> ExecutionResult<bool> {
+        if matches!(self.position, PrefixPosition::Suffix) {
+            return Ok(true);
+        }
+        if !row.encode(prefix, prefix.len(), checks, work, limit)? {
+            return Ok(false);
+        }
+        if matches!(self.position, PrefixPosition::First) {
+            self.begin_next(row);
+            return Ok(true);
+        }
+        let next = &mut row.key.partition;
+        let Some(order) = self
+            .comparison
+            .compare((&self.bytes, &[]), (next, &[]), work, limit)
+        else {
+            return Ok(false);
+        };
+        if order.is_eq() {
+            next.clear();
+            self.position = PrefixPosition::Suffix;
+        } else {
+            self.position = PrefixPosition::Boundary;
+        }
+        Ok(true)
+    }
+
+    pub(in crate::exec::operators) fn at_boundary(&self) -> bool {
+        matches!(self.position, PrefixPosition::Boundary)
+    }
+
+    pub(in crate::exec::operators) fn begin_next(&mut self, row: &mut Encoder) {
+        mem::swap(&mut self.bytes, &mut row.key.partition);
+        row.key.partition.clear();
+        self.position = PrefixPosition::Suffix;
+    }
+
+    pub(in crate::exec::operators) fn advance(&mut self) {
+        self.position = PrefixPosition::Comparing;
     }
 }
 

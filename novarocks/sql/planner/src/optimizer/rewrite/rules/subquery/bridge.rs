@@ -139,6 +139,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             )
             .unwrap();
             LogicalPlanKind::Sort(PlanSortNode {
+                for_window: !op.analytic_partition_exprs.is_empty(),
                 items,
                 analytic_partition_by,
                 output_columns: vec![],
@@ -149,6 +150,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         }
 
         Operator::LogicalLimit(op) => LogicalPlanKind::Limit(PlanLimitNode {
+            requires_order: op.requires_order,
             limit: op.limit,
             offset: op.offset,
         }),
@@ -177,6 +179,8 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             )
             .unwrap();
             LogicalPlanKind::Window(PlanWindowNode {
+                planning: op.planning.clone(),
+                local: None,
                 window_exprs,
                 output_columns: op.output_columns.clone(),
             })

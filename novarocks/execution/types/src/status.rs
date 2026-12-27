@@ -1027,11 +1027,76 @@ impl OperatorCounter {
 /// this channel without a decision.
 pub const OPERATOR_COUNTER_BUDGET: usize = 64;
 
+/// The distribution of accepted rows over observed operator instances.
+/// An absent value means no lane profile was collected. A source has no
+/// input slot even when its generic push counter exists and is zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaneInputStats {
+    NotApplicable,
+    Incomplete,
+    Complete {
+        instances: u64,
+        nonempty: u64,
+        sum: u128,
+        sum_squares: u128,
+    },
+}
+
+impl LaneInputStats {
+    pub fn single(rows: u64) -> Self {
+        let sum = u128::from(rows);
+        Self::Complete {
+            instances: 1,
+            nonempty: u64::from(rows != 0),
+            sum,
+            // Both operands were widened from u64.
+            sum_squares: sum * sum,
+        }
+    }
+
+    /// The same reduction applies within a Task and across Tasks. Loss of
+    /// diagnostic precision never changes the original execution outcome.
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::NotApplicable, Self::NotApplicable) => Self::NotApplicable,
+            (
+                Self::Complete {
+                    instances,
+                    nonempty,
+                    sum,
+                    sum_squares,
+                },
+                Self::Complete {
+                    instances: n,
+                    nonempty: active,
+                    sum: rows,
+                    sum_squares: squares,
+                },
+            ) => match (
+                instances.checked_add(n),
+                nonempty.checked_add(active),
+                sum.checked_add(rows),
+                sum_squares.checked_add(squares),
+            ) {
+                (Some(instances), Some(nonempty), Some(sum), Some(sum_squares)) => Self::Complete {
+                    instances,
+                    nonempty,
+                    sum,
+                    sum_squares,
+                },
+                _ => Self::Incomplete,
+            },
+            _ => Self::Incomplete,
+        }
+    }
+}
+
 /// Bounded operator statistics of one final task info entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperatorStats {
     plan_node_id: i32,
     operator: SafeDetail,
+    lane_inputs: Option<LaneInputStats>,
     input_rows: Option<u64>,
     output_rows: Option<u64>,
     wall_time: Option<Duration>,
@@ -1058,6 +1123,7 @@ impl OperatorStats {
         Self {
             plan_node_id,
             operator,
+            lane_inputs: None,
             input_rows: None,
             output_rows: None,
             wall_time: None,
@@ -1065,6 +1131,15 @@ impl OperatorStats {
             counters: Vec::new(),
             counters_truncated: false,
         }
+    }
+
+    pub const fn with_lane_inputs(mut self, inputs: LaneInputStats) -> Self {
+        self.lane_inputs = Some(inputs);
+        self
+    }
+
+    pub const fn lane_inputs(&self) -> Option<LaneInputStats> {
+        self.lane_inputs
     }
 
     /// Records the operator's remaining named counters, truncating at the

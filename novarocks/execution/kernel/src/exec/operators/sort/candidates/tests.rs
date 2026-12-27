@@ -706,3 +706,50 @@ fn rewrite_wait_retains_one_post_and_one_selection_until_resume_or_cancel() {
         pressure.runtime.shutdown_driver_execution().unwrap();
     }
 }
+
+#[test]
+fn wide_partition_keys_and_late_peer_ownership_end_per_lane() {
+    for rank in [
+        PartitionRank::RowNumber,
+        PartitionRank::Rank,
+        PartitionRank::DenseRank,
+    ] {
+        let mut lanes = [0, 1].map(|_| (Candidates::new(rank, 1), Encoded::default(), control()));
+        for round in 0..=32 {
+            for (lane, (rows, key, control)) in lanes.iter_mut().enumerate() {
+                let batch = ids(vec![lane as i32 * 100 + round]);
+                key.clear();
+                key.partition.resize(64, lane as u8);
+                // The final arrival ties the winner from a previous batch.
+                key.order.resize(4096, 31u8.saturating_sub(round as u8));
+                let before = capacities(rows);
+                let available =
+                    before.0 + before.1 + key.partition.capacity() + key.order.capacity();
+                offer(rows, &batch, 0, key, 1);
+                finish(rows, &batch, control, 1);
+                assert_eq!(capacities(rows), (64, 4096));
+                assert!(64 + 4096 + key.partition.capacity() + key.order.capacity() <= available);
+            }
+        }
+        let last = lanes
+            .each_ref()
+            .map(|(rows, _, _)| Arc::downgrade(&rows.batches.last_key_value().unwrap().1.source));
+        for (lane, (rows, _, _)) in lanes.iter_mut().enumerate() {
+            assert!(last[lane].upgrade().is_some());
+            let actual = std::iter::from_fn(|| read(rows))
+                .map(|a| value(&a))
+                .collect::<Vec<_>>();
+            let first = lane as i32 * 100 + 31;
+            assert_eq!(
+                actual,
+                if rank == PartitionRank::RowNumber {
+                    vec![first]
+                } else {
+                    vec![first, first + 1]
+                }
+            );
+            assert_eq!(capacities(rows), (0, 0));
+            assert!(last[lane].upgrade().is_none());
+        }
+    }
+}

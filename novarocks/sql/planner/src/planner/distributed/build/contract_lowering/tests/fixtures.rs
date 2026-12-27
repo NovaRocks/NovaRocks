@@ -260,6 +260,7 @@ pub(super) fn sorted_input(
 ) -> PhysicalPlanNode {
     PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            for_window: false,
             items,
             analytic_partition_by,
             output_columns: child.output_columns.clone(),

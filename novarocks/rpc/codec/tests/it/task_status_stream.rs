@@ -262,6 +262,7 @@ fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
     );
     let key = receipt.final_info_key();
     let operator = OperatorStats::new(9, SafeDetail::new("Scan").unwrap())
+        .with_lane_inputs(novarocks_execution_types::LaneInputStats::NotApplicable)
         .with_output_rows(0)
         .with_counters(vec![OperatorCounter::new(
             SafeDetail::new("readerCloses").unwrap(),

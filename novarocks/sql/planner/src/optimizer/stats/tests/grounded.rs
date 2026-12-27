@@ -391,6 +391,7 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
     );
     let limited = LogicalPlanNode::new(
         LogicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit: Some(100),
             offset: None,
         }),

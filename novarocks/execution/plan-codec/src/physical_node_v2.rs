@@ -337,6 +337,9 @@ pub(crate) fn physical_property_refs(
     for id in input.distribution.value_references() {
         reference(id.get(), values, w)?;
     }
+    for key in input.local.keys() {
+        reference(key.get(), values, w)?;
+    }
     for key in &input.ordering {
         reference(key.value.get(), values, w)?;
     }
@@ -364,6 +367,11 @@ pub(crate) fn wire_property_refs(
         };
         for id in keys {
             reference(*id, values, w)?;
+        }
+    }
+    if let Some(wire::physical_properties::Local::Hash(hash)) = &input.local {
+        for key in &hash.value_ids {
+            reference(*key, values, w)?;
         }
     }
     for key in &input.ordering {

@@ -716,6 +716,7 @@ fn an_outer_region_uses_the_estimate_of_the_region_inside() {
     let inner = keyed(&mut arena, 3, &[(101, 201), (201, 301), (102, 302)]);
     let grouped = OptExpr::new(
         Operator::LogicalLimit(crate::optimizer::operator::LimitOp {
+            requires_order: false,
             limit: Some(1_000_000_000),
             offset: None,
         }),

@@ -16,7 +16,7 @@
 // under the License.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -214,8 +214,22 @@ impl CompiledOperatorProfile {
     }
 }
 
+/// Bound by the driver factory before any rows are delivered. This identity
+/// only exists on an unmerged operator profile from a real driver.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorLane {
+    pub pipeline: i32,
+    pub ordinal: i32,
+    pub driver: i32,
+    pub dop: i32,
+    pub operator: String,
+    pub has_input: bool,
+    pub has_output: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileNode {
+    pub lane: Option<Arc<OperatorLane>>,
     pub name: String,
     pub compiled_operator: Option<Arc<CompiledOperatorProfile>>,
     pub node_id: i32,
@@ -237,6 +251,7 @@ pub struct ProfileCounter {
 
 #[derive(Debug)]
 struct RuntimeProfileInner {
+    lane: OnceLock<Arc<OperatorLane>>,
     compiled_operator: Mutex<Option<Arc<CompiledOperatorProfile>>>,
     name: RwLock<String>,
     metadata: AtomicI64,
@@ -258,6 +273,7 @@ impl RuntimeProfile {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             inner: Arc::new(RuntimeProfileInner {
+                lane: OnceLock::new(),
                 compiled_operator: Mutex::new(None),
                 name: RwLock::new(name.into()),
                 metadata: AtomicI64::new(0),
@@ -288,6 +304,13 @@ impl RuntimeProfile {
 
     pub fn set_metadata(&self, md: i64) {
         self.inner.metadata.store(md, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_lane(&self, lane: OperatorLane) {
+        self.inner
+            .lane
+            .set(Arc::new(lane))
+            .expect("one profile per operator instance");
     }
 
     pub fn compiled_operator(&self) -> Option<Arc<CompiledOperatorProfile>> {
@@ -648,6 +671,7 @@ impl RuntimeProfile {
             .collect();
 
         ProfileNode {
+            lane: self.inner.lane.get().cloned(),
             name: self.name(),
             compiled_operator: self.compiled_operator(),
             node_id: metadata_to_proto_node_id(self.metadata()),

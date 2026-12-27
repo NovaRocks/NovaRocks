@@ -82,6 +82,7 @@ fn window_op(scalars: &mut ScalarArena, exprs: Vec<WindowExpr>) -> WindowOp {
     let window_exprs =
         intern_window_exprs(scalars, &exprs, crate::optimizer::test_optimizer_control()).unwrap();
     WindowOp {
+        planning: Default::default(),
         window_exprs,
         output_columns,
     }
@@ -171,11 +172,19 @@ fn window_groups_require_their_own_distribution_and_preserve_the_actual_layout()
     let by_a = DistributionSpec::shuffle_agg([ColumnId(1)]);
     let by_b = DistributionSpec::shuffle_agg([ColumnId(2)]);
     for (keys, expected, actual) in [
-        (vec![a.clone()], by_a.clone(), by_a.clone()),
-        (vec![b.clone()], by_b.clone(), by_b),
+        (
+            vec![a.clone()],
+            DistributionSpec::Window(vec![ColumnId(1)]),
+            by_a.clone(),
+        ),
+        (
+            vec![b.clone()],
+            DistributionSpec::Window(vec![ColumnId(2)]),
+            by_b,
+        ),
         (
             vec![a, b],
-            DistributionSpec::shuffle_agg([ColumnId(1), ColumnId(2)]),
+            DistributionSpec::Window(vec![ColumnId(1), ColumnId(2)]),
             by_a,
         ),
         (vec![], DistributionSpec::Gather, DistributionSpec::Gather),
@@ -198,7 +207,7 @@ fn window_groups_require_their_own_distribution_and_preserve_the_actual_layout()
 }
 
 #[test]
-fn required_properties_window_include_partition_and_ordering_keys() {
+fn window_requests_colocation_and_keeps_its_own_ordering_keys() {
     let partition = TypedExpr {
         kind: ExprKind::ColumnRef {
             column_id: ColumnId(2),
@@ -250,16 +259,17 @@ fn required_properties_window_include_partition_and_ordering_keys() {
     let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
 
     assert_eq!(reqs.len(), 1);
-    match &reqs[0].ordering {
-        OrderingSpec::Required(keys) => {
-            assert_eq!(keys.len(), 2);
-            assert_eq!(keys[0].column, ColumnId(2));
-            assert!(keys[0].asc);
-            assert!(keys[0].nulls_first);
-            assert_eq!(keys[1].column, ColumnId(3));
-            assert!(!keys[1].asc);
-            assert!(!keys[1].nulls_first);
-        }
-        other => panic!("expected required window ordering, got {other:?}"),
-    }
+    assert_eq!(
+        reqs[0].distribution,
+        DistributionSpec::Window(vec![ColumnId(2)])
+    );
+    assert_eq!(reqs[0].ordering, OrderingSpec::Any);
+    assert!(PhysicalPropertySet::gather().satisfies(&reqs[0]));
+    assert!(!PhysicalPropertySet::broadcast().satisfies(&reqs[0]));
+    assert!(
+        !DistributionSpec::shuffle_agg([ColumnId(2), ColumnId(3)]).satisfies(&reqs[0].distribution)
+    );
+    assert_eq!(op.window_exprs[0].order_by.len(), 1);
+    assert!(!op.window_exprs[0].order_by[0].asc);
+    assert!(!op.window_exprs[0].order_by[0].nulls_first);
 }
