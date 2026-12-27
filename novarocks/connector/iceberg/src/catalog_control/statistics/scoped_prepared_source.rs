@@ -254,7 +254,7 @@ impl Work {
                         &self.context,
                     )?);
                     #[cfg(test)]
-                    crate::read_snapshot::window::record_receipt(
+                    crate::read_snapshot::change_window::record_receipt(
                         domains,
                         self.window.as_ref().unwrap(),
                     );

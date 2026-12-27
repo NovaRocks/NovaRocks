@@ -61,6 +61,7 @@ use std::num::NonZeroU64;
 const MAX_STATS_DELETE_MEMBERS: usize = 256;
 const MAX_STATS_FIELD_COMPARISONS: usize = 1024;
 use sha2::{Digest, Sha256};
+pub(crate) mod change_window;
 pub(crate) mod manifest_jobs;
 pub(crate) mod manifest_scan;
 #[cfg(test)]
@@ -69,7 +70,6 @@ mod nested_size;
 pub(crate) mod owned_backing;
 pub(crate) mod rewrite_entries;
 pub(crate) mod scoped_capture;
-pub(crate) mod window;
 use manifest_jobs::{
     EncodedManifest, MIN_PARALLEL_MANIFESTS, ManifestJobs, ManifestRecords, ObservationInputs,
     ObservedData,
@@ -724,9 +724,9 @@ pub(crate) async fn make_scoped_read_snapshot(
             domains,
             current_from,
         } => {
-            let [from, to] = window::WindowRead {
+            let [from, to] = change_window::WindowRead {
                 table: &table,
-                context: Some(&context),
+                source: ObservationSource::request(Some(&context), None),
                 original: Some((&io, &capture)),
             }
             .observe(domains.clone(), *current_from)

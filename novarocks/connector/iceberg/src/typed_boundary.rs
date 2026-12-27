@@ -979,9 +979,9 @@ impl IcebergTypedBoundary {
         ];
         let integers =
             crate::scalar_integer_domain::metadata_declarations(physical.table.metadata())?;
-        let [from, to] = crate::read_snapshot::window::WindowRead {
+        let [from, to] = crate::read_snapshot::change_window::WindowRead {
             table: &physical.table,
-            context: self.request_context.as_ref(),
+            source: self.observation_source(),
             original: None,
         }
         .observe(domains.clone(), false)

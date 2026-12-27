@@ -4101,7 +4101,7 @@ mod plan_splits_pruning_tests {
             pub(in crate::metadata) in_cpu: Arc<AtomicBool>,
             pub(in crate::metadata) owned_reads: AtomicUsize,
             pub(in crate::metadata) retained: Arc<AtomicUsize>,
-            pub(in crate::metadata) reads: crate::read_snapshot::window::ReadTrace,
+            pub(in crate::metadata) reads: crate::read_snapshot::change_window::ReadTrace,
         }
 
         struct WindowStorage(Arc<AtomicUsize>, usize);

@@ -378,8 +378,45 @@ impl ManifestJobs {
     where
         P: ObservedDataFileProjection + Send + 'static,
     {
+        self.read_ordered(
+            context,
+            inputs,
+            entries,
+            selected,
+            |inputs, descriptor, body, request| {
+                let (records, _) = inputs.records::<P>(descriptor, body, Some(request), None)?;
+                Ok(records)
+            },
+        )
+        .await
+    }
+
+    /// The converter may bind one decoded object to more than one endpoint.
+    /// Errors in this endpoint are still selected by the input positions.
+    pub(super) async fn read_ordered<R, F>(
+        &self,
+        context: &ConnectorRequestContext,
+        inputs: &Arc<ObservationInputs>,
+        entries: &[ManifestFile],
+        selected: &[usize],
+        convert: F,
+    ) -> Result<Vec<R>, ReadFailure>
+    where
+        R: Send + 'static,
+        F: Fn(
+                &ObservationInputs,
+                &ManifestFile,
+                Manifest,
+                &ConnectorRequestContext,
+            ) -> Result<R, ReadFailure>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
         let owned_context = Arc::new(context.clone());
         let jobs = (0..selected.len()).map(|position| {
+            let convert = convert.clone();
             let inputs = Arc::clone(inputs);
             let context = Arc::clone(&owned_context);
             move |custody: JobCustody| {
@@ -398,13 +435,7 @@ impl ManifestJobs {
                         .convert(move || {
                             let manifest =
                                 encoded.decode(&inputs.table, &descriptor.manifest_path)?;
-                            let (records, _) = inputs.records::<P>(
-                                &descriptor,
-                                manifest,
-                                Some(context.as_ref()),
-                                None,
-                            )?;
-                            Ok::<_, ReadFailure>(records)
+                            convert(&inputs, &descriptor, manifest, &context)
                         })
                         .await
                 }
@@ -552,13 +583,13 @@ where
     lost
 }
 
-struct Outcomes<P> {
-    records: Vec<Option<ManifestRecords<P>>>,
+struct Outcomes<R> {
+    records: Vec<Option<R>>,
     /// The failure at the earliest position seen so far.
     failure: Option<(usize, ReadFailure)>,
 }
 
-impl<P> Outcomes<P> {
+impl<R> Outcomes<R> {
     fn new(jobs: usize) -> Self {
         Self {
             records: (0..jobs).map(|_| None).collect(),
@@ -576,7 +607,7 @@ impl<P> Outcomes<P> {
         }
     }
 
-    fn finish(self) -> Result<Vec<ManifestRecords<P>>, ReadFailure> {
+    fn finish(self) -> Result<Vec<R>, ReadFailure> {
         if let Some((_, failure)) = self.failure {
             return Err(failure);
         }
