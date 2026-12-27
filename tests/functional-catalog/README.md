@@ -444,6 +444,7 @@ This entry covers delivery through the gather stage and its use in a distributed
 
 **System secondary**
 
+- `system-scenario:connector/iceberg-cold-projection` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection.rs)
 - `system-scenario:limit/distributed-stages` · [definition](../system-test-runner/src/scenarios/query_lifecycle/distributed_limit.rs)
 
 ### `exchange.layout`
@@ -848,6 +849,7 @@ Iceberg scan results, lineage, and data decoding
 
 **System primary**
 
+- `system-scenario:connector/iceberg-cold-projection` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection.rs)
 - `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
 - `system-scenario:connector/iceberg-scan-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)

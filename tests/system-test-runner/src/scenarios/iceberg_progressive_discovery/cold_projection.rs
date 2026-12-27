@@ -208,7 +208,9 @@ impl Scenario for IcebergColdProjection {
             "writer preparation reached the cold reader's S3 proxy"
         );
         for (label, location) in &objects {
-            proxy.label_object(&object_path(location)?, label)?;
+            for path in object_label_paths(location)? {
+                proxy.label_object(&path, label)?;
+            }
         }
         save(
             &context.scenario_root().join("objects.json"),
@@ -256,6 +258,22 @@ impl IcebergColdProjection {
 
 fn save(path: &Path, value: Value) -> Result<()> {
     Ok(fs::write(path, serde_json::to_vec_pretty(&value)?)?)
+}
+
+// The Gather fixture writes data directly under an integer p partition.
+// Register the wire spellings of '=' without rewriting signed requests.
+fn object_label_paths(location: &str) -> Result<Vec<String>> {
+    let path = object_path(location)?;
+    let mut paths = vec![path.clone()];
+    if let Some((directory, file)) = path.rsplit_once('/')
+        && let Some((parent, value)) = directory.rsplit_once("/p=")
+        && value.parse::<i32>().is_ok()
+    {
+        for separator in ["%3D", "%3d"] {
+            paths.push(format!("{parent}/p{separator}{value}/{file}"));
+        }
+    }
+    Ok(paths)
 }
 
 fn prepare(

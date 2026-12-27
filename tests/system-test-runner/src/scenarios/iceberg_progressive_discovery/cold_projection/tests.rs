@@ -24,6 +24,32 @@ use novarocks_observation_markers::{
 };
 
 #[test]
+fn object_labels_accept_encoded_gather_partitions_only_in_the_data_directory() {
+    for value in [1, 2, 3] {
+        let location = format!("s3://bucket/run=7/data/p={value}/file.parquet");
+        let paths = object_label_paths(&location).unwrap();
+        assert_eq!(
+            paths,
+            ["=", "%3D", "%3d"].map(|separator| {
+                format!("/bucket/run=7/data/p{separator}{value}/file.parquet")
+            })
+        );
+    }
+    for key in [
+        "p=1/metadata/m.avro",
+        "data/k=1/file.parquet",
+        "data/p=text/file.parquet",
+        "data/p=1.parquet",
+    ] {
+        let location = format!("s3://bucket/{key}");
+        assert_eq!(
+            object_label_paths(&location).unwrap(),
+            [format!("/bucket/{key}")]
+        );
+    }
+}
+
+#[test]
 fn page_tokens_count_replays_once_and_reject_changed_data() {
     let mut pages = Pages::default();
     assert!(pages.consume(0, &json!({})).unwrap());
