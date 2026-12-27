@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 mod concurrency_controls;
 #[path = "query_concurrency_trino.rs"]
 mod concurrency_trino;
+mod file_resource_groups;
 mod node_execution;
 pub(super) mod statement_work;
 mod subscription_liveness;
@@ -87,6 +88,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(QueryConcurrency),
         Box::new(WarehouseAdmission),
+        Box::new(file_resource_groups::FileResourceGroups),
         Box::new(GroupAdmission::Single),
         Box::new(GroupAdmission::Many),
         Box::new(TerminalReleasesSlot::default()),
