@@ -115,8 +115,16 @@ impl TaskProtocolObserver for Host {
 }
 
 pub(crate) fn failure(phase: TaskFailurePhase, source: SourceId) -> Proposal {
-    let fact = ExecutionFault("injected failure").failure_fact();
-    let detail = SafeDetail::truncating("injected failure");
+    failure_from(phase, source, ExecutionFault("injected failure"))
+}
+
+fn failure_from(
+    phase: TaskFailurePhase,
+    source: SourceId,
+    cause: impl FailureProjection + std::fmt::Display,
+) -> Proposal {
+    let fact = cause.failure_fact();
+    let detail = SafeDetail::truncating(&cause.to_string());
     Proposal {
         conclusion: TaskConclusion::Terminated(TerminationDetail::Failed(
             TaskFailure::new_in_phase(fact, detail.clone(), phase),
@@ -167,10 +175,10 @@ impl TaskControl for TestControl {
     }
     fn process_memory_limit(
         &self,
-        _: novarocks_memory_failure::ProcessMemoryLimitFailure,
+        cause: novarocks_memory_failure::ProcessMemoryLimitFailure,
         phase: TaskFailurePhase,
     ) -> (bool, bool) {
-        self.submit(failure(phase, SourceId(3)))
+        self.submit(failure_from(phase, SourceId(3), cause))
     }
     #[cfg(novarocks_dev_controls)]
     fn fault_probe(self: Arc<Self>) -> Option<Arc<dyn crate::TaskFaultProbe>> {
