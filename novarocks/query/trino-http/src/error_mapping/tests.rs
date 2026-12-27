@@ -2825,6 +2825,10 @@ fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
         ),
     ] {
         assert_eq!(reason.to_string(), detail);
+        let public_message = match &reason {
+            E::InvalidQuotaDuration { .. } => format!("[query.execution.invariant] {detail}"),
+            _ => detail.to_string(),
+        };
         let error = novarocks_query::session_outcome::governed_statement_begin_error(
             GovernedQueryStatementBeginError::Admission(reason.clone().into()),
         );
@@ -2851,7 +2855,7 @@ fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
         ] {
             let wire = query_error(source);
             assert_wire(&wire, name);
-            assert_eq!(wire.message, detail);
+            assert_eq!(wire.message, public_message);
             assert!(
                 !serde_json::to_string(&wire)
                     .unwrap()
