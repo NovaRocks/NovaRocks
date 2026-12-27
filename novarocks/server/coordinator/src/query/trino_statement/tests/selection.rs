@@ -164,10 +164,7 @@ async fn selection_precedes_invalid_properties_and_never_replaces_an_earlier_can
                     }
                     let sql = format!("/* {marker} */ WITH SESSION query_priority = NULL SELECT 1");
                     let error = finish_rejected_statement(session.execute_statement(&sql).await);
-                    assert_eq!(
-                        manager.take_calls(),
-                        [(sql.clone(), Some(QueryType::Select))]
-                    );
+                    assert_eq!(manager.take_calls(), [(sql, Some(QueryType::Select))]);
                     assert!(manager.configured().is_empty());
                     assert!(registration.admission().is_none());
                     assert_eq!(
@@ -190,14 +187,10 @@ async fn selection_precedes_invalid_properties_and_never_replaces_an_earlier_can
                                 .downcast_ref::<AdmissionError>(),
                             Some(expected)
                         );
-                        assert_eq!(
-                            error
-                                .trino_statement_source()
-                                .unwrap()
-                                .request_sql()
-                                .as_ref(),
-                            sql
-                        );
+                        // Selection fails outside the SQL text. Only located
+                        // errors retain a diagnostic statement source.
+                        assert!(error.user_error().unwrap().location().is_none());
+                        assert!(error.trino_statement_source().is_none());
                         let (code, name, error_type) =
                             if *expected == AdmissionError::NoMatchingGroup {
                                 (31, "QUERY_REJECTED", "USER_ERROR")
