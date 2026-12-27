@@ -23,6 +23,8 @@ under the License.
 
 按当前定义和源数据更新已物化的结果。刷新可能写入文件和发布快照。
 
+刷新者的行过滤和列掩码会影响写入结果。换用户或修改规则不会自动替换已发布的数据，详见[策略与全量恢复](../connectors/iceberg/materialized-views.md#策略如何影响刷新结果)。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
+
 ## 语法
 
 ```text

@@ -20,20 +20,11 @@
 //! Original sink/send wire capabilities and their current host tests.
 
 use novarocks_coordination_types::OperationDispatchResult;
-use novarocks_execution_types::{
-    AdvanceNodeExecutionDomain, NodeExecutionCreationHeader, OperationKind,
-};
+use novarocks_execution_types::{NodeExecutionCreationHeader, OperationKind};
 use novarocks_proto::novarocks as proto;
-use novarocks_rpc_codec::FieldPath;
-use novarocks_rpc_codec::domain::{stored_credential, stored_message};
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_rpc_codec::operation as codec;
-use novarocks_rpc_codec::operation::{
-    ReceiptHeader, encode_abort_node_execution, encode_advance_node_execution_domain,
-    encode_cancel_task, encode_control_operation_batch_with_response_limit, encode_create_task,
-    encode_operation_batch_with_response_limit, encode_release_node_execution, encode_update_task,
-};
 use novarocks_rpc_codec::rpc::RpcMethod;
-use novarocks_rpc_codec::{TransportBudget, domain as codec_domain};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -46,8 +37,8 @@ use novarocks_rpc_codec::operation::{
     decode_receipt_batch,
 };
 
-use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
+use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
 
 #[cfg(test)]
 pub(crate) mod tests;
-pub(crate) mod wire;
+use novarocks_coordinator_rpc::wire;

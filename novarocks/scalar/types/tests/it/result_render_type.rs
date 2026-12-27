@@ -59,6 +59,7 @@ fn qdigest_and_tdigest_preserve_the_domain_on_shared_binary_storage() {
         (R::QDigestReal, L::QDigestReal),
         (R::QDigestDouble, L::QDigestDouble),
         (R::TDigest, L::TDigest),
+        (R::SetDigest, L::SetDigest),
         (R::HyperLogLog, L::HyperLogLog),
         (R::Binary, L::Physical),
     ];

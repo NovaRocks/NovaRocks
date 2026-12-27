@@ -60,6 +60,7 @@ const WORKERS: usize = 3;
 const PAGING_ROWS: usize = 64;
 const PAYLOAD_BYTES: usize = 65_536;
 const POLL: Duration = Duration::from_millis(25);
+const COUNT_DRAIN: Duration = Duration::from_secs(30);
 const ROW_DELETE: &str = "DELETE FROM trc1_catalog.first.row_delete WHERE p = 10 AND v = 100";
 const METADATA_DELETE: &str = "DELETE FROM trc1_catalog.first.metadata_delete WHERE p = 10";
 const APPEND_HOLD: &str = "connector-write-append-hold";
@@ -219,6 +220,14 @@ impl Scenario for TrinoProtocol {
         let overlay = &mut launch.config_overlay;
         match self.case {
             Case::Drain | Case::Paging => {
+                if matches!(self.case, Case::Drain) {
+                    overlay.set(
+                        RoleTarget::Fe,
+                        RoleFile::Sidecar,
+                        "novarocks.server.coordinator-drain-timeout-ms",
+                        COUNT_DRAIN.as_millis().to_string(),
+                    );
+                }
                 overlay.set(
                     RoleTarget::Fe,
                     RoleFile::Config,
@@ -2330,28 +2339,40 @@ fn await_terminal_count(context: &mut ScenarioContext, expected: u64) -> Result<
     }
 }
 
-fn insert_to_count(actor: &TrinoClient) -> Result<String> {
+fn insert_to_count(actor: &TrinoClient) -> Result<(String, String)> {
     let mut page = actor.submit("INSERT INTO trc1_catalog.first.delivery VALUES (37)")?;
+    let id = page.assert_success()?["id"]
+        .as_str()
+        .context("missing INSERT identity")?
+        .to_owned();
     loop {
         let value = page.assert_success()?;
+        ensure!(value["id"] == id, "INSERT identity changed");
         let next = page
             .next_uri()?
             .context("INSERT ended without a count acknowledgement URI")?;
         if let Some(data) = value.get("data") {
             ensure!(
-                *data == json!([[1]]) && value["updateCount"] == 1,
+                *data == json!([[1]])
+                    && value["updateType"] == "INSERT"
+                    && value["updateCount"] == 1,
                 "incorrect INSERT count: {value}"
             );
-            return Ok(next);
+            return Ok((id, next));
         }
+        ensure!(
+            value.get("updateCount").is_none(),
+            "premature INSERT count: {value}"
+        );
         page = actor.get(&next)?;
     }
 }
 
-fn check_insert_terminal(page: &RawResponse) -> Result<()> {
+fn check_insert_terminal(page: &RawResponse, id: &str) -> Result<()> {
     let value = page.assert_success()?;
     ensure!(
-        page.next_uri()?.is_none()
+        value["id"] == id
+            && page.next_uri()?.is_none()
             && value["stats"]["state"] == "FINISHED"
             && value["updateCount"] == 1
             && value["updateType"] == "INSERT"
@@ -2364,23 +2385,40 @@ fn check_insert_terminal(page: &RawResponse) -> Result<()> {
 fn finish_insert(
     context: &mut ScenarioContext,
     actor: &TrinoClient,
+    id: &str,
     uri: &str,
     drain_only: bool,
 ) -> Result<()> {
-    let (_, rows) = result_rows_and_columns(actor, "SELECT 41")?;
+    // The second statement needs the single permit and reads the committed row
+    // before the client acknowledges the count page.
+    let (_, rows) = result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.delivery")?;
     ensure!(
-        rows == [json!([41])],
-        "second statement did not consume the released permit"
+        rows == [json!([37])],
+        "unexpected committed INSERT rows: {rows:?}"
     );
     await_terminal_count(context, 1)?;
     if drain_only {
+        let signal = Instant::now();
         context.handle().begin_fe_drain()?;
         super::coordinator_lifecycle::wait_for_drain_observation(context)?;
+        let draining = signal.elapsed();
+        require_no_be_work(&require_error(
+            &actor.submit("SELECT 1")?,
+            (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
+        )?)?;
         await_terminal_count(context, 1)?;
-        check_insert_terminal(&actor.get(uri)?)?;
-        let deadline = context.deadline();
+        let requested = signal.elapsed();
+        check_insert_terminal(&actor.get(uri)?, id)?;
+        let received = signal.elapsed();
+        // The signal precedes the drain cut. Process exit bounds cleanup from above.
+        let deadline = context.deadline().min(signal + COUNT_DRAIN);
         context.handle().wait_fe_exit_until(deadline)?;
-        context.action("delivered the last INSERT terminal from the original draining coordinator");
+        let exited = signal.elapsed();
+        ensure!(
+            exited < COUNT_DRAIN,
+            "first terminal delivery did not end drain early"
+        );
+        context.action(format!("INSERT {id} reached Draining at {draining:?} after SIGTERM, delivered its terminal GET at {requested:?}..{received:?} and exited by {exited:?} within {COUNT_DRAIN:?}"));
     } else {
         let barrier = std::sync::Barrier::new(2);
         let get = || {
@@ -2395,11 +2433,11 @@ fn finish_insert(
                 .map_err(|_| anyhow::anyhow!("concurrent terminal GET panicked"))?;
             Ok((first?, second?))
         })?;
-        check_insert_terminal(&first)?;
-        check_insert_terminal(&second)?;
+        check_insert_terminal(&first, id)?;
+        check_insert_terminal(&second, id)?;
         await_terminal_count(context, 0)?;
         let replay = actor.get(uri)?;
-        check_insert_terminal(&replay)?;
+        check_insert_terminal(&replay, id)?;
         ensure!(
             first.body == second.body && first.body == replay.body,
             "INSERT terminal bytes changed on replay"
@@ -2427,8 +2465,8 @@ impl TrinoProtocol {
         success(actor, "CREATE SCHEMA trc1_catalog.first")?;
         success(actor, "CREATE TABLE trc1_catalog.first.delivery (id INT)")?;
         let outcome = (|| -> Result<()> {
-            let uri = insert_to_count(actor)?;
-            if let Err(error) = finish_insert(context, actor, &uri, drain_only) {
+            let (id, uri) = insert_to_count(actor)?;
+            if let Err(error) = finish_insert(context, actor, &id, &uri, drain_only) {
                 let _ = actor.delete(&uri);
                 return Err(error);
             }

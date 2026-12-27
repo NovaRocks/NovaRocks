@@ -679,9 +679,8 @@ mod tests {
     #[test]
     fn returned_exit_errors_keep_the_peer_conclusion_and_the_real_join() {
         use crate::runtime::task_control::test_support::Owner;
-        use novarocks_execution_types::{
-            AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-        };
+        use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+        use novarocks_execution_types::{AbortCause, TaskFailurePhase};
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .build()

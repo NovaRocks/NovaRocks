@@ -27,13 +27,13 @@ mod compaction;
 pub(super) use compaction::{Compaction, compact_table, compact_table_at};
 
 use super::{ManagedMvRestFixture, ScenarioContext, load_metadata};
+use crate::scenarios::mv_uea7::MvObjectStore;
 use anyhow::{Context, Result, bail, ensure};
 use arrow_array::{
     Array, BinaryArray, FixedSizeBinaryArray, Float64Array, Int32Array, Int64Array, RecordBatch,
     StringArray,
 };
 use arrow_schema::DataType;
-use novarocks_cluster_harness::isolated_iceberg_rest::FixtureObjectStore;
 use novarocks_iceberg::commit::puffin_dv::{DeletionVector, read_deletion_vector_puffin};
 use novarocks_iceberg::iceberg::io::FileIO;
 use novarocks_iceberg::iceberg::spec::{
@@ -176,14 +176,14 @@ pub(super) fn total_rows<'a>(files: impl IntoIterator<Item = &'a LiveFile>) -> u
 /// The private catalog and object store that hold the tables of one scenario.
 pub(super) struct TableReader {
     rest: String,
-    store: FixtureObjectStore,
+    store: MvObjectStore,
 }
 
 impl TableReader {
     pub(super) fn new(fixture: &ManagedMvRestFixture) -> Self {
         Self {
             rest: fixture.rest_uri().to_owned(),
-            store: fixture.rest_fixture().object_store(),
+            store: fixture.mv_object_store(),
         }
     }
 
@@ -209,7 +209,7 @@ impl TableReader {
 }
 
 pub(super) struct PhysicalTable {
-    store: FixtureObjectStore,
+    store: MvObjectStore,
     runtime: tokio::runtime::Runtime,
     /// Iceberg objects are immutable, so each one is copied here at most once.
     objects: FileIO,

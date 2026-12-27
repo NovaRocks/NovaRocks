@@ -252,10 +252,14 @@ fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueTy
         Conversion::BinaryToSketch(_)
         | Conversion::TryBinaryToSketch(_)
         | Conversion::SketchToBinary(_)
-        | Conversion::TrySketchToBinary(_) => {
+        | Conversion::TrySketchToBinary(_)
+        | Conversion::SetDigestToHll
+        | Conversion::TrySetDigestToHll => {
             let safe = matches!(
                 id,
-                Conversion::TryBinaryToSketch(_) | Conversion::TrySketchToBinary(_)
+                Conversion::TryBinaryToSketch(_)
+                    | Conversion::TrySketchToBinary(_)
+                    | Conversion::TrySetDigestToHll
             );
             (target.nullable() || (!safe && !source.nullable()))
                 && Conversion::sketch(source, target, safe) == Some(id)

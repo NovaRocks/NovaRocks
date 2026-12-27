@@ -114,8 +114,17 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
         | (R::QDigestBigint, ValueKind::Nominal(ValueLogicalType::QDigestBigint))
         | (R::QDigestReal, ValueKind::Nominal(ValueLogicalType::QDigestReal))
         | (R::QDigestDouble, ValueKind::Nominal(ValueLogicalType::QDigestDouble))
-        | (R::TDigest, ValueKind::Nominal(ValueLogicalType::TDigest)) => true,
-        (R::HyperLogLog | R::QDigestBigint | R::QDigestReal | R::QDigestDouble | R::TDigest, _)
+        | (R::TDigest, ValueKind::Nominal(ValueLogicalType::TDigest))
+        | (R::SetDigest, ValueKind::Nominal(ValueLogicalType::SetDigest)) => true,
+        (
+            R::HyperLogLog
+            | R::QDigestBigint
+            | R::QDigestReal
+            | R::QDigestDouble
+            | R::TDigest
+            | R::SetDigest,
+            _,
+        )
         | (
             _,
             ValueKind::Nominal(
@@ -123,7 +132,8 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
                 | ValueLogicalType::QDigestBigint
                 | ValueLogicalType::QDigestReal
                 | ValueLogicalType::QDigestDouble
-                | ValueLogicalType::TDigest,
+                | ValueLogicalType::TDigest
+                | ValueLogicalType::SetDigest,
             ),
         ) => false,
         (R::BoundedCharacter(render), ValueKind::BoundedCharacter(declared)) => render == declared,
@@ -193,6 +203,7 @@ fn render_carrier_matches(
             | R::QDigestReal
             | R::QDigestDouble
             | R::TDigest
+            | R::SetDigest
             | R::Opaque(_),
             D::Binary,
         )

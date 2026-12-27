@@ -332,9 +332,9 @@ fn cancellation_ends_a_root_that_waits_for_its_host() {
         .start();
     wait_for_task_probe(|| root.finishing.load(Ordering::Acquire));
     assert!(!running.is_stopped());
-    novarocks_execution_types::TaskConclusionPort::submit(
+    crate::runtime::task_control::TaskConclusionPort::submit(
         task.as_ref(),
-        novarocks_execution_types::TaskConclusionProposal::Canceled(
+        crate::runtime::task_control::TaskConclusionProposal::Canceled(
             novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
         ),
     );
@@ -396,7 +396,8 @@ fn deferred_task_with_receiver(
     Arc<ExchangeReceiveEndpoint>,
     novarocks_execution_types::ExchangeStreamIdentity,
 ) {
-    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
+    use crate::runtime::task_control::TaskConclusionPort;
+    use novarocks_execution_types::TaskFailurePhase;
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
     let context = LocalTaskPrepareContext::default()
         .with_task_control(control.clone())
@@ -418,7 +419,7 @@ fn wait_for_task_probe(mut ready: impl FnMut() -> bool) {
 }
 #[test]
 fn strict_input_failure_precedes_group_stop_and_receiver_retirement() {
-    use novarocks_execution_types::TaskConclusionPort;
+    use crate::runtime::task_control::TaskConclusionPort;
     for consumed in [false, true] {
         let id = UniqueId::new(84100 + i64::from(consumed), 1);
         let owner = deferred_task_owner(id);
@@ -484,7 +485,8 @@ fn strict_input_failure_precedes_group_stop_and_receiver_retirement() {
 
 #[test]
 fn preaccepted_cancel_does_not_run_success_validator() {
-    use novarocks_execution_types::{CancelReason, TaskConclusionPort, TaskConclusionProposal};
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::CancelReason;
     let id = UniqueId::new(84102, 1);
     let owner = deferred_task_owner(id);
     let (dormant, endpoint, _) = deferred_task_with_receiver(id, &owner);
@@ -750,9 +752,8 @@ fn failed_start_keeps_the_original_error_through_driver_retirement() {
 
 #[test]
 fn execution_job_reads_accepted_cancellation_after_group_stop() {
-    use novarocks_execution_types::{
-        CancelReason, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    };
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::{CancelReason, TaskFailurePhase};
     let owner = crate::runtime::task_control::test_support::Owner::new_measured();
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
     let prepared = prepare_compiled_task(

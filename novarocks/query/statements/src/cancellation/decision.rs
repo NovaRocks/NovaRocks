@@ -24,6 +24,7 @@ use crate::cancellation::deadlines::{CancellationReceipt, CancellationView, Stat
 use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
+use crate::statement_usage::{StatementUsageReader, StatementUsageWriter};
 use novarocks_query_admission::{CancellationReason, PlanningTimeLimit, StatementPlace};
 use novarocks_sql::compiler::SqlRuleStatisticsObserver;
 use std::collections::BTreeMap;
@@ -116,6 +117,12 @@ pub struct StatementDecision {
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
+    executions: Mutex<std::collections::BTreeSet<novarocks_execution_types::QueryId>>,
+    usage: StatementUsageWriter,
+    #[cfg(any(test, novarocks_dev_controls))]
+    on_return: OnceLock<Box<dyn Fn(crate::statement_usage::StatementUsage) + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) settlement_results: Mutex<Vec<bool>>,
     state: Mutex<State>,
     changed: Notify,
     rules: StatementRuleSummaries,
@@ -147,11 +154,25 @@ impl StatementDecision {
             planning_limit: OnceLock::new(),
             timeout,
             place: cancellation.requester().place().clone(),
+            executions: Mutex::default(),
+            usage: StatementUsageWriter::new(),
+            #[cfg(any(test, novarocks_dev_controls))]
+            on_return: OnceLock::new(),
+            #[cfg(test)]
+            settlement_results: Mutex::default(),
             state: Mutex::default(),
             changed: Notify::new(),
             rules: StatementRuleSummaries::default(),
             rule_totals,
         })
+    }
+
+    pub fn usage_writer(&self) -> StatementUsageWriter {
+        self.usage.clone()
+    }
+
+    pub fn usage_reader(&self) -> StatementUsageReader {
+        self.usage.reader()
     }
 
     /// Planning reports here what each optimizer rule and step cost.
@@ -165,6 +186,22 @@ impl StatementDecision {
 
     pub(crate) fn rule_summaries(&self) -> Vec<OptimizerRuleSummary> {
         self.rules.snapshot()
+    }
+
+    /// The registry reports a committed execution outside its lock. A late
+    /// installation cannot attach to a returned statement position.
+    pub(crate) fn associate_execution(&self, query: novarocks_execution_types::QueryId) {
+        let mut executions = self.executions.lock().unwrap();
+        if self.place.is_granted() {
+            executions.insert(query);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn associated_executions(
+        &self,
+    ) -> std::collections::BTreeSet<novarocks_execution_types::QueryId> {
+        self.executions.lock().unwrap().clone()
     }
 
     pub fn query_id(&self) -> &Arc<str> {
@@ -465,10 +502,38 @@ impl StatementDecision {
         Some(StatementCut { first, facts })
     }
 
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn observe_permit_return(
+        &self,
+        observer: impl Fn(crate::statement_usage::StatementUsage) + Send + Sync + 'static,
+    ) {
+        // Auxiliary work may select the same original statement again.
+        self.on_return.get_or_init(|| Box::new(observer));
+    }
+
+    pub(crate) fn settle_admission(&self) -> bool {
+        #[cfg(any(test, novarocks_dev_controls))]
+        let before = self
+            .on_return
+            .get()
+            .map(|observer| (observer, self.usage_reader().read()));
+        let returned = self.requester.settle();
+        if returned {
+            self.executions.lock().unwrap().clear();
+        }
+        #[cfg(test)]
+        self.settlement_results.lock().unwrap().push(returned);
+        #[cfg(any(test, novarocks_dev_controls))]
+        if returned && let Some((observer, usage)) = before {
+            observer(usage);
+        }
+        returned
+    }
+
     /// Complete the notification tail only after the original registry has
     /// published the conclusion and released its lock.
     pub(crate) fn publish_settlement(&self) {
-        self.requester.settle();
+        self.settle_admission();
         self.changed.notify_waiters();
     }
 
@@ -576,5 +641,13 @@ impl PublicationOperation {
             state.current.remove(&self.id);
             state.completed.include(confirmed);
         }
+    }
+}
+
+impl novarocks_coordination::delivery::ClientFailure for StatementDecision {
+    fn fail(&self, error: novarocks_coordination_types::QueryExecutionError) {
+        self.fail(crate::session_outcome::governed_query_execution_error(
+            error,
+        ));
     }
 }

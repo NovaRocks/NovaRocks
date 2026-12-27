@@ -17,4 +17,6 @@
 
 //! Final statistics of one attempt.
 
-pub(crate) mod collector;
+#[cfg(test)]
+#[path = "diagnostics/collector/tests.rs"]
+mod tests;

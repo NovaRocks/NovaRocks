@@ -25,10 +25,10 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use novarocks_execution_types::failure::{FailureProjection, memory_reason};
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
 };
+use novarocks_execution_types::failure::{FailureProjection, memory_reason};
 use novarocks_execution_types::{
     CancelReason, ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeInputOrder,
     ExchangeStreamClose, ExchangeStreamIdentity, FragmentNodeId, InboundExchangeIndex,

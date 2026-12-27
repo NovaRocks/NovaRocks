@@ -1928,7 +1928,17 @@ impl<'a> super::AnalyzerContext<'a> {
         predicate: &ast::Expr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
+        self.validate_scalar(predicate, true)?;
+        self.analyze_filter_predicate(predicate, scope)
+    }
+
+    pub(super) fn validate_scalar(
+        &self,
+        predicate: &ast::Expr,
+        aggregate_filter: bool,
+    ) -> Result<(), AnalyzeError> {
         struct ScalarCheck<'a, 'catalog> {
+            aggregate_filter: bool,
             analyzer: &'a super::AnalyzerContext<'catalog>,
             error: Option<AnalyzeError>,
         }
@@ -1952,7 +1962,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     ),
                     _ => false,
                 };
-                if relation_predicate {
+                if self.aggregate_filter && relation_predicate {
                     self.error = Some(AnalyzeError::unsupported_expression(
                         "Relational EXISTS and IN subqueries are not supported in aggregate FILTER",
                         expression.span(),
@@ -1973,7 +1983,11 @@ impl<'a> super::AnalyzerContext<'a> {
                 if non_scalar {
                     self.error = Some(AnalyzeError::at(
                         AnalyzeErrorKind::ExpressionNotScalar,
-                        "Aggregate FILTER must contain only scalar expressions",
+                        if self.aggregate_filter {
+                            "Aggregate FILTER must contain only scalar expressions"
+                        } else {
+                            "Policy must contain only scalar expressions"
+                        },
                         expression.span(),
                     ));
                 } else {
@@ -1982,6 +1996,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         }
         let mut check = ScalarCheck {
+            aggregate_filter,
             analyzer: self,
             error: None,
         };
@@ -1989,6 +2004,14 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(error) = check.error {
             return Err(error);
         }
+        Ok(())
+    }
+
+    fn analyze_filter_predicate(
+        &self,
+        predicate: &ast::Expr,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
         let typed = self.analyze_expr(predicate, scope)?;
         self.require_boolean(
             typed,
@@ -2172,6 +2195,19 @@ impl<'a> super::AnalyzerContext<'a> {
             .iter()
             .map(|arg| arg.value_type.data_type().clone())
             .collect::<Vec<_>>();
+
+        // The named merge has a single nominal input, even for UNKNOWN.
+        if name == "merge_set_digest" && arg_types.as_slice() == [DataType::Null] {
+            let target = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
+                DataType::Binary,
+                true,
+                novarocks_scalar_types::ValueLogicalType::SetDigest,
+            )
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+            let argument = self.coerce_common_value(args_typed.remove(0), &target, func.span)?;
+            args_typed.push(argument);
+            arg_types[0] = DataType::Binary;
+        }
 
         if is_distinct
             && let Some(leaf) = args_typed
@@ -2362,6 +2398,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 | "approx_most_frequent"
                 | "approx_set"
                 | "qdigest_agg"
+                | "numeric_histogram"
                 | "tdigest_agg"
         ) {
             args_typed = args_typed
@@ -2451,6 +2488,21 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         };
 
+        // Trino checks aggregate modifiers before physical specialization.
+        // Only revisit them here when selection could not produce a binding.
+        let check_modifiers = |error: AnalyzeError| {
+            if error.kind() == AnalyzeErrorKind::FunctionImplementationMissing
+                && let Some(call) = func.original
+            {
+                if call.window.is_some() {
+                    self.validate_window_modifiers(call, true)?;
+                } else if let Some(filter) = &call.filter {
+                    self.analyze_aggregate_filter(filter, scope)?;
+                }
+            }
+            Err(error)
+        };
+
         // Check for window function: func(...) OVER (...)
         if let Some((window_type, window)) = analyzed_window {
             let window_only = self.function_catalog.contains_window(&name);
@@ -2490,7 +2542,8 @@ impl<'a> super::AnalyzerContext<'a> {
                     self.constant_policy,
                     self.purpose,
                     AggregateCallSite::Window(func.span),
-                )?;
+                )
+                .or_else(check_modifiers)?;
                 let retained = if binding
                     .aggregate_semantics()
                     .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order)
@@ -2651,7 +2704,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.constant_policy,
                 self.purpose,
                 AggregateCallSite::Group(func.span),
-            )?;
+            )
+            .or_else(check_modifiers)?;
             if self.purpose.materializes_mv_sketch_accuracy()
                 && !is_distinct
                 && func_order_by.is_empty()
@@ -4451,12 +4505,13 @@ fn approximate_aggregate_target(
     if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
-    if matches!(name, "approx_set" | "qdigest_agg" | "tdigest_agg")
-        && !matches!(
-            input.value_type().kind(),
-            novarocks_scalar_types::ValueKind::Scalar(_)
-        )
-    {
+    if matches!(
+        name,
+        "approx_set" | "numeric_histogram" | "qdigest_agg" | "tdigest_agg"
+    ) && !matches!(
+        input.value_type().kind(),
+        novarocks_scalar_types::ValueKind::Scalar(_)
+    ) {
         return None;
     }
     let data_type = input.data_type();
@@ -4490,7 +4545,17 @@ fn approximate_aggregate_target(
         {
             Some(DataType::Float32)
         }
-        ("qdigest_agg", 2, 3) | ("tdigest_agg", 0..=1, 1..=2)
+        ("numeric_histogram", 0, 2..=3) if small_integer || data_type == &DataType::Null => {
+            Some(DataType::Int64)
+        }
+        ("numeric_histogram", 1, 2..=3)
+            if data_type != &DataType::Float32
+                && (numeric_or_unknown(data_type)
+                    || matches!(data_type, DataType::Decimal256(..))) =>
+        {
+            Some(DataType::Float32)
+        }
+        ("numeric_histogram", 2, 3) | ("qdigest_agg", 2, 3) | ("tdigest_agg", 0..=1, 1..=2)
             if numeric_or_unknown(data_type) || matches!(data_type, DataType::Decimal256(..)) =>
         {
             Some(DataType::Float64)
@@ -4597,7 +4662,7 @@ pub(super) fn resolve_aggregate_function_call_with_order(
         finalizer.control,
     )
     .map_err(map_error)?;
-    let logical = crate::functions::select_sql_aggregate(
+    let logical = match crate::functions::select_sql_aggregate(
         finalizer.catalog,
         name,
         distinct,
@@ -4608,8 +4673,22 @@ pub(super) fn resolve_aggregate_function_call_with_order(
             expected_result_type: None,
         },
         finalizer.control,
-    )
-    .map_err(map_error)?;
+    ) {
+        Ok(logical) => logical,
+        Err(error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_))
+            if name == "make_set_digest" =>
+        {
+            // The generic signature accepts this type. Its ORDER BY expressions
+            // are still subject to name resolution and DISTINCT constraints.
+            analyze_order(true)?;
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::FunctionImplementationMissing,
+                format!("Unsupported type parameters for make_set_digest: {error}"),
+                span,
+            ));
+        }
+        Err(error) => return Err(map_error(error)),
+    };
     let ignores_order = logical
         .aggregate_semantics()
         .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order);

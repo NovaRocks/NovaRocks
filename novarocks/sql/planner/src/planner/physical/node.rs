@@ -63,6 +63,8 @@ pub(crate) struct PhysicalHashAggregateNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalHashJoinNode {
+    /// Hash positions promised by the winning join, before parent enforcement.
+    pub output_hash_keys: Option<Vec<ColumnId>>,
     pub join_type: JoinKind,
     pub condition:
         novarocks_physical_plan::HashJoinCondition<Vec<PhysicalHashJoinEqCondition>, TypedExpr>,

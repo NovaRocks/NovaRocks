@@ -583,7 +583,14 @@ pub(super) fn project_aggregate_state_table_layout(
         .filter(|column| !column.is_internal)
         .zip(names)
         .map(|(column, name)| {
-            state_column(name.clone(), column.value_type.clone()).map(|field| field.ddl)
+            state_column(
+                name.clone(),
+                column
+                    .value_type
+                    .with_nullable(true)
+                    .map_err(|error| AnalyzeError::internal(error.to_string()))?,
+            )
+            .map(|field| field.ddl)
         })
         .collect::<Result<Vec<_>, _>>()?;
     if visible_columns.len() != names.len() {
@@ -638,7 +645,6 @@ pub(super) fn project_aggregate_state_table_layout(
         let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-expression", 2);
         let mut slots = BTreeMap::new();
         identity.sequence(branches.len());
-        let mut nullable = false;
         for branch in &branches {
             let branch_group = &branch.group_by[ordinal];
             if branch_group.value_type.data_type() != group.value_type.data_type()
@@ -649,7 +655,6 @@ pub(super) fn project_aggregate_state_table_layout(
                     "aggregate UNION ALL branches have different grouping types",
                 ));
             }
-            nullable |= branch_group.value_type.nullable();
             if let Some(fan_in) = &fan_in
                 && fan_in.write_group_identity(branch_group, &binding, &mut identity, &mut slots)?
             {
@@ -663,7 +668,7 @@ pub(super) fn project_aggregate_state_table_layout(
         });
         let value_type = group
             .value_type
-            .with_nullable(nullable)
+            .with_nullable(true)
             .map_err(|error| AnalyzeError::internal(error.to_string()))?;
         state_columns.push(state_column(format!("_mv_key_{ordinal}"), value_type)?);
     }

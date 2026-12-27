@@ -42,7 +42,7 @@ use std::sync::Arc;
 /// Profile freezes an effect-free internal read.
 pub(crate) async fn internal_profile_description(
     scope: &novarocks_query::cancellation::deadlines::StatementContext,
-) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
+) -> (FrozenExecutionDescription, novarocks_coordination::PlanSeal) {
     let completed = original_profile_completed_plan(scope).await;
     let (candidate, access) = completed.into_parts();
     drop(access);
@@ -58,7 +58,7 @@ pub(crate) async fn internal_profile_encoded_description(
 ) -> Result<
     (
         FrozenExecutionDescription,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
         crate::query_execution::physical_encoding::EncodedCompletedPlan,
     ),
     novarocks_plan_codec::PhysicalEncodeError,
@@ -150,7 +150,7 @@ async fn original_literal_completed_plan(
 
 fn original_profile_description(
     candidate: CompletedPhysicalPlanCandidate,
-) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
+) -> (FrozenExecutionDescription, novarocks_coordination::PlanSeal) {
     // CountOnly retains the compiler's original public SQL result declaration.
     let version = candidate.plan().version();
     let output =
@@ -168,7 +168,7 @@ fn original_profile_description(
     .unwrap()
     .into_internal_computation()
     .unwrap();
-    let plan = novarocks_query::api::PlanSeal::Version(version);
+    let plan = novarocks_coordination::PlanSeal::Version(version);
     assert!(description.matches_plan_seal(plan));
     (description, plan)
 }
@@ -177,7 +177,7 @@ fn original_profile_description(
 /// The encoded component uses the same source through the pure package validators.
 pub(crate) fn internal_statistics_description_with_candidate() -> (
     FrozenExecutionDescription,
-    novarocks_query::api::PlanSeal,
+    novarocks_coordination::PlanSeal,
     CompletedPhysicalPlanCandidate,
 ) {
     internal_description_with_candidate(
@@ -197,7 +197,7 @@ pub(crate) fn internal_statistics_encoded_description(
 ) -> Result<
     (
         FrozenExecutionDescription,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
         crate::fixtures::recipe::RecipeRoot,
     ),
     crate::query_execution::package_freeze::PackageFreezeError,
@@ -217,7 +217,7 @@ pub(crate) fn internal_write_encoded_description(
 ) -> Result<
     (
         FrozenExecutionDescription,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
         crate::fixtures::recipe::RecipeRoot,
     ),
     crate::query_execution::package_freeze::PackageFreezeError,
@@ -235,7 +235,7 @@ pub(crate) fn internal_write_encoded_description(
 fn freeze_internal_fixture_description(
     original: (
         FrozenExecutionDescription,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
         CompletedPhysicalPlanCandidate,
     ),
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
@@ -243,7 +243,7 @@ fn freeze_internal_fixture_description(
 ) -> Result<
     (
         FrozenExecutionDescription,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
         crate::fixtures::recipe::RecipeRoot,
     ),
     crate::query_execution::package_freeze::PackageFreezeError,
@@ -256,13 +256,13 @@ fn freeze_internal_fixture_description(
 }
 
 pub(crate) fn internal_statistics_description()
--> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
+-> (FrozenExecutionDescription, novarocks_coordination::PlanSeal) {
     let (description, plan, _candidate) = internal_statistics_description_with_candidate();
     (description, plan)
 }
 
 pub(crate) fn internal_write_description()
--> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
+-> (FrozenExecutionDescription, novarocks_coordination::PlanSeal) {
     internal_description_with_policy(
         novarocks_result_types::FrozenRootOutput::InternalFacts(
             novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
@@ -276,7 +276,7 @@ fn internal_description_with_policy(
     root_output: novarocks_result_types::FrozenRootOutput,
     kind: QueryExecutionKind,
     effect: ExecutionEffect,
-) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
+) -> (FrozenExecutionDescription, novarocks_coordination::PlanSeal) {
     let (description, plan, _candidate) =
         internal_description_with_candidate(root_output, kind, effect);
     (description, plan)
@@ -288,7 +288,7 @@ fn internal_description_with_candidate(
     effect: ExecutionEffect,
 ) -> (
     FrozenExecutionDescription,
-    novarocks_query::api::PlanSeal,
+    novarocks_coordination::PlanSeal,
     CompletedPhysicalPlanCandidate,
 ) {
     use novarocks_physical_plan::{
@@ -349,7 +349,8 @@ fn internal_description_with_candidate(
     .unwrap()
     .into_internal_computation()
     .unwrap();
-    let plan = novarocks_query::api::PlanSeal::Version(PlanVersionId::try_new([151; 16]).unwrap());
+    let plan =
+        novarocks_coordination::PlanSeal::Version(PlanVersionId::try_new([151; 16]).unwrap());
     assert!(description.matches_plan_seal(plan));
     (description, plan, candidate)
 }

@@ -28,24 +28,22 @@
 pub(crate) mod activation;
 pub(crate) mod blocking_io;
 pub(crate) mod clock;
-pub(crate) mod closing;
-pub(crate) mod completion;
 pub(crate) mod creation;
+#[cfg(test)]
 pub(crate) mod diagnostics;
-pub(crate) mod error;
+#[cfg(test)]
+mod error;
 pub(crate) mod filters;
-pub(crate) mod graph;
-pub(crate) mod intent;
 pub(crate) mod manifest_projection;
-pub(crate) mod members;
-pub(crate) mod operation;
-pub(crate) mod profile_diagnostics;
-pub(crate) mod protocol_facts;
+pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnostics;
 pub(crate) mod publish;
 pub(crate) mod send;
 pub(crate) mod sources;
+#[cfg(test)]
 pub(crate) mod statement;
-pub(crate) mod subscription;
+pub(crate) mod statement_plan;
+#[cfg(test)]
+mod subscription;
 
 #[cfg(test)]
 pub(crate) mod tests;

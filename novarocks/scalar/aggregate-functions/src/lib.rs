@@ -83,7 +83,9 @@ pub mod aggregate_map_core;
 mod aggregate_map_source_failure;
 mod aggregate_public_hll;
 mod aggregate_public_qdigest;
+mod aggregate_public_setdigest;
 mod aggregate_public_tdigest;
+mod numeric_histogram;
 mod public_digest_registration;
 
 mod aggregate_map;
@@ -118,6 +120,7 @@ impl novarocks_functions::FunctionBundleContributor for AggregateFunctions {
         aggregate_n_owner::register(builder)?;
         aggregate_sum_owner::register(builder)?;
         aggregate_top_k_owner::register(builder)?;
+        numeric_histogram::register(builder)?;
         public_digest_registration::register(builder)?;
 
         Ok(())

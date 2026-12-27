@@ -230,7 +230,9 @@ impl<K: FrameFold> Strategy for Arc<K> {
         let mut prefix = None;
         for &frame in &p.frames {
             work.step()?;
-            if !rows.state.can_reuse(frame) {
+            if kernel.window_finalization() == WindowFinalization::PerRow
+                || !rows.state.can_reuse(frame)
+            {
                 let aggregate = rows.fold(frame, kernel.as_ref(), &p.host, &mut prefix, work)?;
                 let array = kernel.output(std::iter::once(&aggregate), &p.host, work)?;
                 if save {
@@ -302,7 +304,10 @@ impl<K: FrameFold> Strategy for Arc<K> {
         for i in selection.iter() {
             work.step()?;
             let frame = p.frames[i];
-            if states.is_empty() || !rows.state.can_reuse(frame) {
+            if states.is_empty()
+                || kernel.window_finalization() == WindowFinalization::PerRow
+                || !rows.state.can_reuse(frame)
+            {
                 states.push(rows.fold(frame, kernel.as_ref(), &p.host, &mut p.prefix, work)?);
             }
             indices.push(states.len() - 1);

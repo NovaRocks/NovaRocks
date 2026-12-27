@@ -26,6 +26,27 @@ use std::sync::Arc;
 pub type Names = BTreeSet<String>;
 pub type Tables = BTreeSet<TableName>;
 pub type Columns = BTreeMap<TableName, Names>;
+/// SQL is analyzed in the protected relation's namespace at the point of use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyExpression {
+    pub sql: String,
+    pub environment_user: Option<String>,
+}
+
+pub type ColumnMasks = BTreeMap<String, PolicyExpression>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColumnMaskError {
+    Access(AccessError),
+    Duplicate { column: String },
+}
+
+impl From<AccessError> for ColumnMaskError {
+    fn from(error: AccessError) -> Self {
+        Self::Access(error)
+    }
+}
+
 pub type AccessResult<T = ()> = Result<T, AccessError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +219,33 @@ impl UserGroups for NoUserGroups {
 
 #[async_trait]
 pub trait ConnectorAccessControl: Send + Sync {
+    /// False only for implementations that can never return a row filter or
+    /// a mask. Empty or refreshable policies still require a normal lookup.
+    fn may_supply_policies(&self, _catalog: &str) -> AccessResult<bool> {
+        Ok(true)
+    }
+
+    /// Independent lookups, like check_catalog. The caller retains the expressions
+    /// selected for this occurrence, not an implementation-specific policy version.
+    async fn get_row_filters(
+        &self,
+        _subject: &AccessSubject,
+        _catalog: &str,
+        _table: &TableName,
+    ) -> AccessResult<Vec<PolicyExpression>> {
+        Ok(Vec::new())
+    }
+
+    async fn get_column_masks(
+        &self,
+        _subject: &AccessSubject,
+        _catalog: &str,
+        _table: &TableName,
+        _columns: &Names,
+    ) -> Result<ColumnMasks, ColumnMaskError> {
+        Ok(ColumnMasks::new())
+    }
+
     async fn check_catalog(
         &self,
         subject: &AccessSubject,

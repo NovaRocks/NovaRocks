@@ -12,3 +12,100 @@ NULL	1500
 -- types	bigint	varchar
 unique_keys	digest
 1500	D6F2EA5282EDAC8A
+
+-- query 8
+-- types	double
+weight
+2.5
+
+-- query 9
+-- types	real	double
+zero_weight	negative_weight
+0.0	-2.0
+
+-- query 10
+-- types	bigint	bigint
+absent	skipped
+NULL	NULL
+
+-- query 11
+-- types	integer	double	double	double	double
+i	one	mid	zero	three
+1	NULL	NULL	NULL	NULL
+2	NULL	NULL	1.0	NULL
+3	NULL	NULL	1.0	NULL
+4	2.0	NULL	NULL	NULL
+5	2.0	2.0	1.0	3.0
+
+-- query 12
+-- types	integer	double
+i	weight
+1	4.0
+2	5.0
+3	5.0
+
+-- query 13
+-- types	integer	double
+i	weight
+1	3.0
+2	NULL
+3	NULL
+4	NULL
+
+-- query 14
+-- types	double	double
+unique_weight	weight
+5.0	7.0
+
+-- query 15
+-- types	integer	double	double
+i	unique_weight	weight
+1	2.0	2.0
+2	2.0	4.0
+3	5.0	7.0
+
+-- query 16
+-- types	bigint
+buckets
+2
+
+-- query 17
+-- types	bigint
+buckets
+1
+
+-- query 28
+-- types	double	double	real	double
+x	weight	frequency	subset_weight
+1.0	7.5	6.0	2.5
+3.0	7.5	6.0	2.5
+7.0	15.0	12.0	5.0
+11.0	15345.0	12276.0	5115.0
+
+-- query 29
+-- types	bigint	double	double
+different_rows	seven	eleven
+3	15.0	7.5
+
+-- query 30
+-- types	bigint	bigint	bigint	bigint	bigint
+i	d	dw	r	rw
+1	1	1	1	1
+2	1	1	1	1
+3	2	2	2	2
+4	2	2	2	2
+5	2	2	2	2
+
+-- query 31
+-- types	bigint	boolean	double
+buckets	in_range	total_weight
+2	true	15375.0
+
+-- query 32
+-- types	bigint	double	bigint
+i	weight	previous
+1	2.0	NULL
+2	4.0	NULL
+3	2.0	NULL
+4	NULL	1
+5	NULL	NULL

@@ -190,7 +190,7 @@ struct ActualStatisticsRun {
     cpu_owner: InternalResultCpuOwner,
     data: CoordinatorDataRuntime,
     peer: Option<Loopback>,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 }
 impl ActualStatisticsRun {
     async fn complete(&mut self, case: StatisticsRecipeCase) {
@@ -717,7 +717,6 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
             fixture: &mut fixture,
             process: &process,
             data: &data,
-            clock: &clock,
             descriptor,
             client,
         },

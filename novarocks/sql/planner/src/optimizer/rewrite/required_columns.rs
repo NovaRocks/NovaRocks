@@ -53,36 +53,11 @@ use crate::optimizer::scalar_expr::collect_column_ids;
 // Entry point
 // ---------------------------------------------------------------------------
 
-/// A disabled pruning rule still consumes all columns of its operator.
-/// Carry this decision down to the original producers, including shared CTEs.
-#[derive(Clone, Copy)]
-struct ColumnDemand<'a> {
-    arena: &'a ScalarArena,
-    prune_aggregates: bool,
-    prune_projects: bool,
-    prune_unions: bool,
-    prune_windows: bool,
-}
-
-fn tag_with_rules(
-    expr: OptExpr,
-    ctx: &RewriteContext<'_>,
-    parent_needed: Option<HashSet<ColumnId>>,
-) -> OptExpr {
-    let arena = ctx.scalar_arena();
-    tag(
-        expr,
-        ColumnDemand {
-            arena: &arena.borrow(),
-            prune_aggregates: ctx.is_rule_enabled("PruneAggregateColumns"),
-            prune_projects: ctx.is_rule_enabled("PruneProjectColumns"),
-            prune_unions: ctx.is_rule_enabled("PruneUnionColumns"),
-            prune_windows: ctx.is_rule_enabled("PruneWindowColumns"),
-        },
-        parent_needed,
-    )
-}
-
+/// Walk `expr` top-down and stamp `required_output_columns` on every operator.
+///
+/// `parent_needed = None` means the root has no caller restriction (all outputs
+/// required).  Each operator type computes its own child's needed set and
+/// recurses.
 #[cfg(test)]
 pub(crate) fn tag_required_columns(
     expr: OptExpr,
@@ -91,58 +66,49 @@ pub(crate) fn tag_required_columns(
 ) -> OptExpr {
     tag(
         expr,
-        ColumnDemand {
+        &Pruning {
             arena,
-            prune_aggregates: true,
-            prune_projects: true,
-            prune_unions: true,
-            prune_windows: true,
+            window: true,
+            union: true,
+            project: true,
+            aggregate: true,
         },
         parent_needed,
     )
 }
 
-/// Walk `expr` top-down and stamp `required_output_columns` on every operator.
-///
-/// `parent_needed = None` means the root has no caller restriction (all outputs
-/// required).  Each operator type computes its own child's needed set and
-/// recurses.
-fn tag(
-    expr: OptExpr,
-    demand: ColumnDemand<'_>,
-    parent_needed: Option<HashSet<ColumnId>>,
-) -> OptExpr {
+struct Pruning<'a> {
+    arena: &'a ScalarArena,
+    window: bool,
+    union: bool,
+    project: bool,
+    aggregate: bool,
+}
+
+fn tag(expr: OptExpr, rules: &Pruning<'_>, parent_needed: Option<HashSet<ColumnId>>) -> OptExpr {
     match &expr.op {
         Operator::LogicalScan(_) => tag_scan(expr, parent_needed),
         Operator::LogicalValues(_) | Operator::LogicalSystemTable(_) => {
             tag_values(expr, parent_needed)
         }
         Operator::LogicalGenerateSeries(_) => tag_generate_series(expr, parent_needed),
-        Operator::LogicalProject(_) => tag_project(
-            expr,
-            demand,
-            parent_needed.filter(|_| demand.prune_projects),
-        ),
-        Operator::LogicalFilter(_) => tag_filter(expr, demand, parent_needed),
-        Operator::LogicalSort(_) => tag_sort(expr, demand, parent_needed),
-        Operator::LogicalLimit(_) => tag_limit(expr, demand, parent_needed),
-        Operator::LogicalAggregate(_) => tag_aggregate(expr, demand, parent_needed),
-        Operator::LogicalJoin(_) => tag_join(expr, demand, parent_needed),
-        Operator::LogicalUnion(_) => {
-            tag_union(expr, demand, parent_needed.filter(|_| demand.prune_unions))
-        }
+        Operator::LogicalProject(_) => tag_project(expr, rules, parent_needed),
+        Operator::LogicalFilter(_) => tag_filter(expr, rules, parent_needed),
+        Operator::LogicalSort(_) => tag_sort(expr, rules, parent_needed),
+        Operator::LogicalLimit(_) => tag_limit(expr, rules, parent_needed),
+        Operator::LogicalAggregate(_) => tag_aggregate(expr, rules, parent_needed),
+        Operator::LogicalJoin(_) => tag_join(expr, rules, parent_needed),
+        Operator::LogicalUnion(_) => tag_union(expr, rules, parent_needed.filter(|_| rules.union)),
         Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
-            tag_passthrough(expr, demand, parent_needed)
+            tag_passthrough(expr, rules, parent_needed)
         }
-        Operator::LogicalIntersect(_) => tag_intersect(expr, demand, parent_needed),
-        Operator::LogicalExcept(_) => tag_except(expr, demand, parent_needed),
-        Operator::LogicalCTEAnchor(_) => tag_cte_anchor(expr, demand, parent_needed),
+        Operator::LogicalIntersect(_) => tag_intersect(expr, rules, parent_needed),
+        Operator::LogicalExcept(_) => tag_except(expr, rules, parent_needed),
+        Operator::LogicalCTEAnchor(_) => tag_cte_anchor(expr, rules, parent_needed),
         Operator::LogicalCTEConsume(_) => tag_cte_consume(expr, parent_needed),
-        Operator::LogicalCTEProduce(_) => tag_cte_produce(expr, demand, parent_needed),
-        Operator::LogicalWindow(_) => {
-            tag_window(expr, demand, parent_needed.filter(|_| demand.prune_windows))
-        }
-        Operator::LogicalRepeat(_) => tag_repeat(expr, demand, parent_needed),
+        Operator::LogicalCTEProduce(_) => tag_cte_produce(expr, rules, parent_needed),
+        Operator::LogicalWindow(_) => tag_window(expr, rules, parent_needed),
+        Operator::LogicalRepeat(_) => tag_repeat(expr, rules, parent_needed),
         // Counts and routes use the complete content identity regardless of
         // the downstream writer projection.
         Operator::LogicalContentApply(_) => OptExpr {
@@ -150,15 +116,15 @@ fn tag(
             children: expr
                 .children
                 .into_iter()
-                .map(|child| tag(child, demand, None))
+                .map(|child| tag(child, rules, None))
                 .collect(),
             required_output_columns: parent_needed,
         },
         Operator::LogicalChangeEventExpand(_) => {
-            tag_change_event_expand(expr, demand, parent_needed)
+            tag_change_event_expand(expr, rules, parent_needed)
         }
-        Operator::LogicalTableFunction(_) => tag_table_function(expr, demand, parent_needed),
-        Operator::LogicalAssertOneRow(_) => tag_assert_one_row(expr, demand, parent_needed),
+        Operator::LogicalTableFunction(_) => tag_table_function(expr, rules, parent_needed),
+        Operator::LogicalAssertOneRow(_) => tag_assert_one_row(expr, rules, parent_needed),
         _ => {
             // Conservative: require all below (Apply, IMV markers, physical ops).
             let children = expr.children;
@@ -166,7 +132,7 @@ fn tag(
                 op: expr.op,
                 children: children
                     .into_iter()
-                    .map(|child| tag(child, demand, None))
+                    .map(|child| tag(child, rules, None))
                     .collect(),
                 required_output_columns: None,
             }
@@ -176,7 +142,7 @@ fn tag(
 
 fn tag_passthrough(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     expr.required_output_columns = parent_needed.clone();
@@ -185,7 +151,7 @@ fn tag_passthrough(
         op: expr.op,
         children: children
             .into_iter()
-            .map(|child| tag(child, demand, parent_needed.clone()))
+            .map(|child| tag(child, rules, parent_needed.clone()))
             .collect(),
         required_output_columns: parent_needed,
     }
@@ -194,7 +160,7 @@ fn tag_passthrough(
 /// Conservative: require everything below, prune nothing.
 fn tag_assert_one_row(
     expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     _parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalAssertOneRow(_)));
@@ -202,7 +168,7 @@ fn tag_assert_one_row(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, None)],
+        children: vec![tag(input, rules, None)],
         required_output_columns: None,
     }
 }
@@ -258,7 +224,7 @@ fn tag_generate_series(mut expr: OptExpr, parent_needed: Option<HashSet<ColumnId
 
 fn tag_project(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalProject(node) = &expr.op else {
@@ -279,28 +245,26 @@ fn tag_project(
         .filter(|item| match &parent_needed {
             None => true,
             Some(n) => {
-                item.output_column_id == ColumnId::UNSET
+                !rules.project
+                    || item.output_column_id == ColumnId::UNSET
                     || n.contains(&item.output_column_id)
-                    || crate::optimizer::scalar_expr::must_retain_projection(
-                        demand.arena,
-                        item.expr,
-                    )
+                    || crate::optimizer::scalar_expr::must_retain_projection(rules.arena, item.expr)
             }
         })
-        .flat_map(|item| collect_column_ids(demand.arena, item.expr))
+        .flat_map(|item| collect_column_ids(rules.arena, item.expr))
         .collect();
     let mut children = expr.children;
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, Some(child_needed))],
+        children: vec![tag(input, rules, Some(child_needed))],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_filter(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalFilter(node) = &expr.op else {
@@ -313,21 +277,21 @@ fn tag_filter(
     // predicate refs.
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
-        child.extend(collect_column_ids(demand.arena, node.predicate));
+        child.extend(collect_column_ids(rules.arena, node.predicate));
         child
     });
     let mut children = expr.children;
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, child_needed)],
+        children: vec![tag(input, rules, child_needed)],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_sort(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalSort(node) = &expr.op else {
@@ -339,10 +303,10 @@ fn tag_sort(
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
         for item in &node.items {
-            child.extend(collect_column_ids(demand.arena, item.expr));
+            child.extend(collect_column_ids(rules.arena, item.expr));
         }
         for &sid in &node.analytic_partition_exprs {
-            child.extend(collect_column_ids(demand.arena, sid));
+            child.extend(collect_column_ids(rules.arena, sid));
         }
         child
     });
@@ -350,14 +314,14 @@ fn tag_sort(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, child_needed)],
+        children: vec![tag(input, rules, child_needed)],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_limit(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalLimit(_)));
@@ -367,14 +331,14 @@ fn tag_limit(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, parent_needed.clone())],
+        children: vec![tag(input, rules, parent_needed.clone())],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_aggregate(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalAggregate(node) = &expr.op else {
@@ -383,16 +347,17 @@ fn tag_aggregate(
 
     let effective_parent_needed = parent_needed
         .as_ref()
+        .filter(|_| rules.aggregate)
         .map(|needed| node.effective_required_outputs(needed));
     expr.required_output_columns = effective_parent_needed.clone();
 
     let child_needed: Option<HashSet<ColumnId>> = effective_parent_needed.as_ref().map(|needed| {
         let mut required_inputs: HashSet<ColumnId> = HashSet::new();
         for &gb in &node.group_by {
-            required_inputs.extend(collect_column_ids(demand.arena, gb));
+            required_inputs.extend(collect_column_ids(rules.arena, gb));
         }
         for (agg, state) in node.aggregates.iter().zip(&node.state_inputs) {
-            if !demand.prune_aggregates || needed.contains(&agg.output_column_id) {
+            if needed.contains(&agg.output_column_id) {
                 if let Some(column) = state {
                     required_inputs.insert(*column);
                     continue;
@@ -402,14 +367,14 @@ fn tag_aggregate(
                     if let Some(column) = agg.source.projected_argument(ordinal) {
                         required_inputs.insert(column);
                     } else {
-                        required_inputs.extend(collect_column_ids(demand.arena, arg));
+                        required_inputs.extend(collect_column_ids(rules.arena, arg));
                     }
                 }
                 for (ordinal, item) in agg.source.order_by().iter().enumerate() {
                     if let Some(column) = agg.source.projected_order_key(ordinal) {
                         required_inputs.insert(column);
                     } else {
-                        required_inputs.extend(collect_column_ids(demand.arena, item.expr));
+                        required_inputs.extend(collect_column_ids(rules.arena, item.expr));
                     }
                 }
             }
@@ -421,7 +386,7 @@ fn tag_aggregate(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, child_needed)],
+        children: vec![tag(input, rules, child_needed)],
         required_output_columns: effective_parent_needed,
     }
 }
@@ -435,7 +400,7 @@ pub(super) fn can_drop_window_sort(window: &WindowOp, input: &Operator) -> bool 
 
 fn tag_window(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalWindow(node) = &expr.op else {
@@ -445,25 +410,28 @@ fn tag_window(
     // retained call is replaced by the inputs used to compute it.
     let mut retains_call = false;
     let child_needed = parent_needed.as_ref().map(|needed| {
-        let mut child = needed.clone();
+        let mut inputs = needed.clone();
+        if !rules.window {
+            inputs.extend(node.output_columns.iter().map(|column| column.column_id));
+        }
         for call in &node.window_exprs {
-            if child.remove(&call.output_column_id) {
+            if inputs.remove(&call.output_column_id) {
                 retains_call = true;
-                for input in call.input_roots() {
-                    child.extend(collect_column_ids(demand.arena, input));
+                for root in call.input_roots() {
+                    inputs.extend(collect_column_ids(rules.arena, root));
                 }
             }
         }
-        child
+        inputs
     });
     let input = expr.children.remove(0);
     // An enclosing CTE anchor unions consumer demands during this walk.
     // Waiting until the sort is removed would keep its keys in the producer.
     let input = if child_needed.is_some() && !retains_call && can_drop_window_sort(node, &input.op)
     {
-        tag_passthrough(input, demand, child_needed)
+        tag_passthrough(input, rules, child_needed)
     } else {
-        tag(input, demand, child_needed)
+        tag(input, rules, child_needed)
     };
     OptExpr {
         op: expr.op,
@@ -474,7 +442,7 @@ fn tag_window(
 
 fn tag_repeat(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalRepeat(node) = &expr.op else {
@@ -500,14 +468,14 @@ fn tag_repeat(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, child_needed)],
+        children: vec![tag(input, rules, child_needed)],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_change_event_expand(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalChangeEventExpand(node) = &expr.op else {
@@ -517,11 +485,11 @@ fn tag_change_event_expand(
     let mut child_needed = HashSet::new();
     for event in &node.events {
         if let Some(predicate) = event.predicate {
-            child_needed.extend(collect_column_ids(demand.arena, predicate));
+            child_needed.extend(collect_column_ids(rules.arena, predicate));
         }
         for assignment in &event.assignments {
             if let Some(expr) = assignment.expr {
-                child_needed.extend(collect_column_ids(demand.arena, expr));
+                child_needed.extend(collect_column_ids(rules.arena, expr));
             }
         }
     }
@@ -529,14 +497,14 @@ fn tag_change_event_expand(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, Some(child_needed))],
+        children: vec![tag(input, rules, Some(child_needed))],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_table_function(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalTableFunction(_)));
@@ -548,7 +516,7 @@ fn tag_table_function(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, None)],
+        children: vec![tag(input, rules, None)],
         required_output_columns: parent_needed,
     }
 }
@@ -559,7 +527,7 @@ fn tag_table_function(
 
 fn tag_join(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalJoin(node) = &expr.op else {
@@ -575,12 +543,12 @@ fn tag_join(
         None => (None, None),
         Some(mut combined) => {
             if let Some(cond_id) = node.condition {
-                combined.extend(collect_column_ids(demand.arena, cond_id));
+                combined.extend(collect_column_ids(rules.arena, cond_id));
             }
             if let Some(author) = &node.naa_author {
-                combined.extend(collect_column_ids(demand.arena, author.comparison));
+                combined.extend(collect_column_ids(rules.arena, author.comparison));
                 if let Some(eligibility) = author.eligibility {
-                    combined.extend(collect_column_ids(demand.arena, eligibility));
+                    combined.extend(collect_column_ids(rules.arena, eligibility));
                 }
             }
             let left_outputs = collect_output_ids_opt(expr.left());
@@ -605,8 +573,8 @@ fn tag_join(
     OptExpr {
         op: expr.op,
         children: vec![
-            tag(left, demand, left_needed),
-            tag(right, demand, right_needed),
+            tag(left, rules, left_needed),
+            tag(right, rules, right_needed),
         ],
         required_output_columns: result_needed,
     }
@@ -618,7 +586,7 @@ fn tag_join(
 
 fn tag_union(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     let Operator::LogicalUnion(node) = &expr.op else {
@@ -632,7 +600,7 @@ fn tag_union(
             op: expr.op,
             children: children
                 .into_iter()
-                .map(|child| tag(child, demand, None))
+                .map(|child| tag(child, rules, None))
                 .collect(),
             required_output_columns: parent_needed,
         };
@@ -677,7 +645,7 @@ fn tag_union(
                     .iter()
                     .filter_map(|&i| child_outputs.get(i).copied())
                     .collect();
-                tag(child, demand, Some(child_needed))
+                tag(child, rules, Some(child_needed))
             })
             .collect(),
         required_output_columns: parent_needed,
@@ -686,7 +654,7 @@ fn tag_union(
 
 fn tag_intersect(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalIntersect(_)));
@@ -696,7 +664,7 @@ fn tag_intersect(
         op: expr.op,
         children: children
             .into_iter()
-            .map(|child| tag(child, demand, None))
+            .map(|child| tag(child, rules, None))
             .collect(),
         required_output_columns: parent_needed,
     }
@@ -704,7 +672,7 @@ fn tag_intersect(
 
 fn tag_except(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalExcept(_)));
@@ -714,7 +682,7 @@ fn tag_except(
         op: expr.op,
         children: children
             .into_iter()
-            .map(|child| tag(child, demand, None))
+            .map(|child| tag(child, rules, None))
             .collect(),
         required_output_columns: parent_needed,
     }
@@ -740,7 +708,7 @@ fn tag_cte_consume(mut expr: OptExpr, parent_needed: Option<HashSet<ColumnId>>) 
 
 fn tag_cte_produce(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalCTEProduce(_)));
@@ -752,14 +720,14 @@ fn tag_cte_produce(
     let input = children.remove(0);
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, parent_needed.clone())],
+        children: vec![tag(input, rules, parent_needed.clone())],
         required_output_columns: parent_needed,
     }
 }
 
 fn tag_cte_anchor(
     mut expr: OptExpr,
-    demand: ColumnDemand<'_>,
+    rules: &Pruning<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
 ) -> OptExpr {
     debug_assert!(matches!(expr.op, Operator::LogicalCTEAnchor(_)));
@@ -771,7 +739,7 @@ fn tag_cte_anchor(
 
     // --- Walk 1: tag the consumer subtree with parent_needed. ---
     // This stamps required_output_columns on every CTEConsume for this cte_id.
-    let consumer = tag(consumer, demand, parent_needed.clone());
+    let consumer = tag(consumer, rules, parent_needed.clone());
 
     let Operator::LogicalCTEAnchor(anchor) = &expr.op else {
         unreachable!()
@@ -780,7 +748,7 @@ fn tag_cte_anchor(
     collect_cte_producer_needs(&consumer, anchor.cte_id, &mut produce_needed);
 
     // --- Walk 2: tag the producer subtree in producer ColumnId space. ---
-    let produce = tag(produce, demand, Some(produce_needed));
+    let produce = tag(produce, rules, Some(produce_needed));
 
     expr.children = vec![produce, consumer];
     expr.required_output_columns = parent_needed;
@@ -836,7 +804,7 @@ fn collect_cte_producer_needs(expr: &OptExpr, target_id: CteId, acc: &mut HashSe
 /// by the Phase-1 tagging pass.
 ///
 /// **Why we check first-child rather than the root node itself**:
-/// `tag_with_rules(root, ctx, None)` stores `parent_needed = None` on the
+/// `tag_required_columns(root, arena, None)` stores `parent_needed = None` on the
 /// root operator (semantics: "all outputs required, no restriction from the
 /// parent"), but it ALWAYS stores `Some(_)` on every *leaf* node (Scan,
 /// Values, GenerateSeries, CTEConsume).  Non-leaf nodes at the root that
@@ -862,12 +830,12 @@ fn subtree_untagged(expr: &OptExpr) -> bool {
     }
 }
 
-/// Phase-1 tagging rule: walks the plan top-down via [`tag_with_rules`]
+/// Phase-1 tagging rule: walks the plan top-down via [`tag`]
 /// and stamps `required_output_columns` on every operator node.
 ///
 /// The rule fires once per subtree: `matches` uses [`subtree_untagged`] which
 /// checks the first reachable leaf rather than the root node itself.  This is
-/// necessary because `tag_with_rules(root, ctx, None)` stores `None` on
+/// necessary because `tag_required_columns(root, arena, None)` stores `None` on
 /// the root (semantics: "no parent restriction"), but always stores `Some(_)`
 /// on leaf nodes.  After `apply` returns, all leaves carry `Some(_)`, so
 /// `subtree_untagged` returns `false` and the rule does not re-fire.
@@ -912,7 +880,16 @@ impl LogicalRewriteRule for TagRequiredColumns {
         expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        let tagged = tag_with_rules(expr, ctx, None);
+        let arena_rc = ctx.scalar_arena();
+        let arena = arena_rc.borrow();
+        let rules = Pruning {
+            arena: &arena,
+            window: ctx.is_rule_enabled("PruneWindowColumns"),
+            union: ctx.is_rule_enabled("PruneUnionColumns"),
+            project: ctx.is_rule_enabled("PruneProjectColumns"),
+            aggregate: ctx.is_rule_enabled("PruneAggregateColumns"),
+        };
+        let tagged = tag(expr, &rules, None);
         Ok(RewriteResult::Changed(tagged))
     }
 }

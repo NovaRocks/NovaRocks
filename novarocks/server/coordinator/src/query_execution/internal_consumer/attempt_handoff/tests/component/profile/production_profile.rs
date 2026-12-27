@@ -39,22 +39,20 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
-use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::{
+    LiveWorkerTarget, WorkerProcessObservationPort, WorkerTopologyError, WorkerTopologyPort,
+    WorkerTopologySnapshot, WorkerTopologyValidationError,
+};
 use novarocks_coordination_types::{AttemptFailureClass, MonotonicClock};
 use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress,
-    CatalogManifestReader, RuntimeEndpoint, WorkerProcessDescriptor, failure::FailureEvidence,
+    CatalogManifestReader, WorkerProcessDescriptor, failure::FailureEvidence,
 };
 use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    api::{
-        LiveWorkerTarget, WorkerProcessObservation, WorkerProcessObservationPort,
-        WorkerTopologyError, WorkerTopologyPort, WorkerTopologySnapshot,
-        WorkerTopologyValidationError,
-    },
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::{ExecutionFailureSite, QueryFailureReason},
 };
@@ -118,7 +116,7 @@ impl OriginalPeers {
                     else {
                         panic!("the empty role manifest fits in its first page");
                     };
-                    LiveWorkerTarget::new(index, descriptor.clone())
+                    LiveWorkerTarget::for_test(index, descriptor.clone())
                         .with_catalog_manifest(Arc::new(verified))
                         .unwrap()
                 })
@@ -160,25 +158,6 @@ impl WorkerProcessObservationPort for OriginalPeers {
     fn subscribe_process_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.process_changes.subscribe()
     }
-    fn observe_process_at_endpoint(
-        &self,
-        process: WorkerProcessId,
-        endpoint: &RuntimeEndpoint,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-        let original = self
-            .descriptors
-            .iter()
-            .find(|descriptor| descriptor.process_id() == process)
-            .ok_or_else(|| WorkerTopologyError::Unavailable {
-                message: "foreign finite peer process".into(),
-            })?;
-        if original.endpoint() != endpoint {
-            return Err(WorkerTopologyError::Unavailable {
-                message: "foreign finite peer endpoint".into(),
-            });
-        }
-        Ok(WorkerProcessObservation::Current)
-    }
 }
 
 struct OriginalProfileRun {
@@ -194,7 +173,7 @@ struct OriginalProfileRun {
     output: Option<crate::query_execution::internal_consumer::profile::ProfileComputationOutput>,
     receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
-    held_establish: Option<Arc<crate::task_execution::send::job::HeaderPause>>,
+    held_establish: Option<Arc<novarocks_coordination::send::job::HeaderPause>>,
 }
 struct RetainOriginalProfile(Option<Box<OriginalProfileRun>>);
 impl Drop for RetainOriginalProfile {
@@ -433,7 +412,7 @@ async fn run_original(scenario: Scenario) {
         novarocks_coordination_types::ExecutionEffect::None
     );
     assert!(description.matches_plan_seal(plan));
-    let novarocks_query::api::PlanSeal::Version(version) = plan;
+    let novarocks_coordination::PlanSeal::Version(version) = plan;
     let template = encoded.into_attempt_template(version);
     original.stage = Some(StatementStageAdmission::new(root.statement.clone()));
     let stage = original.stage.as_mut().unwrap();

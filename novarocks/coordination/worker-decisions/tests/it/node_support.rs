@@ -274,6 +274,7 @@ pub(super) fn outcome(success: bool) -> Input {
             },
             final_statistics: None,
             final_split_progress: Default::default(),
+            counters: None,
             final_memory: None,
         }),
     }

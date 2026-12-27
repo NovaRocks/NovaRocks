@@ -104,6 +104,10 @@ fn resource_group_query_types_follow_trino_484_statements() {
             "ALTER TABLE t EXECUTE optimize",
             QueryType::AlterTableExecute,
         ),
+        (
+            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
+            QueryType::AlterTableExecute,
+        ),
         ("CREATE TABLE t (x BIGINT)", QueryType::DataDefinition),
         ("TRUNCATE TABLE t", QueryType::DataDefinition),
         ("CALL lake.system.proc()", QueryType::DataDefinition),
@@ -323,16 +327,13 @@ fn application_distinguishes_bad_bindings_and_persistent_definitions() {
             "EXPLAIN ANALYZE DELETE FROM t",
             "sql.admit.unsupported_statement",
         ),
-        (
-            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
-            "sql.admit.unsupported_statement",
-        ),
     ] {
         assert_eq!(error_code(&admit(sql, &empty).unwrap_err()), code, "{sql}");
     }
     for sql in [
         "CREATE VIEW v AS SELECT 1",
         "CREATE MATERIALIZED VIEW v AS SELECT 1",
+        "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
         "EXECUTE IMMEDIATE 'SELECT ?' USING CAST(NULL AS BIGINT)",
     ] {
         admit(sql, &empty).unwrap();

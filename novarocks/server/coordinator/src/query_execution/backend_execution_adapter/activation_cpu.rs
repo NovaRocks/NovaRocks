@@ -55,7 +55,7 @@ pub(super) struct ActivationWork {
 pub(super) struct ComputedActivation {
     pub(super) task_prepared: TaskExecutionPreparedQuery,
     pub(super) inputs: ManifestAttemptInputs,
-    pub(super) prices: crate::task_execution::graph::CreationPrices,
+    pub(super) prices: novarocks_coordination::graph::CreationPrices,
     pub(super) creation_header_preparation: CreationHeaderMaterialPreparation,
 }
 
@@ -80,20 +80,18 @@ impl ActivationWork {
         #[cfg(all(test, novarocks_dev_controls))]
         let install = self.probe.clone();
         let worker = cancellation.clone();
-        let result = dispatcher
-            .submitter()
-            .run_cancellable_job(
-                QueryCancellationView::governed(cancellation.clone(), None),
-                move || {
-                    #[cfg(all(test, novarocks_dev_controls))]
-                    if let Some(probe) = &self.probe {
-                        probe.published();
-                    }
-                    check_stop(&worker)?;
-                    self.compute()
-                },
-            )
-            .await;
+        let result = novarocks_coordination::dispatch::run_dispatch_job(
+            &dispatcher.governed(QueryCancellationView::governed(cancellation.clone(), None)),
+            move || {
+                #[cfg(all(test, novarocks_dev_controls))]
+                if let Some(probe) = &self.probe {
+                    probe.published();
+                }
+                check_stop(&worker)?;
+                self.compute()
+            },
+        )
+        .await;
         #[cfg(all(test, novarocks_dev_controls))]
         if let Some(probe) = install {
             probe.before_install().await;
@@ -152,12 +150,13 @@ impl ActivationWork {
         if let Some(probe) = &self.probe {
             probe.mapping();
         }
+        let tasks_by_key = manifest
+            .tasks()
+            .iter()
+            .map(|task| (task.task_key(), task.identity()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mapping = PreparedFeedback::new(deployment.feedback_declaration(), |key| {
-            manifest
-                .tasks()
-                .iter()
-                .find(|task| task.task_key() == key)
-                .map(|task| task.identity())
+            tasks_by_key.get(&key).copied()
         })
         .map_err(projection_message)?;
         let deployment = scheduled
@@ -250,10 +249,12 @@ impl ActivationWork {
         }
         let mut inputs = ManifestAttemptInputs::freeze(manifest, &mut plans, self.transport)
             .map_err(|error| projection_message(error.to_string()))?;
-        inputs.statement_detail = self
-            .statement_detail_nodes
-            .and_then(|plan_nodes| inputs.graph.statement_detail_plan(&plan_nodes));
-        let mut creation_header_preparation = CreationHeaderMaterialPreparation::new();
+        inputs.statement_detail = self.statement_detail_nodes.and_then(|plan_nodes| {
+            crate::task_execution::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
+        });
+        let mut creation_header_preparation = CreationHeaderMaterialPreparation::new(
+            novarocks_coordinator_rpc::pricing::price_header,
+        );
         creation_header_preparation
             .freeze(
                 &creation_header,

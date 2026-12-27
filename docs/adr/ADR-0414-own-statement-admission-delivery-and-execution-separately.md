@@ -27,7 +27,7 @@ provenance:
 code-anchors:
   - "novarocks/query/admission/src/admission.rs (StatementPlace::submit)"
   - "novarocks/query/results/src/result_window.rs (StatementResults)"
-  - "novarocks/query/statements/src/cancellation/deadlines.rs (StatementService)"
+  - "novarocks/query/statement-context/src/deadlines.rs (StatementService)"
   - "novarocks/server/coordinator/src/application/workload_progress.rs (run_original_progress)"
   - "novarocks/server/coordinator/src/server.rs (wait_for_delivery)"
   - "novarocks/server/coordinator/src/workload_lifecycle.rs (CoordinatorActiveWorkloads)"

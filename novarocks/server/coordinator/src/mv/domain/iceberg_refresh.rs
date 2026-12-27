@@ -239,10 +239,28 @@ pub(crate) struct IcebergMvCreatePlan {
     pub(crate) storage: MvStagedStorage,
 }
 impl IcebergMvCreatePlan {
-    pub(crate) fn stateless_output_declarations(
+    /// S may receive NULL from a mask even when the definition is NOT NULL.
+    /// Only the physical schema changes. B keeps the analyzed output identity.
+    pub(crate) fn storage_output_types(
         &self,
-    ) -> &[novarocks_sql::planning::mv::SqlMvPersistenceOutputFacts] {
-        self.create_persistence_facts.outputs()
+    ) -> Result<Vec<novarocks_scalar_types::ValueTypeRef>, MvApplicationError> {
+        self.create_persistence_facts
+            .outputs()
+            .iter()
+            .map(|output| {
+                let storage =
+                    output
+                        .function_value_type()
+                        .with_nullable(true)
+                        .map_err(|error| {
+                            MvApplicationError::new(
+                                MvApplicationErrorKind::InvalidRequest,
+                                error.to_string(),
+                            )
+                        })?;
+                Ok(storage.value_type().clone())
+            })
+            .collect()
     }
 
     pub(crate) fn validate_staged_columns(
@@ -255,7 +273,7 @@ impl IcebergMvCreatePlan {
         if target.fields().len() != self.columns.len() {
             return Err(invalid("MV staged target declaration arity changed"));
         }
-        let outputs = self.stateless_output_declarations();
+        let outputs = self.create_persistence_facts.outputs();
         for (ordinal, (field, declaration)) in target.fields().iter().zip(&self.columns).enumerate()
         {
             if field.request_ordinal() as usize != ordinal
@@ -267,7 +285,7 @@ impl IcebergMvCreatePlan {
             if !outputs.get(ordinal).is_some_and(|output| {
                 output.output_ordinal() as usize == ordinal
                     && output.name() == field.name()
-                    && output.nullable() == field.nullable()
+                    && field.nullable()
             }) {
                 return Err(invalid("MV analyzed output declaration changed"));
             }

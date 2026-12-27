@@ -17,14 +17,12 @@
 
 //! Local sender contract for a single installed runtime-filter participant.
 
-use crate::runtime_filter_envelope::{WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope};
-use novarocks_worker::{
-    FilterSenders,
-    runtime_filter::{
-        domain::{BackendAcceptStatus, BackendRemoteRoute},
-        participant::RuntimeFilterMemoryDelivery,
-    },
+use crate::runtime_filter::{
+    domain::{BackendAcceptStatus, BackendRemoteRoute},
+    participant::RuntimeFilterMemoryDelivery,
 };
+use crate::runtime_filter_envelope::{WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope};
+use novarocks_worker::FilterSenders;
 use std::{sync::Arc, time::Duration};
 
 /// One participant starts exactly one sender. The execution job does not own

@@ -1582,7 +1582,7 @@ impl Scenario for DistributedWriterWideFragment {
             else {
                 bail!("original WriterResults refusal has no execution Task: {snapshot:?}");
             };
-            use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
+            use novarocks_execution_types::exchange_stream::ExchangeReceiptError;
             let limit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
                 32 << 20,
             )
@@ -2768,13 +2768,18 @@ impl Scenario for DistributedWriterRowLevel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
+        let declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "row-level writer statements and small-slot phases when selected",
-            ))
+                "row-level writers and separate Task usage for the small-slot INSERT and UPDATE",
+            ));
+        if self.small_slots {
+            super::statement_usage::declare(declaration)
+        } else {
+            declaration
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -2805,6 +2810,7 @@ impl Scenario for DistributedWriterRowLevel {
             small_slots::add_append_holds(&mut specs, cluster_size)?;
             specs.push(small_slots::partition_observation(cluster_size));
             specs.push(small_slots::selected_update_observation(cluster_size));
+            specs.push(small_slots::insert_observation(cluster_size));
         }
         Ok(Some(self.observations.freeze(
             specs,
@@ -3115,10 +3121,12 @@ impl Scenario for DistributedWriterRowLevel {
         }
 
         let partition_diagnostic = if self.small_slots {
-            Some(
+            Some((
+                self.observations
+                    .take(small_slots::INSERT_OBSERVATION_INDEX)?,
                 self.observations
                     .take(small_slots::PARTITION_OBSERVATION_INDEX)?,
-            )
+            ))
         } else {
             None
         };

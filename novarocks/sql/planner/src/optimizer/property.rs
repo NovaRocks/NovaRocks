@@ -269,15 +269,20 @@ pub(crate) enum HashSource {
 }
 
 impl HashSource {
-    fn hash_compatible(self, required: Self) -> bool {
-        match (self, required) {
-            (
-                Self::ShuffleAgg | Self::ShuffleJoin | Self::ShuffleSet,
-                Self::ShuffleAgg | Self::ShuffleJoin | Self::ShuffleSet,
-            )
-            | (Self::MapGrouping | Self::MapSet, Self::MapGrouping | Self::MapSet) => true,
-            _ => self == required,
+    pub(super) fn algorithm(self) -> novarocks_scalar_types::PartitionHashAlgorithm {
+        use novarocks_scalar_types::PartitionHashAlgorithm;
+        match self {
+            Self::ShuffleAgg | Self::ShuffleJoin | Self::ShuffleSet => {
+                PartitionHashAlgorithm::ExchangeV1
+            }
+            Self::MapGrouping | Self::MapSet => PartitionHashAlgorithm::ExchangeV2,
+            Self::VariantJoin => PartitionHashAlgorithm::VariantV1,
+            Self::VariantGrouping => PartitionHashAlgorithm::VariantGroupingV1,
         }
+    }
+
+    fn hash_compatible(self, required: Self) -> bool {
+        self.algorithm() == required.algorithm()
     }
 
     fn allows_subset(self) -> bool {

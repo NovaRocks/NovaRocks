@@ -184,6 +184,27 @@ impl ScenarioDeclaration {
         if matches!(fixture, ScenarioFixture::PrivateRestWithSpark) {
             self.programs.push("bash");
         }
+        if matches!(fixture, ScenarioFixture::PrivateAggregateRest) {
+            self.owned_inputs.push(OwnedInput {
+                path: "docker/iceberg-rest/oss_ops.py".into(),
+                kind: InputKind::Container,
+            });
+            self = self.with_environment(&[
+                ScenarioEnv::optional_value(
+                    "NOVA_ENV_OBJECT_STORE_KIND",
+                    "private aggregate storage",
+                ),
+                ScenarioEnv::new(
+                    "NOVA_ENV_OBJECT_STORE_CONFIG",
+                    "file-content",
+                    ScenarioEnvRequirement::Optional,
+                    "task OSS configuration",
+                ),
+                ScenarioEnv::optional_value("NOVA_OSS_OPS_PYTHON", "OSS SDK interpreter"),
+                ScenarioEnv::optional_value("NOVA_OSS_REGION", "OSS region"),
+                ScenarioEnv::optional_value("NOVA_OSS_ROLE_NAME", "ECS RAM role"),
+            ]);
+        }
         self.fixture = fixture;
         self
     }
@@ -257,6 +278,7 @@ pub enum ScenarioFixture {
     LocalFilesystem,
     InProcessRest,
     PrivateRest,
+    PrivateAggregateRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
     PublicationRest,

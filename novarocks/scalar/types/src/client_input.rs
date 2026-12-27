@@ -148,6 +148,7 @@ fn matches_field(
         | (N::QDigestReal, ValueKind::Nominal(V::QDigestReal))
         | (N::QDigestDouble, ValueKind::Nominal(V::QDigestDouble))
         | (N::TDigest, ValueKind::Nominal(V::TDigest))
+        | (N::SetDigest, ValueKind::Nominal(V::SetDigest))
         | (N::Opaque(O::Object), ValueKind::Nominal(V::Object))
         | (N::Opaque(O::Percentile), ValueKind::Nominal(V::Percentile)) => true,
         (N::Null, ValueKind::Scalar(D::Null))

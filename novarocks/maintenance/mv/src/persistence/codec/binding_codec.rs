@@ -19,7 +19,7 @@ use crate::persistence::{
     identity::{DocumentRevision, FieldIdentity, ObjectIdentity},
 };
 
-pub const VIEW_BINDING_FORMAT_VERSION: u32 = 5;
+pub const VIEW_BINDING_FORMAT_VERSION: u32 = 6;
 
 impl BindingDocument {
     pub const fn format_version(&self) -> u32 {

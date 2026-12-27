@@ -1243,12 +1243,12 @@ fn claim(
 }
 // The hold is nominated only for a replay of an already live Task.
 // Keep the actual original package until disposal acknowledges release.
-use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::creation::{FrozenBytes, TaskCreationInput};
+use novarocks_worker::TaskFaultProbe;
 
 struct UnusedPackage {
     original: Option<FrozenBytes>,
-    live: std::sync::Arc<TaskExecutionControl>,
+    live: std::sync::Arc<dyn TaskFaultProbe>,
     claim: novarocks_worker_execution::test_controls::RpcHoldClaim,
 }
 
@@ -1263,7 +1263,7 @@ impl AsRef<[u8]> for UnusedPackage {
 
 pub(crate) fn observe_unused_create(
     input: TaskCreationInput,
-    live: std::sync::Arc<TaskExecutionControl>,
+    live: std::sync::Arc<dyn TaskFaultProbe>,
     claim: novarocks_worker_execution::test_controls::RpcHoldClaim,
 ) -> TaskCreationInput {
     TaskCreationInput::new(FrozenBytes::freeze(bytes::Bytes::from_owner(

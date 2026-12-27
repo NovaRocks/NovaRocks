@@ -66,9 +66,7 @@ fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
         TaskOutputFacts::new(true),
     )
     .unwrap();
-    let original = TaskResourceFacts::empty()
-        .with_running_drivers(3)
-        .with_cpu_time(std::time::Duration::from_millis(4));
+    let original = TaskResourceFacts::empty().with_running_drivers(3);
     for (current, peak, cumulative) in [
         (None, None, None),
         (Some(0), Some(0), Some(0.0)),
@@ -127,11 +125,66 @@ fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
 }
 
 #[test]
+fn running_and_stopped_cpu_distinguish_unavailable_from_no_work() {
+    let (_, task) = node_execution_and_task();
+    let running = TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Running,
+        None,
+        TaskOutputFacts::default(),
+    )
+    .unwrap();
+    for (counters, expected) in [
+        (TaskExecutionCounters::default(), None),
+        (TaskExecutionCounters::no_work(), Some(0)),
+    ] {
+        let status = running.clone().with_execution_counters(counters);
+        let wire = encode_task_status(&status).encode_to_vec();
+        let decoded = novarocks_proto::novarocks::TaskStatus::decode(wire.as_slice()).unwrap();
+        assert_eq!(
+            decoded.execution_counters.as_ref().unwrap().cpu_time_nanos,
+            expected
+        );
+        assert_eq!(
+            decode_task_status(&decoded, FieldPath::root("task")).unwrap(),
+            status
+        );
+
+        let frame = CoveredStatusStreamEvent {
+            fact: CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
+                task,
+                TaskStopVersion::FIRST,
+                counters,
+            )),
+            source_revision: Some(3),
+        };
+        let wire = encode_revision_status_event(&frame)
+            .unwrap()
+            .encode_to_vec();
+        let decoded =
+            novarocks_proto::novarocks::TaskStatusStreamEvent::decode(wire.as_slice()).unwrap();
+        let Some(Event::FinalCounters(receipt)) = &decoded.event else {
+            panic!("expected actual-stop counters");
+        };
+        assert_eq!(
+            receipt.final_counters.as_ref().unwrap().cpu_time_nanos,
+            expected
+        );
+        assert_eq!(
+            decode_revision_status_event(&decoded, FieldPath::root("frame")).unwrap(),
+            frame
+        );
+    }
+}
+
+#[test]
 fn terminal_progress_and_final_counters_use_independent_versions_and_presence() {
     let (_, task) = node_execution_and_task();
     let progress = TaskExecutionCounters {
         completed_drivers: Some(1),
         physical_written_bytes: Some(0),
+        cpu_time_nanos: Some(1_500_001),
         ..TaskExecutionCounters::default()
     };
     let status = TaskStatus::try_new(
@@ -148,6 +201,7 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         TaskStopVersion::FIRST,
         TaskExecutionCounters {
             physical_written_bytes: Some(24),
+            cpu_time_nanos: Some(1_500_002),
             ..progress
         },
     );

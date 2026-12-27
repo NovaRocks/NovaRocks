@@ -17,11 +17,7 @@
 
 //! Drive a frozen protocol with exact replies to its real emitted operations.
 
-use crate::task_execution::{
-    manifest_projection::price_task,
-    subscription::read_record::StreamKey,
-    tests::{accepted, chain_queues, delivery_chain_graph, start},
-};
+use crate::task_execution::tests::{accepted, chain_queues, delivery_chain_graph, start};
 use novarocks_attempt::{
     AttemptCore, Core,
     effect::{EffectBody, OperationIntent, Publication},
@@ -34,10 +30,12 @@ use novarocks_attempt::{
     start::{AttemptStart, FrozenHeader, OperationSize, PayloadRef},
 };
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::subscription::read_record::StreamKey;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailure, LogicalToAttempt, LogicalToAttemptBody,
     MonotonicInstant, QueryFailureReason,
 };
+use novarocks_coordinator_rpc::pricing::price_task;
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, OperationKind, PlanNodeId, SafeDetail, TaskFailure,
     TaskFailurePhase, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,

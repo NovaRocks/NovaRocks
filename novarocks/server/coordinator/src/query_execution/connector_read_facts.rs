@@ -38,7 +38,7 @@ mod control_binding;
 mod error;
 pub(crate) use error::{ConnectorReadCpuFailure, ConnectorReadError};
 
-use novarocks_query::api::RuntimeSplitPlacement;
+use novarocks_coordination::RuntimeSplitPlacement;
 
 #[cfg(test)]
 use super::internal_result_cpu::InternalResultCpu;

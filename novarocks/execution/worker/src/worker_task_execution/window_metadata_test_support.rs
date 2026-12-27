@@ -22,6 +22,7 @@ use super::{
     compiled_package::PreparedCompiledProgram,
     project_materialization::{CompiledProjectMetadataHost, ProjectMetadataJournal},
 };
+use crate::PreparationControlLoan;
 use novarocks_execution::{
     exec::{
         chunk::ChunkSchemaRef,
@@ -45,7 +46,6 @@ use novarocks_execution::{
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, StaticLayout};
 use novarocks_scalar_types::{MetadataRequestError, PureCompileControl};
-use novarocks_worker::PreparationControlLoan;
 use std::sync::Arc;
 
 pub struct WindowSchemaOccurrenceForTest {

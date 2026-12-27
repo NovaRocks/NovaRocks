@@ -174,7 +174,14 @@ impl DeleteChoice {
                 .map_err(statement_work_error)?,
         );
         self.attempt = Some(attempt.clone());
+        let branch = match &self.original.as_ref().expect("original DELETE").statement {
+            OwnedDeleteStatement::Predicate(statement) if statement.target.branch_is_explicit() => {
+                Some(self.reference.clone())
+            }
+            _ => None,
+        };
         self.commit_input = Some(DeleteCommitInput {
+            branch,
             kernel: self.kernel.clone(),
             target,
             context: self.context.clone(),
@@ -379,8 +386,15 @@ impl GovernedStatementAction for DeleteChoice {
                         ready!(self.poll_commit(cx));
                     }
                 }
-                Ok((original, DeletePath::RowLevel)) => {
-                    let input = self.original.take().expect("one original DELETE input");
+                Ok((original, DeletePath::RowLevel(policies))) => {
+                    let mut input = self.original.take().expect("one original DELETE input");
+                    match &mut input.statement {
+                        OwnedDeleteStatement::Predicate(statement) => statement.policies = policies,
+                        #[cfg(novarocks_dev_controls)]
+                        OwnedDeleteStatement::TrinoEquality { .. } => {
+                            unreachable!("equality DELETE has a separate action")
+                        }
+                    }
                     let row = prepare_row(
                         self.kernel.clone(),
                         input,

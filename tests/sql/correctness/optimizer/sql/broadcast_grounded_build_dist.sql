@@ -86,10 +86,11 @@ JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
 
 SET SESSION join_distribution_type = 'BROADCAST';
 
--- Both join keys have zero nulls. The estimated 2,000 rows occupy 27 bytes each, below 2 MB. The grounded size is unknown.
+-- Only nx.id crosses this exchange. At nine bytes per nullable BIGINT,
+-- the estimated 2,000 rows use 18,000 bytes. The grounded size is unknown.
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [big.id = nx.id])
--- @result_contains=Estimates: {rows: 2000 (52.73kB)
+-- @result_contains=Estimates: {rows: 2000 (17.58kB)
 -- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g])
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt

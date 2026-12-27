@@ -99,7 +99,7 @@ pub struct WorkerServerConfig {
     pub execution_runtime_config: ExecutionRuntimeConfig,
     /// Server-validated structural limits for the exchange protocol.
     pub exchange_flow_limits: ExchangeFlowLimits,
-    pub scan_preparation_config: novarocks_worker::ScanPreparationConfig,
+    pub scan_preparation_config: novarocks_worker_execution::ScanPreparationConfig,
     /// The Server's scan I/O runtime. Connector scan streams are polled and
     /// closed in its runtime context, where their I/O waits and timers live.
     pub scan_stream_runtime: tokio::runtime::Handle,
@@ -233,7 +233,7 @@ pub struct WorkerApplicationHost {
     metrics_http_server: novarocks_node_management::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
     announce_task: WorkerAnnounceSupervisor,
-    scan_timer: novarocks_worker::ScanPreparationTimerService,
+    scan_timer: novarocks_worker_execution::ScanPreparationTimerService,
     exchange_grants: ExchangeGrantSupervisor,
 }
 
@@ -265,6 +265,7 @@ struct WorkerApplicationServices {
     termination: novarocks_execution::runtime::termination::Termination,
     worker_node: WorkerNodeRuntime,
     task_control: WorkerTaskControl,
+    data: novarocks_worker_execution::WorkerData,
     task_execution_ingress: Arc<dyn TaskExecutionIngress>,
     /// The task substrate's runtime-filter participant owner. The RPC ingress
     /// needs it directly, for the same reason: an `NodeExecutionCreationHeader`
@@ -313,7 +314,7 @@ fn compose_worker_application_services(
     task_client_timeout: Duration,
     task_info_max_age: Duration,
     preparation_limits: novarocks_worker::TaskPreparationLimits,
-    scan_stream_host: novarocks_worker::ScanStreamHost,
+    scan_stream_host: novarocks_worker_execution::ScanStreamHost,
     catalog_manager_config: CatalogManagerConfig,
     catalog_deployment: Option<BackendCatalogDeployment>,
     execution_role_binding_factories: &[Arc<dyn ConnectorExecutionRoleBindingFactory>],
@@ -393,18 +394,15 @@ fn compose_worker_application_services(
         if mode == CatalogManagementMode::Static {
             let mut installed = Vec::with_capacity(definitions.len());
             for properties in definitions {
-                let runtime = execution_role_binding_factories
-                    .bind(
-                        &properties,
-                        #[cfg(novarocks_dev_controls)]
-                        None,
-                    )
-                    .map_err(|error| {
-                        WorkerApplicationError::new(
-                            WorkerApplicationErrorKind::Configuration,
-                            error,
-                        )
-                    })?;
+                let runtime =
+                    execution_role_binding_factories
+                        .bind(&properties)
+                        .map_err(|error| {
+                            WorkerApplicationError::new(
+                                WorkerApplicationErrorKind::Configuration,
+                                error,
+                            )
+                        })?;
                 installed.push((properties.handle().clone(), Arc::new(runtime)));
             }
             let installed = novarocks_worker::StaticCatalogDefinitions::try_new(installed)
@@ -478,55 +476,59 @@ fn compose_worker_application_services(
         admission,
     } = static_plan_interpreter;
     let exchange_grants = ExchangeGrantSupervisor::start(&coordination);
-    let execution_host =
-        novarocks_worker_execution::worker_task_execution::WorkerTaskExecutionHost::new(
-            compiler,
-            queries,
-            Arc::clone(&rpc_node_execution_host)
-                as Arc<
-                    dyn novarocks_worker_execution::worker_task_execution::TaskNodeExecutionFacts,
-                >,
-            novarocks_worker_rpc::exchange_transmitter::grpc_exchange_transmitter(
-                exchange_grants.launcher(),
-                data_runtime.clone(),
-                execution_runtime.exchange_flow_limits().transport_timeout(),
-                #[cfg(novarocks_dev_controls)]
-                test_session.map(|session| {
-                    novarocks_worker_rpc::exchange_transmitter::ExchangeTestHooks {
-                        observations: session.observation.clone(),
-                        faults: Arc::clone(&session.rpc_controls),
-                    }
-                }),
-            ),
-            Arc::clone(&execution_runtime),
-            scan_stream_host,
-        );
+    let exchange = novarocks_worker_rpc::exchange_transmitter::grpc_exchange_transmitter(
+        exchange_grants.launcher(),
+        data_runtime.clone(),
+        execution_runtime.exchange_flow_limits().transport_timeout(),
+        #[cfg(novarocks_dev_controls)]
+        test_session.map(
+            |session| novarocks_worker_rpc::exchange_transmitter::ExchangeTestHooks {
+                observations: session.observation.clone(),
+                faults: Arc::clone(&session.rpc_controls),
+            },
+        ),
+    );
+    let runtime = execution_runtime.clone();
     #[cfg(novarocks_dev_controls)]
-    let execution_host = match test_session {
-        Some(session) => execution_host.with_test_controls(session.rpc_controls.clone()),
-        None => execution_host,
-    };
-    let execution_host = Arc::new(execution_host);
-    let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
-        observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
-        backend: worker_process_id,
-        clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
-        node_execution_factory: rpc_node_execution_host.clone(),
-        execution: execution_host,
-        execution_ports,
-        node_execution: novarocks_worker::NodeExecutionConfig {
-            client_timeout: task_client_timeout,
-            info_max_age: task_info_max_age,
-            metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
-        },
-        preparation: preparation_limits,
-        coordination,
-        data: data_runtime.handle().clone(),
-    })
-    .map_err(|original| {
-        WorkerApplicationError::new(WorkerApplicationErrorKind::Start, original.to_string())
-    })?;
+    let controls = test_session.map(|session| session.rpc_controls.clone());
+    let host = rpc_node_execution_host.clone();
+    let (worker_node, routes) =
+        WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
+            observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
+            backend: worker_process_id,
+            clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
+            assemble: Arc::new(move |node| host.services(node, |facts| {
+                let execution_host = novarocks_worker_execution::worker_task_execution::WorkerTaskExecutionHost::new(
+                    compiler.clone(),
+                    queries.clone(),
+                    facts,
+                    exchange.clone(),
+                    runtime.clone(),
+                    scan_stream_host.clone(),
+                );
+                #[cfg(novarocks_dev_controls)]
+                let execution_host = match &controls {
+                    Some(controls) => execution_host.with_test_controls(controls.clone()),
+                    None => execution_host,
+                };
+                Arc::new(execution_host)
+            })),
+            execution_ports,
+            node_execution: novarocks_worker::NodeExecutionConfig {
+                client_timeout: task_client_timeout,
+                info_max_age: task_info_max_age,
+                metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
+            },
+            preparation: preparation_limits,
+            coordination,
+            data: data_runtime.handle().clone(),
+        })
+        .map_err(|original| {
+            WorkerApplicationError::new(WorkerApplicationErrorKind::Start, original.to_string())
+        })?;
+    rpc_node_execution_host.bind_routes(routes.clone());
     let task_control = worker_node.task_control();
+    let data = novarocks_worker_execution::WorkerData::new(task_control.clone(), routes);
     let task_execution_ingress = WorkerNodeTaskIngress::new(
         task_control.clone(),
         wait_caps,
@@ -562,6 +564,7 @@ fn compose_worker_application_services(
         termination,
         worker_node,
         task_control,
+        data,
         task_execution_ingress,
         node_execution_host: rpc_node_execution_host,
     })
@@ -997,7 +1000,7 @@ impl WorkerApplicationHost {
                 WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
             })?;
         let readiness_runtime = data_runtime.clone();
-        let scan_timer = novarocks_worker::ScanPreparationTimerService::start(
+        let scan_timer = novarocks_worker_execution::ScanPreparationTimerService::start(
             local_memory.create_service_observation(),
         )
         .map_err(|error| {
@@ -1006,7 +1009,7 @@ impl WorkerApplicationHost {
                 format!("start scan preparation timer: {error}"),
             )
         })?;
-        let scan_stream_host = novarocks_worker::ScanStreamHost::new(
+        let scan_stream_host = novarocks_worker_execution::ScanStreamHost::new(
             scan_preparation_config,
             scan_stream_runtime,
             scan_timer.scheduler(),
@@ -1188,7 +1191,7 @@ impl WorkerApplicationHost {
                         dyn novarocks_worker_execution::worker_task_execution::CatalogReachabilityAuthority,
                     >,
                 runtime_filter_ingress,
-                Arc::new(services.task_control.clone()),
+                Arc::new(services.data.clone()),
                 services.execution_runtime.exchange_endpoint_factory().clone(),
                 WorkerHeartbeatResponder::new(
                     process_descriptor.clone(),
@@ -1213,7 +1216,7 @@ impl WorkerApplicationHost {
                 None => service,
             };
             let root_reader = novarocks_worker_rpc::root_result_reader::RpcRootResultReader::new(
-                services.task_control.clone(),
+                services.data.clone(),
             );
             #[cfg(novarocks_dev_controls)]
             let root_reader = root_reader

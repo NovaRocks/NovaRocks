@@ -327,28 +327,38 @@ i	others_sum
 32	31
 
 -- query 92
+-- types	integer	integer	bigint	integer
+subpart	seq	peer_rank	prior_seq
+1365	1	8191	3
+1365	2	8191	1
+1365	3	8191	2
+1366	1	8194	3
+1366	2	8194	1
+1366	3	8194	2
+
+-- query 93
 -- types	bigint	bigint	bigint
 num_rows	first_sum	last_sum
 24588	1	49176
 
--- query 93
+-- query 94
 -- types	bigint	boolean
 num_rows	verified
 24588	true
 
--- query 94
+-- query 95
 -- types	bigint	boolean
 num_rows	valid_order
 5	true
 
--- query 95
+-- query 96
 -- types	integer	integer	integer
 i	forward_digits	running_sum
 1	1	1
 2	12	3
 3	123	6
 
--- query 96
+-- query 97
 -- types	integer	bigint	bigint
 i	without_group	without_ties
 1	8	10

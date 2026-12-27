@@ -172,7 +172,8 @@ fn count_rollup_internal_sum_uses_selected_nullable_type_and_exact_visible_count
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
     ] {
-        let (mut memo, expr, candidate, published) = output_type_rollup_fixture(true, policy);
+        let (mut memo, expr, mut candidate, published) = output_type_rollup_fixture(true, policy);
+        candidate.target_table.columns[1].nullable = true;
         assert!(
             !published.value_type.nullable(),
             "actual COUNT author is nonnullable"
@@ -206,9 +207,13 @@ fn count_rollup_internal_sum_uses_selected_nullable_type_and_exact_visible_count
         assert_eq!(memo.scalars.value_type(item.expr), coalesce_result);
         assert!(!memo.scalars.value_type(args[1]).nullable());
 
-        let Operator::LogicalAggregate(inner) =
-            &memo.groups[alts[0].children[0]].logical_exprs[0].op
+        let aggregate = &memo.groups[alts[0].children[0]].logical_exprs[0];
+        let Operator::LogicalScan(scan) = &memo.groups[aggregate.children[0]].logical_exprs[0].op
         else {
+            panic!("expected nullable storage scan");
+        };
+        assert!(scan.columns[1].value_type.nullable());
+        let Operator::LogicalAggregate(inner) = &aggregate.op else {
             panic!("expected the actual rollup aggregate")
         };
         let novarocks_functions::FunctionResultType::Scalar(sum_result) =
@@ -284,10 +289,10 @@ fn rollup_refuses_target_storage_and_query_published_type_drift() {
         );
     }
     let (mut memo, expr, mut candidate, _) = output_type_rollup_fixture(
-        true,
+        false,
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     );
-    candidate.target_table.columns[1].nullable = true;
+    candidate.target_table.columns[1].nullable = false;
     assert!(
         MvRewriteRule::new(vec![candidate])
             .apply(&expr, &mut memo, crate::optimizer::test_optimizer_control())
@@ -353,7 +358,9 @@ fn count_rollup_every_original_control_callback_refuses_without_later_observatio
             true,
             novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         );
-        candidate.target_table.columns[1].nullable = wrong_target;
+        if wrong_target {
+            candidate.target_table.columns[1].data_type = DataType::UInt64;
+        }
         let baseline = OutputTypeTrace::default();
         let result = MvRewriteRule::new(vec![candidate])
             .apply(&expr, &mut memo, &baseline)
@@ -378,7 +385,9 @@ fn count_rollup_every_original_control_callback_refuses_without_later_observatio
                     true,
                     novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                 );
-                candidate.target_table.columns[1].nullable = wrong_target;
+                if wrong_target {
+                    candidate.target_table.columns[1].data_type = DataType::UInt64;
+                }
                 let control = OutputTypeTrace {
                     trace: Mutex::default(),
                     refuse: Some((at, cause)),
@@ -402,8 +411,9 @@ fn grouped_count_star_and_expression_rollups_preserve_exact_nonnull_outputs() {
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         ] {
-            let (mut memo, expr, candidate, published) =
+            let (mut memo, expr, mut candidate, published) =
                 output_type_rollup_fixture_with_shape(true, policy, true, count_expression);
+            candidate.target_table.columns[2].nullable = true;
             assert!(!published.value_type.nullable());
             let Operator::LogicalAggregate(original) = &expr.op else {
                 panic!("original grouped aggregate");
@@ -473,16 +483,6 @@ fn grouped_count_star_and_expression_rollups_preserve_exact_nonnull_outputs() {
             assert_ne!(
                 inner.output_layout.aggregate_columns[0].column_id,
                 published.column_id
-            );
-            // Retain the MV's strict target-type rejection for grouped COUNT.
-            let (mut memo, expr, mut candidate, _) =
-                output_type_rollup_fixture_with_shape(true, policy, true, count_expression);
-            candidate.target_table.columns[2].nullable = true;
-            assert!(
-                MvRewriteRule::new(vec![candidate])
-                    .apply(&expr, &mut memo, crate::optimizer::test_optimizer_control())
-                    .unwrap()
-                    .is_empty()
             );
         }
     }

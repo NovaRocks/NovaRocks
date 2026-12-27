@@ -359,6 +359,17 @@ pub(super) fn package(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
 ) -> Arc<FragmentPackage> {
+    package_with_limit(rows, width, shape, catalog, max_dop, None)
+}
+
+pub(super) fn package_with_limit(
+    rows: &[Vec<Option<i64>>],
+    width: usize,
+    shape: &Shape,
+    catalog: &PureEngineFunctionCatalog,
+    max_dop: u32,
+    limit: Option<u64>,
+) -> Arc<FragmentPackage> {
     let types = vec![int64(true); width];
     let literal_rows = rows
         .iter()
@@ -374,7 +385,7 @@ pub(super) fn package(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    package_typed(&literal_rows, &types, shape, catalog, max_dop)
+    build_window(&literal_rows, &types, shape, catalog, max_dop, limit)
 }
 /// The SAME physical fixture author with explicit actual source types and
 /// literal values. No finished plan is cloned or relabelled; original BIGINT
@@ -386,6 +397,17 @@ pub(super) fn package_typed(
     shape: &Shape,
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
+) -> Arc<FragmentPackage> {
+    build_window(literal_rows, types, shape, catalog, max_dop, None)
+}
+
+fn build_window(
+    literal_rows: &[Vec<novarocks_functions::ConstantValue>],
+    types: &[FunctionValueType],
+    shape: &Shape,
+    catalog: &PureEngineFunctionCatalog,
+    max_dop: u32,
+    limit: Option<u64>,
 ) -> Arc<FragmentPackage> {
     let complete = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
@@ -834,10 +856,25 @@ pub(super) fn package_typed(
             }),
         )
         .unwrap();
+    let root = if let Some(count) = limit {
+        let root = NodeId::new(3);
+        builder
+            .add_limit(
+                root,
+                WINDOW,
+                Some(count),
+                0,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
+        root
+    } else {
+        WINDOW
+    };
     builder.seal_catalogue_units();
     let fragment = builder
         .finish_structure(
-            WINDOW,
+            root,
             FragmentSink::Result,
             PipelineDopDomain {
                 min: 1,
@@ -1062,7 +1099,7 @@ pub(super) fn package_typed(
     let fragment = fragment
         .with_calls_observed(frozen, &FixtureControl)
         .unwrap_or_else(|error| panic!("frozen window calls validate: {error}"));
-    let output = fragment.nodes()[&WINDOW].output.clone();
+    let output = fragment.nodes()[&root].output.clone();
     let result = ResultPort {
         fragment: fragment.id(),
         output: output.clone(),

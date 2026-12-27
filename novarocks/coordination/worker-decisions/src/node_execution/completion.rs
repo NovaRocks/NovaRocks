@@ -114,6 +114,10 @@ impl NodeExecutionCore {
             .filter(|(_, record)| !record.published.is_terminal())
             .map(|(&task, record)| (task, record.installed))
             .collect();
+        effects.push(Effect::AssignDeliverySource {
+            source: proposal.source.ok_or(CoreError::IllegalFact)?,
+            tasks: live.iter().map(|(task, _)| *task).collect(),
+        });
         if live.is_empty() {
             return self.abort(effects);
         }
@@ -167,6 +171,9 @@ impl NodeExecutionCore {
             record.output = output;
         }
         record.outcome_received = true;
+        if let Some(counters) = outcome.counters {
+            record.counters = Some(counters);
+        }
         if let Some(memory) = outcome.final_memory {
             record.resources = record.resources.with_memory_report(memory);
         }
@@ -291,6 +298,7 @@ impl NodeExecutionCore {
         self.decided.insert(
             task,
             DecidedTask {
+                filter: record.filter,
                 applied_watermarks: Some(record.domains.into_watermarks()),
                 status: record.published,
                 diagnostics: record.diagnostics,

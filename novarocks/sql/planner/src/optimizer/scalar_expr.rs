@@ -653,7 +653,7 @@ pub(crate) fn is_internal_assertion(arena: &ScalarArena, expr: ScalarId) -> bool
         || matches!(
             arena.node(expr),
             ScalarNode::FunctionCall { binding, .. }
-                if binding.function_id.as_str() == crate::functions::ASSERT_TRUE_ID
+                if crate::functions::is_assertion(binding.function_id.as_str())
         )
 }
 

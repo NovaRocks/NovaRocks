@@ -146,6 +146,12 @@ process diagnostics, the retained runtime/log directory and an exact rerun
 command. Successful scenarios explicitly stop their own process group and
 remove the generated runtime directory.
 
+## 行过滤与列掩码的显式对照
+
+`auth-g4/` 的成员均需 1FE+3BE 和私有 REST 湖。使用 `--list-declarations` 查看各自的输入和选择名。共享读写、权限错误和刷新结果以已供应的 Trino 484 为对照。物化视图在对照端使用独立的 `mv` Catalog。变更区间由两次 INSERT 生成，无需 Spark。
+
+`policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
+
 ## In CI
 
 默认场景 `query-cancel/client-abandonment` 在无数据 fixture 的真实 1FE+3BE
@@ -318,6 +324,15 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-restart-and-shutdown` 核对重启后首轮在途与发布后查询，以及休眠和响应未完时的 SIGTERM。
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
+
+### MV 聚合恢复的 OSS 环境
+
+在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
+`private-aggregate-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
+同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
+独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
+不需要启动独占 SQL 项目。未配置 OSS 的本地环境继续使用原有 Compose 服务。
 
 ### MV 刷新与条件发布
 

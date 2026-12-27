@@ -50,8 +50,8 @@ pub(crate) struct PlannedChannels {
     /// Grouping output followed by one final output per call.
     /// Empty without statistics.
     pub finish_statistics: BTreeMap<NodeId, Arc<[SlotId]>>,
-    /// Each join's planned channels. A join whose physical output is not
-    /// canonical also has one selection branch in `unions`.
+    /// Each join's planned channels. Nested loops can add a
+    /// selection branch in `unions`.
     pub joins: BTreeMap<NodeId, crate::join::PlannedJoin>,
     /// Each table function's planned channels. Its argument Project's
     /// pass-through reads are its one branch in `unions`.
@@ -217,8 +217,7 @@ fn resolve_core_with_creation<H>(
         if nodes.contains_key(&source) {
             return Err((ChannelLoweringError::Invalid("duplicate tree node")).into());
         }
-        // A join whose physical output is not its canonical output publishes
-        // it through a selection Project that directly follows the join.
+        // Only nested loops need a selection Project after the join.
         let mut join_shape = match node.kind {
             NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. } => Some(
                 crate::join::shape_join_with_creation(fragment, node, &ports, work, creation)?,
@@ -756,8 +755,7 @@ fn resolve_core_with_creation<H>(
                 finish_statistics.insert(source, statistics);
                 relation
             }
-            // A join produces its canonical output itself; a selection
-            // Project, when present, publishes the physical output.
+            // Hash joins publish their requested slots directly.
             NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. } => {
                 let shape = join_shape
                     .take()

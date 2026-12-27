@@ -380,7 +380,8 @@ fn assert_owner_stop_only_wakes_parked_driver(
     park: OwnerStopPark,
     stop_before_parking: bool,
 ) {
-    use novarocks_execution_types::{AbortCause, TaskConclusionProposal, TaskFailurePhase};
+    use crate::runtime::task_control::TaskConclusionProposal;
+    use novarocks_execution_types::{AbortCause, TaskFailurePhase};
     let state = Arc::new(RuntimeState::new(
         None,
         None,

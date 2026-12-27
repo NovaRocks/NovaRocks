@@ -69,21 +69,22 @@ use tracing::debug;
 use super::compiled_package::{
     CompiledPackageCompiler, CompiledPackageError, CompiledTaskOptions, TaskPreparationControl,
 };
+use crate::HostRejection;
 use crate::compiled_scan_binding::{CompiledScanTaskFacts, bind_compiled_scans};
 use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_writers};
 #[cfg(novarocks_dev_controls)]
 use crate::execution_fault as fault;
 use crate::query_resources::QueryResources;
+use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 use crate::root_result_writer::RootSegmentWriter;
 use crate::task_instance::project_task_instance;
 use crate::task_submission::compiled_task_sink_assignment;
+use crate::{
+    CatalogReadExecutionResolver, CatalogWriteExecutionResolver, ConnectorScanRuntime,
+    RuntimeFilterSessionResolver,
+};
 #[cfg(novarocks_dev_controls)]
 use novarocks_local_program::LocalProgram;
-use novarocks_worker::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
-use novarocks_worker::{
-    CatalogReadExecutionResolver, CatalogWriteExecutionResolver, ConnectorScanRuntime,
-    HostRejection, RuntimeFilterSessionResolver,
-};
 
 /// Everything one node execution contributes to preparing and running a task.
 ///
@@ -145,7 +146,7 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         execution: QueryExecutionId,
         task_key: UniqueId,
         expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>;
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>;
 
     /// The runtime-filter session of a task whose compiled program binds
     /// exactly `bindings`, by plan-global binding identity.
@@ -159,7 +160,7 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         execution: QueryExecutionId,
         task_key: UniqueId,
         bindings: &BTreeSet<u32>,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>;
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>;
 
     /// Where a running fragment's runtime-filter evidence goes.
     ///
@@ -172,14 +173,7 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         task_key: UniqueId,
     ) -> Arc<dyn TaskEventSink>;
 
-    /// Offers this task as the node execution's dynamic filter carrier.
-    ///
-    /// The filter participant is the node execution's, but a status version and
-    /// a retained payload are a task's, so one task has to carry the node execution's
-    /// terminal feedback to the coordinator. A required scope selects the original
-    /// installed producer task. Ordinary feedback uses the first submitted
-    /// producer of a publishing channel. A query with no filter participant
-    /// on this backend answers `false`, which is the ordinary case.
+    /// Binds only the channels assigned to this local producer task.
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,
@@ -202,14 +196,14 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         &self,
         execution: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError>;
+    ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError>;
 
     /// Binds one catalog for connector write execution inside this query.
     fn catalog_write_execution(
         &self,
         execution: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError>;
+    ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError>;
 
     /// The authorized object-store access this query's reads and writes use.
     ///
@@ -226,7 +220,7 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
 pub(crate) mod execution_job;
 
 struct PreparationInputs {
-    view: novarocks_worker::TaskPreparationView,
+    view: crate::TaskPreparationView,
     control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
     scan_sources: novarocks_worker::TaskScanSourceIssuer,
     #[cfg(novarocks_dev_controls)]
@@ -247,7 +241,7 @@ pub struct WorkerTaskExecutionHost {
     node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
     execution_runtime: Arc<ExecutionRuntime>,
-    scan_stream_host: novarocks_worker::ScanStreamHost,
+    scan_stream_host: crate::ScanStreamHost,
     /// Split delivery, keyed by execution and kernel key so a replaced attempt
     /// gets a fresh queue set and can never inherit a sequence space.
     split_queues: Arc<SplitQueueRegistry<ReceivedReadSplit>>,
@@ -329,7 +323,7 @@ struct TaskRuntime {
     split_observer: std::sync::OnceLock<Arc<dyn Fn(u32) + Send + Sync>>,
     sink_kind: FragmentSinkKind,
     /// Only retained output survives task execution.
-    root_channel: Option<Arc<novarocks_worker::root_result_channel::RootResultChannel>>,
+    root_channel: Option<Arc<crate::root_result_channel::RootResultChannel>>,
     /// The original registered preparation owner survives receiver removal and
     /// submit refusal until explicit runtime handoff or actual stopped drain.
     preparation: Arc<PreparedResources>,
@@ -411,7 +405,7 @@ struct PreparedRpcReceiver<'a> {
     runtime: Arc<TaskRuntime>,
     splits: SplitQueueRegistration<'a>,
     stop: PreparationStopGuard,
-    installation: novarocks_worker::PreparedTaskInstallation,
+    installation: crate::PreparedTaskInstallation,
     #[cfg(novarocks_dev_controls)]
     test_program: Option<Arc<LocalProgram>>,
 }
@@ -516,7 +510,7 @@ impl WorkerTaskExecutionHost {
         node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
         execution_runtime: Arc<ExecutionRuntime>,
-        scan_stream_host: novarocks_worker::ScanStreamHost,
+        scan_stream_host: crate::ScanStreamHost,
     ) -> Self {
         Self {
             queries,
@@ -565,7 +559,7 @@ impl WorkerTaskExecutionHost {
         input: TaskCreationInput,
         preparation_scope: PreparationInputs,
         register_child: impl FnOnce(Arc<PreparedResources>) -> Result<(), HostRejection>,
-    ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
+    ) -> Result<crate::PreparedTaskInstallation, HostRejection> {
         let preparation_stop = preparation_scope.view.clone();
         let identity = descriptor.identity();
         if preparation_stop.identity() != identity {
@@ -665,7 +659,7 @@ impl WorkerTaskExecutionHost {
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<
         Option<(
-            Arc<novarocks_worker::root_result_channel::RootResultChannel>,
+            Arc<crate::root_result_channel::RootResultChannel>,
             RootSegmentWriter,
         )>,
         HostRejection,
@@ -673,16 +667,15 @@ impl WorkerTaskExecutionHost {
         let Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) = sink else {
             return Ok(None);
         };
-        let channel =
-            novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
-                novarocks_execution::runtime::task::io::RootResultWriteSpec {
-                    task: identity,
-                    contract: Arc::clone(contract),
-                },
-                self.execution_runtime.sink_buffer_watermark(),
-                Some(memory),
-            )
-            .map_err(|error| execution_rejection(error.into_execution()))?;
+        let channel = crate::root_result_channel::RootResultChannel::try_open_with_memory(
+            novarocks_execution::runtime::task::io::RootResultWriteSpec {
+                task: identity,
+                contract: Arc::clone(contract),
+            },
+            self.execution_runtime.sink_buffer_watermark(),
+            Some(memory),
+        )
+        .map_err(|error| execution_rejection(error.into_execution()))?;
         // A real metadata overage keeps this attempt's original cause.
         channel
             .check_memory_limit()
@@ -895,16 +888,16 @@ impl WorkerTaskExecutionHost {
                 measurements: task_control.execution_measurements(),
                 physical_input_bytes: task_control.physical_input_bytes(),
                 runtime: &scan_runtime,
-                scan_sources: preparation_scope
-                    .scan_sources
-                    .clone()
-                    .with_task_memory(memory.binding())
-                    .map_err(|error| {
-                        memory_admission_failure_to_host(
-                            identity,
-                            crate::query_resources::TaskAdmissionError::Binding(error),
-                        )
-                    })?,
+                scan_sources: crate::scan_sources::ScanSources::new(
+                    preparation_scope.scan_sources.clone(),
+                )
+                .with_task_memory(memory.binding())
+                .map_err(|error| {
+                    memory_admission_failure_to_host(
+                        identity,
+                        crate::query_resources::TaskAdmissionError::Binding(error),
+                    )
+                })?,
                 query_options: &instance_input.query_options,
                 identity: established_query_options.identity(),
                 stop: preparation_token.clone(),
@@ -1227,7 +1220,7 @@ impl WorkerTaskExecutionHost {
             descriptor.task_key(),
             descriptor.pipeline_dop().get(),
         );
-        let installation = novarocks_worker::PreparedTaskInstallation::new(
+        let installation = crate::PreparedTaskInstallation::new(
             PreparedTaskFacts::new(sink_kind),
             root_channel.clone(),
         )?
@@ -1564,7 +1557,7 @@ impl WorkerTaskExecutionHost {
             identity,
             runtime.dynamic_filters.writer(),
         ) {
-            debug!("task {identity} carries its node execution's dynamic filter feedback");
+            debug!("task {identity} carries its assigned dynamic filter feedback");
         }
     }
 
@@ -2070,6 +2063,8 @@ pub(crate) mod tests {
     pub(in crate::worker_task_execution) mod receiver_probe;
     mod result;
     mod root_output;
+    #[cfg(novarocks_dev_controls)]
+    mod terminal_counters;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, CompositeTaskEventSink,
         EstablishedQueryOptions, PreparationStopGuard, ReceiverConstructionAborted,
@@ -2134,10 +2129,8 @@ pub(crate) mod tests {
     use prost::Message;
 
     use crate::query_resources::QueryResources;
-    use novarocks_worker::{
-        FinalNodeExecutionEvidence, HostRejection, PreparedTask, SharedFactsRequest, TaskPreparer,
-        TaskStatusRead,
-    };
+    use crate::{HostRejection, PreparedTask, TaskPreparer};
+    use novarocks_worker::{FinalNodeExecutionEvidence, SharedFactsRequest, TaskStatusRead};
 
     #[test]
     fn task_status_must_carry_progress_for_all_installed_scans() {
@@ -2392,9 +2385,7 @@ pub(crate) mod tests {
         descriptor: TaskDescriptor,
         input: TaskCreationInput,
         foreign_descriptor: Option<TaskDescriptor>,
-        assertion: impl FnOnce(&Result<novarocks_worker::PreparedTaskInstallation, HostRejection>)
-        + Send
-        + 'static,
+        assertion: impl FnOnce(&Result<crate::PreparedTaskInstallation, HostRejection>) + Send + 'static,
     ) {
         let factory = crate::worker_task_execution::tests::node_fixture::factory_from_host(
             Arc::new(AcceptingNodeExecutionHost {
@@ -2603,8 +2594,7 @@ pub(crate) mod tests {
             _execution: QueryExecutionId,
             _task_key: UniqueId,
             _expects_bindings: bool,
-        ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
-        {
+        ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
             self.filter_sessions_requested
                 .fetch_add(1, Ordering::SeqCst);
             Ok(None)
@@ -2615,29 +2605,24 @@ pub(crate) mod tests {
             _execution: QueryExecutionId,
             _task_key: UniqueId,
             bindings: &BTreeSet<u32>,
-        ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
-        {
+        ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
             self.compiled_filter_bindings
                 .lock()
                 .expect("stub compiled filter bindings")
                 .push(bindings.clone());
             if self.refuse_filter_session.swap(false, Ordering::AcqRel) {
-                return Err(
-                    novarocks_worker::RuntimeFilterContractError::invalid_contract(
-                        "injected refusal before the driver batch is built".to_string(),
-                    ),
-                );
+                return Err(crate::RuntimeFilterContractError::invalid_contract(
+                    "injected refusal before the driver batch is built".to_string(),
+                ));
             }
             // No participant is installed in this stub, so it answers exactly
             // as the real host answers a node execution that installed none.
             if bindings.is_empty() {
                 Ok(None)
             } else {
-                Err(
-                    novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
-                        "stub node execution installed no participant for {bindings:?}"
-                    )),
-                )
+                Err(crate::RuntimeFilterContractError::invalid_contract(
+                    format!("stub node execution installed no participant for {bindings:?}"),
+                ))
             }
         }
 
@@ -2688,26 +2673,20 @@ pub(crate) mod tests {
             &self,
             _execution: QueryExecutionId,
             handle: &CatalogHandle,
-        ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError>
-        {
-            Err(
-                novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                    catalog: handle.clone(),
-                },
-            )
+        ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError> {
+            Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+                catalog: handle.clone(),
+            })
         }
 
         fn catalog_write_execution(
             &self,
             _execution: QueryExecutionId,
             handle: &CatalogHandle,
-        ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError>
-        {
-            Err(
-                novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                    catalog: handle.clone(),
-                },
-            )
+        ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError> {
+            Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+                catalog: handle.clone(),
+            })
         }
 
         fn storage_resolver(
@@ -2782,8 +2761,8 @@ pub(crate) mod tests {
             facts,
             Arc::new(crate::execution_test_support::UnusedTransport),
             Arc::clone(&runtime),
-            novarocks_worker::ScanStreamHost::for_test(
-                novarocks_worker::ScanPreparationConfig::default(),
+            crate::ScanStreamHost::for_test(
+                crate::ScanPreparationConfig::default(),
                 crate::execution_test_support::test_scan_stream_runtime(),
                 memory.create_service_observation(),
             ),
@@ -2876,7 +2855,7 @@ pub(crate) mod tests {
     /// Assert the operation projection separately from the unchanged domain fact.
     /// Local source inspection must never depend on the safe wire diagnostic.
     fn assert_host_refusal_source<'a, T>(
-        refusal: &'a novarocks_worker::HostRejection,
+        refusal: &'a crate::HostRejection,
         category: TaskFailureCategory,
         expected: novarocks_execution_types::failure::FailureFact,
         safe_detail: &str,
@@ -2908,7 +2887,7 @@ pub(crate) mod tests {
         )
     }
     fn assert_protocol_refusal(
-        refusal: &novarocks_worker::HostRejection,
+        refusal: &crate::HostRejection,
         category: TaskFailureCategory,
         code: u16,
         kind: novarocks_rpc_codec::error::ProtocolErrorKind,
@@ -2928,7 +2907,7 @@ pub(crate) mod tests {
     }
 
     fn assert_backend_preparation_refusal(
-        refusal: &novarocks_worker::HostRejection,
+        refusal: &crate::HostRejection,
         reason: BackendPreparationReason,
         original_detail: &str,
     ) {
@@ -4005,6 +3984,10 @@ pub(crate) mod tests {
         >,
         reject_submit: AtomicBool,
         commit_pause: Mutex<Option<Arc<CallbackGate>>>,
+        #[cfg(novarocks_dev_controls)]
+        execution_pause: Mutex<Option<Arc<CallbackGate>>>,
+        #[cfg(novarocks_dev_controls)]
+        statistics: Mutex<BTreeMap<TaskIdentity, novarocks_worker::TaskStatisticsProducer>>,
         retire_pause: Mutex<Option<Arc<CallbackGate>>>,
         remove_pause: Mutex<Option<Arc<CallbackGate>>>,
         retired_mode: Mutex<Option<novarocks_worker::TaskIngressRetirement>>,
@@ -4020,6 +4003,10 @@ pub(crate) mod tests {
                 controls: Mutex::new(BTreeMap::new()),
                 reject_submit: AtomicBool::new(false),
                 commit_pause: Mutex::new(None),
+                #[cfg(novarocks_dev_controls)]
+                execution_pause: Mutex::default(),
+                #[cfg(novarocks_dev_controls)]
+                statistics: Mutex::default(),
                 retire_pause: Mutex::new(None),
                 remove_pause: Mutex::new(None),
                 retired_mode: Mutex::new(None),
@@ -4038,9 +4025,9 @@ pub(crate) mod tests {
     }
     struct GatedRollback {
         gate: Option<Arc<CallbackGate>>,
-        inner: Box<dyn novarocks_worker::PreparationRollback>,
+        inner: Box<dyn crate::PreparationRollback>,
     }
-    impl novarocks_worker::PreparationRollback for GatedRollback {
+    impl crate::PreparationRollback for GatedRollback {
         fn poll_rollback(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
             if let Some(gate) = self.gate.take() {
                 wait_callback_gate(&gate);
@@ -4054,18 +4041,16 @@ pub(crate) mod tests {
     }
 
     impl PreparedTask for Counted {
-        fn take_installation(&self) -> novarocks_worker::PreparedTaskInstallation {
+        fn take_installation(&self) -> crate::PreparedTaskInstallation {
             self.inner.take_installation()
         }
-        fn take_stopped(
-            &self,
-        ) -> tokio::sync::oneshot::Receiver<novarocks_worker::StoppedExecution> {
+        fn take_stopped(&self) -> tokio::sync::oneshot::Receiver<crate::StoppedExecution> {
             self.inner.take_stopped()
         }
-        fn endpoints(&self) -> Arc<dyn novarocks_worker::TaskEndpoints> {
+        fn endpoints(&self) -> Arc<dyn crate::TaskEndpoints> {
             self.inner.endpoints()
         }
-        fn start(&self) -> novarocks_worker::StartOutcome {
+        fn start(&self) -> crate::StartOutcome {
             if let Some(gate) = self.owner.commit_pause.lock().unwrap().clone() {
                 wait_callback_gate(&gate);
             }
@@ -4082,8 +4067,12 @@ pub(crate) mod tests {
         }
         fn retire_execution(
             &self,
-            stopped: novarocks_worker::StoppedExecution,
+            stopped: crate::StoppedExecution,
         ) -> novarocks_worker::ExecutionOutcome {
+            #[cfg(novarocks_dev_controls)]
+            if let Some(gate) = self.owner.execution_pause.lock().unwrap().clone() {
+                wait_callback_gate(&gate);
+            }
             self.inner.retire_execution(stopped)
         }
         fn retire_receiver(&self, mode: novarocks_worker::TaskIngressRetirement) {
@@ -4098,10 +4087,15 @@ pub(crate) mod tests {
     impl TaskPreparer for CountingHost {
         fn prepare(
             self: Arc<Self>,
-            work: novarocks_worker::PreparationWork,
+            work: crate::PreparationWork,
             stop: &novarocks_worker::StopToken,
-        ) -> Result<Arc<dyn PreparedTask>, novarocks_worker::PreparationFailure> {
+        ) -> Result<Arc<dyn PreparedTask>, crate::PreparationFailure> {
             let task = work.descriptor.identity();
+            #[cfg(novarocks_dev_controls)]
+            self.statistics
+                .lock()
+                .unwrap()
+                .insert(task, work.statistics.clone());
             self.controls
                 .lock()
                 .unwrap()
@@ -4379,14 +4373,10 @@ pub(crate) mod tests {
         fn begin_read(
             &self,
             request: &novarocks_execution_types::root_result::RootResultRead,
-        ) -> Result<novarocks_worker::WorkerRootRead, novarocks_worker::WorkerRootReadError>
-        {
-            self.node.control.begin_root_read(
-                self.node_execution,
-                novarocks_execution_types::testkit::task_operation_id(),
-                self.node.deadline(),
-                request,
-            )
+        ) -> Result<crate::WorkerRootRead, crate::WorkerRootReadError> {
+            self.node
+                .data
+                .begin_root_read(Some(self.node_execution), request)
         }
         fn abort(&self) {
             let original =
@@ -4546,10 +4536,7 @@ pub(crate) mod tests {
             ))
             .err()
             .expect("replaying a Result body must not create a Root for the Stream winner");
-        assert_eq!(
-            refused.kind(),
-            novarocks_worker::WorkerRootReadErrorKind::NoRoot
-        );
+        assert_eq!(refused.kind(), crate::WorkerRootReadErrorKind::NoRoot);
         fixture.abort();
         let until = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -4788,8 +4775,8 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 refused.channel_error(),
-                Some(novarocks_worker::root_result_channel::RootChannelError::Closed)
-            ) || (refused.kind() == novarocks_worker::WorkerRootReadErrorKind::Channel
+                Some(crate::root_result_channel::RootChannelError::Closed)
+            ) || (refused.kind() == crate::WorkerRootReadErrorKind::Channel
                 && refused.closed_frontier() == Some(0)),
             "the original seal refuses new reads without consuming the held End: {refused:?}"
         );
@@ -6201,7 +6188,7 @@ pub(crate) mod tests {
                 execution: QueryExecutionId,
                 task_key: UniqueId,
                 expects_bindings: bool,
-            ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
+            ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
             {
                 self.0
                     .runtime_filter_session(execution, task_key, expects_bindings)
@@ -6212,7 +6199,7 @@ pub(crate) mod tests {
                 execution: QueryExecutionId,
                 task_key: UniqueId,
                 bindings: &BTreeSet<u32>,
-            ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
+            ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
             {
                 self.0
                     .runtime_filter_session_for_bindings(execution, task_key, bindings)
@@ -6252,7 +6239,7 @@ pub(crate) mod tests {
                 &self,
                 _execution: QueryExecutionId,
                 handle: &CatalogHandle,
-            ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError>
+            ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError>
             {
                 let installed = self.1.clone().unwrap_or_else(
                     crate::connector_scan_test_support::test_support::installed_read_execution,
@@ -6260,11 +6247,9 @@ pub(crate) mod tests {
                 if installed.binding().catalog_handle() == handle {
                     Ok(installed)
                 } else {
-                    Err(
-                        novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                            catalog: handle.clone(),
-                        },
-                    )
+                    Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+                        catalog: handle.clone(),
+                    })
                 }
             }
 
@@ -6272,7 +6257,7 @@ pub(crate) mod tests {
                 &self,
                 execution: QueryExecutionId,
                 handle: &CatalogHandle,
-            ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError>
+            ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError>
             {
                 self.0.catalog_write_execution(execution, handle)
             }
@@ -6295,8 +6280,8 @@ pub(crate) mod tests {
                 facts,
                 Arc::new(crate::execution_test_support::UnusedTransport),
                 Arc::clone(&runtime),
-                novarocks_worker::ScanStreamHost::for_test(
-                    novarocks_worker::ScanPreparationConfig::default(),
+                crate::ScanStreamHost::for_test(
+                    crate::ScanPreparationConfig::default(),
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
                 ),
@@ -6678,7 +6663,7 @@ pub(crate) mod tests {
                 execution: QueryExecutionId,
                 task_key: UniqueId,
                 expects_bindings: bool,
-            ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
+            ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
             {
                 self.stub
                     .runtime_filter_session(execution, task_key, expects_bindings)
@@ -6689,7 +6674,7 @@ pub(crate) mod tests {
                 execution: QueryExecutionId,
                 task_key: UniqueId,
                 bindings: &BTreeSet<u32>,
-            ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
+            ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
             {
                 self.stub
                     .runtime_filter_session_for_bindings(execution, task_key, bindings)
@@ -6729,7 +6714,7 @@ pub(crate) mod tests {
                 &self,
                 execution: QueryExecutionId,
                 handle: &CatalogHandle,
-            ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError>
+            ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError>
             {
                 self.stub.catalog_read_execution(execution, handle)
             }
@@ -6738,7 +6723,7 @@ pub(crate) mod tests {
                 &self,
                 execution: QueryExecutionId,
                 handle: &CatalogHandle,
-            ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError>
+            ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError>
             {
                 let leased = crate::connector_write_test_support::test_write_catalog_handle();
                 match &self.execution {
@@ -6770,8 +6755,8 @@ pub(crate) mod tests {
                 facts,
                 Arc::new(crate::execution_test_support::UnusedTransport),
                 Arc::clone(&runtime),
-                novarocks_worker::ScanStreamHost::for_test(
-                    novarocks_worker::ScanPreparationConfig::default(),
+                crate::ScanStreamHost::for_test(
+                    crate::ScanPreparationConfig::default(),
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
                 ),
@@ -6884,9 +6869,7 @@ pub(crate) mod tests {
                 move |result| {
                     let rejection = result.as_ref().expect_err("an unleased writer is refused");
                     use novarocks_execution_types::failure::{FailureClass, domain};
-                    let author = assert_host_refusal_source::<
-                        novarocks_worker::CatalogExecutionAccessError,
-                    >(
+                    let author = assert_host_refusal_source::<crate::CatalogExecutionAccessError>(
                         rejection,
                         TaskFailureCategory::Protocol,
                         expected_refusal_fact(FailureClass::Dependency, domain::WORKER, 140),
@@ -6894,7 +6877,7 @@ pub(crate) mod tests {
                     );
                     assert_eq!(
                         author,
-                        &novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
+                        &crate::CatalogExecutionAccessError::LeaseUnavailable {
                             catalog: crate::connector_write_test_support::test_write_catalog_handle(
                             ),
                         }

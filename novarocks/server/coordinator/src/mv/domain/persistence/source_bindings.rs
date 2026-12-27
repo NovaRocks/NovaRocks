@@ -105,6 +105,7 @@ pub(crate) struct MvNestedViewObservation {
     pub(crate) snapshot: Option<i64>,
     pub(crate) publication_snapshot: Option<i64>,
     pub(crate) publication_version: Option<i32>,
+    pub(crate) policy_applied: bool,
     /// None means this read selected a publication without checking its sources.
     pub(crate) sources_exact: Option<bool>,
     pub(crate) original_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -118,6 +119,7 @@ impl MvNestedViewObservation {
             && self.snapshot == other.snapshot
             && self.publication_snapshot == other.publication_snapshot
             && self.publication_version == other.publication_version
+            && self.policy_applied == other.policy_applied
             && self
                 .sources_exact
                 .zip(other.sources_exact)
@@ -158,6 +160,7 @@ pub(crate) fn observe_mv_view_binding(
     let mut revisions = BTreeMap::new();
     let mut schemas = BTreeMap::new();
     let mut observed_paths = ObservedFieldPaths::new();
+    let mut inherited_policy = false;
     for relation in sql_facts.relation_occurrences() {
         let occurrence_id = relation.occurrence_id().get();
         if relation.read_selection() != SqlMvReadSelection::Current {
@@ -263,6 +266,7 @@ pub(crate) fn observe_mv_view_binding(
             {
                 return Err(upstream_unavailable(&qualified));
             }
+            inherited_policy |= upstream.policy_applied;
             dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
             view_sources.push((
                 view_source_name(&upstream.public_identity, upstream.version.uuid),
@@ -398,12 +402,13 @@ pub(crate) fn observe_mv_view_binding(
                 .collect::<Result<_, _>>()
         })
         .transpose()?;
-    let view = bind_field_uses(
+    let mut view = bind_field_uses(
         view_input.target,
         sql_facts.field_uses(),
         &observed_paths,
         &context,
     )?;
+    view.policy_applied = inherited_policy;
     Ok(MvObservedBinding {
         relations,
         document: BindingDocument {
@@ -419,6 +424,96 @@ pub(crate) fn observe_mv_view_binding(
         replacement_output_sources,
         schemas,
     })
+}
+
+/// Only the policy expression's reads go into the private publication. The
+/// protected row itself is already represented by its definition occurrence.
+pub(crate) fn policy_sources(
+    policy: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
+    bindings: &QueryTableBindingStore,
+) -> Result<
+    (
+        Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+        novarocks_mv::persistence::codec::keyed::PolicyFreshness,
+    ),
+    MvApplicationError,
+> {
+    use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorMvSourceState};
+    use novarocks_mv::persistence::codec::keyed::PolicyFreshness;
+    let mut sources = std::collections::BTreeSet::new();
+    let mut unversioned = policy.unversioned;
+    for view in &policy.views {
+        if let Some((uuid, version_id)) = view.iceberg_version() {
+            sources.insert(ConnectorMvSourceState::View {
+                source: view_source_name(view.identity(), uuid),
+                version_id,
+            });
+        } else {
+            unversioned = true;
+        }
+    }
+    let nested = bindings.mv_nested_view_reads();
+    for id in &policy.bindings {
+        let binding = bindings.binding(*id).map_err(invalid)?;
+        let (Some(metadata), Some(scan)) =
+            (&binding.source_metadata, &binding.scan_materialization)
+        else {
+            unversioned = true;
+            continue;
+        };
+        let revision = match scan
+            .planning_pin
+            .binding()
+            .metadata()
+            .exact_semantic_revision(&metadata.table, scan.selector)
+        {
+            Ok(revision) => revision,
+            Err(error)
+                if error.kind() == novarocks_connector_types::ConnectorErrorKind::Unsupported =>
+            {
+                unversioned = true;
+                continue;
+            }
+            Err(error) => return Err(connector(error, "observe policy input revision")),
+        };
+        let Some(ConnectorCanonicalReadPoint::Snapshot(snapshot_id)) =
+            revision.canonical_read_point()
+        else {
+            unversioned = true;
+            continue;
+        };
+        let Ok(uuid) = novarocks_mv::persistence::publication_facts::iceberg_source_uuid(
+            revision.object_identity().value(),
+        ) else {
+            unversioned = true;
+            continue;
+        };
+        if let Some(view) = nested.get(id) {
+            sources.insert(ConnectorMvSourceState::View {
+                source: view_source_name(&view.public_identity, view.version.uuid),
+                version_id: view.version.version_id,
+            });
+        }
+        sources.insert(ConnectorMvSourceState::Table {
+            source: ConnectorMvSourceName {
+                catalog: metadata.identity.catalog_name.as_str().to_owned(),
+                namespace: vec![metadata.identity.namespace.to_string()],
+                name: metadata.identity.table.to_string(),
+                uuid,
+            },
+            snapshot_id,
+            reference: (scan.selector == ConnectorReadSelector::Current || nested.contains_key(id))
+                .then(|| "main".to_owned()),
+        });
+    }
+    let freshness = if policy.non_deterministic {
+        PolicyFreshness::NonDeterministic
+    } else if unversioned {
+        PolicyFreshness::Unversioned
+    } else {
+        PolicyFreshness::Comparable
+    };
+    Ok((sources.into_iter().collect(), freshness))
 }
 
 fn view_source_name(

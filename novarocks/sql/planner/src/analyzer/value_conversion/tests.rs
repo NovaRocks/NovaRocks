@@ -98,6 +98,7 @@ fn hyperloglog_and_qdigest_require_explicit_binary_casts() {
         (Sketch::QDigestReal, Type::QDigestReal),
         (Sketch::QDigestDouble, Type::QDigestDouble),
         (Sketch::TDigest, Type::TDigest),
+        (Sketch::SetDigest, Type::SetDigest),
     ];
     let nominal =
         |domain| FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap();
@@ -137,7 +138,24 @@ fn hyperloglog_and_qdigest_require_explicit_binary_casts() {
             let identity = cast(converted.clone(), sketch.clone(), mode).unwrap();
             assert_eq!(identity.value_type, converted.value_type);
             for (_, other) in domains {
-                if other != ty {
+                if ty == Type::SetDigest && other == Type::HyperLogLog {
+                    let extracted = cast(converted.clone(), nominal(other), mode).unwrap();
+                    let ExprKind::FunctionCall { binding, .. } = &extracted.kind else {
+                        panic!("expected selected extraction");
+                    };
+                    let op = if mode == Try {
+                        Conversion::TrySetDigestToHll
+                    } else {
+                        Conversion::SetDigestToHll
+                    };
+                    assert_eq!(
+                        binding.resolved().selected.overload,
+                        ExactPattern::Conversion(op).identity().unwrap()
+                    );
+                    for purpose in [Implicit, StoreAssignment] {
+                        assert!(cast(converted.clone(), nominal(other), purpose).is_err());
+                    }
+                } else if other != ty {
                     assert!(cast(converted.clone(), nominal(other), mode).is_err());
                 }
             }

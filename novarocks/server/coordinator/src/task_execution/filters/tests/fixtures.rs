@@ -19,22 +19,20 @@
 
 use super::super::*;
 use crate::{
-    query_execution::{artifact::FragmentId, split_assignment::ScanNodeKey},
+    query_execution::artifact::FragmentId,
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_result_transport::TaskReadGrace,
         task_transport::tests::Loopback,
     },
-    runtime_filter::{
-        feedback::InitialSplitFeedbackWait,
-        install_encoder::{
-            CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
-            CoordinatorRuntimeFilterFeedbackPublisherOwner,
-            CoordinatorRuntimeFilterFeedbackPublisherSlot,
-            CoordinatorRuntimeFilterFeedbackScanBinding,
-            CoordinatorRuntimeFilterFeedbackWaitEligibility,
-        },
+    runtime_filter::install_encoder::{
+        CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
+        CoordinatorRuntimeFilterFeedbackPublisherOwner,
+        CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
+        CoordinatorRuntimeFilterFeedbackWaitEligibility,
     },
 };
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
 use novarocks_execution::runtime_filter::{
     contribution::{MembershipValues, ValueDomainDelta},
     feedback_domain::RuntimeFilterFeedbackDomain,
@@ -44,6 +42,7 @@ use novarocks_proto::{
     filter,
     novarocks::{FetchTaskDynamicFiltersResponse, TaskDynamicFilterDomain},
 };
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 pub(super) const PUMP: PayloadRef = PayloadRef(NonZeroU64::MIN);
@@ -83,11 +82,12 @@ impl Fixture {
                 channel_id: 7,
                 contract_digest: [9; 32],
                 max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    task_key: novarocks_cluster_types::UniqueId::new(5, 7),
                     participant_id: 5,
                     worker_process_id: process,
                     owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                }],
+                },
                 scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                     fragment_id: 2,
                     plan_node_id: 17,
@@ -96,13 +96,13 @@ impl Fixture {
                 }],
                 content_demand: false,
                 required_scope_scans: Default::default(),
-                required_scope_task_key: None,
+
                 wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
         ])
         .unwrap();
         let feedback = RuntimeFilterFeedbackState::new(execution, declaration).unwrap();
-        let filters = DynamicFilters::new(
+        let filters = bind(
             PUMP,
             Arc::new(transport),
             Arc::new(feedback),
@@ -139,12 +139,23 @@ impl Fixture {
 
     pub(super) fn waiting(&self) -> bool {
         self.filters
+            .owner()
             .feedback
             .initial_split_feedback_wait(ScanNodeKey::new(FragmentId::from(2u32), 17), [7])
             == InitialSplitFeedbackWait::Pending
     }
 
     pub(super) fn provide(&self, version: u64, payloads: Vec<Vec<u8>>) -> FilterResult {
+        self.provide_for(self.task, REQUEST, version, payloads)
+    }
+
+    pub(super) fn provide_for(
+        &self,
+        task: TaskIdentity,
+        request: AttemptRequestToken,
+        version: u64,
+        payloads: Vec<Vec<u8>>,
+    ) -> FilterResult {
         let domains = payloads
             .into_iter()
             .enumerate()
@@ -163,17 +174,14 @@ impl Fixture {
             .collect();
         let result = novarocks_coordinator_rpc::reads::decode_dynamic_filter_response(
             "test worker",
-            self.task,
+            task,
             FetchTaskDynamicFiltersResponse {
-                identity: Some(novarocks_rpc_codec::identity::encode_task_identity(
-                    self.task,
-                )),
+                identity: Some(novarocks_rpc_codec::identity::encode_task_identity(task)),
                 version,
                 domains,
             },
         );
-        self.filters
-            .read_result(READ, REQUEST, self.task, PAYLOAD, result)
+        self.filters.provide(READ, request, task, PAYLOAD, result)
     }
 }
 
@@ -182,3 +190,4 @@ pub(super) fn exact() -> Vec<u8> {
         .encode(64 * 1024)
         .unwrap()
 }
+use novarocks_coordination::split::supply::InitialSplitFeedbackWait;

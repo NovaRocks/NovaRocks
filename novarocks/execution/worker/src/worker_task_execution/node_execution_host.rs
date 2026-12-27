@@ -39,12 +39,14 @@
 //! `active` predicate of an in-flight install, so holding both would invert the
 //! order and deadlock.
 
+use std::collections::BTreeMap;
+
 use crate::runtime_filter_sender::RuntimeFilterLaunch;
 
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::node_execution_resources::NodeExecutionResources;
 use novarocks_worker::{FilterSenders, SharedHostFactory};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
 use std::sync::{
@@ -69,7 +71,11 @@ use super::catalog_authority::{
     self, CatalogAuthority, CatalogAuthorityFailure, CatalogInstallation,
 };
 use super::execution_host::EstablishedQueryOptions;
+use crate::RuntimeFilterContractError;
+use crate::runtime_filter::domain::BackendParticipantIdentity;
+use crate::runtime_filter::domain::WorkerCoordinatorFeedbackSink;
 use crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority;
+use crate::{HostRejection, NodeExecutionCredentialSlot};
 use crate::{
     runtime_filter_feedback::TaskRuntimeFilterFeedbackEgress,
     runtime_filter_install::{
@@ -83,14 +89,10 @@ use crate::{
         credential_material, query_options, runtime_filter_install, sealed_runtime_filter_evidence,
     },
 };
-use novarocks_worker::RuntimeFilterContractError;
-use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
-use novarocks_worker::runtime_filter::domain::WorkerCoordinatorFeedbackSink;
 use novarocks_worker::{
     CatalogManager, CatalogManagerError, CatalogPruneResult,
-    ConnectorExecutionRoleBindingFactorySet, FinalNodeExecutionEvidence, HostRejection,
-    NodeExecutionCredentialSlot, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
-    SharedFactsRequest,
+    ConnectorExecutionRoleBindingFactorySet, FinalNodeExecutionEvidence, NodeExecutionHostInstance,
+    NodeExecutionMaterializationControl, SharedFactsRequest,
 };
 
 /// The BE-local catalog lease owner. It receives an already wire-valid,
@@ -126,13 +128,8 @@ struct NodeExecutionFacts {
     /// `None` either because the query installs no runtime filter on this
     /// backend, or because the side that tore the node execution down already took it.
     participant: Option<Arc<RuntimeFilterParticipant>>,
-    /// The one task carrying this node execution's terminal filter feedback to the
-    /// coordinator, and the only strong reference to that sink.
-    ///
-    /// The participant holds it weakly, so this is what keeps it alive. Taking
-    /// it at tear-down is what makes a released node execution stop publishing rather
-    /// than keep a status reporter reachable from a background publisher.
-    feedback: Option<Arc<TaskRuntimeFilterFeedbackEgress>>,
+    /// Sessions hold weak sinks. Releasing the execution drops all task publishers.
+    feedback: BTreeMap<UniqueId, Arc<TaskRuntimeFilterFeedbackEgress>>,
 }
 
 /// Everything one node execution installed on this backend.
@@ -195,6 +192,14 @@ impl InstalledNodeExecution {
         }
     }
 
+    fn participant(&self) -> Option<Arc<RuntimeFilterParticipant>> {
+        self.facts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .participant
+            .clone()
+    }
+
     fn is_released(&self) -> bool {
         self.facts
             .lock()
@@ -203,56 +208,38 @@ impl InstalledNodeExecution {
     }
 }
 
-/// Every node execution this host has installed facts for, under both addresses.
-///
-/// A node execution is named by its full reference, but a running task can only
-/// name the query execution it belongs to. The owner fences one live node execution
-/// reference per execution id, so the second index is exact rather than a
-/// heuristic — and keeping it here means a task-side lookup is one map probe
-/// instead of a scan over every live query.
+/// The registry entry owns one lightweight slot. Shared materialization fills
+/// it once and the final instance reference removes the released contents.
 #[derive(Default)]
-struct HostNodeExecutions {
-    by_reference: BTreeMap<NodeExecutionRef, Arc<InstalledNodeExecution>>,
-    by_execution: BTreeMap<QueryExecutionId, NodeExecutionRef>,
+pub(crate) struct NodeSlot(Mutex<Option<Arc<InstalledNodeExecution>>>);
+impl NodeSlot {
+    fn get(&self) -> Option<Arc<InstalledNodeExecution>> {
+        self.0.lock().expect("node installation").clone()
+    }
 }
 
-impl HostNodeExecutions {
-    fn insert(&mut self, node_execution: NodeExecutionRef, installed: Arc<InstalledNodeExecution>) {
-        self.by_reference.insert(node_execution, installed);
-        self.by_execution
-            .insert(node_execution.query_execution_id(), node_execution);
-    }
-
-    fn remove(&mut self, node_execution: NodeExecutionRef) -> Option<Arc<InstalledNodeExecution>> {
-        let installed = self.by_reference.remove(&node_execution);
-        // Only if this exact reference still owns the execution id: a later
-        // node execution must not lose its index because an older one was reclaimed.
-        if self.by_execution.get(&node_execution.query_execution_id()) == Some(&node_execution) {
-            self.by_execution
-                .remove(&node_execution.query_execution_id());
-        }
-        installed
-    }
-
-    /// Removes a record only while it is still the one the caller installed.
-    ///
-    /// An unwinding `materialize` must not evict whatever took its place.
-    fn remove_if_same(
-        &mut self,
-        node_execution: NodeExecutionRef,
-        installed: &Arc<InstalledNodeExecution>,
-    ) {
-        if self
-            .by_reference
-            .get(&node_execution)
-            .is_some_and(|current| Arc::ptr_eq(current, installed))
-        {
-            self.remove(node_execution);
+enum Lookup {
+    Worker(novarocks_worker::WorkerDataRoutes<crate::NodeData>),
+    #[cfg(test)]
+    Fixture(tests::IsolatedNodes),
+}
+impl Lookup {
+    fn execution(&self, id: QueryExecutionId) -> Option<Arc<crate::NodeData>> {
+        match self {
+            Self::Worker(routes) => routes.execution(id),
+            #[cfg(test)]
+            Self::Fixture(nodes) => nodes
+                .all()
+                .into_iter()
+                .find(|data| data.node.query_execution_id() == id),
         }
     }
-
-    fn get(&self, node_execution: NodeExecutionRef) -> Option<&Arc<InstalledNodeExecution>> {
-        self.by_reference.get(&node_execution)
+    fn nodes(&self) -> Vec<Arc<crate::NodeData>> {
+        match self {
+            Self::Worker(routes) => routes.nodes(),
+            #[cfg(test)]
+            Self::Fixture(nodes) => nodes.all(),
+        }
     }
 }
 
@@ -265,7 +252,7 @@ pub struct WorkerNodeExecutionHost {
     execution_role_binding_factories: Arc<ConnectorExecutionRoleBindingFactorySet>,
     runtime_filter_installer: Arc<RuntimeFilterParticipantInstaller>,
     catalog_install_runtime: tokio::runtime::Handle,
-    node_executions: Mutex<HostNodeExecutions>,
+    lookup: std::sync::OnceLock<Lookup>,
     catalog_metrics_publish: Mutex<()>,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
@@ -290,15 +277,17 @@ impl fmt::Debug for WorkerNodeExecutionHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Only the count. Naming a node execution's credential slot here would put a
         // secret one derived `Debug` away, and the slot redacts itself anyway.
-        let node_executions = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         formatter
             .debug_struct("WorkerNodeExecutionHost")
             .field(
                 "installed_node_executions",
-                &node_executions.by_reference.len(),
+                &self.lookup.get().map(|lookup| {
+                    lookup
+                        .nodes()
+                        .iter()
+                        .filter(|data| data.slot.get().is_some())
+                        .count()
+                }),
             )
             .field("material", &"[REDACTED]")
             .finish()
@@ -313,6 +302,32 @@ pub struct QueryExecutionResourceSnapshot {
 }
 
 impl WorkerNodeExecutionHost {
+    /// Installed by the role before opening admission or publishing readiness.
+    pub fn bind_routes(&self, routes: novarocks_worker::WorkerDataRoutes<crate::NodeData>) {
+        assert!(
+            self.lookup.set(Lookup::Worker(routes)).is_ok(),
+            "node directory already bound"
+        );
+    }
+    fn directory(&self) -> &Lookup {
+        self.lookup
+            .get()
+            .expect("Worker directory bound before service")
+    }
+    fn lookup(&self, node: NodeExecutionRef) -> Option<Arc<InstalledNodeExecution>> {
+        self.directory()
+            .execution(node.query_execution_id())
+            .filter(|data| data.node == node)?
+            .slot
+            .get()
+    }
+    fn live(&self, execution: QueryExecutionId) -> Option<Arc<InstalledNodeExecution>> {
+        self.directory()
+            .execution(execution)?
+            .slot
+            .get()
+            .filter(|installed| !installed.is_released())
+    }
     pub fn shorten_query_deadline(
         &self,
         node_execution: NodeExecutionRef,
@@ -337,12 +352,13 @@ impl WorkerNodeExecutionHost {
     }
 
     pub fn query_resource_snapshot(&self) -> QueryExecutionResourceSnapshot {
-        let records = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         let mut snapshot = QueryExecutionResourceSnapshot::default();
-        for installed in records.by_reference.values() {
+        for installed in self
+            .directory()
+            .nodes()
+            .into_iter()
+            .filter_map(|data| data.slot.get())
+        {
             let context = installed
                 .node_execution_resources
                 .lock()
@@ -373,7 +389,7 @@ impl WorkerNodeExecutionHost {
             execution_role_binding_factories,
             runtime_filter_installer,
             catalog_install_runtime,
-            node_executions: Mutex::new(HostNodeExecutions::default()),
+            lookup: std::sync::OnceLock::new(),
             catalog_metrics_publish: Mutex::new(()),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
@@ -435,12 +451,7 @@ impl WorkerNodeExecutionHost {
         &self,
         node_execution: NodeExecutionRef,
     ) -> Option<Arc<dyn ConnectorStorageResolver>> {
-        let installed = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(node_execution)
-            .map(Arc::clone)?;
+        let installed = self.lookup(node_execution)?;
         if installed.is_released() {
             return None;
         }
@@ -456,17 +467,7 @@ impl WorkerNodeExecutionHost {
         &self,
         execution: QueryExecutionId,
     ) -> Option<Arc<RuntimeFilterParticipant>> {
-        let node_execution = self.node_execution_for_execution(execution)?;
-        let node_executions = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let installed = node_executions.get(node_execution)?;
-        let facts = installed
-            .facts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        facts.participant.clone()
+        self.live(execution)?.participant()
     }
 
     /// The participant this host installed for the exact attempt.
@@ -483,57 +484,41 @@ impl WorkerNodeExecutionHost {
     /// consumer waits out its whole wait cap before scanning unfiltered.
     pub(crate) fn claim_runtime_filter_participant(
         &self,
-        participant: novarocks_worker::runtime_filter::domain::BackendParticipantIdentity,
+        participant: crate::runtime_filter::domain::BackendParticipantIdentity,
     ) -> Option<Arc<RuntimeFilterParticipant>> {
-        let execution = {
-            let node_executions = self
-                .node_executions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            node_executions
-                .by_execution
-                .keys()
-                .copied()
-                .find(|execution| {
-                    execution.query_id().high() == participant.query_id().high()
-                        && execution.query_id().low() == participant.query_id().low()
-                        && execution.attempt_id().get() == participant.deployment_epoch()
-                })?
-        };
+        use novarocks_execution_types::{AttemptId, QueryId};
+        let execution = QueryExecutionId::new(
+            QueryId::new(participant.query_id().high(), participant.query_id().low()),
+            AttemptId::new(participant.deployment_epoch()).ok()?,
+        )
+        .ok()?;
         self.participant_for_execution(execution)
     }
 
-    /// Which task carries this node execution's dynamic filter feedback.
-    ///
-    /// This is the supply observable of the backend half of that loop: a sink
-    /// that is built and never installed answers `None` here, and no test of
-    /// the sink itself can see that.
-    pub fn feedback_carrier(&self, execution: QueryExecutionId) -> Option<TaskIdentity> {
-        let node_execution = self.node_execution_for_execution(execution)?;
-        let node_executions = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let installed = node_executions.get(node_execution)?;
+    /// Return the feedback carrier installed for this task.
+    pub fn feedback_carrier(
+        &self,
+        execution: QueryExecutionId,
+        task_key: UniqueId,
+    ) -> Option<TaskIdentity> {
+        let installed = self.live(execution)?;
         let facts = installed
             .facts
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        facts.feedback.as_ref().map(|sink| sink.as_ref().carrier())
+        facts
+            .feedback
+            .get(&task_key)
+            .map(|sink| sink.as_ref().carrier())
     }
 
-    pub fn node_execution_for_execution(
+    #[cfg(test)]
+    fn node_execution_for_execution(
         &self,
         execution: QueryExecutionId,
     ) -> Option<NodeExecutionRef> {
-        let node_executions = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let node_execution = *node_executions.by_execution.get(&execution)?;
-        // A capability-owned released row still fences successor allocation,
-        // but it is no longer a task-visible installed NodeExecution.
-        (!node_executions.get(node_execution)?.is_released()).then_some(node_execution)
+        let data = self.directory().execution(execution)?;
+        (!data.slot.get()?.is_released()).then_some(data.node)
     }
 
     /// Observe the exact node execution's facts without holding the registry lock.
@@ -544,17 +529,9 @@ impl WorkerNodeExecutionHost {
         &self,
         node_execution: NodeExecutionRef,
     ) -> Result<Arc<InstalledNodeExecution>, HostRejection> {
-        let installed = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(node_execution)
-            .map(Arc::clone)
-            .ok_or_else(|| {
-                node_execution_facts_rejection(NodeExecutionFactsFailure::Unavailable(
-                    node_execution,
-                ))
-            })?;
+        let installed = self.lookup(node_execution).ok_or_else(|| {
+            node_execution_facts_rejection(NodeExecutionFactsFailure::Unavailable(node_execution))
+        })?;
         if installed.is_released() {
             return Err(node_execution_facts_rejection(
                 NodeExecutionFactsFailure::Released,
@@ -587,7 +564,7 @@ impl WorkerNodeExecutionHost {
             // Dropped with the participant: it is the only strong reference to
             // the feedback sink, so releasing the node execution is what makes a late
             // publication find nothing to publish through.
-            facts.feedback = None;
+            facts.feedback.clear();
             facts.participant.take()
         };
         if let Some(participant) = participant {
@@ -1033,13 +1010,18 @@ impl WorkerNodeExecutionHost {
                     properties,
                     || !stopped() && !installed.is_released(),
                     move |properties| {
-                        factories
-                            .bind(
-                                properties,
-                                #[cfg(novarocks_dev_controls)]
-                                observation.clone(),
-                            )
-                            .map_err(CatalogManagerError::from_materialization)
+                        let binding = factories
+                            .bind(properties)
+                            .map_err(CatalogManagerError::from_materialization)?;
+                        #[cfg(novarocks_dev_controls)]
+                        if let Some(observer) = &observation {
+                            observer.observe(&format!(
+                                "{} catalog={:?}",
+                                novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED,
+                                properties.handle()
+                            ));
+                        }
+                        Ok(binding)
                     },
                 )
                 .map_err(|error| catalog_rejection(installed, error))?;
@@ -1051,6 +1033,7 @@ impl WorkerNodeExecutionHost {
 /// The one admitted NodeExecution incarnation. Directory retention follows this
 /// capability, including every actual in-flight call clone held by its owner.
 struct RpcNodeExecutionInstance {
+    data: Arc<crate::NodeData>,
     host: Arc<WorkerNodeExecutionHost>,
     node_execution: NodeExecutionRef,
     installed: Arc<InstalledNodeExecution>,
@@ -1060,39 +1043,62 @@ struct RpcNodeExecutionInstance {
     release_completed: AtomicBool,
 }
 
-impl SharedHostFactory for WorkerNodeExecutionHost {
+struct SharedInstallation {
+    host: Arc<WorkerNodeExecutionHost>,
+    data: Arc<crate::NodeData>,
+}
+
+impl WorkerNodeExecutionHost {
+    pub fn services(
+        self: &Arc<Self>,
+        node: NodeExecutionRef,
+        bind: impl FnOnce(Arc<dyn TaskNodeExecutionFacts>) -> Arc<dyn crate::TaskPreparer>,
+    ) -> novarocks_worker::NodeServices<crate::NodeData> {
+        let data = crate::NodeData::new(node);
+        let shared = Arc::new(SharedInstallation {
+            host: self.clone(),
+            data: data.clone(),
+        });
+        let preparer = bind(shared.clone());
+        novarocks_worker::NodeServices {
+            shared,
+            jobs: Arc::new(crate::WorkerTaskJobs::new(preparer, data.clone())),
+            data,
+        }
+    }
+}
+impl SharedHostFactory for SharedInstallation {
     fn create(
         self: Arc<Self>,
+        node: NodeExecutionRef,
+        senders: FilterSenders,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, novarocks_worker::NodeRejection> {
+        Ok(self
+            .host
+            .clone()
+            .install_instance(self.data.clone(), node, senders)?)
+    }
+}
+impl WorkerNodeExecutionHost {
+    fn install_instance(
+        self: Arc<Self>,
+        data: Arc<crate::NodeData>,
         node_execution: NodeExecutionRef,
         senders: FilterSenders,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
-        let installed = {
-            let mut node_executions = self
-                .node_executions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if node_executions.get(node_execution).is_some() {
+    ) -> Result<Arc<RpcNodeExecutionInstance>, HostRejection> {
+        let installed = Arc::new(InstalledNodeExecution::establishing());
+        {
+            let mut slot = data.slot.0.lock().expect("node installation");
+            if slot.is_some() {
                 return Err(node_execution_facts_rejection(
                     NodeExecutionFactsFailure::AlreadyMaterialized,
                 ));
             }
-            if node_executions
-                .by_execution
-                .contains_key(&node_execution.query_execution_id())
-            {
-                return Err(node_execution_facts_rejection(
-                    NodeExecutionFactsFailure::ExecutionAlreadyInstalled(
-                        node_execution.query_execution_id(),
-                    ),
-                ));
-            }
-
-            let installed = Arc::new(InstalledNodeExecution::establishing());
-            node_executions.insert(node_execution, Arc::clone(&installed));
-            installed
-        };
+            *slot = Some(installed.clone());
+        }
         Ok(Arc::new(RpcNodeExecutionInstance {
             host: self,
+            data,
             node_execution,
             installed,
             senders,
@@ -1112,56 +1118,9 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
         &self,
         request: SharedFactsRequest<'_>,
         control: &dyn NodeExecutionMaterializationControl,
-    ) -> Result<(), HostRejection> {
-        if request.node_execution() != self.node_execution {
-            return Err(node_execution_facts_rejection(
-                NodeExecutionFactsFailure::WrongInstanceNodeExecution {
-                    expected: self.node_execution,
-                    actual: request.node_execution(),
-                },
-            ));
-        }
-        self.host.still_establishing(&self.installed)?;
-        if self.materialization_started.swap(true, Ordering::AcqRel) {
-            return Err(node_execution_facts_rejection(
-                NodeExecutionFactsFailure::AlreadyMaterialized,
-            ));
-        }
-        let result = (|| {
-            if control.is_stopped() {
-                return Err(cancelled_establish());
-            }
-            let options_fingerprint = request.query_options().fingerprint();
-            let catalogs = CatalogInstallation::decode(
-                request.catalog_binding().as_ref(),
-                self.host.catalog_management_mode,
-            )?;
-            let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
-            let mut options = query_options(request.query_options().as_ref())?;
-            options.query_deadline = request
-                .query_deadline()
-                .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
-            let material = credential_material(request.initial_credential())?;
-            self.host.still_establishing(&self.installed)?;
-            self.host.install_shared_facts(
-                self,
-                catalogs,
-                contribution,
-                EstablishedQueryOptions::new(
-                    Arc::new(options),
-                    options_fingerprint,
-                    request.identity().clone(),
-                ),
-                material,
-                &|| control.is_stopped(),
-            )
-        })();
-        // The scoped owner retains partially installed resources through
-        // sender join and Root drain, even when materialization failed.
-
-        result
+    ) -> Result<(), novarocks_worker::NodeRejection> {
+        self.install_facts(request, control).map_err(Into::into)
     }
-
     fn seal_runtime_filter_evidence(&self) -> FinalNodeExecutionEvidence {
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.host.test_controls {
@@ -1230,21 +1189,74 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
     fn advance_shared_domain(
         &self,
         domain: &NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
+    ) -> Result<(), novarocks_worker::NodeRejection> {
         self.host
             .apply_shared_domain(self.node_execution, &self.installed, &self.senders, domain)
+            .map_err(Into::into)
     }
 }
 
+impl RpcNodeExecutionInstance {
+    fn install_facts(
+        &self,
+        request: SharedFactsRequest<'_>,
+        control: &dyn NodeExecutionMaterializationControl,
+    ) -> Result<(), HostRejection> {
+        if request.node_execution() != self.node_execution {
+            return Err(node_execution_facts_rejection(
+                NodeExecutionFactsFailure::WrongInstanceNodeExecution {
+                    expected: self.node_execution,
+                    actual: request.node_execution(),
+                },
+            ));
+        }
+        self.host.still_establishing(&self.installed)?;
+        if self.materialization_started.swap(true, Ordering::AcqRel) {
+            return Err(node_execution_facts_rejection(
+                NodeExecutionFactsFailure::AlreadyMaterialized,
+            ));
+        }
+        let result = (|| {
+            if control.is_stopped() {
+                return Err(cancelled_establish());
+            }
+            let options_fingerprint = request.query_options().fingerprint();
+            let catalogs = CatalogInstallation::decode(
+                request.catalog_binding().as_ref(),
+                self.host.catalog_management_mode,
+            )?;
+            let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
+            let mut options = query_options(request.query_options().as_ref())?;
+            options.query_deadline = request
+                .query_deadline()
+                .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
+            let material = credential_material(request.initial_credential())?;
+            self.host.still_establishing(&self.installed)?;
+            self.host.install_shared_facts(
+                self,
+                catalogs,
+                contribution,
+                EstablishedQueryOptions::new(
+                    Arc::new(options),
+                    options_fingerprint,
+                    request.identity().clone(),
+                ),
+                material,
+                &|| control.is_stopped(),
+            )
+        })();
+        // The scoped owner retains partially installed resources through
+        // sender join and Root drain, even when materialization failed.
+
+        result
+    }
+}
 impl Drop for RpcNodeExecutionInstance {
     fn drop(&mut self) {
         let released = self.release_completed.load(Ordering::Acquire);
         if released {
-            self.host
-                .node_executions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove_if_same(self.node_execution, &self.installed);
+            let installed = self.data.slot.0.lock().expect("node installation").take();
+            drop(installed);
         }
     }
 }
@@ -1566,12 +1578,11 @@ enum NodeExecutionFactsFailure {
     Unavailable(NodeExecutionRef),
     Released,
     AlreadyMaterialized,
-    // Reason 9013 is retired.
+    // Reasons 9013 and 9015 are retired.
     WrongInstanceNodeExecution {
         expected: NodeExecutionRef,
         actual: NodeExecutionRef,
     },
-    ExecutionAlreadyInstalled(QueryExecutionId),
     InstallWithoutParticipant,
     CatalogReplacementUnsupported,
     EmptyFilterAdvance,
@@ -1589,7 +1600,6 @@ impl fmt::Display for NodeExecutionFactsFailure {
             Self::Released => f.write_str("the node execution released its shared facts"),
             Self::AlreadyMaterialized => f.write_str("node execution shared facts are already materialized"),
             Self::WrongInstanceNodeExecution { expected, actual } => write!(f, "host instance for {expected} cannot materialize {actual}"),
-            Self::ExecutionAlreadyInstalled(execution) => write!(f, "query execution {execution:?} already has a host instance"),
             Self::InstallWithoutParticipant => f.write_str("runtime filter contribution names no participant but carries an install"),
             Self::CatalogReplacementUnsupported => f.write_str("a catalog binding replacement cannot be applied because catalog leases are released only for a whole query"),
             Self::EmptyFilterAdvance => f.write_str("a shared dynamic filter advance carries no participant install"),
@@ -1616,7 +1626,6 @@ impl novarocks_execution_types::failure::FailureProjection for NodeExecutionFact
             }
             Self::AlreadyMaterialized => (FailureClass::Invariant, 9003),
             Self::WrongInstanceNodeExecution { .. } => (FailureClass::Invariant, 9014),
-            Self::ExecutionAlreadyInstalled(_) => (FailureClass::Invariant, 9015),
             Self::InstallWithoutParticipant => (FailureClass::Invariant, 9004),
             Self::CatalogReplacementUnsupported => (FailureClass::Invariant, 9005),
             Self::EmptyFilterAdvance => (FailureClass::Invariant, 9006),
@@ -1644,7 +1653,6 @@ fn node_execution_facts_rejection(source: NodeExecutionFactsFailure) -> HostReje
         | NodeExecutionFactsFailure::SealedParticipant => TaskFailureCategory::Protocol,
         NodeExecutionFactsFailure::AlreadyMaterialized
         | NodeExecutionFactsFailure::WrongInstanceNodeExecution { .. }
-        | NodeExecutionFactsFailure::ExecutionAlreadyInstalled(_)
         | NodeExecutionFactsFailure::QueryOptionsMissing
         | NodeExecutionFactsFailure::FilterCarrier(_) => TaskFailureCategory::Internal,
         NodeExecutionFactsFailure::Unavailable(_)
@@ -1661,7 +1669,7 @@ fn node_execution_facts_rejection(source: NodeExecutionFactsFailure) -> HostReje
 #[derive(Debug)]
 struct DynamicFilterNotAccepted {
     version: DomainVersion,
-    status: novarocks_worker::runtime_filter::domain::BackendAcceptStatus,
+    status: crate::runtime_filter::domain::BackendAcceptStatus,
     detail: novarocks_execution_types::failure::BoundedDetail,
 }
 impl std::fmt::Display for DynamicFilterNotAccepted {
@@ -1709,23 +1717,68 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::CatalogHandle;
 
-impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
+/// A Task already belongs to this registration. Only external readers need
+/// the Worker directory to select a node.
+trait TaskDeployment: Send + Sync {
+    fn host(&self) -> &WorkerNodeExecutionHost;
+    fn installed(&self, execution: QueryExecutionId) -> Option<Arc<InstalledNodeExecution>>;
+
+    fn live_installation(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Option<Arc<InstalledNodeExecution>> {
+        self.installed(execution)
+            .filter(|installed| !installed.is_released())
+    }
+
+    fn task_participant(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Option<Arc<RuntimeFilterParticipant>> {
+        self.live_installation(execution)?.participant()
+    }
+
+    fn for_task(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<Arc<InstalledNodeExecution>, HostRejection> {
+        let installed = self.installed(execution).ok_or_else(|| {
+            node_execution_facts_rejection(NodeExecutionFactsFailure::TaskNodeExecutionUnavailable(
+                execution,
+            ))
+        })?;
+        if installed.is_released() {
+            return Err(node_execution_facts_rejection(
+                NodeExecutionFactsFailure::Released,
+            ));
+        }
+        Ok(installed)
+    }
+}
+
+impl TaskDeployment for SharedInstallation {
+    fn host(&self) -> &WorkerNodeExecutionHost {
+        &self.host
+    }
+
+    fn installed(&self, execution: QueryExecutionId) -> Option<Arc<InstalledNodeExecution>> {
+        if self.data.node.query_execution_id() != execution {
+            return None;
+        }
+        self.data.slot.get()
+    }
+}
+
+impl<T: TaskDeployment> TaskNodeExecutionFacts for T {
     fn validate_task_catalogs(
         &self,
         execution: QueryExecutionId,
         handles: &[novarocks_connector_types::CatalogHandle],
     ) -> Result<bool, HostRejection> {
-        let Some(_) = self.catalog_management_mode else {
+        let Some(_) = self.host().catalog_management_mode else {
             return Ok(false);
         };
-        let node_execution = self
-            .node_execution_for_execution(execution)
-            .ok_or_else(|| {
-                node_execution_facts_rejection(
-                    NodeExecutionFactsFailure::TaskNodeExecutionUnavailable(execution),
-                )
-            })?;
-        let installed = self.active_node_execution(node_execution)?;
+        let installed = self.for_task(execution)?;
         let authority = {
             let facts = installed
                 .facts
@@ -1744,7 +1797,8 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
             ));
         };
         authority.validate_task_catalogs(handles, |handle| {
-            self.catalog_manager
+            self.host()
+                .catalog_manager
                 .resolve_for_query(execution, handle)
                 .is_some()
         })?;
@@ -1755,14 +1809,7 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         &self,
         execution: QueryExecutionId,
     ) -> Result<Arc<NodeExecutionResources>, HostRejection> {
-        let node_execution = self
-            .node_execution_for_execution(execution)
-            .ok_or_else(|| {
-                node_execution_facts_rejection(
-                    NodeExecutionFactsFailure::TaskNodeExecutionUnavailable(execution),
-                )
-            })?;
-        let installed = self.active_node_execution(node_execution)?;
+        let installed = self.for_task(execution)?;
         let context = installed
             .node_execution_resources
             .lock()
@@ -1777,14 +1824,7 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         &self,
         execution: QueryExecutionId,
     ) -> Result<EstablishedQueryOptions, HostRejection> {
-        let node_execution = self
-            .node_execution_for_execution(execution)
-            .ok_or_else(|| {
-                node_execution_facts_rejection(
-                    NodeExecutionFactsFailure::TaskNodeExecutionUnavailable(execution),
-                )
-            })?;
-        let installed = self.active_node_execution(node_execution)?;
+        let installed = self.for_task(execution)?;
         let facts = installed
             .facts
             .lock()
@@ -1804,18 +1844,18 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         execution: QueryExecutionId,
         task_key: UniqueId,
         expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
-        let Some(participant) = self.participant_for_execution(execution) else {
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
+        let Some(participant) = self.task_participant(execution) else {
             // A query that installs no filter on this backend is the ordinary
             // case; a task whose plan binds one and finds none is not, because
             // it would otherwise read unfiltered and call that success.
             return if expects_bindings {
-                Err(
-                    novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
+                Err(crate::RuntimeFilterContractError::invalid_contract(
+                    format!(
                         "task of {execution:?} binds a runtime filter but its node execution installed \
                      none on this backend"
-                    )),
-                )
+                    ),
+                ))
             } else {
                 Ok(None)
             };
@@ -1828,19 +1868,19 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         execution: QueryExecutionId,
         task_key: UniqueId,
         bindings: &BTreeSet<u32>,
-    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
-        let Some(participant) = self.participant_for_execution(execution) else {
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
+        let Some(participant) = self.task_participant(execution) else {
             // As for a plan-tree task: no participant hosts nothing, which is
             // the ordinary answer only for a program that binds nothing.
             return if bindings.is_empty() {
                 Ok(None)
             } else {
-                Err(
-                    novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
+                Err(crate::RuntimeFilterContractError::invalid_contract(
+                    format!(
                         "task of {execution:?} binds runtime filters {bindings:?} but its query \
                      node execution installed none on this backend"
-                    )),
-                )
+                    ),
+                ))
             };
         };
         participant.session_for_task_bindings(execution, task_key, bindings)
@@ -1852,7 +1892,7 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         task_key: UniqueId,
     ) -> Arc<dyn TaskEventSink> {
         Arc::new(NodeExecutionRuntimeFilterEventSink {
-            participant: self.participant_for_execution(execution),
+            participant: self.task_participant(execution),
             task_key,
         })
     }
@@ -1864,18 +1904,8 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         carrier: TaskIdentity,
         producer: novarocks_worker::TaskDynamicFilterWriter,
     ) -> bool {
-        let Some(node_execution) = self.node_execution_for_execution(execution) else {
+        let Some(installed) = self.live_installation(execution) else {
             return false;
-        };
-        let installed = {
-            let node_executions = self
-                .node_executions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            match node_executions.get(node_execution) {
-                Some(installed) => Arc::clone(installed),
-                None => return false,
-            }
         };
         let mut facts = installed
             .facts
@@ -1884,39 +1914,36 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         if facts.released {
             return false;
         }
-        // First-wins. A second carrier would replace the sink on every channel
-        // session of the participant, so which task publishes a domain would
-        // depend on submission order and the coordinator would poll a task that
-        // no longer publishes.
-        if facts.feedback.is_some() {
-            return false;
-        }
-        // A query with no participant on this backend has no channel that could
-        // ever reduce, so there is nothing to carry.
         let Some(participant) = facts.participant.clone() else {
             return false;
         };
-        if !participant.admits_coordinator_feedback_carrier(task_key) {
+        let Some(bindings) = participant.feedback_bindings(task_key) else {
+            return false;
+        };
+        if facts.feedback.contains_key(&task_key) {
             return false;
         }
         let sink = TaskRuntimeFilterFeedbackEgress::new(carrier, producer);
         #[cfg(novarocks_dev_controls)]
         let sink = {
-            let sink = if let Some(controls) = self.test_controls.clone() {
+            let sink = if let Some(controls) = self.host().test_controls.clone() {
                 sink.with_test_controls(controls)
             } else {
                 sink
             };
-            sink.with_observation_controls(self.observations.clone())
+            sink.with_observation_controls(self.host().observations.clone())
         };
         let sink = Arc::new(sink);
         // The participant holds this weakly, exactly as the lifecycle egress
         // was held: a background publisher must not be able to keep the query
         // node execution alive through its own sink.
-        participant.set_coordinator_feedback_sink(Arc::downgrade(
-            &(Arc::clone(&sink) as Arc<dyn WorkerCoordinatorFeedbackSink>),
-        ));
-        facts.feedback = Some(sink);
+        facts.feedback.insert(task_key, Arc::clone(&sink));
+        drop(facts);
+        participant.set_coordinator_feedback_sink(
+            bindings,
+            Arc::downgrade(&(Arc::clone(&sink) as Arc<dyn WorkerCoordinatorFeedbackSink>)),
+        );
+
         true
     }
 
@@ -1932,7 +1959,7 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
                 node_execution_facts_rejection(NodeExecutionFactsFailure::FilterCarrier(version))
             })?
             .clone();
-        let participant = self.participant_for_execution(execution).ok_or_else(|| {
+        let participant = self.task_participant(execution).ok_or_else(|| {
             node_execution_facts_rejection(NodeExecutionFactsFailure::FilterParticipantUnavailable(
                 execution,
             ))
@@ -1946,8 +1973,7 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
             HostRejection::from_domain(super::execution_host::failure_category(&source), source)
         })?;
         // A duplicate is a legal answer to a replayed push.
-        if response.result.status()
-            == novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Rejected
+        if response.result.status() == crate::runtime_filter::domain::BackendAcceptStatus::Rejected
         {
             let source = DynamicFilterNotAccepted {
                 version,
@@ -1968,37 +1994,36 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         &self,
         execution: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError> {
+    ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError> {
         let runtime = self
+            .host()
             .catalog_manager
             .resolve_for_query(execution, handle)
-            .ok_or_else(
-                || novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                    catalog: handle.clone(),
-                },
-            )?;
-        runtime.read().cloned().ok_or_else(|| {
-            novarocks_worker::CatalogExecutionAccessError::ReadUnavailable {
+            .ok_or_else(|| crate::CatalogExecutionAccessError::LeaseUnavailable {
                 catalog: handle.clone(),
-            }
-        })
+            })?;
+        runtime
+            .read()
+            .cloned()
+            .ok_or_else(|| crate::CatalogExecutionAccessError::ReadUnavailable {
+                catalog: handle.clone(),
+            })
     }
 
     fn catalog_write_execution(
         &self,
         execution: QueryExecutionId,
         handle: &CatalogHandle,
-    ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError> {
+    ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError> {
         let runtime = self
+            .host()
             .catalog_manager
             .resolve_for_query(execution, handle)
-            .ok_or_else(
-                || novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                    catalog: handle.clone(),
-                },
-            )?;
+            .ok_or_else(|| crate::CatalogExecutionAccessError::LeaseUnavailable {
+                catalog: handle.clone(),
+            })?;
         runtime.write().cloned().ok_or_else(|| {
-            novarocks_worker::CatalogExecutionAccessError::WriteUnavailable {
+            crate::CatalogExecutionAccessError::WriteUnavailable {
                 catalog: handle.clone(),
             }
         })
@@ -2011,8 +2036,8 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         // Deliberately a refusal, not a permissive default: a scan that
         // reached read time with no vended credential would fail there anyway,
         // and failing here says which node execution is missing.
-        self.node_execution_for_execution(execution)
-            .and_then(|node_execution| self.storage_resolver_for_node_execution(node_execution))
+        self.live_installation(execution)
+            .map(|installed| installed.credentials.clone() as Arc<dyn ConnectorStorageResolver>)
             .ok_or_else(|| {
                 node_execution_facts_rejection(
                     NodeExecutionFactsFailure::StorageNodeExecutionUnavailable(execution),

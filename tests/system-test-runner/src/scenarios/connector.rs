@@ -5,6 +5,7 @@ mod storage_control_plan;
 pub(super) mod connector_control_plan;
 
 use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT, PRIVATE_REST};
+use super::statement_usage::{self, Check};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 pub(super) use connector_control_plan::with_cleanup;
 use connector_control_plan::{
@@ -187,14 +188,16 @@ impl Scenario for MultiSplitDop {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
-            .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PRIVATE_REST)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader and Task protocol for each DOP statement",
-            ))
+        statement_usage::declare(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+                .with_environment(DOCKER_ENVIRONMENT)
+                .with_heavy(PRIVATE_REST)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader and versioned Task usage for each DOP statement",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -301,6 +304,7 @@ impl Scenario for MultiSplitDop {
                     "DOP {dop} read produced no split-owning prepared task with {actual_dop_marker}"
                 );
                 super::iceberg_large_read::verify_dop(context, &selected.statement, &added, dop)?;
+                statement_usage::verify(context, &selected.statement.token, Check::Scan)?;
                 observations.push(Uea5dDopObservation {
                     requested_dop: dop,
                     rows: rows[0],
@@ -799,13 +803,15 @@ impl Scenario for DistributedReaderCancel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
-            .with_environment(DOCKER_ENVIRONMENT)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader and Task protocol for the canceled read",
-            ))
+        statement_usage::declare(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+                .with_environment(DOCKER_ENVIRONMENT)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader and versioned Task usage before and after cancellation",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -871,6 +877,12 @@ impl Scenario for DistributedReaderCancel {
                     &baseline_logs,
                     AwaitedRead::new(target, "the connector read"),
                 )?;
+                while !statement_usage::running(context, &selected.statement.token)? {
+                    AwaitedRead::new(target, "the connector read").still_running()?;
+                    let remaining =
+                        context.remaining("observe running Task CPU and physical input")?;
+                    thread::sleep(remaining.min(Duration::from_millis(50)));
+                }
                 // Kept alongside the barrier's own liveness check rather than folded
                 // into it: the barrier covers the wait, this covers the instant
                 // between its last poll and the cancellation below.
@@ -905,6 +917,7 @@ impl Scenario for DistributedReaderCancel {
             )?;
             assert_no_reader_open_after_abort(&reader_logs)?;
             await_resource_convergence(context, &baseline, "cancelled connector read")?;
+            statement_usage::verify(context, &selected.statement.token, Check::Canceled)?;
 
             context
                 .action("verify a subsequent distributed query succeeds after connector cleanup");
@@ -6527,12 +6540,9 @@ fn assert_no_appended_marker(
 
 /// No Backend built a runtime for `catalog` in this window.
 ///
-/// Scoped to the one catalog rather than to the marker alone, because the
-/// marker is process-wide: another catalog's runtime being built says nothing
-/// about this one. The marker itself is the live, protocol-neutral emitter in
-/// `ConnectorExecutionRoleBindingFactorySet::bind`, and this scenario observes
-/// it appearing in its own later phases -- so an absence here is a fact about
-/// this window and not about a marker nothing emits.
+/// Scope the process-wide marker to this catalog. The Worker execution host
+/// emits it in `install_catalogs` after a successful binding. Later phases
+/// observe the same marker to confirm the probe was live.
 fn assert_no_appended_catalog_runtime(
     context: &mut ScenarioContext,
     before: &[String],
@@ -6786,7 +6796,7 @@ pub(super) fn observed_reader_catalog_versions(
 ///
 /// This is deliberately a monotonic fact rather than the instantaneous
 /// `opens > closes`. One unit reader belongs to one scheduled split and is
-/// closed before the next split's is opened (`novarocks/worker/src/
+/// closed before the next split's is opened (`novarocks/coordination/worker/src/
 /// connector_scan_source.rs`), so "a reader is open right now" is a
 /// per-split window that a poll can miss entirely, on any one of the
 /// Backends. "Opened one since this phase began" is true forever once it

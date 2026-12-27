@@ -104,6 +104,7 @@ fn graph(
                     left_layout: layout.clone(),
                     right_layout: layout.clone(),
                     join_scope_layout: layout.clone(),
+                    output_sources: Arc::from([JoinOutputSource::Probe(0)]),
                     condition,
                     runtime_filters: filters,
                     runtime_filter_consumers: vec![],

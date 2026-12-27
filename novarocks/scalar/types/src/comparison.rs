@@ -532,6 +532,29 @@ mod tests {
     }
 
     #[test]
+    fn setdigest_and_arrays_of_setdigest_are_not_orderable_like_binary() {
+        use super::*;
+        use crate::{FunctionValueType, ValueTypeStorageLifetime};
+
+        let digest = FunctionValueType::try_with_logical_type(
+            DataType::Binary,
+            true,
+            ValueLogicalType::SetDigest,
+        )
+        .unwrap();
+        let array = ValueTypeRef::try_new(
+            ValueKind::List(digest.value_type().clone()),
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let order = OrderedComparisonAlgorithm::ScalarOrderV1;
+        assert!(order.supports_value_type(&FunctionValueType::new(DataType::Binary, true)));
+        assert!(!order.supports_value_type(&digest));
+        assert!(!is_orderable_observed(&array, |_| Ok::<_, ()>(())).unwrap());
+    }
+
+    #[test]
     fn complete_key_capability_keeps_known_unsupported_nominal_domains() {
         use super::*;
         use crate::{FunctionValueType, ValueTypeStorageLifetime};

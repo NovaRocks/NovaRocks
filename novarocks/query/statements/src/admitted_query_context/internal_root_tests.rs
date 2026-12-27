@@ -48,9 +48,12 @@ fn streamed_seal_and_exit_wait_for_registered_consumers_on_both_paths() {
         let binding = QueryResultCapacityBinding::streamed(&work.statement, &window).unwrap();
         let tail = binding.try_clone().unwrap();
         let cut = binding.streamed_computation_cut_handle().unwrap();
-        let producer = binding.streamed_computation_producer().unwrap();
+        let producer = ResultCapacity::streamed_producer(&binding).unwrap();
         let receipt = window.track_payload_bytes(8).unwrap();
-        let consumer = cut.begin_consumer_activity().unwrap();
+        let consumer = ResultCapacity::begin_consumer_activity(&binding)
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.active_consumers(), 1);
         let active = tail.begin_result_activity().unwrap();
         cut.seal_producer().unwrap();
         assert!(tail.begin_result_activity().is_err());
@@ -70,12 +73,51 @@ fn streamed_seal_and_exit_wait_for_registered_consumers_on_both_paths() {
         producer.body_exited().unwrap();
         assert!(!retired());
         drop(consumer);
+        assert_eq!(binding.active_consumers(), 0);
         assert!(retired());
         assert_eq!(tail.window.retained_payload_bytes(), 8);
         drop((receipt, tail, binding, producer, cut, window));
 
         finish(work);
     }
+}
+
+#[tokio::test]
+async fn retained_streamed_producer_seals_the_same_source_before_retirement_is_polled() {
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination_types::{AttemptActivationIdentity, IdSeed, OperationIds};
+    use novarocks_execution_types::{StageId, TaskId, TaskIdentity};
+    let control = fixture();
+    let work = root(&control);
+    let window = work.statement.results().preparation();
+    let binding = QueryResultCapacityBinding::streamed(&work.statement, &window).unwrap();
+    let tail = binding.retain();
+    let producer = tail.streamed_producer().unwrap();
+    drop(tail);
+    let activity = binding.begin_consumer_activity().unwrap().unwrap();
+    let execution = novarocks_coordination::execution::runtime_registry::fixture::execution();
+    let activation = AttemptActivationIdentity::from_parts(19, execution, 23);
+    let process =
+        WorkerProcessId::try_from_bytes(OperationIds::new(IdSeed::new(72, 10)).issue().to_bytes())
+            .unwrap();
+    let task = TaskIdentity::new(
+        execution,
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        process,
+    );
+    let mut retirement = producer.seal_operation()(activation, task);
+    assert!(matches!(
+        binding.begin_consumer_activity(),
+        Err(StatementError::Conflict)
+    ));
+    assert!(futures::poll!(&mut retirement).is_pending());
+    drop(activity);
+    retirement.await.unwrap();
+    assert_eq!(binding.active_consumers(), 0);
+    drop((producer, binding, window));
+
+    finish(work);
 }
 
 #[test]

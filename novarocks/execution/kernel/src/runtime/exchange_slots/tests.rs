@@ -23,7 +23,7 @@ use crate::runtime::execution_runtime::ExchangeFlowLimits;
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::task::io::exchange_unit::ExchangeDemandEntry;
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
+use novarocks_execution_types::exchange_stream::ExchangeAdmissionVerdict;
 use novarocks_execution_types::{
     AttemptId, FragmentNodeId, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
 };

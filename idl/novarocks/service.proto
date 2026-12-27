@@ -854,13 +854,14 @@ message ReleaseNodeExecutionRequest {
 // Read one task's dynamic filter domains without changing task status.
 message FetchTaskDynamicFiltersRequest {
   TaskIdentity identity = 1;
-  uint64 acknowledged_version = 2;  // 0 means nothing acknowledged yet
+  uint64 acknowledged_version = 2;  // last fully admitted snapshot, zero for the first read
 }
 
 message FetchTaskDynamicFiltersResponse {
   TaskIdentity identity = 1;
   uint64 version = 2;  // never below the version that triggered the fetch
-  repeated TaskDynamicFilterDomain domains = 3;  // <= 16 MiB encoded in total
+  // All retained channels at this version, in no particular order. Frozen snapshots may repeat.
+  repeated TaskDynamicFilterDomain domains = 3;  // <= 16 MiB including field tags and lengths
 }
 
 // Read one Task's operator summary at its first actual-stop receipt version.
@@ -1246,11 +1247,10 @@ message TaskOutputFacts {
 // Resource facts of one task. Every metric is optional and absence never means
 // zero: a consumer must not substitute a default or size anything from one.
 message TaskResourceFacts {
-  reserved 1;
-  reserved "queued_splits";
+  reserved 1, 4;
+  reserved "queued_splits", "cpu_time_millis";
   optional uint32 running_drivers = 2;
   optional uint64 memory_reservation_bytes = 3;
-  optional uint64 cpu_time_millis = 4;
   optional uint64 peak_memory_reservation_bytes = 5;
   optional double cumulative_user_memory_byte_millis = 6;
 }
@@ -1273,6 +1273,7 @@ message TaskExecutionCounters {
   optional uint64 physical_input_bytes = 6;
   optional uint64 internal_network_input_bytes = 7;
   optional uint64 physical_written_bytes = 8;
+  optional uint64 cpu_time_nanos = 9;  // cumulative execution thread CPU
 }
 
 // The entire bound node set travels with each installed snapshot.

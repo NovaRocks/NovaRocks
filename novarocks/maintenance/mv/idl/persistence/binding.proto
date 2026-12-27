@@ -18,7 +18,7 @@ message BindingDocument {
   repeated BoundOutput outputs = 4;
   repeated BindingDependency dependencies = 5;
   optional BindingDigests digests = 6;
-  // Required for v3 and present for aggregate v5 bindings.
+  // Required for v3 and present for aggregate v6 bindings.
   optional AggregateStateBinding aggregate_state = 7;
   optional ViewBindingFacts view = 8;
 }
@@ -29,6 +29,37 @@ message ViewBindingFacts {
   optional bytes reset_operation_id = 3;
   repeated FieldUse uses = 4;
   repeated SourceTreeNode source_nodes = 5;
+  optional bool policy_applied = 6;
+}
+
+// Ordered dependencies outside B's definition occurrences. The final required
+// field also distinguishes a complete observation from a truncated prefix.
+message PublicationPolicy {
+  repeated PolicySource sources = 1;
+  optional PolicyFreshness freshness = 2;
+}
+
+enum PolicyFreshness {
+  POLICY_FRESHNESS_UNSPECIFIED = 0;
+  POLICY_FRESHNESS_COMPARABLE = 1;
+  POLICY_FRESHNESS_NON_DETERMINISTIC = 2;
+  POLICY_FRESHNESS_UNVERSIONED = 3;
+}
+
+message PolicySource {
+  optional string catalog = 1;
+  repeated string namespace = 2;
+  optional string name = 3;
+  optional bytes uuid = 4;
+  oneof endpoint {
+    PolicyTable table = 5;
+    sint32 view_version_id = 6;
+  }
+}
+
+message PolicyTable {
+  optional sint64 snapshot_id = 1;
+  optional string reference = 2;
 }
 
 message FieldUse {

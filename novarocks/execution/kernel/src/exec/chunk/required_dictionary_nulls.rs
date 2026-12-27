@@ -76,7 +76,32 @@ where
     .map_err(|failure| match failure {
         ValueFailure::Caller(error) => error,
         ValueFailure::Value(error) => E::from(ChunkConstructionFailure::source(error)),
-    })
+    })?;
+
+    // Neither Null nor Union carries a physical validity bitmap. The active
+    // union child can be nullable even when the column itself is required.
+    use arrow::datatypes::DataType;
+    use novarocks_functions::logical_null::{NullVisitError, logical_is_null_observed};
+    use novarocks_value_arrays::{ValueError, ValueViolation};
+    if !binding.nullable() && matches!(array.data_type(), DataType::Null | DataType::Union(..)) {
+        let observe = observe.into_inner();
+        for row in 0..array.len() {
+            let missing = logical_is_null_observed(array.as_ref(), row, 1, &mut || {
+                observe(ArrayNormalizationStep::ValueWork { units: 1 })
+            })
+            .map_err(|failure| match failure {
+                NullVisitError::Control(error) => error,
+                NullVisitError::Invalid(error) => E::from(ChunkConstructionFailure::source(error)),
+            })?;
+            if missing {
+                return Err(ChunkConstructionFailure::source(ValueError::Invariant(
+                    ValueViolation::RequiredNull,
+                ))
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -216,6 +241,100 @@ mod tests {
                 .source()
                 .expect("the original value required-child cause");
         }
+    }
+
+    #[test]
+    fn required_null_carrier_checks_only_present_rows() {
+        let value = |nullable| {
+            ValueTypeRef::try_new(
+                ValueKind::Scalar(DataType::Null),
+                nullable,
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap()
+        };
+        let column = |rows| Arc::new(arrow::array::NullArray::new(rows)) as ArrayRef;
+        ingress(column(0), value(false)).unwrap();
+        ingress(column(1), value(true)).unwrap();
+        assert_required_null(&ingress(column(1), value(false)).unwrap_err());
+    }
+
+    #[test]
+    fn required_union_uses_the_active_offset_and_child_declaration() {
+        use novarocks_scalar_types::ValueUnionField;
+        let storage = ValueTypeStorageLifetime::pure();
+        let value = |nullable, child_nullable| {
+            let fields = [(2, "a"), (5, "b")].map(|(type_id, name)| ValueUnionField {
+                type_id,
+                field: ValueField::new(
+                    name,
+                    ValueTypeRef::try_new(
+                        ValueKind::Scalar(DataType::Int32),
+                        child_nullable,
+                        storage.clone(),
+                    )
+                    .unwrap(),
+                    storage.clone(),
+                ),
+            });
+            ValueTypeRef::try_new(
+                ValueKind::Union(Box::new(fields)),
+                nullable,
+                storage.clone(),
+            )
+            .unwrap()
+        };
+        let column = |child_nullable| -> ArrayRef {
+            Arc::new(
+                arrow::array::UnionArray::try_new(
+                    arrow::datatypes::UnionFields::try_new(
+                        [2, 5],
+                        ["a", "b"].map(|name| Field::new(name, DataType::Int32, child_nullable)),
+                    )
+                    .unwrap(),
+                    vec![2, 5, 2].into(),
+                    Some(vec![0, 0, 1].into()),
+                    vec![
+                        Arc::new(Int32Array::from(vec![Some(7), None])),
+                        Arc::new(Int32Array::from(vec![8])),
+                    ],
+                )
+                .unwrap(),
+            )
+        };
+        ingress(column(true).slice(1, 1), value(false, true)).unwrap();
+        ingress(column(true).slice(2, 1), value(true, true)).unwrap();
+        for (top, child) in [(false, true), (true, false)] {
+            assert_required_null(
+                &ingress(column(child).slice(2, 1), value(top, child)).unwrap_err(),
+            );
+        }
+    }
+
+    #[test]
+    fn dictionary_keys_and_referenced_nulls_obey_the_column_binding() {
+        let value = |nullable| {
+            ValueTypeRef::try_new(
+                ValueKind::String,
+                nullable,
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap()
+        };
+        for second in [None, Some(1)] {
+            let array: ArrayRef = Arc::new(
+                DictionaryArray::<Int32Type>::try_new(
+                    Int32Array::from(vec![Some(0), second]),
+                    Arc::new(StringArray::from(vec![Some("x"), None])),
+                )
+                .unwrap(),
+            );
+            assert_required_null(&ingress(array.clone(), value(false)).unwrap_err());
+            let chunk = ingress(array, value(true)).unwrap();
+            let nulls = chunk.columns()[0].logical_nulls().unwrap();
+            assert!(nulls.is_valid(0) && nulls.is_null(1));
+        }
+        ingress(dictionary(vec![0, 0]), value(false)).unwrap();
     }
 
     #[test]

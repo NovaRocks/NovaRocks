@@ -37,19 +37,19 @@ use novarocks_execution_types::QueryId;
 use novarocks_rpc_codec::lifecycle::AttemptId;
 
 use super::*;
-use crate::runtime_filter_sender::{
-    WorkerRuntimeFilterSinkCompletion, WorkerRuntimeFilterSinkSubmitOutcome,
-};
-use novarocks_worker::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
-use novarocks_worker::runtime_filter::codec::artifact as artifact_codec;
-use novarocks_worker::runtime_filter::domain::{
+use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
+use crate::runtime_filter::codec::artifact as artifact_codec;
+use crate::runtime_filter::domain::{
     BackendChannelInstall, BackendConsumerInstall, BackendIngressDedupe,
     BackendMaterializationOwner, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
     BackendProducerOpenMetadata, BackendRemoteRoute, BackendRouteEdgeId, BackendRouteEndpoint,
     BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
     BackendRoutingShard, WorkerRuntimeFilterSession,
 };
-use novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture;
+use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
+use crate::runtime_filter_sender::{
+    WorkerRuntimeFilterSinkCompletion, WorkerRuntimeFilterSinkSubmitOutcome,
+};
 
 impl RuntimeFilterParticipant {
     fn from_test_parts(
@@ -100,8 +100,8 @@ impl WorkerRuntimeFilterEnvelopeSink for ForwardingSink {
         assert!(
             matches!(
                 result.status(),
-                novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted
-                    | novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Duplicate
+                crate::runtime_filter::domain::BackendAcceptStatus::Accepted
+                    | crate::runtime_filter::domain::BackendAcceptStatus::Duplicate
             ),
             "remote envelope rejected: {:?}",
             result.rejection_reason()
@@ -110,8 +110,8 @@ impl WorkerRuntimeFilterEnvelopeSink for ForwardingSink {
         assert!(
             matches!(
                 replay.status(),
-                novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted
-                    | novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Duplicate
+                crate::runtime_filter::domain::BackendAcceptStatus::Accepted
+                    | crate::runtime_filter::domain::BackendAcceptStatus::Duplicate
             ),
             "replayed remote envelope rejected: {:?}",
             replay.rejection_reason()
@@ -183,7 +183,7 @@ fn membership_channel(
         contract,
         4096,
         Some(
-            novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
+            crate::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
                 tasks,
                 1024,
@@ -487,7 +487,7 @@ fn terminal_prepare_preserves_completed_channel_during_cancellation() {
     assert_eq!(
         channel.terminal(),
         Some(
-            novarocks_worker::runtime_filter::observation::RuntimeFilterChannelTerminal::Completed(
+            crate::runtime_filter::observation::RuntimeFilterChannelTerminal::Completed(
                 LogicalVersion::FIRST
             )
         )
@@ -529,7 +529,7 @@ fn a_cancelled_participant_opens_no_producer() {
 
 #[test]
 fn direct_source_materialization_reaches_remote_blocking_consumer() {
-    use novarocks_worker::runtime_filter::domain::WorkerCoordinatorFeedbackPublication;
+    use crate::runtime_filter::domain::WorkerCoordinatorFeedbackPublication;
 
     let fixture = WorkerRuntimeFilterFixture::membership();
     let identity = fixture.identity();
@@ -541,6 +541,7 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         panic!("expected membership contract");
     };
     let publication = WorkerCoordinatorFeedbackPublication::new(
+        source_instance,
         BackendMaterializationOwner::DirectSource,
         schema.digest(),
         4096,
@@ -601,7 +602,7 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         execution_contract.clone(),
         4096,
         Some(
-            novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
+            crate::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
                 [source_instance],
                 4096,
@@ -709,8 +710,8 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
 
     // A build scan can arrive before the join and exit before it reduces.
     let scan_instance = UniqueId::new(301, 302);
-    assert!(!source.admits_coordinator_feedback_carrier(scan_instance));
-    assert!(source.admits_coordinator_feedback_carrier(source_instance));
+    assert!(source.feedback_bindings(scan_instance).is_none());
+    assert!(source.feedback_bindings(source_instance).is_some());
 
     let target_context = target
         .session_for_task(execution_id(), consumer_instance, true)
@@ -781,7 +782,7 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         consumer.latest_delivered_version().is_some()
             && matches!(
                 consumer.outcome(),
-                Some(novarocks_worker::runtime_filter::observation::RuntimeFilterConsumerOutcome::Acquired)
+                Some(crate::runtime_filter::observation::RuntimeFilterConsumerOutcome::Acquired)
             )
     }));
 }
@@ -819,7 +820,7 @@ pub(crate) fn inbound_contribution_install(
         producer.contract().clone(),
         4096,
         Some(
-            novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
+            crate::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
                 [source_instance],
                 4096,
@@ -855,7 +856,7 @@ pub(crate) fn inbound_contribution_install(
                 producer.binding_id(),
                 source_instance,
                 novarocks_execution::runtime_filter::PartitionId::new(0),
-                novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(0),
+                crate::runtime_filter::domain::BackendTransportSequence::new(0),
             )),
             Some(BackendProducerOpenMetadata::try_new(1).expect("producer open")),
             None,
@@ -913,11 +914,11 @@ fn inbound_contribution_retry_is_folded_as_the_same_producer_stream_duplicate() 
 
     assert_eq!(
         participant.dispatch_envelope(envelope.clone()).status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted
+        crate::runtime_filter::domain::BackendAcceptStatus::Accepted
     );
     assert_eq!(
         participant.dispatch_envelope(envelope.clone()).status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Duplicate
+        crate::runtime_filter::domain::BackendAcceptStatus::Duplicate
     );
 
     let snapshot = participant.capture_runtime_filter_observation();
@@ -960,7 +961,7 @@ fn a_producer_failure_is_accepted_as_the_first_message() {
     );
     assert_eq!(
         participant.dispatch_envelope(contribution).status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Rejected
+        crate::runtime_filter::domain::BackendAcceptStatus::Rejected
     );
 }
 
@@ -1014,14 +1015,14 @@ fn close_waits_for_the_original_dispatch_callback_and_refuses_later_envelopes() 
     proceed.send(()).unwrap();
     assert_eq!(
         dispatch.join().unwrap().status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted,
+        crate::runtime_filter::domain::BackendAcceptStatus::Accepted,
     );
     close.join().unwrap().unwrap();
     assert!(!closed_before_callback_exited);
     let refused = participant.dispatch_envelope(envelope);
     assert_eq!(
         refused.status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Rejected,
+        crate::runtime_filter::domain::BackendAcceptStatus::Rejected,
     );
     assert_eq!(
         refused.rejection_reason(),
@@ -1189,7 +1190,7 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
         producer.channel_id(),
         WorkerRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
             edge_id,
-            novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(1),
+            crate::runtime_filter::domain::BackendTransportSequence::new(1),
         )),
         None,
         None,
@@ -1200,12 +1201,12 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
 
     assert!(matches!(
         rejected_target.dispatch_envelope(envelope.clone()).status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Rejected
+        crate::runtime_filter::domain::BackendAcceptStatus::Rejected
     ));
     assert!(subscription.try_outcome().is_none());
     assert!(matches!(
         target.dispatch_envelope(envelope).status(),
-        novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted
+        crate::runtime_filter::domain::BackendAcceptStatus::Accepted
     ));
     assert!(matches!(
         subscription.try_outcome(),

@@ -86,6 +86,8 @@ async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     let slot = c.slot().slot.clone();
     slot.probe.applied.set(tx).unwrap();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    *slot.probe.before_split_panic.lock() = Some(wait);
     let after_running = async {
         while let Some(event) = events.recv().await {
             if let ObservationEvent::Fact {
@@ -95,7 +97,7 @@ async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
                 && status.identity() == root
                 && status.state() == TaskState::Running
             {
-                slot.probe.split_panic.notify_one();
+                release.send(()).unwrap();
                 return;
             }
         }

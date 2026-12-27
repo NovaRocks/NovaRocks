@@ -85,7 +85,7 @@ pub struct WindowFailureSite {
 struct FailureOccurrence {
     window: std::sync::OnceLock<WindowFailureSite>,
     cause: ExecutionFailureCause,
-    retention: Mutex<Vec<Box<dyn novarocks_execution_types::SourceRetentionCapability>>>,
+    retention: Mutex<Vec<Box<dyn novarocks_failure_types::SourceRetentionCapability>>>,
 }
 impl FailureOccurrence {
     fn new(cause: ExecutionFailureCause) -> Arc<Self> {
@@ -273,7 +273,7 @@ impl ExecutionFailure {
     /// Destruction remains supervised if the original source unwinds.
     pub fn retain_source_lifetime(
         &self,
-        custody: Box<dyn novarocks_execution_types::SourceRetentionCapability>,
+        custody: Box<dyn novarocks_failure_types::SourceRetentionCapability>,
     ) {
         use crate::exec::chunk::CompiledSchemaRequestFailure as Schema;
         use crate::runtime::preparation_memory::PreparationMemoryRefusal as Host;
@@ -1248,7 +1248,7 @@ mod required_row_source_properties {
 #[cfg(test)]
 mod source_retention_tests {
     use super::*;
-    use novarocks_execution_types::SourceRetentionCapability;
+    use novarocks_failure_types::SourceRetentionCapability;
     use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection, FailureReason, domain,
     };

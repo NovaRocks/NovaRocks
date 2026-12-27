@@ -20,12 +20,13 @@
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use novarocks_coordination::delivery::RetainedRootReply;
 use novarocks_execution_types::{
     SafeDetail, failure::FailureProjection, root_result::RootResultEnd,
 };
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    api::{QueryExecutionError, RetainedRootReply},
+    api::QueryExecutionError,
     cancellation::QueryCancellationView,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };

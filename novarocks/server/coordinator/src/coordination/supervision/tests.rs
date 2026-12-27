@@ -142,6 +142,24 @@ impl Rig {
         }
     }
 
+    /// Use the serving application's actual intake and writer registry. Only
+    /// the worker and source of time are supplied by the controlled fixture.
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn serving_context<'a>(
+        &'a mut self,
+        host: &crate::application::CoordinatorApplicationHost,
+        process: &'a Arc<Process>,
+    ) -> OriginalRecipeContext<'a> {
+        let b = self.bootstrap.as_mut().unwrap();
+        OriginalRecipeContext {
+            fixture: &mut b.fixture,
+            process,
+            data: &self.data,
+            descriptor: b.descriptor.clone(),
+            client: host.logical_execution_client(),
+        }
+    }
+
     pub(crate) async fn start(&mut self, split: Option<Arc<OriginalSplitObservation>>) -> Case {
         self.start_with(split, false, ResultWindowClass::Internal)
             .await
@@ -221,7 +239,6 @@ impl Rig {
             fixture: &mut b.fixture,
             process: &b.process,
             data: &self.data,
-            clock: &b.clock,
             descriptor: stream.as_ref().map_or_else(
                 || b.descriptor.clone(),
                 |(peer, _)| peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
@@ -241,6 +258,7 @@ impl Rig {
             let (consumer, offers, output) =
                 profile_computation_consumer(&description, plan).unwrap();
             install_writer_recipe(
+                None,
                 context,
                 OriginalRecipeOperands {
                     owner: original.statement,
@@ -389,7 +407,7 @@ impl Rig {
 
 impl Rig {
     async fn client_interruption(mut self, fault: Fault) {
-        use novarocks_query::api::ResultDelivery;
+        use novarocks_coordination::delivery::ResultDelivery;
         let mut c = self.client_query().await;
         let slot = c.slot().slot.clone();
         slot.probe.arm(&[fault]);
@@ -438,14 +456,15 @@ impl Case {
     pub(crate) async fn client_rows(
         &mut self,
     ) -> (
-        novarocks_query::api::QueryResultStream,
+        novarocks_coordination::delivery::QueryResultStream,
         novarocks_query::api::ExecutionOutputObligation,
     ) {
         let mut handle = tokio::time::timeout(WAIT, self.logical.ready.take().unwrap())
             .await
             .unwrap()
             .unwrap();
-        let Some(novarocks_query::api::ExecutionOutput::Rows(mut rows)) = handle.take_output()
+        let Some(novarocks_coordination::delivery::ExecutionOutput::Rows(mut rows)) =
+            handle.take_output()
         else {
             panic!("expected a client stream")
         };
@@ -489,32 +508,4 @@ impl Case {
         assert_eq!(slot.probe.fired(), faults);
         result
     }
-}
-
-pub(in crate::coordination) fn interrupt_job(
-    writer: &super::Writer,
-    mut job: super::Request,
-) -> super::Request {
-    use super::{AttemptJob, JobKey, Work};
-    let fault = match job.key {
-        JobKey::Diagnostics => Fault::Diagnostic,
-        JobKey::Split(_) => Fault::Split,
-        JobKey::Attempt(id) => match writer.jobs.attempt[&id].kind {
-            AttemptJob::Reader(_) => Fault::Reader,
-            _ => return job,
-        },
-        _ => return job,
-    };
-    if writer.slot.probe.take(fault) {
-        let work = job.work;
-        let gate = (fault == Fault::Split).then(|| writer.slot.probe.split_panic.clone());
-        job.work = Work::Future(Box::pin(async move {
-            if let Some(gate) = gate {
-                gate.notified().await;
-            }
-            drop(work);
-            panic!("attempt job failed at {fault:?}")
-        }));
-    }
-    job
 }

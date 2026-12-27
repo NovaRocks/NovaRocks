@@ -16,6 +16,7 @@
 // under the License.
 
 //! Freeze the exact occurrence watermark and the result carried by compact P.
+use crate::persistence::codec::keyed::PolicyFreshness;
 use crate::persistence::codec::{
     BindingDependency, BindingDocument, PublicationInput, ReadSelection,
 };
@@ -44,6 +45,8 @@ use uuid::Uuid;
 pub struct MvPublicationInputs {
     inputs: Vec<PublicationInput>,
     view_sources: Vec<(ConnectorMvSourceName, i32)>,
+    policy_sources: Vec<ConnectorMvSourceState>,
+    policy_freshness: PolicyFreshness,
 }
 
 impl MvPublicationInputs {
@@ -102,6 +105,8 @@ impl MvPublicationInputs {
         Ok(Self {
             inputs,
             view_sources: Vec::new(),
+            policy_sources: Vec::new(),
+            policy_freshness: PolicyFreshness::Comparable,
         })
     }
 
@@ -111,6 +116,24 @@ impl MvPublicationInputs {
 
     pub fn set_view_sources(&mut self, view_sources: Vec<(ConnectorMvSourceName, i32)>) {
         self.view_sources = view_sources;
+    }
+
+    /// Private facts never change the standard source list or its order.
+    pub fn set_policy_sources(
+        &mut self,
+        sources: Vec<ConnectorMvSourceState>,
+        freshness: PolicyFreshness,
+    ) {
+        self.policy_sources = sources;
+        self.policy_freshness = freshness;
+    }
+
+    pub fn policy_sources(&self) -> &[ConnectorMvSourceState] {
+        &self.policy_sources
+    }
+
+    pub fn policy_freshness(&self) -> PolicyFreshness {
+        self.policy_freshness
     }
 
     pub fn refresh_state(
@@ -321,11 +344,13 @@ impl MvPublicationInputs {
         Ok(Self {
             inputs,
             view_sources: view_sources.into_iter().collect(),
+            policy_sources: Vec::new(),
+            policy_freshness: PolicyFreshness::Comparable,
         })
     }
 }
 
-fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
+pub fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
     std::str::from_utf8(object)
         .ok()
         .and_then(|value| Uuid::parse_str(value).ok())
@@ -377,6 +402,8 @@ pub fn freeze_keyed_publication_document(
         definition_revision: source.definition_revision,
         interpretation_revision: source.interpretation_revision,
         inputs: inputs.inputs.clone(),
+        policy_sources: inputs.policy_sources.clone(),
+        policy_freshness: inputs.policy_freshness,
         logical_result_rows,
         state_snapshot: None,
     })

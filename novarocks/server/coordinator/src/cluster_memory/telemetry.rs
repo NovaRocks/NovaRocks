@@ -18,10 +18,21 @@
 //! Role-local counters use fixed reason labels. Per-query evidence is emitted
 //! only for the original statements bound to an active observation grant.
 
-use super::{
-    Balance, ClusterMemoryFailure, ClusterMemoryView, Decision, LowMemoryKillerPolicy,
-    MemoryCandidate, MemoryEnd, MemoryRequest, OriginalRegistry, QueryId, Wait, WorkerProcessId,
+use novarocks_cluster_types::WorkerProcessId;
+#[cfg(novarocks_dev_controls)]
+use novarocks_coordination::cluster_memory::{Scores, Stage};
+use novarocks_coordination::{
+    cluster_memory::{
+        Balance, ClusterMemoryView, Decision, LowMemoryKillerPolicy, MemoryInfoError,
+        RoundObserver, Wait,
+    },
+    execution::{
+        LogicalExecutionRuntimeRegistryHandle as OriginalRegistry, MemoryCandidate, MemoryEnd,
+        MemoryEndObservation, MemoryRequest,
+    },
 };
+use novarocks_coordination_types::ClusterMemoryFailure;
+use novarocks_execution_types::QueryId;
 use prometheus::{IntCounter, IntCounterVec, IntGauge, Opts, Registry};
 #[cfg(novarocks_dev_controls)]
 use serde_json::{Value, json};
@@ -139,7 +150,7 @@ pub(crate) struct Telemetry {
 #[derive(Default)]
 struct ProbeObservations {
     candidates: Vec<MemoryCandidate>,
-    ends: Vec<super::MemoryEndObservation>,
+    ends: Vec<MemoryEndObservation>,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -149,27 +160,20 @@ struct Evidence {
 }
 
 #[cfg(novarocks_dev_controls)]
-impl super::policy::Stage {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Limit => "limit",
-            Self::Pressure => "pressure",
-        }
+fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Limit => "limit",
+        Stage::Pressure => "pressure",
     }
 }
 
 #[cfg(novarocks_dev_controls)]
 impl Evidence {
-    fn traversal(
-        &mut self,
-        stage: super::policy::Stage,
-        scores: &super::view::Scores,
-        candidates: &[MemoryCandidate],
-    ) {
+    fn traversal(&mut self, stage: Stage, scores: &Scores, candidates: &[MemoryCandidate]) {
         // A partial list could look like the complete ranking. Do not
         // disclose any missing identity, score, or count.
         if candidates.iter().any(|c| !self.queries.contains(&c.query)) {
-            self.body[stage.name()] = json!({"coverage": "incomplete"});
+            self.body[stage_name(stage)] = json!({"coverage": "incomplete"});
             return;
         }
         let rows: Vec<_> = candidates
@@ -184,7 +188,7 @@ impl Evidence {
                 })
             })
             .collect();
-        self.body[stage.name()] = json!({"coverage": "complete", "candidates": rows});
+        self.body[stage_name(stage)] = json!({"coverage": "complete", "candidates": rows});
     }
 
     fn decision<T>(&mut self, decision: &Decision<T>) {
@@ -288,8 +292,10 @@ impl Telemetry {
             probes: None,
         }
     }
+}
 
-    pub(super) fn begin(
+impl RoundObserver for Telemetry {
+    fn begin(
         &mut self,
         view: &ClusterMemoryView,
         fresh: &BTreeSet<WorkerProcessId>,
@@ -308,10 +314,10 @@ impl Telemetry {
             if fresh.contains(&node.member.process_id) {
                 let outcome = match node.last_result.as_ref() {
                     Some(Ok(_)) => "success",
-                    Some(Err((_, super::MemoryInfoError::Timeout))) => "timeout",
-                    Some(Err((_, super::MemoryInfoError::Rejected(_)))) => "rejected",
-                    Some(Err((_, super::MemoryInfoError::Invalid(_)))) => "invalid",
-                    Some(Err((_, super::MemoryInfoError::Transport(_)))) => "transport",
+                    Some(Err((_, MemoryInfoError::Timeout))) => "timeout",
+                    Some(Err((_, MemoryInfoError::Rejected(_)))) => "rejected",
+                    Some(Err((_, MemoryInfoError::Invalid(_)))) => "invalid",
+                    Some(Err((_, MemoryInfoError::Transport(_)))) => "transport",
                     None => continue,
                 };
                 self.metrics.reads.with_label_values(&[outcome]).inc();
@@ -363,12 +369,7 @@ impl Telemetry {
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(super) fn candidates(
-        &mut self,
-        stage: super::policy::Stage,
-        scores: &super::view::Scores,
-        candidates: &[MemoryCandidate],
-    ) {
+    fn candidates(&mut self, stage: Stage, scores: &Scores, candidates: &[MemoryCandidate]) {
         if let Some(probes) = &mut self.probes {
             probes.candidates.extend_from_slice(candidates);
         }
@@ -377,7 +378,7 @@ impl Telemetry {
         }
     }
 
-    pub(super) fn submission(
+    fn submission(
         &mut self,
         candidate: MemoryCandidate,
         reason: ClusterMemoryFailure,
@@ -409,19 +410,18 @@ impl Telemetry {
             && e.queries.contains(&candidate.query)
         {
             let stage = match reason {
-                ClusterMemoryFailure::Pressure => super::policy::Stage::Pressure,
-                _ => super::policy::Stage::Limit,
+                ClusterMemoryFailure::Pressure => Stage::Pressure,
+                _ => Stage::Limit,
             };
             e.body["requests"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"id":[candidate.query.high(),candidate.query.low()],
-                "stage":stage.name(), "generation":candidate.generation,"reason":label(reason),"result":result,
-                "returned_us":tokio::time::Instant::now().into_std().saturating_duration_since(self.origin).as_micros() as u64}));
+                "stage":stage_name(stage), "generation":candidate.generation,"reason":label(reason),"result":result}));
         }
     }
 
-    pub(super) fn wait(&mut self, query: QueryId, end: Option<MemoryEnd>, state: Wait) {
+    fn wait(&mut self, query: QueryId, end: Option<MemoryEnd>, state: Wait) {
         if state == Wait::SuspectedLeak {
             self.metrics.leaks.inc();
             tracing::warn!(%query,?end,"Suspected memory leak after cluster pressure failure");
@@ -441,11 +441,7 @@ impl Telemetry {
         }
     }
 
-    pub(super) fn finish(
-        &mut self,
-        decision: &Decision<super::MemoryEndObservation>,
-        waiting: bool,
-    ) {
+    fn finish(&mut self, decision: &Decision<MemoryEndObservation>, waiting: bool) {
         self.metrics.waiting.set(i64::from(
             waiting || matches!(decision, Decision::Pressure(..)),
         ));
@@ -457,56 +453,66 @@ impl Telemetry {
             }
         }
     }
-}
-
-#[cfg(novarocks_dev_controls)]
-impl Telemetry {
-    pub(super) fn observing(&self) -> bool {
+    #[cfg(novarocks_dev_controls)]
+    fn observing(&self) -> bool {
         self.observer
             .as_ref()
             .is_some_and(|owner| owner.is_active())
     }
 
-    pub(super) fn observe_probes(&mut self) {
+    #[cfg(novarocks_dev_controls)]
+    fn observe_probes(&mut self) {
         self.probes = Some(ProbeObservations::default());
     }
 
-    pub(super) fn end_probes(&mut self) {
+    #[cfg(novarocks_dev_controls)]
+    fn end_probes(&mut self) {
         self.probes = None;
         self.evidence = None;
     }
 
-    pub(super) fn probe_participants(&self, tokens: &[String]) -> bool {
+    #[cfg(novarocks_dev_controls)]
+    fn probe_participants(&self, tokens: &[String]) -> bool {
         let (Some(owner), Some(probes)) = (&self.observer, &self.probes) else {
             return false;
         };
         owner
             .memory_probe_statements(tokens)
             .is_some_and(|statements| {
-                self.metrics
-                    .registry
-                    .memory_candidates_belong_to(&probes.candidates, &statements)
+                self.metrics.registry.memory_candidates_belong_to(
+                    &probes.candidates,
+                    &statements
+                        .iter()
+                        .map(|token| (token.session().key().get(), token.generation()))
+                        .collect::<Vec<_>>(),
+                )
             })
     }
 
-    pub(super) fn unresolved(&mut self) -> bool {
+    #[cfg(novarocks_dev_controls)]
+    fn unresolved(&mut self) -> bool {
         self.probes.as_mut().is_some_and(|probes| {
             probes.ends.retain(|end| end.get().is_none());
             !probes.ends.is_empty()
         })
     }
 
-    pub(super) fn time_us(&self, at: Instant) -> u64 {
+    #[cfg(novarocks_dev_controls)]
+    fn time_us(&self, at: Instant) -> u64 {
         at.saturating_duration_since(self.origin).as_micros() as u64
     }
 
-    pub(super) fn finish_probes(&mut self, facts: Value) {
+    #[cfg(novarocks_dev_controls)]
+    fn finish_probes(&mut self, facts: Value) {
         if let Some(e) = &mut self.evidence {
             e.body["probe"] = facts;
             self.emit();
         }
     }
+}
 
+#[cfg(novarocks_dev_controls)]
+impl Telemetry {
     fn emit(&mut self) {
         if let Some(e) = self.evidence.take()
             && self.observer.as_ref().is_some_and(|owner| {
@@ -521,7 +527,7 @@ impl Telemetry {
 #[cfg(all(test, novarocks_dev_controls))]
 mod tests {
     use super::*;
-    use crate::cluster_memory::{ClusterMemoryLimits, policy::Stage, view::Scores};
+    use novarocks_coordination::memory::ClusterMemoryLimits;
     use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
 
     #[test]

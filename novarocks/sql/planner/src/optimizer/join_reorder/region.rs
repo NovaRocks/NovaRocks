@@ -204,9 +204,14 @@ fn partition(
         *expr = renames.restore(&mut memo.scalars, *expr, control)?;
     }
     let outputs = props(memo, root)
-        .row_layout
+        .output_columns
         .iter()
-        .map(|&column| (column, renames.base(&memo.scalars, column)))
+        .map(|column| {
+            (
+                column.column_id,
+                renames.base(&memo.scalars, column.column_id),
+            )
+        })
         .collect();
     let partition = Partition {
         kind,

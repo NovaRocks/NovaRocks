@@ -255,8 +255,8 @@ impl Scenario for Documents {
             let f = fixture.as_ref().context("document fixture missing")?;
             (
                 f.rest_uri().to_owned(),
-                f.rest_fixture().workspace_root().to_owned(),
-                f.rest_fixture().runtime_env_file()?,
+                f.rest_fixture()?.workspace_root().to_owned(),
+                f.rest_fixture()?.runtime_env_file()?,
             )
         };
         let catalog = self.catalog();

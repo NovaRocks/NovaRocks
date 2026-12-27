@@ -279,7 +279,7 @@ pub(crate) struct TypeConstruction<'control> {
 enum ConstructionControl<'control> {
     Task {
         stop: StopToken,
-        preparation_stop: novarocks_worker::TaskPreparationView,
+        preparation_stop: crate::TaskPreparationView,
     },
     Borrowed(&'control dyn PureCompileControl),
 }
@@ -304,7 +304,7 @@ impl PureCompileControl for ConstructionControl<'_> {
 impl<'control> TypeConstruction<'control> {
     pub(crate) fn try_new(
         stop: StopToken,
-        preparation_stop: novarocks_worker::TaskPreparationView,
+        preparation_stop: crate::TaskPreparationView,
     ) -> Result<Self, TypeConstructionError> {
         Self::try_from_control(ConstructionControl::Task {
             stop,
@@ -629,9 +629,7 @@ impl novarocks_scalar_types::ValueSchemaCreationFactory<TypeConstructionError>
     }
 }
 
-fn check_preparation_stop(
-    stop: &novarocks_worker::TaskPreparationView,
-) -> Result<(), CompileControlError> {
+fn check_preparation_stop(stop: &crate::TaskPreparationView) -> Result<(), CompileControlError> {
     stop.borrow_control().checkpoint().map_err(|error| {
         CompileControlError::Source(
             novarocks_execution::runtime::task::SharedDomainFailure::new(error),

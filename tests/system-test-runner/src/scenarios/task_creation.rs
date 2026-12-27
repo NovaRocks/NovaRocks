@@ -40,7 +40,7 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
 use novarocks_cluster_types::RpcEndpoint;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_types::exchange_stream::ExchangeUnitSequence;
 use novarocks_execution_types::{MaxWait, OperationKind};
 use novarocks_proto::{common, novarocks as proto};
 use novarocks_rpc_trust::RpcEndpointConnector;
@@ -2775,12 +2775,23 @@ impl Scenario for NormalCloseRetainedAdmission {
         await_installed(context, &live, &next_task)?;
         // An already-live exact receiver remains usable while a different
         // Context retains its normal-close facts and another Task is admitted.
-        let response = exchange_probe(&live, &active, true, &exchange_authorization)?;
+        let response = exchange_probe(&live, &active, ExchangeProbe::End, &exchange_authorization)?;
         ensure!(
             matches!(response.outcome, Ok(facts)
-                if facts.receiver_closed.is_none()
+                if facts.custody_through == ExchangeUnitSequence::FIRST.get()
                     && facts.observed_end_sequence == Some(ExchangeUnitSequence::FIRST)),
             "the live exact receiver was evicted or prematurely closed: {response:?}"
+        );
+        let waiting = exchange_probe(
+            &live,
+            &next_task,
+            ExchangeProbe::Demand,
+            &exchange_authorization,
+        )?;
+        ensure!(
+            matches!(waiting.outcome, Ok(facts)
+                if facts.custody_through == 0 && facts.receiver_closed.is_none()),
+            "the next receiver must still have an empty prefix: {waiting:?}"
         );
         for original in &originals {
             assert_normal_close(&retained, original, &exchange_authorization)?;
@@ -2802,8 +2813,12 @@ impl Scenario for NormalCloseRetainedAdmission {
                     || (index == 0 && state == proto::TaskState::Finished)
             },
         )?;
-        assert_normal_close(&live, &active, &exchange_authorization)?;
-        assert_normal_close(&live, &next_task, &exchange_authorization)?;
+        let replay = || -> Result<_> {
+            let active_close = retained_close(&live, &active, &exchange_authorization, 1)?.1;
+            let next_close = retained_close(&live, &next_task, &exchange_authorization, 0)?.1;
+            Ok((active_close, next_close))
+        };
+        let closed = replay()?;
 
         let fresh = RawBackendSession::establish(context, 0)?;
         let fresh_create = receiver(&fresh, 1);
@@ -2812,8 +2827,14 @@ impl Scenario for NormalCloseRetainedAdmission {
         for original in &originals {
             assert_normal_close(&retained, original, &exchange_authorization)?;
         }
-        assert_normal_close(&live, &active, &exchange_authorization)?;
-        assert_normal_close(&live, &next_task, &exchange_authorization)?;
+        ensure!(
+            replay()? == closed,
+            "replaying the two original streams changed their close dispositions"
+        );
+        context.action(format!(
+            "Two replays after Release and actual stops returned active={:?} through 1 and next={:?} through 0",
+            closed.0, closed.1
+        ));
         fresh.release(context)?;
         observe_all_canceled_and_stopped(context, &fresh, &[raw_create_identity(&fresh_create)])?;
         context.action("with both earlier Contexts retaining exact normal-close facts, a fresh Context established and its new receiver was Accepted and Installed; retained facts did not occupy an execution-admission position");
@@ -2863,16 +2884,21 @@ pub(super) fn await_installed(
 #[derive(Debug)]
 struct ExchangeProbeResponse {
     outcome: Result<
-        novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
+        novarocks_execution_types::exchange_stream::ExchangeStreamFacts,
         novarocks_execution_types::failure::FailureFact,
     >,
     wire_bytes: usize,
 }
 
+enum ExchangeProbe {
+    End,
+    Demand,
+    LateUnit,
+}
 fn exchange_probe(
     session: &RawBackendSession,
     create: &RawCreate,
-    eos: bool,
+    probe: ExchangeProbe,
     exchange_authorization: &str,
 ) -> Result<ExchangeProbeResponse> {
     use prost::Message;
@@ -2896,7 +2922,7 @@ fn exchange_probe(
         sender_ordinal: source.sender_ordinal,
         destination_node_id: inbound.destination_node_id,
     };
-    use novarocks_execution_types::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::exchange_stream::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange,
     };
     use novarocks_rpc_codec::exchange_unit_codec as codec;
@@ -2906,15 +2932,25 @@ fn exchange_probe(
     )?;
     let sequence = ExchangeUnitSequence::FIRST;
     let field = || novarocks_rpc_codec::FieldPath::root("exchange_probe");
-    if eos {
+    if !matches!(probe, ExchangeProbe::LateUnit) {
+        let operation = match probe {
+            ExchangeProbe::End => codec::ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+                sequence,
+                end_offset: 0,
+            }),
+            ExchangeProbe::Demand => codec::ExchangeDemandOperation::Backlog(
+                novarocks_execution_types::exchange_stream::ExchangeBacklog {
+                    next_sequence: sequence,
+                    start_offset: 0,
+                    pending_wire_bytes: 1,
+                    head_wire_bytes: 1,
+                    following_wire_lengths: vec![],
+                },
+            ),
+            ExchangeProbe::LateUnit => unreachable!(),
+        };
         let request = codec::encode_demand_request(
-            &[codec::DecodedExchangeDemandEntry {
-                stream,
-                operation: codec::ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
-                    sequence,
-                    end_offset: 0,
-                }),
-            }],
+            &[codec::DecodedExchangeDemandEntry { stream, operation }],
             field(),
         )?;
         let response: proto::RegisterExchangeDemandResponse = raw_unary(
@@ -2927,7 +2963,7 @@ fn exchange_probe(
         let result = codec::decode_demand_response(&response, &[stream], field())?
             .results
             .pop()
-            .context("exchange End probe omitted its exact stream result")?;
+            .context("exchange demand probe omitted its exact stream result")?;
         return Ok(ExchangeProbeResponse {
             wire_bytes: response.encoded_len(),
             outcome: result.outcome,
@@ -2977,14 +3013,35 @@ fn assert_normal_close(
     create: &RawCreate,
     exchange_authorization: &str,
 ) -> Result<usize> {
-    let response = exchange_probe(session, create, false, exchange_authorization)?;
-    // The actual decoder above already bound the complete frozen route and
-    // sequence. Count the original wire response, not a reconstructed proof.
+    Ok(retained_close(session, create, exchange_authorization, 0)?.0)
+}
+
+fn retained_close(
+    session: &RawBackendSession,
+    create: &RawCreate,
+    exchange_authorization: &str,
+    expected: u64,
+) -> Result<(
+    usize,
+    novarocks_execution_types::exchange_stream::ExchangeUnitCloseDisposition,
+)> {
+    let response = exchange_probe(
+        session,
+        create,
+        ExchangeProbe::LateUnit,
+        exchange_authorization,
+    )?;
+    let Ok(facts) = response.outcome else {
+        bail!("late Unit must retain the frozen route: {response:?}")
+    };
     ensure!(
-        matches!(response.outcome, Ok(facts) if facts.receiver_closed.is_some()),
-        "late Unit must retain this exact frozen route's typed normal close: {response:?}"
+        facts.custody_through == expected,
+        "late Unit changed the accepted prefix {expected}: {facts:?}"
     );
-    Ok(response.wire_bytes)
+    let close = facts
+        .receiver_closed
+        .context("late Unit lost the receiver close disposition")?;
+    Ok((response.wire_bytes, close))
 }
 
 /// A real Accepted-to-Release schedule. Preparation can legitimately finish

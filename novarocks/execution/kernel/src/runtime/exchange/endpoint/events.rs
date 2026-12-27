@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitSequence,
 };
 

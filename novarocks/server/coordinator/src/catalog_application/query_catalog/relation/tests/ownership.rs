@@ -141,7 +141,7 @@ async fn maintenance_keeps_current_ownership_without_completing_a_replace_chain(
     let gate = MvActivityGate::default();
     let owned = OwnedStorage::resolve(
         planning.clone(),
-        public.identity.clone(),
+        public.clone(),
         context(),
         TableProcedureKind::RemoveOrphanFiles,
         gate.begin().unwrap(),

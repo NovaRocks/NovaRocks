@@ -35,5 +35,6 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         ValueLogicalType::QDigestReal => ResultValueDomain::QDigestReal,
         ValueLogicalType::QDigestDouble => ResultValueDomain::QDigestDouble,
         ValueLogicalType::TDigest => ResultValueDomain::TDigest,
+        ValueLogicalType::SetDigest => ResultValueDomain::SetDigest,
     }
 }

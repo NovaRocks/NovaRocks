@@ -330,7 +330,7 @@ impl Body for RpcRootUnaryBody {
                     let data = if let Some(owner) = &this.ownership {
                         owner
                             .run_owned(|| {
-                                novarocks_worker::guarded_bytes::bytes_with_exit_guard(
+                                novarocks_worker_execution::guarded_bytes::bytes_with_exit_guard(
                                     data,
                                     owner.clone(),
                                 )

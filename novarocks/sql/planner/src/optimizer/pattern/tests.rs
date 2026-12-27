@@ -211,6 +211,7 @@ fn maps_initial_a2_logical_operator_kinds() {
     let cases = vec![
         (
             Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: JoinKind::Inner,
                 condition: None,
@@ -269,6 +270,7 @@ fn maps_initial_a2_logical_operator_kinds() {
 #[test]
 fn pattern_root_matches_kind_only_not_fields() {
     let left = Operator::LogicalJoin(LogicalJoinOp {
+        output_columns: None,
         naa_author: None,
         join_type: JoinKind::LeftOuter,
         condition: None,

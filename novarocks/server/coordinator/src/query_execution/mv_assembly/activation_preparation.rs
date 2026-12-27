@@ -79,11 +79,11 @@ pub(crate) async fn prepare_analysis(
     input: MvWriteAnalysisPreparationInput,
     io: &MvRefreshPreparationIo,
 ) -> Result<MvWriteAnalysisPrepared, MvApplicationError> {
-    let bindings = Arc::new(QueryTableBindingStore::try_new().map_err(contract_error)?);
     let control =
         crate::query_execution::planning::sql_compile_control_from_execution(&input.execution);
     let settings = input.execution.optimizer_settings().clone();
     let (artifact, sources, replacement_reads) = input.prepared.into_assembly_artifact();
+    let bindings = sources.execution_bindings().map_err(contract_error)?;
     if let Some(views) = sources.views() {
         bindings.retain_statement_views(views).await;
     }
@@ -206,7 +206,7 @@ pub(crate) async fn prepare_analysis(
             .map_err(contract_error)?;
             let statistics_targets = incremental_change_stream_statistics_targets(&input.session)
                 .map_err(contract_error)?;
-            let capture = capture_catalog(
+            let mut capture = capture_catalog(
                 MvCatalogCaptureInput {
                     query: MvCatalogCaptureQuery::FirstSql(Box::new(prepared.source)),
                     ports: input.ports,
@@ -223,6 +223,7 @@ pub(crate) async fn prepare_analysis(
                 io,
             )
             .await?;
+            sources.inherit_policies(&mut capture.catalog)?;
             let MvCatalogCaptureQuery::FirstSql(source) = capture.query else {
                 return Err(contract_error(
                     "Aggregate change analysis returned a foreign query",
@@ -333,7 +334,7 @@ pub(crate) async fn prepare_analysis(
                             "MV logical activation is missing its original base overlays",
                         )
                     })?;
-                    let capture = capture_catalog(
+                    let mut capture = capture_catalog(
                         MvCatalogCaptureInput {
                             query: MvCatalogCaptureQuery::Query(Box::new(
                                 (*rewrite.canonical_select_query).clone(),
@@ -349,6 +350,7 @@ pub(crate) async fn prepare_analysis(
                         io,
                     )
                     .await?;
+                    sources.inherit_policies(&mut capture.catalog)?;
                     (
                         capture.query,
                         Some((
@@ -363,7 +365,7 @@ pub(crate) async fn prepare_analysis(
             let (query, catalog, rewrite) = match rewrite {
                 Some((catalog, rewrite)) => (capture, catalog, Some(rewrite)),
                 None => {
-                    let captured = capture_catalog(
+                    let mut captured = capture_catalog(
                         MvCatalogCaptureInput {
                             query: capture,
                             ports: input.ports.clone(),
@@ -380,6 +382,7 @@ pub(crate) async fn prepare_analysis(
                         io,
                     )
                     .await?;
+                    sources.inherit_policies(&mut captured.catalog)?;
                     (captured.query, captured.catalog, None)
                 }
             };
@@ -478,7 +481,7 @@ pub(crate) async fn prepare_analysis(
             let overlays = facts.frozen_base_overlays.ok_or_else(|| {
                 contract_error("MV incremental activation is missing its original base overlays")
             })?;
-            let capture = capture_catalog(
+            let mut capture = capture_catalog(
                 MvCatalogCaptureInput {
                     query: MvCatalogCaptureQuery::Query(Box::new(
                         (*rewrite.canonical_select_query).clone(),
@@ -494,6 +497,7 @@ pub(crate) async fn prepare_analysis(
                 io,
             )
             .await?;
+            sources.inherit_policies(&mut capture.catalog)?;
             let MvCatalogCaptureQuery::Query(query) = capture.query else {
                 return Err(contract_error(
                     "MV incremental catalog returned a foreign original query",

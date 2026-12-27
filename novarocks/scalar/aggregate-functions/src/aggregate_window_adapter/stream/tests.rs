@@ -126,6 +126,46 @@ pub(crate) fn controlled_step(
     }
 }
 
+/// Hold every output until after the cursor drops, including results of
+/// mutable finalizers. A retry of the same row must not run the finalizer again.
+pub(crate) fn stream_snapshots(
+    kernel: std::sync::Arc<dyn PreparedWindowKernel>,
+    columns: &[ArrayRef],
+    ranges: &[(usize, usize)],
+    host: std::sync::Arc<dyn AggregateStateAllocator>,
+    control: &dyn KernelEvaluationControl,
+) -> Vec<ArrayRef> {
+    let mut cursor = kernel
+        .start_stream(
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Partition,
+            host,
+            control,
+        )
+        .unwrap();
+    let view = Segments::new(columns, &[], 1);
+    let mut results = Vec::new();
+    for (i, &(lower, end)) in ranges.iter().enumerate() {
+        let row = frame(i, lower, end, WindowFrameExclusion::NoOthers);
+        let before = view.reads.get();
+        let mut read = || {
+            let WindowRowResult::Value(value) =
+                controlled_step(cursor.as_mut(), &view, row, control).unwrap()
+            else {
+                panic!("expected an independent aggregate snapshot")
+            };
+            value
+        };
+        let value = read();
+        assert!(std::sync::Arc::ptr_eq(&value, &read()));
+        if i > 0 && ranges[i - 1] == ranges[i] {
+            assert_eq!(view.reads.get(), before);
+        }
+        results.push(value);
+    }
+    results
+}
+
 #[derive(Default)]
 struct Mutable {
     value: i64,

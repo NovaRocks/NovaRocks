@@ -231,6 +231,16 @@ impl OriginalComputationStart {
         self.auxiliary = true;
     }
 
+    /// Output and auxiliary computations share the original statement totals,
+    /// including when no client execution details can be retained.
+    pub(crate) fn statement_usage(
+        &self,
+    ) -> Option<novarocks_query::statement_usage::StatementUsageWriter> {
+        self.decision
+            .as_ref()
+            .map(|decision| decision.usage_writer())
+    }
+
     pub(super) fn statement_execution(&self) -> Option<StatementExecutionProjection> {
         self.statement_execution.clone()
     }
@@ -486,7 +496,7 @@ impl PreparedLogicalComputation {
 
 fn validate_prepared_computation(
     description: &FrozenExecutionDescription,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 ) -> Result<(), String> {
     if description.finish_boundary() != ExecutionFinishBoundary::ComputationReady
         || !description.matches_plan_seal(plan)
@@ -511,7 +521,7 @@ pub(crate) struct PreparedLogicalComputationParts {
 impl PreparedLogicalComputationParts {
     pub(crate) fn try_new(
         description: FrozenExecutionDescription,
-        plan: novarocks_query::api::PlanSeal,
+        plan: novarocks_coordination::PlanSeal,
         options: Arc<ResolvedQueryOptions>,
         consumer: Arc<dyn InternalComputationConsumer>,
         handoffs: AttemptHandoffOfferPort,

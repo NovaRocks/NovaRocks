@@ -18,7 +18,7 @@
 //! Strict batch validation and independently attributable Worker effects.
 use novarocks_execution_types::{
     CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionRef, OperationKind, OperationOutcome,
-    OperationResult, TaskIdentity, TaskOperationId, UpdateTaskReceipt,
+    OperationResult, UpdateTaskReceipt,
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
@@ -78,26 +78,7 @@ pub const fn consumes_ack_body_for_outcome(kind: OperationKind, outcome: Operati
     is_applied(outcome) && consumes_ack_body(kind)
 }
 
-/// One item this transport actually put on the wire.
-#[derive(Copy, Clone, Debug)]
-pub struct SentOperation {
-    pub operation_id: TaskOperationId,
-    pub kind: OperationKind,
-    pub address: AckAddress,
-}
-
-/// What an acknowledgement body must be addressed to.
-///
-/// A receipt that agrees with itself proves nothing. This is the address the
-/// coordinator actually sent to, so a body naming a different task or node execution is
-/// refused rather than read as this request's proof.
-#[derive(Clone, Copy, Debug)]
-pub enum AckAddress {
-    Task(TaskIdentity),
-    NodeExecution(NodeExecutionRef),
-    /// The kind carries no acknowledgement body.
-    None,
-}
+pub use novarocks_coordination::intent::{AckAddress, SentOperation};
 
 /// Decode the required acknowledgement for the exact operation and address.
 pub fn project_ack_payload(

@@ -5,9 +5,9 @@ pub(crate) use crate::query_execution::attempt_runtime_filter_facts::Coordinator
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
-use crate::query_execution::split_assignment::ScanNodeKey;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_proto::novarocks as service;
 
 use super::model::{
@@ -67,12 +67,11 @@ pub(crate) struct CoordinatorRuntimeFilterFeedbackChannel {
     pub(crate) channel_id: u32,
     pub(crate) contract_digest: [u8; 32],
     pub(crate) max_encoded_domain_bytes: u64,
-    pub(crate) publishers: Vec<CoordinatorRuntimeFilterFeedbackPublisherSlot>,
+    pub(crate) publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot,
     pub(crate) scan_bindings: Vec<CoordinatorRuntimeFilterFeedbackScanBinding>,
     pub(crate) wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility,
     pub(crate) content_demand: bool,
     pub(crate) required_scope_scans: BTreeSet<ScanNodeKey>,
-    pub(crate) required_scope_task_key: Option<UniqueId>,
 }
 
 impl CoordinatorRuntimeFilterFeedbackChannel {
@@ -86,10 +85,6 @@ impl CoordinatorRuntimeFilterFeedbackChannel {
 
     pub(crate) const fn max_encoded_domain_bytes(&self) -> u64 {
         self.max_encoded_domain_bytes
-    }
-
-    pub(crate) fn publishers(&self) -> &[CoordinatorRuntimeFilterFeedbackPublisherSlot] {
-        &self.publishers
     }
 
     pub(crate) fn scan_bindings(&self) -> &[CoordinatorRuntimeFilterFeedbackScanBinding] {
@@ -111,6 +106,7 @@ pub(crate) enum CoordinatorRuntimeFilterFeedbackPublisherOwner {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CoordinatorRuntimeFilterFeedbackPublisherSlot {
+    pub(crate) task_key: UniqueId,
     pub(crate) participant_id: u32,
     pub(crate) worker_process_id: WorkerProcessId,
     pub(crate) owner: CoordinatorRuntimeFilterFeedbackPublisherOwner,

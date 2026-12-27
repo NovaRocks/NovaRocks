@@ -46,7 +46,7 @@ fn null_is_the_same_as_an_omitted_optional_field() {
     assert_eq!(group.max_queued, None);
     assert_eq!(group.jmx_export, None);
     assert!(group.children.is_empty());
-    let selector = &configuration.selectors[0];
+    let selector = &configuration.selectors()[0];
     assert!(selector.source.is_none() && selector.resource_estimates.is_none());
     assert!(selector.client_tags.is_empty());
 }
@@ -88,7 +88,7 @@ fn required_fields_and_list_elements_cannot_be_null() {
         "null",
     );
     let empty = accepted(&file(vec![], vec![]));
-    assert!(empty.roots().is_empty() && empty.selectors.is_empty());
+    assert!(empty.roots().is_empty() && empty.selectors().is_empty());
 }
 
 #[test]

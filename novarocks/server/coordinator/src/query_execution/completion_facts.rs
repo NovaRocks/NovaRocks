@@ -30,6 +30,7 @@
 
 mod connector_source;
 mod planning_cpu;
+pub(crate) mod policies;
 mod system_source;
 mod table_changes;
 pub(crate) mod view_storage;
@@ -93,7 +94,7 @@ pub(crate) fn read_apply_operations_bytes(
 ) -> Result<usize, &'static str> {
     crate::rpc::transport::apply_operations_max_bytes(
         limits,
-        crate::rpc::task_transport::wire::apply_method(false),
+        novarocks_coordinator_rpc::wire::apply_method(false),
     )
     .ok_or("Apply request limit cannot hold its response limit field")
 }
@@ -583,6 +584,37 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
         if let Some(count) = &self.owners.catalog_requests {
             count.fetch_add(needs.len(), std::sync::atomic::Ordering::SeqCst);
         }
+        if needs
+            .first()
+            .is_some_and(|need| need.policy_request().is_some())
+        {
+            let access = statement_access(&self.owners, &self.scope)?;
+            let groups = self.owners.connector_control.user_groups();
+            return policies::PolicyReader {
+                access: &access,
+                groups: groups.as_ref(),
+                identities: &self.scope.view_owners,
+                stop: self.scope.connector_context.stop(),
+            }
+            .resolve_with_overlays(
+                |facts, request| {
+                    let control = crate::query_execution::planning::sql_compile_control_from_connector_request(
+                        &self.scope.connector_context,
+                    );
+                    let candidates = facts.catalog_candidates(&request.relation, &control)?;
+                    if !candidates.is_empty() {
+                        facts.qualifications = self.scope.bindings.observe_catalog_qualifications(
+                            &candidates,
+                            self.owners.catalog_application.as_deref(),
+                        )?;
+                    }
+                    Ok(())
+                },
+                needs,
+                &self.scope.query_local_overlays,
+            )
+            .await;
+        }
         let _round = self.resolving.lock().await;
         if self.scope.system_table_sources == SystemTableSourcePolicy::Mutation
             && needs.iter().any(|need| {
@@ -625,6 +657,28 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
             );
         }
         self.complete_view_owners(&mut facts).await?;
+        if let novarocks_connector_types::OperationIdentity::Statement(subject) =
+            self.scope.connector_context.identity()
+        {
+            use novarocks_sql::compiler::CatalogRelationOutcome;
+            let access = self.owners.connector_control.access_control();
+            for fact in &mut facts {
+                if matches!(
+                    fact.outcome(),
+                    CatalogRelationOutcome::View(_)
+                        | CatalogRelationOutcome::Resolved(_)
+                        | CatalogRelationOutcome::SystemTable(Ok(_))
+                ) && access
+                    .may_supply_policies(&fact.relation().catalog)
+                    .map_err(|error| {
+                        SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
+                    })?
+                {
+                    fact.request_read_policies(subject.clone());
+                    break;
+                }
+            }
+        }
         Ok(facts)
     }
 }

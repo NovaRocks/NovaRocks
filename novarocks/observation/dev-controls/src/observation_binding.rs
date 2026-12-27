@@ -558,6 +558,20 @@ impl ObservationBindings {
         (self.process, self.actions)
     }
 
+    /// Check the original statement pin without nominating any additional backend work.
+    pub fn observes_task_usage(&self, nomination: &StatementWorkNomination) -> bool {
+        self.actions.iter().any(|slot| {
+            slot.bind
+                && slot.action == Action::TaskProtocol
+                && slot.run_token == nomination.statement_run_token
+                && slot.grant.cancellation().is_active()
+                && slot
+                    .frozen_nomination
+                    .lock()
+                    .is_ok_and(|pin| pin.statement.as_ref() == Some(nomination))
+        })
+    }
+
     pub fn nominations(&self) -> Vec<NominationPin> {
         self.actions
             .iter()

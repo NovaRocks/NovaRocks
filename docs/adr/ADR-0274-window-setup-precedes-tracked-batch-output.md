@@ -9,9 +9,9 @@ partially-superseded-by:
   - id: ADR-0364
     scope: "Rule 1 only. A window aggregate may discard independent ordering keys after validation when the selected overload ignores input order."
     link: "ADR-0364-preserve-grouping-before-pruning-aggregate-order.md"
-  - id: ADR-0415
+  - id: ADR-0421
     scope: "Rule 2 only. Stage calls in row order after group projection and advance BY at frame readiness."
-    link: "ADR-0415-advance-windows-by-row-and-frame-readiness.md"
+    link: "ADR-0421-advance-windows-by-row-and-frame-readiness.md"
 date: 2026-11-26
 provenance:
   - "Discussion: 2026-11-26, window aggregate admission and batch output"

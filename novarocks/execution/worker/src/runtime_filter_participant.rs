@@ -34,11 +34,30 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
-    RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
-    RuntimeFilterSessionRef,
+    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
+    RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
 
+use crate::runtime_filter::domain::{
+    BackendChannelIdentity, BackendEnvelopeKind, BackendIngressResult, BackendMaterializedDelivery,
+    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRouteDecision,
+    BackendRoutingError, BackendTransportEventIdentity, BackendTransportEventKind,
+    BackendTransportFailOpenReason, WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent,
+    WorkerRuntimeFilterEventObserver,
+};
+use crate::runtime_filter::execution_session::RuntimeFilterParticipantOutbound;
+use crate::runtime_filter::observation::{
+    RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot,
+};
+use crate::runtime_filter::participant::{
+    RuntimeFilterMemoryDelivery, WorkerRuntimeFilterParticipant,
+};
+use crate::runtime_filter::participant_ingress;
+use crate::{
+    RuntimeFilterContractError, RuntimeFilterContractErrorCode,
+    runtime_filter::codec::producer as producer_codec,
+};
 use crate::{
     runtime_filter_envelope::{
         BackendRpcDeliveryRouteIdentity, BackendRpcProducerInstanceRouteIdentity,
@@ -52,25 +71,6 @@ use crate::{
         WorkerRuntimeFilterSinkCompletion, WorkerRuntimeFilterSinkSubmitOutcome,
         WorkerRuntimeFilterTransportFailureReason,
     },
-};
-use novarocks_worker::runtime_filter::domain::{
-    BackendChannelIdentity, BackendEnvelopeKind, BackendIngressResult, BackendMaterializedDelivery,
-    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRouteDecision,
-    BackendRoutingError, BackendTransportEventIdentity, BackendTransportEventKind,
-    BackendTransportFailOpenReason, WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent,
-    WorkerRuntimeFilterEventObserver,
-};
-use novarocks_worker::runtime_filter::execution_session::RuntimeFilterParticipantOutbound;
-use novarocks_worker::runtime_filter::observation::{
-    RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot,
-};
-use novarocks_worker::runtime_filter::participant::{
-    RuntimeFilterMemoryDelivery, WorkerRuntimeFilterParticipant,
-};
-use novarocks_worker::runtime_filter::participant_ingress;
-use novarocks_worker::{
-    RuntimeFilterContractError, RuntimeFilterContractErrorCode,
-    runtime_filter::codec::producer as producer_codec,
 };
 
 const QUERY_UNAVAILABLE_REJECTION: &str = "runtime filter ingress rejected [query-unavailable]: runtime filter query is not active or in delivery grace";
@@ -143,28 +143,28 @@ impl WorkerRuntimeFilterParticipantFactory {
     }
 }
 
-/// Indexed once per install. A missing publication permits any carrier.
+/// Index the authorized producer bindings by their original local task.
 #[derive(Default)]
 struct InstalledTaskBindings {
     by_task: BTreeMap<UniqueId, BTreeSet<u32>>,
-    feedback_carriers: Option<BTreeSet<UniqueId>>,
+    feedback: BTreeMap<UniqueId, Vec<RuntimeFilterBindingId>>,
 }
 
 impl InstalledTaskBindings {
     fn new(install: &BackendParticipantInstall) -> Self {
         let mut index = Self::default();
         for channel in install.channels().values() {
-            let mut carriers = channel
-                .coordinator_feedback_publication()
-                .map(|_| index.feedback_carriers.get_or_insert_default());
             if let Some(producer) = channel.producer() {
                 let id = producer.contract().binding_id();
+                if let Some(publication) = channel.coordinator_feedback_publication() {
+                    index
+                        .feedback
+                        .entry(publication.task_key())
+                        .or_default()
+                        .push(id);
+                }
                 for &task in producer.expected_tasks() {
                     index.by_task.entry(task).or_default().insert(id.get());
-                    // A scan may terminate before the producer can publish its domain.
-                    if let Some(tasks) = carriers.as_mut() {
-                        tasks.insert(task);
-                    }
                 }
             }
             for (id, consumer) in channel.consumers() {
@@ -172,9 +172,6 @@ impl InstalledTaskBindings {
                     index.by_task.entry(task).or_default().insert(id.get());
                 }
             }
-        }
-        if let Some(required) = install.required_scope_feedback_task() {
-            index.feedback_carriers = Some(BTreeSet::from([required]));
         }
         index
     }
@@ -392,11 +389,11 @@ impl RuntimeFilterParticipant {
             .unwrap_or_default()
     }
 
-    pub(crate) fn admits_coordinator_feedback_carrier(&self, task_key: UniqueId) -> bool {
-        self.bindings
-            .feedback_carriers
-            .as_ref()
-            .is_none_or(|tasks| tasks.contains(&task_key))
+    pub(crate) fn feedback_bindings(
+        &self,
+        task_key: UniqueId,
+    ) -> Option<&[RuntimeFilterBindingId]> {
+        self.bindings.feedback.get(&task_key).map(Vec::as_slice)
     }
 
     /// The session of a fragment whose program binds exactly `bindings`.
@@ -465,9 +462,7 @@ impl RuntimeFilterParticipant {
             | BackendEnvelopeKind::DegradedLogical => self.dispatch_delivery_envelope(envelope),
         };
         #[cfg(novarocks_dev_controls)]
-        if result.status()
-            == novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Duplicate
-        {
+        if result.status() == crate::runtime_filter::domain::BackendAcceptStatus::Duplicate {
             let receipt = self.retry.observe_duplicate(kind, channel_id, route);
             drop(closed);
             if let Some(receipt) = receipt {
@@ -606,8 +601,12 @@ impl RuntimeFilterParticipant {
     /// The attempt owner installs a weak egress only after control attachment.
     /// A participant never owns that queue, so lifecycle retirement cannot form
     /// a query-retention cycle through a background feedback publisher.
-    pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
-        self.state.set_coordinator_feedback_sink(sink);
+    pub(crate) fn set_coordinator_feedback_sink(
+        &self,
+        bindings: &[RuntimeFilterBindingId],
+        sink: Weak<dyn WorkerCoordinatorFeedbackSink>,
+    ) {
+        self.state.set_coordinator_feedback_sink(bindings, sink);
     }
 
     #[allow(
@@ -718,12 +717,10 @@ impl BackendParticipantOutbound {
                 binding_id,
                 task_key,
                 partition,
-                novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(
-                    sequence.get(),
-                ),
+                crate::runtime_filter::domain::BackendTransportSequence::new(sequence.get()),
             )),
             Some(
-                novarocks_worker::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
+                crate::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
                     local_partition_count,
                 )
                 .map_err(outbound_domain_violation)?,
@@ -758,12 +755,10 @@ impl BackendParticipantOutbound {
                 binding_id,
                 task_key,
                 partition,
-                novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(
-                    sequence.get(),
-                ),
+                crate::runtime_filter::domain::BackendTransportSequence::new(sequence.get()),
             )),
             Some(
-                novarocks_worker::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
+                crate::runtime_filter::domain::BackendProducerOpenMetadata::try_new(
                     local_partition_count,
                 )
                 .map_err(outbound_domain_violation)?,
@@ -857,8 +852,8 @@ impl BackendParticipantOutbound {
     fn delivery_envelope(
         &self,
         delivery: &BackendMaterializedDelivery,
-        route_edge_id: novarocks_worker::runtime_filter::domain::BackendRouteEdgeId,
-        sequence: novarocks_worker::runtime_filter::domain::BackendTransportSequence,
+        route_edge_id: crate::runtime_filter::domain::BackendRouteEdgeId,
+        sequence: crate::runtime_filter::domain::BackendTransportSequence,
     ) -> Result<WorkerRuntimeFilterEnvelope, RuntimeFilterContractViolation> {
         WorkerRuntimeFilterEnvelope::new(
             delivery.kind(),
@@ -876,10 +871,8 @@ impl BackendParticipantOutbound {
         .map_err(outbound_domain_violation)
     }
 
-    fn next_delivery_sequence(
-        &self,
-    ) -> novarocks_worker::runtime_filter::domain::BackendTransportSequence {
-        novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(
+    fn next_delivery_sequence(&self) -> crate::runtime_filter::domain::BackendTransportSequence {
+        crate::runtime_filter::domain::BackendTransportSequence::new(
             self.next_delivery_sequence.fetch_add(1, Ordering::Relaxed),
         )
     }
@@ -898,7 +891,7 @@ impl BackendParticipantOutbound {
 
     fn submit_remote(
         &self,
-        route: novarocks_worker::runtime_filter::domain::BackendRemoteRoute,
+        route: crate::runtime_filter::domain::BackendRemoteRoute,
         envelope: WorkerRuntimeFilterEnvelope,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
     ) -> Result<(), RuntimeFilterContractViolation> {

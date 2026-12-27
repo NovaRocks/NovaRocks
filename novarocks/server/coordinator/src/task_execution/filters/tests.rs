@@ -19,6 +19,10 @@
 
 mod fixtures;
 
+use novarocks_attempt::input::{DynamicFilterRead, ExecutorFact};
+use novarocks_coordination_types::AttemptRequestToken;
+use std::num::NonZeroU64;
+
 use super::*;
 use fixtures::{ADMIT, Fixture, PAYLOAD, PUMP, READ, REQUEST, exact};
 use novarocks_attempt::failure::AttemptFailure;
@@ -112,6 +116,13 @@ async fn admission_only_consumes_the_read_selected_by_the_core() {
             ..
         }
     ));
+    assert!(matches!(
+        f.provide(2, vec![]).fact,
+        ExecutorFact::DynamicFiltersRead {
+            result: DynamicFilterRead::Empty,
+            ..
+        }
+    ));
     let read = f.provide(2, vec![exact()]);
     assert!(matches!(read.fact, ExecutorFact::DynamicFiltersRead {
         result: DynamicFilterRead::Available { version: actual, feedback: PAYLOAD }, ..
@@ -133,7 +144,7 @@ async fn admission_only_consumes_the_read_selected_by_the_core() {
     );
     assert!(admitted.cause.is_none());
     assert!(!f.waiting());
-    assert!(f.filters.ready.lock().unwrap().is_none());
+    assert!(!f.filters.has_pending_read());
     f.finish().await;
 }
 
@@ -178,4 +189,52 @@ async fn malformed_domain_fails_admission_and_preserves_an_earlier_winner() {
         assert_eq!(f.waiting(), !valid_first);
         f.finish().await;
     }
+}
+
+#[tokio::test]
+async fn reversed_reads_are_retained_by_original_request_and_close_discards_unused_payloads() {
+    let f = Fixture::new().await;
+    let other = TaskIdentity::new(
+        f.task.query_execution_id(),
+        f.task.stage_id(),
+        novarocks_execution_types::TaskId::new(2).unwrap(),
+        f.task.worker_process_id(),
+    );
+    let request = AttemptRequestToken::new(NonZeroU64::new(2).unwrap());
+    let version = DomainVersion::FIRST;
+    f.provide_for(other, request, 1, vec![exact()]);
+    f.provide(1, vec![exact()]);
+    assert_eq!(f.filters.pending_reads(), 2);
+    let wrong = f
+        .filters
+        .admit(ADMIT, request, f.task, version, PAYLOAD, &[]);
+    assert!(wrong.cause.is_some());
+    assert!(
+        f.filters
+            .admit(ADMIT, REQUEST, f.task, version, PAYLOAD, &[])
+            .cause
+            .is_none()
+    );
+    assert_eq!(f.filters.pending_reads(), 1);
+    f.filters.close();
+    assert!(!f.filters.has_pending_read());
+    f.provide_for(other, request, 1, vec![exact()]);
+    assert!(!f.filters.has_pending_read());
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn an_entry_ahead_of_the_response_is_refused_before_admission() {
+    let f = Fixture::new().await;
+    let read = f.provide(1, vec![exact(), exact()]);
+    assert!(matches!(
+        read.fact,
+        ExecutorFact::DynamicFiltersRead {
+            result: DynamicFilterRead::Refused(_),
+            ..
+        }
+    ));
+    assert!(f.waiting());
+    assert!(!f.filters.has_pending_read());
+    f.finish().await;
 }

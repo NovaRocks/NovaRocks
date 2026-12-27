@@ -23,8 +23,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use crate::fixtures::recipe::HoldGate;
-use crate::query_execution::connector_domain::{MeasuredSplit, SplitUpdateSource};
-use crate::query_execution::split_assignment::{ScanNodeKey, source::OwnedSource};
+use crate::query_execution::split_assignment::source::OwnedSource;
 use crate::runtime_filter::{
     feedback::{RuntimeFilterFeedbackState, TaskRuntimeFilterFeedback},
     install_encoder::{
@@ -38,6 +37,8 @@ use novarocks_connector_api::connector::{
     self as spi, ConnectorReadWireEncoder, read_stack as read,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_coordination::split::{MeasuredSplit, SplitUpdateSource};
 use novarocks_execution_types::{PlanNodeId, SplitOffer, TaskIdentity};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
@@ -171,7 +172,8 @@ impl Splits {
     }
 
     pub(crate) fn measured(&self, weight: u64, bytes: u64) -> MeasuredSplit {
-        MeasuredSplit::measure(self.split(weight, bytes), &*self.encoder).unwrap()
+        novarocks_coordinator_rpc::split::measure(self.split(weight, bytes), &*self.encoder)
+            .unwrap()
     }
 
     pub(crate) fn encoder(&self) -> Arc<dyn ConnectorReadWireEncoder> {
@@ -198,6 +200,7 @@ pub(crate) fn seal(task: TaskIdentity, node: i32) -> Arc<SplitUpdateSource> {
         no_more_splits: true,
     };
     Arc::new(SplitUpdateSource::new(
+        &novarocks_coordinator_rpc::split::SplitEncoding,
         task,
         node,
         SplitOffer::Seal,
@@ -219,7 +222,14 @@ pub(crate) struct Sent {
 impl Sent {
     /// Reads the update from the bytes it would send.
     pub(crate) fn of(update: &SplitUpdateSource) -> Self {
-        let wire = update.wire();
+        let (encoder, splits) = update.preview();
+        let wire = novarocks_coordinator_rpc::split::encode_assignment(
+            encoder,
+            update.node(),
+            update.offer(),
+            &splits,
+        )
+        .unwrap();
         assert_eq!(prost::Message::encoded_len(&wire), update.encoded_len());
         Self {
             node: wire.plan_node_id,
@@ -412,11 +422,12 @@ pub(crate) fn awaited_channel(
         channel_id: CHANNEL,
         contract_digest: [9; 32],
         max_encoded_domain_bytes: 1024,
-        publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+        publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+            task_key: novarocks_cluster_types::UniqueId::new(5, 7),
             participant_id: 1,
             worker_process_id: publisher,
             owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-        }],
+        },
         scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
             fragment_id: scan.fragment_id(),
             plan_node_id: scan.plan_node_id(),
@@ -426,7 +437,6 @@ pub(crate) fn awaited_channel(
         wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
         content_demand: true,
         required_scope_scans: Default::default(),
-        required_scope_task_key: None,
     }
 }
 
