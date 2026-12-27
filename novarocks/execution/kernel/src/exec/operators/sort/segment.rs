@@ -217,55 +217,7 @@ impl Segment {
     }
 }
 
-/// Each visit covers at most one machine word, with the resume offset
-/// expressed in bytes. Neither length nor arrival order is a peer key.
-#[derive(Default)]
-pub(crate) struct Comparison {
-    suffix: bool,
-    offset: usize,
-}
-impl Comparison {
-    pub(crate) fn compare(
-        &mut self,
-        left: (&[u8], &[u8]),
-        right: (&[u8], &[u8]),
-        work: &mut StepWork,
-        limit: usize,
-    ) -> Option<Ordering> {
-        loop {
-            let (a, b) = if self.suffix {
-                (left.1, right.1)
-            } else {
-                (left.0, right.0)
-            };
-            let common = a.len().min(b.len());
-            if self.offset < common {
-                let width = size_of::<usize>();
-                let visits = work.take(limit, (common - self.offset).div_ceil(width));
-                if visits == 0 {
-                    return None;
-                }
-                let end = common.min(self.offset + visits * width);
-                let order = a[self.offset..end].cmp(&b[self.offset..end]);
-                self.offset = end;
-                if order != Ordering::Equal {
-                    *self = Self::default();
-                    return Some(order);
-                }
-                if end < common {
-                    return None;
-                }
-            }
-            let order = a.len().cmp(&b.len());
-            if self.suffix || order != Ordering::Equal {
-                *self = Self::default();
-                return Some(order);
-            }
-            self.suffix = true;
-            self.offset = 0;
-        }
-    }
-}
+use crate::exec::ordered_merge::Comparison;
 
 #[derive(Default)]
 pub(crate) struct Pass {

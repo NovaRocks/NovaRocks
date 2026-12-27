@@ -82,6 +82,7 @@ mod repeat_processor;
 mod result_sink;
 mod retained_views;
 mod root_result_sink;
+pub(super) mod row_gather;
 pub(crate) mod runtime_filter;
 pub mod scan;
 pub(crate) mod setop;
