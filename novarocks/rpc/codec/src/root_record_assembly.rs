@@ -15,35 +15,24 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coordinator assembly of domain records from relayed root bodies.
+//! Assembly of framed Root records across segment boundaries.
 //!
-//! Internal-facts records may cross segment boundaries. A record that lies
-//! wholly inside one body is handed to its decoder without a copy. A record
-//! that crosses bodies is assembled only after its fixed header has been
-//! parsed and its declarations checked against the domain format. The
-//! budgeted entry reserves the actual header and record backing before each
-//! allocation, including their old/new coexistence. End inside an unfinished
-//! record is refused. Taking a body into assembly is what lets
-//! its stream item be acknowledged before the whole record arrives; the
-//! assembled bytes are still not published facts until the decoder accepts
-//! the complete record.
+//! A complete record in a single segment is borrowed directly. For a split
+//! record, the caller supplies a receipt for each allocation. The codec
+//! validates the fixed header before allocating the full record buffer.
+//! The decoder sees only complete records.
 
-use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
-use novarocks_rpc_codec::root_statistics_codec::{
-    STATISTICS_HEADER_BYTES, StatisticsArtifactHeader,
-};
-use novarocks_rpc_codec::root_write_commit_codec::{
-    WRITE_COMMIT_HEADER_BYTES, WriteCommitRecordHeader,
-};
+use crate::root_statistics_codec::{STATISTICS_HEADER_BYTES, StatisticsArtifactHeader};
+use crate::root_write_commit_codec::{WRITE_COMMIT_HEADER_BYTES, WriteCommitRecordHeader};
 
-/// The record framing of one internal-facts domain.
+/// The two wire formats have different fixed headers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RootRecordDomain {
+enum RecordFormat {
     WriteCommit,
     Statistics,
 }
 
-impl RootRecordDomain {
+impl RecordFormat {
     const fn header_bytes(self) -> usize {
         match self {
             Self::WriteCommit => WRITE_COMMIT_HEADER_BYTES,
@@ -68,8 +57,8 @@ impl RootRecordDomain {
 /// caller's domain error stays distinct from a framing error.
 #[derive(Debug)]
 pub enum RootRecordFramingError {
-    Write(novarocks_rpc_codec::root_write_commit_codec::WriteCommitCodecError),
-    Statistics(novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError),
+    Write(crate::root_write_commit_codec::WriteCommitCodecError),
+    Statistics(crate::root_statistics_codec::StatisticsCodecError),
     Allocation {
         requested: usize,
         source: std::collections::TryReserveError,
@@ -152,65 +141,41 @@ impl<E: std::error::Error + 'static> std::error::Error for RootRecordAssemblyErr
 
 /// One root stream's record frontier across relayed bodies.
 #[derive(Debug)]
-pub struct RootRecordAssembly {
-    domain: RootRecordDomain,
+pub struct RootRecordAssembly<R> {
+    format: RecordFormat,
     partial: Vec<u8>,
     // Field order destroys actual partial backing before its receipt.
-    partial_receipt: Option<ConnectorPayloadRetentionGuard>,
+    partial_receipt: Option<R>,
     needed: Option<usize>,
 }
 
-impl RootRecordAssembly {
-    /// Actual Root bytes are authorized by `push_budgeted`.
-    pub fn new(domain: RootRecordDomain) -> Self {
+impl<R> RootRecordAssembly<R> {
+    pub fn write_commit() -> Self {
+        Self::new(RecordFormat::WriteCommit)
+    }
+
+    pub fn statistics() -> Self {
+        Self::new(RecordFormat::Statistics)
+    }
+
+    fn new(format: RecordFormat) -> Self {
         Self {
-            domain,
+            format,
             partial: Vec::new(),
             partial_receipt: None,
             needed: None,
         }
     }
 
-    /// Bytes currently held by assembly.
-    #[cfg(test)]
+    /// Capacity of the currently retained partial record.
     pub fn retained_bytes(&self) -> usize {
         self.partial.capacity()
-    }
-
-    /// Explicit local assembly, without claiming a Root byte authorization.
-    /// Governed consumers must call `push_budgeted` instead.
-    pub fn push<E>(
-        &mut self,
-        body: &[u8],
-        sink: impl FnMut(&[u8]) -> Result<(), E>,
-    ) -> Result<(), RootRecordAssemblyError<E>> {
-        assert!(
-            self.partial_receipt.is_none(),
-            "budgeted partial requires its byte author"
-        );
-        self.push_inner(body, |_| Ok(None), sink)
-    }
-
-    /// Reserve each actual partial buffer before allocating it. Replacement
-    /// holds both old and new receipts until copying destroys the old backing.
-    /// Complete borrowed records allocate no partial buffer or byte receipt.
-    pub fn push_budgeted<E>(
-        &mut self,
-        body: &[u8],
-        mut reserve: impl FnMut(usize) -> Result<ConnectorPayloadRetentionGuard, E>,
-        sink: impl FnMut(&[u8]) -> Result<(), E>,
-    ) -> Result<(), RootRecordAssemblyError<E>> {
-        assert!(
-            self.partial.is_empty() || self.partial_receipt.is_some(),
-            "local partial cannot acquire byte authority after allocation"
-        );
-        self.push_inner(body, |bytes| reserve(bytes).map(Some), sink)
     }
 
     fn replace_partial<E>(
         &mut self,
         capacity: usize,
-        reserve: &mut impl FnMut(usize) -> Result<Option<ConnectorPayloadRetentionGuard>, E>,
+        reserve: &mut impl FnMut(usize) -> Result<R, E>,
     ) -> Result<(), RootRecordAssemblyError<E>> {
         let receipt = reserve(capacity).map_err(RootRecordAssemblyError::Sink)?;
         let mut next = Vec::new();
@@ -224,22 +189,25 @@ impl RootRecordAssembly {
         let old = std::mem::replace(&mut self.partial, next);
         drop(old);
         // Releasing the old receipt cannot precede destroying its backing.
-        drop(std::mem::replace(&mut self.partial_receipt, receipt));
+        drop(self.partial_receipt.replace(receipt));
         Ok(())
     }
 
-    fn push_inner<E>(
+    /// Reserve each partial buffer before allocating it. Both receipts
+    /// coexist until the old backing has been released. A borrowed record
+    /// passes directly to the sink without calling `reserve`.
+    pub fn push<E>(
         &mut self,
         mut body: &[u8],
-        mut reserve: impl FnMut(usize) -> Result<Option<ConnectorPayloadRetentionGuard>, E>,
+        mut reserve: impl FnMut(usize) -> Result<R, E>,
         mut sink: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), RootRecordAssemblyError<E>> {
-        let header = self.domain.header_bytes();
+        let header = self.format.header_bytes();
         while !body.is_empty() {
             if self.partial.is_empty() && body.len() >= header {
                 // A whole record inside this body needs no copy.
                 let length = self
-                    .domain
+                    .format
                     .record_bytes(&body[..header])
                     .map_err(RootRecordAssemblyError::Framing)?;
                 if body.len() >= length {
@@ -271,7 +239,7 @@ impl RootRecordAssembly {
                 Some(needed) => needed,
                 None => {
                     let length = self
-                        .domain
+                        .format
                         .record_bytes(&self.partial[..header])
                         .map_err(RootRecordAssemblyError::Framing)?;
                     self.needed = Some(length);

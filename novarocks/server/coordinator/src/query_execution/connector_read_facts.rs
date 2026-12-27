@@ -80,13 +80,13 @@ use novarocks_physical_plan::{
     ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, NullOrdering,
     SortDirection,
 };
+use novarocks_plan_codec::physical_connector_read_v2::{
+    DomainProjectionError, domain_scalar_bytes,
+};
 use novarocks_query::preparation::{
     ConnectorReadFactPort, FrozenReadAccess, ReadAccessDeposit, ReadAccessSink,
 };
 use novarocks_query::sql::session::registry::SessionPropertyInputs;
-use novarocks_rpc_codec::connector_read::{
-    DomainCodecError, domain_encode_resource_facts_admitted,
-};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -2183,27 +2183,11 @@ impl PureCompileControl for ReadDomainControl<'_> {
     }
 }
 
-fn domain_error(error: DomainCodecError) -> ConnectorReadError {
+fn domain_error(error: DomainProjectionError) -> ConnectorReadError {
     match error {
-        DomainCodecError::Control(CompileControlError::Source(source)) => {
-            ConnectorReadError::Original(source)
-        }
-        DomainCodecError::Control(error) => {
-            ConnectorReadError::Original(SharedFailureCause::new(error))
-        }
-        DomainCodecError::Protocol(error) => {
-            ConnectorReadError::Original(SharedFailureCause::new(error))
-        }
-        DomainCodecError::SourceModel(reason) => ConnectorReadError::Contract(reason.into()),
+        DomainProjectionError::Original(source) => ConnectorReadError::Original(source),
+        DomainProjectionError::SourceModel(reason) => ConnectorReadError::Contract(reason.into()),
     }
-}
-
-fn domain_scalar_bytes(
-    domain: &Domain,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<usize, DomainCodecError> {
-    // Prefix callbacks report cumulative values. Count the final value once.
-    Ok(domain_encode_resource_facts_admitted(domain, &mut |_| Ok(()), work)?.scalar_bytes)
 }
 
 /// A range from the first low through the last high covers the normalized

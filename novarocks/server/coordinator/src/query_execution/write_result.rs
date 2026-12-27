@@ -27,10 +27,10 @@
 //! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
 use crate::query_execution::internal_result_cpu::InternalResultRetention;
-use crate::query_execution::root_record_assembly::{
-    RootRecordAssembly, RootRecordAssemblyError, RootRecordDomain,
-};
 use novarocks_result_types::{DeleteVerificationCounts, PerKind, SummaryKind};
+use novarocks_rpc_codec::root_record_assembly::{
+    RootRecordAssembly, RootRecordAssemblyError, RootRecordFramingError,
+};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -95,35 +95,19 @@ impl From<&str> for RootWriteDecodeFailure {
         message.to_owned().into()
     }
 }
-impl From<crate::query_execution::root_record_assembly::RootRecordFramingError>
-    for RootWriteDecodeFailure
-{
-    fn from(error: crate::query_execution::root_record_assembly::RootRecordFramingError) -> Self {
+impl From<RootRecordFramingError> for RootWriteDecodeFailure {
+    fn from(error: RootRecordFramingError) -> Self {
         match error {
-            crate::query_execution::root_record_assembly::RootRecordFramingError::Write(error) => {
-                Self::source(error)
-            }
+            RootRecordFramingError::Write(error) => Self::source(error),
             other => Self::source(other),
         }
     }
 }
-impl
-    From<
-        crate::query_execution::root_record_assembly::RootRecordAssemblyError<
-            RootWriteDecodeFailure,
-        >,
-    > for RootWriteDecodeFailure
-{
-    fn from(
-        error: crate::query_execution::root_record_assembly::RootRecordAssemblyError<Self>,
-    ) -> Self {
+impl From<RootRecordAssemblyError<Self>> for RootWriteDecodeFailure {
+    fn from(error: RootRecordAssemblyError<Self>) -> Self {
         match error {
-            crate::query_execution::root_record_assembly::RootRecordAssemblyError::Framing(
-                error,
-            ) => Self::from(error),
-            crate::query_execution::root_record_assembly::RootRecordAssemblyError::Sink(error) => {
-                error
-            }
+            RootRecordAssemblyError::Framing(error) => Self::from(error),
+            RootRecordAssemblyError::Sink(error) => error,
         }
     }
 }
@@ -384,7 +368,7 @@ struct RootWriteRow<'a> {
 }
 
 pub(crate) struct RootWriteResultDecoder {
-    relay_assembly: RootRecordAssembly,
+    relay_assembly: RootRecordAssembly<ConnectorPayloadRetentionGuard>,
     relayed_record_count: u64,
     #[cfg(novarocks_dev_controls)]
     relayed_record_bytes: u64,
@@ -419,7 +403,7 @@ impl RootWriteResultDecoder {
             relayed_record_bytes: 0,
             #[cfg(novarocks_dev_controls)]
             relay_record_extent: (0, 0),
-            relay_assembly: RootRecordAssembly::new(RootRecordDomain::WriteCommit),
+            relay_assembly: RootRecordAssembly::write_commit(),
             contract,
             rows: WriteRowCountAccumulator::new(),
             delete_verification: None,
@@ -599,18 +583,14 @@ impl RootWriteResultDecoder {
         }
         #[cfg(test)]
         let explicit_local = self.local_assembly;
-        #[cfg(not(test))]
-        let explicit_local = false;
         let author = self
             .retention
             .as_ref()
             .map(InternalResultRetention::try_spi_guard)
             .transpose()
             .map_err(RootWriteDecodeFailure::source)?;
-        let mut assembly = std::mem::replace(
-            &mut self.relay_assembly,
-            RootRecordAssembly::new(RootRecordDomain::WriteCommit),
-        );
+        let mut assembly =
+            std::mem::replace(&mut self.relay_assembly, RootRecordAssembly::write_commit());
         let consume = |record: &[u8]| {
             #[cfg(novarocks_dev_controls)]
             {
@@ -631,7 +611,7 @@ impl RootWriteResultDecoder {
             Ok::<(), RootWriteDecodeFailure>(())
         };
         let result = match author {
-            Some(author) => assembly.push_budgeted(
+            Some(author) => assembly.push(
                 body,
                 |bytes| {
                     author
@@ -640,7 +620,12 @@ impl RootWriteResultDecoder {
                 },
                 consume,
             ),
-            None if explicit_local => assembly.push(body, consume),
+            #[cfg(test)]
+            None if explicit_local => assembly.push(
+                body,
+                |_| Ok(ConnectorPayloadRetentionGuard::new(())),
+                consume,
+            ),
             None => {
                 let error = novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::InvalidRequest,

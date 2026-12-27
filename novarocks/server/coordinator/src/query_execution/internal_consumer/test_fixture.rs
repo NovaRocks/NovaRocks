@@ -200,7 +200,7 @@ pub(crate) fn internal_statistics_encoded_description(
         novarocks_coordination::PlanSeal,
         crate::fixtures::recipe::RecipeRoot,
     ),
-    crate::query_execution::package_freeze::PackageFreezeError,
+    novarocks_plan_codec::physical_package_v2::PackageFreezeError,
 > {
     freeze_internal_fixture_description(
         internal_statistics_description_with_candidate(),
@@ -220,7 +220,7 @@ pub(crate) fn internal_write_encoded_description(
         novarocks_coordination::PlanSeal,
         crate::fixtures::recipe::RecipeRoot,
     ),
-    crate::query_execution::package_freeze::PackageFreezeError,
+    novarocks_plan_codec::physical_package_v2::PackageFreezeError,
 > {
     let original = internal_description_with_candidate(
         novarocks_result_types::FrozenRootOutput::InternalFacts(
@@ -246,7 +246,7 @@ fn freeze_internal_fixture_description(
         novarocks_coordination::PlanSeal,
         crate::fixtures::recipe::RecipeRoot,
     ),
-    crate::query_execution::package_freeze::PackageFreezeError,
+    novarocks_plan_codec::physical_package_v2::PackageFreezeError,
 > {
     let (description, plan, candidate) = original;
     let root = crate::fixtures::recipe::RecipeRoot::from_structural_component(

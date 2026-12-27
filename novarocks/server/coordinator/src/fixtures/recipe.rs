@@ -289,9 +289,9 @@ impl RecipeRoot {
         seal: PlanSeal,
         carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
         control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<Self, crate::query_execution::package_freeze::PackageFreezeError> {
-        use crate::query_execution::package_freeze::PackageFreezeError;
+    ) -> Result<Self, novarocks_plan_codec::physical_package_v2::PackageFreezeError> {
         use novarocks_physical_plan as p;
+        use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
         fn refused(error: &(dyn std::error::Error + 'static)) -> PackageFreezeError {
             // Preserve the same typed cancellation/deadline/control cause
             // through the validators' original error/source chain.

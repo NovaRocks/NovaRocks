@@ -37,17 +37,12 @@ use novarocks_physical_plan::{
 };
 #[cfg(test)]
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
-#[cfg(test)]
-use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
-use novarocks_plan_codec::physical_package_v2::{
-    PackageEncodeError, encode_fragment_package_with_creator,
-};
+use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
 use novarocks_plan_codec::resource_preflight_v2::{
-    DecodeProjectionLimits, FragmentDecodeResourceModel, ResourceModelError,
+    DecodeProjectionLimits, FragmentDecodeResourceModel,
 };
 use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
-use novarocks_scalar_types::{CompileControlError, PureCompileControl};
-use prost::Message;
+use novarocks_scalar_types::PureCompileControl;
 
 use crate::query_execution::connector_read_facts::FrozenReadEncoding;
 use crate::query_execution::package_reads::author_frozen_reads;
@@ -97,99 +92,6 @@ impl fmt::Debug for CompiledPackageCarrier {
         f.debug_struct("CompiledPackageCarrier")
             .field("receiver_limits", &self.receiver_limits)
             .finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum PackageFreezeError {
-    Control(CompileControlError),
-    Extraction(String),
-    Encode(PackageEncodeError),
-    Receiver(ResourceModelError),
-    /// A carrier fact the plan states inconsistently.
-    Facts(String),
-    /// A frozen connector read the package cannot carry as frozen.
-    Read(String),
-    /// A frozen writer recipe the package cannot carry as frozen.
-    Write(String),
-}
-impl fmt::Display for PackageFreezeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Control(cause) => cause.fmt(f),
-            Self::Extraction(detail) => write!(f, "fragment package extraction: {detail}"),
-            Self::Encode(error) => error.fmt(f),
-            Self::Receiver(error) => error.fmt(f),
-            Self::Facts(detail) => write!(f, "package carrier facts: {detail}"),
-            Self::Read(detail) => write!(f, "frozen connector read: {detail}"),
-            Self::Write(detail) => write!(f, "frozen writer recipe: {detail}"),
-        }
-    }
-}
-impl std::error::Error for PackageFreezeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Control(cause) => Some(cause),
-            Self::Encode(source) => Some(source),
-            Self::Receiver(source) => Some(source),
-            _ => None,
-        }
-    }
-}
-impl novarocks_failure_types::FailureProjection for PackageFreezeError {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
-        let code = match self {
-            Self::Control(cause) => return cause.failure_fact(),
-            Self::Encode(source) => return source.failure_fact(),
-            Self::Receiver(source) => return source.failure_fact(),
-            Self::Extraction(_) => 200,
-            Self::Facts(_) => 201,
-            Self::Read(_) => 202,
-            Self::Write(_) => 203,
-        };
-        FailureFact::new(
-            FailureClass::Invariant,
-            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(code).unwrap()),
-        )
-    }
-}
-
-/// A completed plan the compiled carrier cannot freeze is refused through the
-/// encoder's own error, keeping a caller's control cause primary.
-impl From<PackageFreezeError> for novarocks_plan_codec::PhysicalEncodeError {
-    fn from(error: PackageFreezeError) -> Self {
-        match error {
-            PackageFreezeError::Control(cause) => Self::Control(cause),
-            other => Self::from_domain(other),
-        }
-    }
-}
-
-impl From<CompileControlError> for PackageFreezeError {
-    fn from(cause: CompileControlError) -> Self {
-        Self::Control(cause)
-    }
-}
-
-impl From<ResourceModelError> for PackageFreezeError {
-    fn from(error: ResourceModelError) -> Self {
-        match error {
-            ResourceModelError::Control(cause) => Self::Control(cause),
-            other => Self::Receiver(other),
-        }
-    }
-}
-
-/// A receiver refusal already owns its original typed cause; it is not a
-/// successful encode whose ordinary tail may replace that cause.
-pub(crate) fn is_receiver_refusal(error: &novarocks_plan_codec::PhysicalEncodeError) -> bool {
-    match error {
-        novarocks_plan_codec::PhysicalEncodeError::Source(source) => matches!(
-            source.downcast_ref::<PackageFreezeError>(),
-            Some(PackageFreezeError::Receiver(_))
-        ),
-        _ => false,
     }
 }
 
@@ -272,160 +174,12 @@ pub(crate) fn encode_checked_package(
     carrier: &CompiledPackageCarrier,
     control: &dyn PureCompileControl,
 ) -> Result<Vec<u8>, PackageFreezeError> {
-    let wire = encode_fragment_package(package, control).map_err(|error| match error {
-        PackageEncodeError::Control(cause) => PackageFreezeError::Control(cause),
-        other => PackageFreezeError::Encode(other),
-    })?;
-    let bytes = wire.encode_to_vec();
-    // Qualify these exact final bytes before any artifact/Task exists.
-    // The original statement owns control and progress; the model is startup
-    // metadata and grants neither a resource budget nor a dispatch capability.
-    carrier
-        .receiver_model
-        .preflight(&bytes, carrier.receiver_limits, control)?;
-    Ok(bytes)
-}
-
-/// Projects the checked package and qualifies the exact bytes for the receiver.
-pub(crate) fn encode_checked_package_with_creator(
-    package: &FragmentPackage,
-    carrier: &CompiledPackageCarrier,
-    control: &dyn PureCompileControl,
-    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>,
-) -> Result<Vec<u8>, PackageFreezeError> {
-    use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
-    let wire =
-        encode_fragment_package_with_creator(package, creation, control).map_err(|error| {
-            match error {
-                ProjectionFailure::Host(cause)
-                | ProjectionFailure::Codec(PackageEncodeError::Control(cause)) => {
-                    PackageFreezeError::Control(cause)
-                }
-                ProjectionFailure::Codec(other) => PackageFreezeError::Encode(other),
-            }
-        })?;
-    let bytes = encode_freeze_buffer(&wire, creation)?;
-    carrier
-        .receiver_model
-        .preflight(&bytes, carrier.receiver_limits, control)?;
-    Ok(bytes)
-}
-
-/// Encodes either freeze layer into a buffer whose entire capacity was reserved.
-pub(crate) fn encode_freeze_buffer(
-    message: &impl Message,
-    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>,
-) -> Result<Vec<u8>, PackageFreezeError> {
-    let len = message.encoded_len();
-    let layout = std::alloc::Layout::array::<u8>(len).map_err(|_| {
-        PackageFreezeError::Control(CompileControlError::from_domain(
-            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
-        ))
-    })?;
-    creation
-        .request_layout(layout)
-        .map_err(PackageFreezeError::Control)?;
-    let mut bytes = reserve_freeze_buffer(len)?;
-    message
-        .encode(&mut bytes)
-        .map_err(|error| PackageFreezeError::Facts(format!("encode frozen buffer: {error}")))?;
-    Ok(bytes)
-}
-
-fn reserve_freeze_buffer(len: usize) -> Result<Vec<u8>, PackageFreezeError> {
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(len)
-        .map_err(|_| PackageFreezeError::Control(CompileControlError::ResourceExhausted))?;
-    Ok(bytes)
-}
-
-#[cfg(test)]
-mod error_projection_tests {
-    use super::*;
-    use novarocks_plan_codec::PhysicalEncodeError;
-
-    #[test]
-    fn whole_freeze_buffer_reservation_failure_is_typed_resource() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-
-        let error = reserve_freeze_buffer(isize::MAX as usize + 1).unwrap_err();
-        assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(
-            PhysicalEncodeError::from(error),
-            PhysicalEncodeError::Control(CompileControlError::ResourceExhausted)
-        );
-    }
-
-    #[test]
-    fn receiver_refusals_keep_original_resource_data_and_schema_authors() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        use std::error::Error;
-        for (original, class) in [
-            (
-                ResourceModelError::Limit("protobuf field occurrences exceed caller limit"),
-                FailureClass::Resource,
-            ),
-            (ResourceModelError::Malformed, FailureClass::Data),
-            (
-                ResourceModelError::Schema("missing resource schema root"),
-                FailureClass::Invariant,
-            ),
-        ] {
-            let expected = original.failure_fact();
-            let encoded = PhysicalEncodeError::from(PackageFreezeError::from(original.clone()));
-            assert!(is_receiver_refusal(&encoded));
-            assert_eq!(encoded.failure_fact(), expected);
-            assert_eq!(expected.class(), class);
-            let PhysicalEncodeError::Source(source) = &encoded else {
-                panic!("original freeze author");
-            };
-            let freeze = source.downcast_ref::<PackageFreezeError>().unwrap();
-            assert_eq!(
-                freeze
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<ResourceModelError>(),
-                Some(&original)
-            );
-            assert_eq!(encoded.to_string(), original.to_string());
-        }
-    }
-
-    #[test]
-    fn receiver_preflight_keeps_malformed_prefix_separate_from_a_capacity_refusal() {
-        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
-        // Resource preflight retains a malformed prefix's accounted work.
-        // It does not replace Prost's later format verdict with a capacity error.
-        let projection = model
-            .preflight(&[0x80], PackageDecodeLimits::FROZEN.wire, &control)
-            .unwrap();
-        assert_eq!(
-            projection.status,
-            novarocks_plan_codec::resource_preflight_v2::ResourceCursorStatus::MalformedPrefix
-        );
-        let mut receiver = PackageDecodeLimits::FROZEN.wire;
-        receiver.max_input_bytes = 0;
-        assert!(matches!(
-            model.preflight(&[0x80], receiver, &control),
-            Err(ResourceModelError::Limit(_))
-        ));
-    }
-
-    #[test]
-    fn package_freeze_preserves_original_control_causes() {
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            assert_eq!(
-                PhysicalEncodeError::from(PackageFreezeError::Control(cause.clone())),
-                PhysicalEncodeError::Control(cause)
-            );
-        }
-    }
+    novarocks_plan_codec::physical_package_v2::freeze_fragment_package(
+        package,
+        carrier.receiver_model(),
+        carrier.receiver_limits(),
+        control,
+    )
 }
 
 #[cfg(test)]

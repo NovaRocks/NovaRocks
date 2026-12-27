@@ -45,16 +45,11 @@ use novarocks_physical_plan::{
     WriteTargetOrdinal,
 };
 use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
-    ValueTypeStorageLifetime,
-};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 use crate::metrics::task_creation::static_fragment_frozen;
 use crate::query_execution::artifact::FragmentId;
-use crate::query_execution::package_freeze::{
-    PackageFreezeError, encode_checked_package_with_creator,
-};
+use novarocks_plan_codec::physical_package_v2::{PackageFreezeError, freeze_fragment_package};
 
 use novarocks_coordination::graph::StaticSinkTarget;
 
@@ -195,10 +190,6 @@ impl FragmentArtifact {
         control
             .checkpoint(CompilePhase::LowerProgram, 0)
             .map_err(PackageFreezeError::Control)?;
-        let mut request = |_| control.checkpoint(CompilePhase::LowerProgram, 0);
-        let mut opaque = |_| control.checkpoint(CompilePhase::LowerProgram, 0);
-        let mut creation =
-            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
         let fragment = package.fragment();
         let fragment_id = fragment.id().get();
         // Validate the signed RPC representation in every build. Only tests
@@ -261,8 +252,12 @@ impl FragmentArtifact {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
         };
-        let encoded =
-            encode_checked_package_with_creator(package, carrier, control, &mut creation)?;
+        let encoded = freeze_fragment_package(
+            package,
+            carrier.receiver_model(),
+            carrier.receiver_limits(),
+            control,
+        )?;
         let retained = static_fragment_frozen(encoded.len());
         let content = FrozenBytes::freeze_encoded_with_custody(encoded, retained);
         #[cfg(test)]

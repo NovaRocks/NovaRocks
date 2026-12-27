@@ -29,6 +29,7 @@ use novarocks_query::{
     session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},
 };
+use novarocks_result_render::trino_type;
 use novarocks_result_types::{ClientPresentationFamily, RenderType, TrinoJsonFacts};
 use novarocks_scalar_types::{
     CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
@@ -797,11 +798,13 @@ fn append_type(
     // type name. Only a scalar NUMBER in DESCRIBE OUTPUT has a VARCHAR fallback.
     facts.number |= matches!(kind, TrinoDescriptionKind::Input)
         || !matches!(field.render_type, RenderType::Number);
-    let bytes = novarocks_trino_http::described_type_name_bytes(&field.render_type, facts)
-        .map_err(internal_error)?;
+    // DESCRIBE always includes datetime precision. Intervals still follow the client.
+    facts.parametric_datetime = true;
+    let bytes = trino_type::type_name_bytes(&field.render_type, facts)
+        .map_err(|error| internal_error(error.to_string()))?;
     let _text_backing = producer.reserve(bytes)?;
-    let text = novarocks_trino_http::described_type_name(&field.render_type, facts)
-        .map_err(internal_error)?;
+    let text = trino_type::type_name(&field.render_type, facts)
+        .map_err(|error| internal_error(error.to_string()))?;
     output.push(producer, &text)
 }
 
@@ -1066,6 +1069,26 @@ mod tests {
         root.statement.settle();
 
         output
+    }
+
+    #[test]
+    fn describe_preserves_datetime_precision_without_parametric_client_support() {
+        let timestamp = FunctionValueType::new(
+            DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
+            true,
+        );
+        let facts = TrinoJsonFacts {
+            parametric_datetime: false,
+            ..Default::default()
+        };
+        let (input, _backing) =
+            with_producer(|producer| input_result(producer, vec![timestamp], facts).unwrap());
+        let types = input.batches[0]
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(types.value(0), "timestamp(6)");
     }
 
     #[test]

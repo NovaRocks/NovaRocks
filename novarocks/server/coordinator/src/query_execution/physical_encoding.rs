@@ -294,7 +294,7 @@ fn encode_completed_plan_authored(
     ) || result
         .as_ref()
         .err()
-        .is_some_and(crate::query_execution::package_freeze::is_receiver_refusal)
+        .is_some_and(novarocks_plan_codec::physical_package_v2::is_receiver_refusal)
     {
         return result;
     }
@@ -618,7 +618,7 @@ fn encode_borrowed_original(
     ) || result
         .as_ref()
         .err()
-        .is_some_and(crate::query_execution::package_freeze::is_receiver_refusal)
+        .is_some_and(novarocks_plan_codec::physical_package_v2::is_receiver_refusal)
     {
         return result;
     }
@@ -1521,10 +1521,9 @@ mod tests {
     fn a_completed_statement_freezes_v2_packages_that_roundtrip_through_the_receiver() {
         use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::physical_package_v2::{
-            decode_fragment_package, encode_fragment_package,
+            decode_fragment_package, freeze_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-        use prost::Message;
 
         let (fragments, packages) = frozen_packages("SELECT 1", identity_only());
         let control = SqlCompileControl::unbounded();
@@ -1534,9 +1533,8 @@ mod tests {
             let decoded = decode_fragment_package(bytes, &model, &decode_limits(), &control)
                 .unwrap_or_else(|error| panic!("fragment {id:?} receives: {error}"));
             assert_eq!(decoded.fragment().id(), *id);
-            let again = encode_fragment_package(&decoded, &control)
-                .expect("re-encode")
-                .encode_to_vec();
+            let again = freeze_fragment_package(&decoded, &model, decode_limits().wire, &control)
+                .expect("re-encode");
             assert_eq!(&again, bytes, "fragment {id:?} roundtrips byte-identically");
         }
     }
@@ -1740,7 +1738,7 @@ mod tests {
                 &BTreeMap::new(),
                 &SqlCompileControl::unbounded(),
             ),
-            Err(crate::query_execution::package_freeze::PackageFreezeError::Facts(reason))
+            Err(novarocks_plan_codec::physical_package_v2::PackageFreezeError::Facts(reason))
                 if reason.contains("no frozen read")
         ));
     }
@@ -2231,12 +2229,11 @@ mod tests {
     fn completed_values_receiver_refusal_freezes_no_artifact_and_keeps_its_cause() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
-            PackageDecodeLimits, encode_fragment_package,
+            PackageDecodeLimits, freeze_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::{
             FragmentDecodeResourceModel, ResourceModelError,
         };
-        use prost::Message;
         let control = SqlCompileControl::unbounded();
         let completed = completed_for(
             "SELECT a FROM (VALUES (1),(2),(3)) t(a) ORDER BY a",
@@ -2251,9 +2248,9 @@ mod tests {
         .unwrap();
         let model = Arc::new(FragmentDecodeResourceModel::try_new(&control).unwrap());
         let first = packages.first_key_value().unwrap().1;
-        let bytes = encode_fragment_package(first, &control)
-            .unwrap()
-            .encode_to_vec();
+        let bytes =
+            freeze_fragment_package(first, &model, PackageDecodeLimits::FROZEN.wire, &control)
+                .unwrap();
         let usage = model
             .preflight(&bytes, PackageDecodeLimits::FROZEN.wire, &control)
             .unwrap()
@@ -2300,10 +2297,10 @@ mod tests {
             panic!("original resource author");
         };
         let freeze = source
-            .downcast_ref::<crate::query_execution::package_freeze::PackageFreezeError>()
+            .downcast_ref::<novarocks_plan_codec::physical_package_v2::PackageFreezeError>()
             .unwrap();
         assert!(
-            matches!(freeze, crate::query_execution::package_freeze::PackageFreezeError::Receiver(actual) if actual == &expected)
+            matches!(freeze, novarocks_plan_codec::physical_package_v2::PackageFreezeError::Receiver(actual) if actual == &expected)
         );
         // Without a frozen artifact or EncodedCompletedPlan the original
         // attempt/transport owner has no submission capability to dispatch.
@@ -2450,9 +2447,9 @@ mod tests {
 
     #[test]
     fn four_column_values_at_original_scale_preserve_frozen_field_resource_boundary() {
-        use crate::query_execution::package_freeze::PackageFreezeError;
         use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
         use novarocks_failure_types::{FailureClass, FailureProjection};
+        use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
         use novarocks_plan_codec::physical_package_v2::{
             CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };

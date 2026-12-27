@@ -163,7 +163,6 @@ fn exact_decoder() -> RootWriteResultDecoder {
 
 // Construct the documented payload independently of the Worker cursor.
 fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
-    use crate::query_execution::root_record_assembly::{RootRecordAssembly, RootRecordDomain};
     use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordHeader as Header;
     let mut stream = Vec::new();
     for row in rows {
@@ -194,14 +193,18 @@ fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
             kind => panic!("unexpected record kind {kind}"),
         }
     }
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
+    let mut assembly = RootRecordAssembly::<()>::write_commit();
     let mut out = Vec::new();
     for body in stream.chunks(5) {
         assembly
-            .push(body, |record| {
-                out.push(record.to_vec());
-                Ok::<(), std::convert::Infallible>(())
-            })
+            .push(
+                body,
+                |_| Ok(()),
+                |record| {
+                    out.push(record.to_vec());
+                    Ok::<(), std::convert::Infallible>(())
+                },
+            )
             .unwrap();
     }
     assembly.finish().unwrap();
@@ -217,11 +220,13 @@ fn relayed_record_sink_keeps_original_resource_fact_through_domain_projection() 
     );
     let expected = original.failure_fact();
     let body = records(vec![summary(1)]).remove(0);
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
+    let mut assembly = RootRecordAssembly::<()>::write_commit();
     let rejected = assembly
-        .push(&body, |_| {
-            Err::<(), RootWriteDecodeFailure>(RootWriteDecodeFailure::source(original.clone()))
-        })
+        .push(
+            &body,
+            |_| Ok(()),
+            |_| Err::<(), RootWriteDecodeFailure>(RootWriteDecodeFailure::source(original.clone())),
+        )
         .unwrap_err();
     let failure = RootWriteDecodeFailure::from(rejected);
     assert_eq!(failure.source.as_ref().unwrap().failure_fact(), expected);
@@ -343,7 +348,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
     let header = novarocks_rpc_codec::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
+    let mut assembly = RootRecordAssembly::write_commit();
     let mut observations = Vec::new();
     let mut reserve = |bytes| {
         observations.push((bytes, window.retained_payload_bytes()));
@@ -357,10 +362,10 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
             })
     };
     assembly
-        .push_budgeted(&record[..header - 1], &mut reserve, |_| Ok(()))
+        .push(&record[..header - 1], &mut reserve, |_| Ok(()))
         .unwrap();
     assembly
-        .push_budgeted(&record[header - 1..header], reserve, |_| Ok(()))
+        .push(&record[header - 1..header], reserve, |_| Ok(()))
         .unwrap();
     assert_eq!(observations, [(header, 0), (record.len(), header as u64)]);
     assert_eq!(assembly.retained_bytes(), record.len());
@@ -370,7 +375,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
         "original test resource refused a write record",
     );
     let error = assembly
-        .push_budgeted(
+        .push(
             &record[header..],
             |bytes| {
                 window

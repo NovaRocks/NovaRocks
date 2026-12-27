@@ -50,7 +50,7 @@ use novarocks_sql::compiler::SqlCompileControl;
 
 use super::author_frozen_reads;
 use crate::query_execution::connector_read_facts::FrozenReadEncoding;
-use crate::query_execution::package_freeze::PackageFreezeError;
+use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct FixtureColumn;

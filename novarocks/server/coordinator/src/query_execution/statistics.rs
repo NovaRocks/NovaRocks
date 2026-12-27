@@ -27,8 +27,8 @@
 pub(crate) mod completion;
 pub(crate) mod preparation;
 
-use crate::query_execution::root_record_assembly::{
-    RootRecordAssembly, RootRecordAssemblyError, RootRecordDomain,
+use novarocks_rpc_codec::root_record_assembly::{
+    RootRecordAssembly, RootRecordAssemblyError, RootRecordFramingError,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub enum StatisticsDecodeFailure {
     Connector(novarocks_connector_types::ConnectorError),
     // Includes the codec author's cumulative body and row budget refusals.
     Record(novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError),
-    Framing(crate::query_execution::root_record_assembly::RootRecordFramingError),
+    Framing(RootRecordFramingError),
     Contract(String),
 }
 impl From<novarocks_connector_types::ConnectorError> for StatisticsDecodeFailure {
@@ -59,26 +59,16 @@ impl From<novarocks_connector_types::ConnectorError> for StatisticsDecodeFailure
         Self::Connector(error)
     }
 }
-impl From<crate::query_execution::root_record_assembly::RootRecordFramingError>
-    for StatisticsDecodeFailure
-{
-    fn from(error: crate::query_execution::root_record_assembly::RootRecordFramingError) -> Self {
+impl From<RootRecordFramingError> for StatisticsDecodeFailure {
+    fn from(error: RootRecordFramingError) -> Self {
         Self::Framing(error)
     }
 }
-impl From<crate::query_execution::root_record_assembly::RootRecordAssemblyError<Self>>
-    for StatisticsDecodeFailure
-{
-    fn from(
-        error: crate::query_execution::root_record_assembly::RootRecordAssemblyError<Self>,
-    ) -> Self {
+impl From<RootRecordAssemblyError<Self>> for StatisticsDecodeFailure {
+    fn from(error: RootRecordAssemblyError<Self>) -> Self {
         match error {
-            crate::query_execution::root_record_assembly::RootRecordAssemblyError::Framing(
-                error,
-            ) => Self::Framing(error),
-            crate::query_execution::root_record_assembly::RootRecordAssemblyError::Sink(error) => {
-                error
-            }
+            RootRecordAssemblyError::Framing(error) => Self::Framing(error),
+            RootRecordAssemblyError::Sink(error) => error,
         }
     }
 }
@@ -330,7 +320,7 @@ fn admit_statistics_scan_binding(
 /// Only ordinals and bodies cross the wire. The original manifest supplies
 /// identities. The connector derives metadata from the finished drafts.
 pub struct StatisticsRootResultDecoder {
-    relay_assembly: RootRecordAssembly,
+    relay_assembly: RootRecordAssembly<ConnectorPayloadRetentionGuard>,
     relayed_record_count: u64,
     expected: Vec<StatisticsArtifactIdentity>,
     seen: Vec<bool>,
@@ -410,7 +400,7 @@ impl StatisticsRootResultDecoder {
         let expected: Vec<_> = expected.into_iter().collect();
         Self {
             relayed_record_count: 0,
-            relay_assembly: RootRecordAssembly::new(RootRecordDomain::Statistics),
+            relay_assembly: RootRecordAssembly::statistics(),
             seen: vec![false; expected.len()],
             expected,
             observed: StatisticsArtifactList::default(),
@@ -460,8 +450,6 @@ impl StatisticsRootResultDecoder {
         }
         #[cfg(test)]
         let explicit_local = self.local_assembly;
-        #[cfg(not(test))]
-        let explicit_local = false;
         let author = self
             .retention
             .as_ref()
@@ -477,10 +465,8 @@ impl StatisticsRootResultDecoder {
                     ),
                 )
             })?;
-        let mut assembly = std::mem::replace(
-            &mut self.relay_assembly,
-            RootRecordAssembly::new(RootRecordDomain::Statistics),
-        );
+        let mut assembly =
+            std::mem::replace(&mut self.relay_assembly, RootRecordAssembly::statistics());
         let consume = |record: &[u8]| -> Result<(), StatisticsDecodeFailure> {
             self.apply_record(record)?;
             self.relayed_record_count = self
@@ -490,7 +476,7 @@ impl StatisticsRootResultDecoder {
             Ok(())
         };
         let result = match author {
-            Some(author) => assembly.push_budgeted(
+            Some(author) => assembly.push(
                 body,
                 |bytes| {
                     author
@@ -499,7 +485,12 @@ impl StatisticsRootResultDecoder {
                 },
                 consume,
             ),
-            None if explicit_local => assembly.push(body, consume),
+            #[cfg(test)]
+            None if explicit_local => assembly.push(
+                body,
+                |_| Ok(ConnectorPayloadRetentionGuard::new(())),
+                consume,
+            ),
             None => {
                 let error = novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::InvalidRequest,

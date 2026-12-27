@@ -48,7 +48,7 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use crate::query_execution::connector_read_facts::FrozenReadEncoding;
-use crate::query_execution::package_freeze::PackageFreezeError;
+use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
 
 /// Every scan's complete frozen read, keyed by the occurrence the plan's scan
 /// names.

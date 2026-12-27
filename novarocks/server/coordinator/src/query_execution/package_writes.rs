@@ -30,8 +30,8 @@ use novarocks_connector_types::ConnectorWriteRecipeDraft;
 use novarocks_physical_plan::{NodeKind, PhysicalPlan, WriteTargetOrdinal};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use crate::query_execution::package_freeze::PackageFreezeError;
 use crate::query_execution::write_session::ConnectorWriteSession;
+use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
 
 pub(crate) trait WriteRecipeSession {
     fn write_targets(&self) -> &[ConnectorWriteTargetPlan];
