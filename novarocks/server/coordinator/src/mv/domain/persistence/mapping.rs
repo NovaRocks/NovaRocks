@@ -115,8 +115,11 @@ pub(crate) async fn compare_source_mappings(
             .admission
             .exact_planning_pin()
             .map_err(SqlCompileError::Compilation)?;
-        let context = crate::connector::context_for_planning_pin_typed(&pin, context.clone())
-            .map_err(connector_error)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            &pin,
+            context.clone(),
+        )
+        .map_err(connector_error)?;
         let compare = |metadata: &ConnectorTableMetadata| {
             storage
                 .compare_source_mapping(&pin, metadata, previous, next, snapshot, &context)

@@ -620,7 +620,8 @@ async fn run_description(
         .with_statement_time(sql_session.sql_semantics.statement_time())
         .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone())
         .with_query_local_overlays(overlays),
-        crate::query_execution::compiler::connector_session(&connector).map_err(internal_error)?,
+        novarocks_query::preparation::request::connector_session(&connector)
+            .map_err(internal_error)?,
         property_inputs,
         preparation,
     )

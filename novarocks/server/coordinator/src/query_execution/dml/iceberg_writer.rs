@@ -27,14 +27,14 @@ use std::sync::Arc;
 use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::backend::ResolvedTable;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::query_execution::planning::write_sink::{
-    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
-};
 use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault};
 use novarocks_connector_api::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
 };
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_query::preparation::write_sink::{
+    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
+};
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql_parser::ast::Query;
@@ -55,8 +55,10 @@ pub(crate) async fn prepare_iceberg_write_async(
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<PreparedIcebergWrite, crate::dml::error::DmlExecutionError> {
     debug_assert_eq!(target.connector_name.as_str(), "iceberg");
-    let context =
-        crate::connector::context_for_planning_pin(&planning_pin, connector_context.clone())?;
+    let context = novarocks_query::preparation::request::context_for_planning_pin(
+        &planning_pin,
+        connector_context.clone(),
+    )?;
     let metadata = crate::connector::schema_creation::load_coordinator_table_async(
         planning_pin.binding().metadata().as_ref(),
         novarocks_connector_api::connector::ConnectorTableRequest {

@@ -125,7 +125,8 @@ struct CoordinatorRoleProducts {
     release_before_second_pass: Option<tokio::sync::oneshot::Sender<()>>,
     catalog_runtime: CoordinatorCatalogRoleRuntime,
     catalog_service: Arc<crate::catalog_application::query_catalog::QueryCatalogService>,
-    unified_statistics: Arc<crate::connector::UnifiedStatisticsResolver>,
+    unified_statistics:
+        Arc<novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver>,
     catalog_application: Arc<dyn novarocks_catalog::CatalogApplicationPort>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     connector_control: Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>,
@@ -241,7 +242,9 @@ async fn build_coordinator_role_products(
         .map_err(CoordinatorApplicationError::server)?;
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
-    let unified_statistics = Arc::new(crate::connector::UnifiedStatisticsResolver::default());
+    let unified_statistics = Arc::new(
+        novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver::default(),
+    );
     let catalog_application = host.catalog_application_port();
     let function_catalog = host.function_catalog();
     let connector_control = host.connector_control_registry();
@@ -2895,14 +2898,14 @@ pub(crate) mod tests {
         }
 
         fn arm_real_entry(
-            owner: &crate::preparation_diagnostics::StatementObservationOwner,
+            owner: &novarocks_query::preparation_diagnostics::StatementObservationOwner,
             token: &str,
             query: &novarocks_query::session_control::ClientQueryId,
             sql: &str,
         ) -> Result<()> {
             owner
                 .arm(
-                    crate::preparation_diagnostics::StatementObservationArmRequest {
+                    novarocks_query::preparation_diagnostics::StatementObservationArmRequest {
                         run_token: token.to_owned(),
                         client_query_id: Some(query.to_string()),
                         sql_sha256: hex::encode(Sha256::digest(sql.as_bytes())),

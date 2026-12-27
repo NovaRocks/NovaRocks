@@ -397,15 +397,16 @@ impl StatisticsState {
                             .with_test_statement_nomination(nomination.clone())
                             .map_err(service_error)?;
                     }
-                    let context = crate::connector::query_connector_request_context(
-                        self.context.deadline(),
-                        cancellation,
-                        self.context.identity().clone(),
-                    )
-                    .map_err(service_error)?
-                    .with_publication_from(&self.context)
-                    .map_err(service_error)?
-                    .with_io_admission(self.io.clone());
+                    let context =
+                        novarocks_query::preparation::request::query_connector_request_context(
+                            self.context.deadline(),
+                            cancellation,
+                            self.context.identity().clone(),
+                        )
+                        .map_err(service_error)?
+                        .with_publication_from(&self.context)
+                        .map_err(service_error)?
+                        .with_io_admission(self.io.clone());
                     let program = self
                         .session
                         .try_lock()

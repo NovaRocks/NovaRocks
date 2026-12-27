@@ -46,7 +46,7 @@ pub(super) fn prepare_trino_table_execute(
     statement_started_at: std::time::SystemTime,
     constants: &mut dyn novarocks_query::sql::property_evaluation::DdlPropertyConstantPort,
     #[cfg(novarocks_dev_controls)] observation: Option<
-        crate::preparation_diagnostics::StatementObservationHandle,
+        novarocks_query::preparation_diagnostics::StatementObservationHandle,
     >,
 ) -> Result<PreparedTrinoTableExecute, CommandError> {
     use crate::query_execution::maintenance::{
@@ -178,7 +178,9 @@ impl MetadataMaintenanceAction {
                 return Poll::Ready(Err(match disposition {
                     Some(disposition) => internal_error(message)
                         .attach_external_effect_disposition(
-                            crate::query::external_effect_from_lake(disposition),
+                            novarocks_query::preparation::request::external_effect_from_lake(
+                                disposition,
+                            ),
                         ),
                     None => internal_error(message),
                 }));
@@ -224,7 +226,9 @@ impl MetadataMaintenanceAction {
                     .map(StatementActionValue::Local)
                     .map_err(|error| match disposition {
                         Some(effect) => error.attach_external_effect_disposition(
-                            crate::query::external_effect_from_lake(effect),
+                            novarocks_query::preparation::request::external_effect_from_lake(
+                                effect,
+                            ),
                         ),
                         None => error,
                     })
@@ -250,7 +254,7 @@ impl GovernedStatementAction for MetadataMaintenanceAction {
     ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
         self.call
             .publication_disposition()
-            .map(crate::query::external_effect_from_lake)
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
 
     fn poll_action(
@@ -262,7 +266,9 @@ impl GovernedStatementAction for MetadataMaintenanceAction {
             Poll::Ready(Err(error)) => {
                 Poll::Ready(Err(match self.call.publication_disposition() {
                     Some(disposition) => error.attach_external_effect_disposition(
-                        crate::query::external_effect_from_lake(disposition),
+                        novarocks_query::preparation::request::external_effect_from_lake(
+                            disposition,
+                        ),
                     ),
                     None => error,
                 }))
@@ -302,7 +308,9 @@ fn select_maintenance_completion(
                 let mut error = cancellation_error(reason);
                 if let Some(disposition) = disposition {
                     error = error.attach_external_effect_disposition(
-                        crate::query::external_effect_from_lake(disposition),
+                        novarocks_query::preparation::request::external_effect_from_lake(
+                            disposition,
+                        ),
                     );
                 }
                 drop(result);

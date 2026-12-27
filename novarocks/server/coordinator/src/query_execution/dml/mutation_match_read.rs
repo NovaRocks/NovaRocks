@@ -49,9 +49,11 @@ pub(super) async fn load_row_mutation_target(
             novarocks_failure_types::SharedFailureCause::new(error),
         )
     };
-    let context =
-        crate::connector::context_for_planning_pin_typed(&planning_pin, connector_context.clone())
-            .map_err(project)?;
+    let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+        &planning_pin,
+        connector_context.clone(),
+    )
+    .map_err(project)?;
     let identity = novarocks_connector_types::ConnectorTableIdentity {
         catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
         namespace: target.namespace.as_str().into(),

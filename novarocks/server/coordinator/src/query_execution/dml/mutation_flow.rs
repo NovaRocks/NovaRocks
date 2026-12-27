@@ -25,11 +25,11 @@ use arrow::datatypes::DataType;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::query_execution::planning::write_sink::{
-    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
-};
 use crate::query_execution::write_session::ConnectorWriteSession;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_query::preparation::write_sink::{
+    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
+};
 use novarocks_sql::planning::dml::{
     DmlChangeStreamCompileRequest, DmlChangeStreamKind, DmlChangeStreamRoute,
     DmlPreExpandKeyedAssert, DmlWriteSinkMode, dml_change_stream_optimizer_settings,

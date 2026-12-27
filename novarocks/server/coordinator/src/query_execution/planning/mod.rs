@@ -19,9 +19,9 @@
 //! compilation. SQL receives opaque binding tokens only; these modules retain
 //! the paired exact connector admission and never reacquire a newer binding.
 
-pub mod statistics;
-pub mod time_travel;
-pub(crate) mod write_sink;
+#[cfg(test)]
+mod statistics;
+mod time_travel;
 
 #[cfg(test)]
 mod dependency_projection_tests {

@@ -165,7 +165,7 @@ impl CoordinatorQueryCompiler {
                 connector_source,
                 self.completion_fact_owners(),
                 facts,
-                crate::query_execution::compiler::connector_session(connector_context)
+                novarocks_query::preparation::request::connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )

@@ -203,7 +203,7 @@ fn poll_mutation_publication(
 
 struct MutationAction {
     #[cfg(novarocks_dev_controls)]
-    finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    finish_observer: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     original: Arc<OriginalInput>,
     root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
@@ -677,7 +677,7 @@ impl GovernedStatementAction for MutationAction {
         self.publication
             .as_ref()
             .and_then(StatementPublication::disposition)
-            .map(crate::query::external_effect_from_lake)
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
     fn handoff_residual_in(
         &mut self,

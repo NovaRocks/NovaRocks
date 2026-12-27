@@ -29,36 +29,7 @@ use crate::task_execution::blocking_io::{ConnectorBlockingIoSupervisor, Connecto
 use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
 use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
 use novarocks_query::preparation::artifact::FragmentId;
-use novarocks_query::preparation::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
-
-/// The admitted tasks that will read each connector scan node.
-///
-/// Derived from the schedule rather than from placed splits: with runtime
-/// assignment every instance of a fragment that owns the scan node is a
-/// legitimate destination, and deriving from placement would silently exclude
-/// an instance that happened to receive nothing at planning time.
-pub(crate) fn assignment_targets(
-    schedule: &ValidatedFragmentSchedule,
-    scan_nodes: &[(FragmentId, i32)],
-) -> BTreeMap<ScanNodeKey, Vec<AssignmentTarget>> {
-    let placements_by_fragment = schedule.fragment_placements();
-    let mut targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>> = BTreeMap::new();
-    for &(fragment_id, plan_node_id) in scan_nodes {
-        let Some(placements) = placements_by_fragment.get(&fragment_id) else {
-            continue;
-        };
-        let entry = targets
-            .entry(ScanNodeKey::new(fragment_id, plan_node_id))
-            .or_default();
-        for placement in placements {
-            entry.push(AssignmentTarget {
-                worker_index: placement.worker_index,
-                task_key: placement.task_key,
-            });
-        }
-    }
-    targets
-}
+use novarocks_query::preparation::artifact::PreparedDistributedQuery;
 
 /// Immutable, single-scan input for one attempt source-open call.
 ///
@@ -172,7 +143,7 @@ impl RoundSplitSourceRecipe {
         novarocks_connector_api::connector::ConnectorReadAttemptCapabilitiesFuture,
         ConnectorError,
     > {
-        let request = crate::connector::context_for_planning_pin_typed(
+        let request = novarocks_query::preparation::request::context_for_planning_pin_typed(
             self.access.planning_pin(),
             context.clone(),
         )?;

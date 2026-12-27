@@ -203,7 +203,7 @@ pub(crate) async fn prepare_statistics_computation_in(
         connector,
         services.completion,
         scope,
-        crate::query_execution::compiler::connector_session(&context)
+        novarocks_query::preparation::request::connector_session(&context)
             .map_err(contract_violation)?,
         Arc::clone(execution.session_property_inputs()),
     )

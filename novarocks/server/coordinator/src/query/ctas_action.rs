@@ -307,7 +307,8 @@ pub(crate) struct CtasExecutionInput {
     pub(crate) query_options: QueryOptions,
     pub(crate) launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 fn execution_root(context: &RequestContext) -> Result<StatementContext, DmlError> {
@@ -1545,7 +1546,7 @@ impl GovernedStatementAction for CtasAction {
             }
             source.disposition
         })()
-        .map(crate::query::external_effect_from_lake)
+        .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
     fn handoff_residual_in(
         &mut self,

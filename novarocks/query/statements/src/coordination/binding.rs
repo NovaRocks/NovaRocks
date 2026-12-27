@@ -17,7 +17,8 @@
 
 //! Per-request access to the resource exit and convergence.
 
-use crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;
+use crate::api::{BackendInstalledAttemptPort, StatementBackendHealthFailure};
+use crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;
 use novarocks_coordination::delivery::{ComputationReadyToken, ConsumerObservationPort};
 use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_coordination_types::{
@@ -25,12 +26,12 @@ use novarocks_coordination_types::{
     QueryFailureReason,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_query::api::{BackendInstalledAttemptPort, StatementBackendHealthFailure};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Notify;
 
-pub(crate) struct LogicalAttemptBindingCell {
-    writer: Arc<OnceLock<crate::coordination::install::Binding>>,
+use novarocks_coordination::runtime::{install, ports::Bindings};
+pub struct LogicalAttemptBindingCell<A: Bindings> {
+    writer: Arc<OnceLock<install::Binding<A>>>,
     writer_observation: OnceLock<Arc<OriginalAttemptObservation>>,
     lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
 }
@@ -48,25 +49,22 @@ struct ObservationState {
     convergence: Option<ReadyConvergencePublished>,
 }
 
-pub(crate) struct OriginalAttemptObservation {
-    pub(crate) activation: AttemptActivationIdentity,
+pub struct OriginalAttemptObservation {
+    pub activation: AttemptActivationIdentity,
     state: Mutex<ObservationState>,
     changed: Notify,
 }
 
-impl LogicalAttemptBindingCell {
-    pub(crate) fn new(lifecycle: Arc<CoordinatorLifecycleDiagnostics>) -> Arc<Self> {
+impl<A: Bindings<Lifecycle = CoordinatorLifecycleDiagnostics>> LogicalAttemptBindingCell<A> {
+    pub fn new(lifecycle: Arc<CoordinatorLifecycleDiagnostics>) -> Arc<Self> {
         Arc::new(Self {
             writer: Arc::default(),
             writer_observation: OnceLock::new(),
             lifecycle,
         })
     }
-    pub(crate) fn writer_installer(
-        &self,
-        process: &Arc<crate::coordination::install::Process>,
-    ) -> crate::coordination::install::Installer {
-        crate::coordination::install::Installer {
+    pub fn writer_installer(&self, process: &Arc<install::Process<A>>) -> install::Installer<A> {
+        install::Installer {
             binding: self.writer.clone(),
             lifecycle: self.lifecycle.clone(),
             process: Arc::downgrade(process),
@@ -76,10 +74,10 @@ impl LogicalAttemptBindingCell {
             control: None,
         }
     }
-    pub(crate) fn writer_binding(&self) -> Option<&crate::coordination::install::Binding> {
+    pub fn writer_binding(&self) -> Option<&install::Binding<A>> {
         self.writer.get()
     }
-    pub(crate) fn bind_writer_observation(
+    pub fn bind_writer_observation(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Arc<OriginalAttemptObservation> {
@@ -100,8 +98,7 @@ impl LogicalAttemptBindingCell {
     fn resource_exit(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> Result<&crate::task_execution::activation::release::ResourceExit, QueryExecutionError>
-    {
+    ) -> Result<&novarocks_coordination::runtime::release::ResourceExit, QueryExecutionError> {
         self.writer_binding()
             .filter(|row| row.activation == activation)
             .map(|row| &row.slot.exit)
@@ -110,7 +107,7 @@ impl LogicalAttemptBindingCell {
 }
 
 impl OriginalAttemptObservation {
-    pub(crate) fn new(activation: AttemptActivationIdentity) -> Arc<Self> {
+    pub fn new(activation: AttemptActivationIdentity) -> Arc<Self> {
         Arc::new(Self {
             activation,
             state: Mutex::new(ObservationState {
@@ -120,7 +117,7 @@ impl OriginalAttemptObservation {
             changed: Notify::new(),
         })
     }
-    pub(crate) fn commit_registered_cut(
+    pub fn commit_registered_cut(
         &self,
         original: ComputationReadyToken,
     ) -> Result<(), QueryExecutionError> {
@@ -133,12 +130,12 @@ impl OriginalAttemptObservation {
         state.registered_cut = Some(original);
         Ok(())
     }
-    pub(crate) fn notify_cut_registered(&self) {
+    pub fn notify_cut_registered(&self) {
         self.changed.notify_waiters();
     }
     async fn wait_registered_cut(
         &self,
-        exit: &crate::task_execution::activation::release::ResourceExit,
+        exit: &novarocks_coordination::runtime::release::ResourceExit,
     ) -> Result<ComputationReadyToken, QueryExecutionError> {
         loop {
             let changed = self.changed.notified();
@@ -159,7 +156,9 @@ impl OriginalAttemptObservation {
     }
 }
 
-impl BackendInstalledAttemptPort for LogicalAttemptBindingCell {
+impl<A: Bindings<Lifecycle = CoordinatorLifecycleDiagnostics>> BackendInstalledAttemptPort
+    for LogicalAttemptBindingCell<A>
+{
     fn resources_exited(
         &self,
         activation: AttemptActivationIdentity,
@@ -178,7 +177,9 @@ impl BackendInstalledAttemptPort for LogicalAttemptBindingCell {
     }
 }
 
-impl ConsumerObservationPort for LogicalAttemptBindingCell {
+impl<A: Bindings<Lifecycle = CoordinatorLifecycleDiagnostics>> ConsumerObservationPort
+    for LogicalAttemptBindingCell<A>
+{
     fn convergence(
         &self,
         activation: AttemptActivationIdentity,

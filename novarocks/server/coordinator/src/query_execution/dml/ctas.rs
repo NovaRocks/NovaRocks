@@ -1096,7 +1096,7 @@ async fn plan_query_for_ctas_source_async(
             novarocks_query::preparation::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        crate::query_execution::compiler::connector_session(connector_context)
+        novarocks_query::preparation::request::connector_session(connector_context)
             .map_err(internal_failure)?,
         Arc::clone(execution.session_property_inputs()),
     )
@@ -1127,14 +1127,14 @@ async fn plan_query_for_ctas_source_async(
         .await
         .map_err(CtasFailure::from_application)?;
     let planning = async {
-        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_query::preparation::statistics::QueryStatisticsContext;
         use novarocks_sql::compiler::SqlOptimizeRequest;
         let analyzed = cpu
             .run("logical", move |_| bound.plan())
             .await
             .map_err(CtasFailure::from_compile)?;
         let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
-            state,
+            state.unified_statistics(),
             Arc::clone(&table_bindings),
             connector_context,
         )
@@ -1175,8 +1175,8 @@ async fn prepare_planned_ctas_connector_write_async(
     crate::dml::error::DmlExecutionError,
 > {
     let planning = async {
-        use crate::query_execution::planning::write_sink::admit_session_connector_write_target;
-        use crate::query_execution::planning::write_sink::dml_write_plan_input_for_admitted_target;
+        use novarocks_query::preparation::write_sink::admit_session_connector_write_target;
+        use novarocks_query::preparation::write_sink::dml_write_plan_input_for_admitted_target;
         use novarocks_sql::planning::dml::ConnectorWriteInputBinding;
         use novarocks_sql::planning::dml::DmlFinalizedWriteTarget;
         use novarocks_sql::planning::dml::DmlWriteSinkMode;

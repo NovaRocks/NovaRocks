@@ -27,16 +27,9 @@ use novarocks_coordinator_rpc::task_result_transport::RpcTaskResultTransport;
 use novarocks_coordinator_rpc::transport::Client;
 pub(crate) mod release;
 
-use super::{
-    manifest_projection::{AttemptManifestProjection, PreparedManifestAttempt},
-    profile_diagnostics::ProfileDiagnosticSnapshot,
-    publish::Publications,
-};
+use super::profile_diagnostics::ProfileDiagnosticSnapshot;
 use crate::{
-    query_execution::{
-        logical_binding::OriginalAttemptObservation,
-        split_assignment_round::RoundSplitAssignmentPlan,
-    },
+    query_execution::split_assignment_round::RoundSplitAssignmentPlan,
     rpc::data_runtime::CoordinatorDataRuntime,
 };
 use novarocks_attempt::{AttemptCore, Core, start::PayloadRef};
@@ -44,6 +37,7 @@ use novarocks_coordination::WorkerProcessObservationService;
 use novarocks_coordination::closing::ClosingRoster;
 use novarocks_coordination::diagnostics::collector::{Collector, CollectorParts};
 pub(crate) use novarocks_coordination::runtime::activation::Collection;
+use novarocks_query::coordination::{binding::OriginalAttemptObservation, publish::Publications};
 
 use novarocks_coordination::send::SendPayloads;
 use novarocks_coordination_types::MonotonicClock;
@@ -75,14 +69,16 @@ pub(crate) struct Activation<'a> {
     /// Where an EXPLAIN ANALYZE waits for its snapshot.
     pub(crate) profile: Option<watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) root_observer:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) filter_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) filter_observer:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl Activation<'_> {
     pub(crate) fn prepare(self, slot: &ActivationSlot) -> Result<(), AttemptActivationFailure> {
-        use crate::query_execution::backend_execution_adapter::projection_message;
+        use novarocks_query::preparation::activation::projection_message;
         let activation = self.inputs.identity;
         let mut next_payload = NonZeroU64::MIN;
         let mut issue = || {
@@ -221,7 +217,7 @@ impl Activation<'_> {
                 projection_message(format!("attempt initialization failed: {error:?}"))
             })?;
         let filters = self.feedback.zip(dynamic).map(|(feedback, reference)| {
-            super::filters::bind(
+            novarocks_query::filter::reader::bind(
                 reference,
                 self.rpc,
                 feedback,
@@ -229,14 +225,17 @@ impl Activation<'_> {
                 self.filter_observer,
             )
         });
-        let publications = Publications::new(
-            self.observation,
-            publications,
-            #[cfg(novarocks_dev_controls)]
-            self.root_observer,
-            #[cfg(novarocks_dev_controls)]
-            self.data.calls.control_rpc.clone(),
-        );
+        let publications =
+            Publications::new(
+                self.observation,
+                publications,
+                #[cfg(novarocks_dev_controls)]
+                self.root_observer,
+                #[cfg(novarocks_dev_controls)]
+                self.data.calls.control_rpc.clone().map(|rpc| {
+                    rpc as Arc<dyn novarocks_coordination::runtime::ports::ControlObserver>
+                }),
+            );
         // Sources leave the plan only after everything that can fail.
         let split = tasks.map(|tasks| {
             let plan = self.split_plan.take().expect("nonempty assignment plan");
@@ -271,3 +270,7 @@ impl Activation<'_> {
 mod tests;
 
 use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+
+use novarocks_query::preparation::manifest_projection::{
+    AttemptManifestProjection, PreparedManifestAttempt,
+};

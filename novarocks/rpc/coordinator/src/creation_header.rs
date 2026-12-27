@@ -292,6 +292,46 @@ impl NodeExecutionCreationHeaderSource for AttemptCreationHeaderFacts {
     }
 }
 
+pub struct RpcActivationEncoding;
+
+impl novarocks_coordination::header::ActivationEncoding for RpcActivationEncoding {
+    type Contribution = RuntimeFilterContribution;
+    type Header = AttemptCreationHeaderFacts;
+
+    fn filters(
+        view: novarocks_coordination::runtime_filter::schedule::RuntimeFilterScheduledView<'_>,
+    ) -> Result<
+        novarocks_coordination::header::FilterDeployment<Self::Contribution>,
+        novarocks_coordination::runtime_filter::DeploymentError,
+    > {
+        Ok(
+            crate::runtime_filter::compiler::compile_scheduled_runtime_filter_deployment(view)?
+                .into_deployment(),
+        )
+    }
+
+    fn project_catalogs(
+        catalogs: Vec<novarocks_connector_types::CatalogProperties>,
+    ) -> Result<Arc<[novarocks_connector_types::CatalogProperties]>, String> {
+        project_catalogs(catalogs)
+    }
+
+    fn header(
+        input: novarocks_coordination::header::HeaderInputs<'_, Self::Contribution>,
+    ) -> Result<Self::Header, TaskExecutionError> {
+        Ok(AttemptCreationHeaderFacts::freeze_managed(
+            input.mode,
+            input.required,
+            input.catalogs,
+            input.filters,
+            input.options,
+            input.descriptors,
+            input.identity,
+        )?
+        .with_query_deadline(input.deadline))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

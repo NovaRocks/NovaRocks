@@ -526,7 +526,7 @@ impl GovernedStatementAction for StatementStatisticsAction {
         self.state
             .as_ref()
             .and_then(|state| state.disposition)
-            .map(crate::query::external_effect_from_lake)
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.properties

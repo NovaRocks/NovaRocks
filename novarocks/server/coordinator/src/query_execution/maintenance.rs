@@ -502,20 +502,19 @@ fn prepare_rewrite_cohort_recipe(
         .write_target(cohort_id)
         .map_err(|error| format!("resolve frozen rewrite group write target: {error}"))?;
     let target_binding =
-        crate::query_execution::planning::write_sink::admit_session_connector_write_target(
+        novarocks_query::preparation::write_sink::admit_session_connector_write_target(
             table_bindings.as_ref(),
             rewrite_target_identity(session, cohort_id),
             write_target,
             session.rewrite().planning_pin(),
         )?;
-    let sink =
-        crate::query_execution::planning::write_sink::dml_write_plan_input_for_admitted_target(
-            table_bindings.as_ref(),
-            target_binding,
-            rewrite_sink_mode(write_target.input())?,
-            novarocks_sql::planning::dml::ConnectorWriteInputBinding::RootOutputByOrdinal,
-        )?;
-    crate::connector::validate_request_context(context)?;
+    let sink = novarocks_query::preparation::write_sink::dml_write_plan_input_for_admitted_target(
+        table_bindings.as_ref(),
+        target_binding,
+        rewrite_sink_mode(write_target.input())?,
+        novarocks_sql::planning::dml::ConnectorWriteInputBinding::RootOutputByOrdinal,
+    )?;
+    novarocks_query::preparation::request::validate_request_context(context)?;
 
     // Freeze the read. The capability it leaves is deposited as it is taken,
     // so the plan and what performs its read are accounted for together.

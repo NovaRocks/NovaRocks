@@ -17,21 +17,16 @@
 
 //! Assemble the coordination host with the original role-local resources.
 use crate::{
-    query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
     query_reaper::QueryReaper,
     task_execution::{
         activation::release::BackendOriginals, blocking_io::ConnectorBlockingIoSupervisor,
-        filters::Feedback, publish::Publications,
     },
 };
-use novarocks_attempt::effect::Publication;
-use novarocks_coordination::{
-    delivery::ComputationReadyToken, diagnostics::rollup::QueryLifecycleConvergenceSnapshot,
-    runtime::ports::*, subscription::reader::Reader,
-};
-use novarocks_coordination_types::{AttemptActionId, ExecutionFailureInput};
+
+use novarocks_coordination::{runtime::ports::*, subscription::reader::Reader};
+
 use novarocks_coordinator_rpc::send::SendEnv;
-use novarocks_execution_types::QueryExecutionId;
+
 use novarocks_query::{query_control::StatementExecutionWriter, reclaim::QueryWorkKind};
 use std::sync::Arc;
 
@@ -41,14 +36,16 @@ pub(crate) struct Coordinator;
 impl Bindings for Coordinator {
     type Backend = SendEnv;
     type Sources = ConnectorBlockingIoSupervisor;
-    type Feedback = Feedback;
+    type Feedback = novarocks_query::filter::reader::Feedback<
+        novarocks_coordinator_rpc::task_result_transport::RpcTaskResultTransport,
+    >;
     type Originals = BackendOriginals;
     type Statement = StatementExecutionWriter;
-    type Publication = Publications;
+    type Publication = novarocks_query::coordination::publish::Publications;
     type Reaper = QueryReaper;
     type Lifecycle = CoordinatorLifecycleDiagnostics;
     #[cfg(novarocks_dev_controls)]
-    type Memory = crate::preparation_diagnostics::StatementObservationOwner;
+    type Memory = novarocks_query::preparation_diagnostics::StatementObservationOwner;
     #[cfg(novarocks_dev_controls)]
     type Control = novarocks_coordinator_rpc::control_rpc::ControlRpc;
     fn read(backend: &SendEnv, reader: Reader) -> impl Future<Output = ()> + Send + 'static {
@@ -63,43 +60,4 @@ impl Cleanup for QueryReaper {
         self.monitor(query, QueryWorkKind::LogicalCleanup, work);
     }
 }
-impl Lifecycle for CoordinatorLifecycleDiagnostics {
-    fn observes(&self, id: QueryExecutionId) -> bool {
-        self.observes(id)
-    }
-    fn publish(&self, snapshot: QueryLifecycleConvergenceSnapshot) {
-        self.publish(snapshot)
-    }
-}
-#[cfg(novarocks_dev_controls)]
-impl MemoryObserver for crate::preparation_diagnostics::StatementObservationOwner {
-    fn observe(&self, facts: &novarocks_logical_execution::facts::LogicalFacts<'_>) {
-        if self.observed_memory_queries().contains(&facts.identity()) {
-            crate::cluster_memory::observe_conclusion(facts);
-        }
-    }
-}
-impl Publish<StatementExecutionWriter> for Publications {
-    fn writer(&self) -> Option<&StatementExecutionWriter> {
-        self.writer()
-    }
-    fn note_unobserved_attempt(&mut self) {
-        self.note_unobserved_attempt()
-    }
-    fn register_computation_cut(
-        &self,
-        ready: ComputationReadyToken,
-    ) -> Result<(), ExecutionFailureInput> {
-        self.register_computation_cut(ready)
-            .map_err(|e| e.preparation_input())
-    }
-    fn publish(&mut self, id: AttemptActionId, publication: &Publication) -> PublicationResult {
-        let result = self.publish(id, publication);
-        PublicationResult {
-            fact: result.fact,
-            cause: result
-                .cause
-                .map(|(key, error)| (key, error.preparation_input())),
-        }
-    }
-}
+use novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;

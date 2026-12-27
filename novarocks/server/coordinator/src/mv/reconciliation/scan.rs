@@ -82,9 +82,10 @@ fn corrupt(message: &str) -> ConnectorError {
 
 impl Reader<'_> {
     fn context(&self) -> Result<ConnectorRequestContext, ConnectorError> {
-        let context = crate::connector::background_request_context(self.stop.clone())?;
-        crate::connector::validate_request_context_typed(&context)?;
-        crate::connector::context_for_planning_pin_typed(self.pin, context)
+        let context =
+            novarocks_query::preparation::request::background_request_context(self.stop.clone())?;
+        novarocks_query::preparation::request::validate_request_context_typed(&context)?;
+        novarocks_query::preparation::request::context_for_planning_pin_typed(self.pin, context)
     }
 
     async fn read(&mut self) -> Result<Option<Coverage>, ConnectorError> {

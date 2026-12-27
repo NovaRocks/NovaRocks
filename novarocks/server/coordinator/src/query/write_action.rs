@@ -95,7 +95,8 @@ pub(crate) struct WriteStatementStart<P: WriteStatementFamily> {
     pub(crate) workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
     pub(crate) launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 type Preparation<P> = Pin<
@@ -194,7 +195,7 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
 
 struct WriteStatementAction<P: WriteStatementFamily> {
     #[cfg(novarocks_dev_controls)]
-    finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    finish_observer: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
@@ -646,7 +647,7 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         self.publication
             .as_ref()
             .and_then(StatementPublication::disposition)
-            .map(crate::query::external_effect_from_lake)
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
     fn handoff_residual_in(
         &mut self,

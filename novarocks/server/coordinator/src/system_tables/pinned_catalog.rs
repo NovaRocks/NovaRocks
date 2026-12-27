@@ -41,7 +41,8 @@ impl PinnedCatalogListing {
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
-        let context = crate::connector::context_for_planning_pin_typed(&pin, context)?;
+        let context =
+            novarocks_query::preparation::request::context_for_planning_pin_typed(&pin, context)?;
         Ok(Self { pin, context })
     }
     pub(crate) fn pin(&self) -> &ConnectorControlPlanningPin {

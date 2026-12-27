@@ -22,7 +22,7 @@ use novarocks_sql_parser::ast::Query;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::QueryCatalogService;
-use novarocks_catalog_types::naming::normalize_identifier;
+use novarocks_query::preparation::request::connector_session;
 
 use crate::catalog_application::query_catalog::{CatalogServiceSource, catalog_service_snapshot};
 use crate::query_execution::kernels as domain;
@@ -786,104 +786,12 @@ fn test_request_context_with_role(
     )
 }
 
-#[allow(
-    dead_code,
-    reason = "Retained for the view compilation compatibility path exercised by integration tests."
-)]
-fn resolve_default_view_database(
-    name: &novarocks_sql::semantic::ObjectName,
-    current_catalog: Option<&str>,
-) -> Result<Option<String>, String> {
-    let database = match name.parts.as_slice() {
-        [database]
-            if current_catalog
-                .is_some_and(|catalog| catalog.eq_ignore_ascii_case("default_catalog")) =>
-        {
-            database
-        }
-        [catalog, database] if catalog.eq_ignore_ascii_case("default_catalog") => database,
-        _ => return Ok(None),
-    };
-    normalize_identifier(database).map(Some)
-}
-
-#[allow(
-    dead_code,
-    reason = "Retained as the standalone planning timestamp helper for integration tests."
-)]
-fn standalone_now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-#[allow(
-    dead_code,
-    reason = "Retained for explicit backend-management role validation coverage."
-)]
-fn require_backend_management_role(
-    statement: &str,
-    role: novarocks_cluster_types::ClusterRole,
-) -> Result<(), String> {
-    match role {
-        novarocks_cluster_types::ClusterRole::Coordinator => Ok(()),
-        novarocks_cluster_types::ClusterRole::Worker => Err(format!(
-            "{statement} is not available in role=worker; backend management is owned by StarRocks FE"
-        )),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Local parquet table helpers
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Query plan build + execute (delegates to novarocks_sql::*)
-// ---------------------------------------------------------------------------
-
-/// The connector session one statement's connector scans are prepared under.
-///
-/// Preparation runs before the coordinator mints a `QueryExecutionId`, so the
-/// statement has no execution identity yet: this session gets a fresh
-/// preparation identity instead of borrowing one that does not exist. It
-/// deliberately carries no credential — the connector authenticates through
-/// its installed control.
-pub(crate) fn connector_session(
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
-    novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
-        uuid::Uuid::now_v7().to_string(),
-        match context.identity() {
-            novarocks_connector_types::OperationIdentity::Statement(subject) => {
-                subject.user().as_ref()
-            }
-            novarocks_connector_types::OperationIdentity::Background => "",
-        },
-        "UTC",
-        "en_US",
-        std::time::SystemTime::now(),
-    )
-    .map_err(|error| format!("connector scan session: {error}"))
-}
-
 #[cfg(test)]
 fn query_options_for_explain_analyze(query_options: Option<QueryOptions>) -> QueryOptions {
     QueryOptions {
         enable_profile: true,
         ..query_options.unwrap_or_default()
     }
-}
-
-#[allow(
-    dead_code,
-    reason = "Test-only convenience helper preserves output-name shuffle assertions."
-)]
-pub(crate) fn iceberg_write_shuffle_by_output_name(
-    output_name: impl Into<String>,
-) -> novarocks_sql::compiler::RootDistributionRequirement {
-    novarocks_sql::compiler::RootDistributionRequirement::ShuffleOutputName(output_name.into())
 }
 
 /// Compile the original INSERT source after asynchronously observing its
@@ -966,12 +874,12 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         .await?;
     let workers = novarocks_query::preparation::planning::wait_for_workers(execution).await?;
     let planning = async {
-        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_query::preparation::statistics::QueryStatisticsContext;
         use novarocks_sql::compiler::SqlOptimizeRequest;
         use novarocks_sql::planning::dml::DmlFinalizedWriteTarget;
         let analyzed = cpu.run("logical", move |_| bound.plan()).await?;
         let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
-            state,
+            state.unified_statistics(),
             Arc::clone(&table_bindings),
             connector_context,
         )

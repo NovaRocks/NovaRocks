@@ -98,9 +98,9 @@ use novarocks_sql::compiler::{
 use novarocks_sql::planning::catalog::MetadataTableKind;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::connector::until_stopped;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_query::preparation::bindings::QueryFrozenReadInput;
+use novarocks_query::preparation::request::until_stopped;
 
 /// Variable names offered to a connector for one read's projection.
 ///

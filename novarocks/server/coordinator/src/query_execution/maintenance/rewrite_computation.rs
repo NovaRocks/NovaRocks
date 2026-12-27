@@ -89,7 +89,7 @@ impl RewriteCohortComputation {
         launcher: Arc<dyn LogicalExecutionLauncher>,
         expected_session: Arc<ConnectorWriteSession>,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Self {
         Self {

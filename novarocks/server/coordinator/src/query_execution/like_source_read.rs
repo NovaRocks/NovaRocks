@@ -23,8 +23,7 @@ use super::{
     metadata_capture::MetadataCapture,
 };
 use crate::{
-    connector::{context_for_planning_pin_typed, mutation::command_error_from_connector},
-    query::product_command_service_error,
+    connector::mutation::command_error_from_connector, query::product_command_service_error,
 };
 use novarocks_connector_api::connector::{
     ConnectorMetadataCpuPort, ConnectorTableMetadata, ConnectorTableObjectBinding,
@@ -488,3 +487,5 @@ fn unproven(
 ) -> StatementBackendHealthFailure {
     StatementBackendHealthFailure::actual_exit_unproven(message, cause)
 }
+
+use novarocks_query::preparation::request::context_for_planning_pin_typed;

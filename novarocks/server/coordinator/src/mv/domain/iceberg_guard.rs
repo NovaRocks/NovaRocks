@@ -167,7 +167,8 @@ pub(crate) fn check_iceberg_mv_table_mutation(
                 .into(),
         );
     }
-    let context = crate::connector::context_for_planning_pin(exact_lease, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin(exact_lease, context)?;
     let identity = ConnectorTableIdentity {
         catalog_name,
         namespace: Arc::from(target.namespace.as_str()),
@@ -247,8 +248,9 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_asy
             "MV mutation guard planning pin does not match the target connector",
         ));
     }
-    let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
-        .map_err(super::application::connector_application_error)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(exact_lease, context)
+            .map_err(super::application::connector_application_error)?;
     let identity = ConnectorTableIdentity {
         catalog_name,
         namespace: Arc::from(target.namespace.as_str()),
@@ -306,8 +308,9 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
             "MV mutation guard planning pin does not match the target connector",
         ));
     }
-    let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
-        .map_err(super::application::connector_application_error)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(exact_lease, context)
+            .map_err(super::application::connector_application_error)?;
     let identity = ConnectorTableIdentity {
         catalog_name,
         namespace: Arc::from(target.namespace.as_str()),
@@ -371,8 +374,9 @@ pub(crate) fn reject_from_admitted_iceberg_table(
     if target.connector_name.as_str() != "iceberg" {
         return Ok(());
     }
-    let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
-        .map_err(super::application::connector_application_error)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(exact_lease, context)
+            .map_err(super::application::connector_application_error)?;
     let documents = exact_lease
         .derive_document_storage_lease()
         .map_err(super::application::connector_application_error)?;

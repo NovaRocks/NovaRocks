@@ -1,3 +1,20 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 //! Coordinator-owned runtime-filter deployment model.
 //!
 //! Core exposes only sealed schedule/topology facts and carries the resulting
@@ -9,7 +26,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use novarocks_proto::{common, filter};
-use novarocks_query::preparation::artifact::RuntimeFilterArtifactId;
 
 /// How long one envelope may be retried, and how often, by every participant.
 const TRANSPORT_RETRY_INTERVAL_MS: u64 = 200;
@@ -182,24 +198,12 @@ fn validate_install_keys(
     Ok(())
 }
 
-#[allow(
-    dead_code,
-    reason = "Retained for target-specific coordinator integration and regression coverage."
-)]
 pub(crate) struct CoordinatorRuntimeFilterDeployment {
-    artifact_id: RuntimeFilterArtifactId,
-    query_id: common::UniqueId,
-    deployment_epoch: u64,
     participants: BTreeMap<usize, CoordinatorRuntimeFilterParticipant>,
 }
 
-#[allow(
-    dead_code,
-    reason = "Retained for target-specific coordinator integration and regression coverage."
-)]
 impl CoordinatorRuntimeFilterDeployment {
     pub(crate) fn new(
-        artifact_id: RuntimeFilterArtifactId,
         query_id: common::UniqueId,
         deployment_epoch: u64,
         expected_task_hosting_backend_ids: impl IntoIterator<Item = usize>,
@@ -245,23 +249,8 @@ impl CoordinatorRuntimeFilterDeployment {
             }
         }
         Ok(Self {
-            artifact_id,
-            query_id,
-            deployment_epoch,
             participants: by_backend,
         })
-    }
-
-    pub(crate) const fn artifact_id(&self) -> RuntimeFilterArtifactId {
-        self.artifact_id
-    }
-
-    pub(crate) fn query_id(&self) -> common::UniqueId {
-        self.query_id
-    }
-
-    pub(crate) const fn deployment_epoch(&self) -> u64 {
-        self.deployment_epoch
     }
 
     pub(crate) fn participants(

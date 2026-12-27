@@ -26,14 +26,11 @@ use crate::fixtures::splits::{
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_cluster_types::UniqueId;
-use novarocks_query::filter::{
-    declaration::{
-        CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
-        CoordinatorRuntimeFilterFeedbackPublisherOwner,
-        CoordinatorRuntimeFilterFeedbackPublisherSlot,
-    },
-    feedback::RuntimeFilterFeedbackAdmission,
+use novarocks_coordination::runtime_filter::declaration::{
+    CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
+    CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
 };
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackAdmission;
 
 use novarocks_execution_types::{StageId, TaskId, TaskIdentity};
 use novarocks_execution_types::{
@@ -584,6 +581,6 @@ fn assert_no_connector_work(probe: &Probe) {
     assert!(probe.child.lock().unwrap().is_some());
 }
 
-use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+use novarocks_coordination::runtime_filter::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
 
 use novarocks_execution_types::filter_feedback::TaskRuntimeFilterFeedback;

@@ -19,8 +19,7 @@
 mod telemetry;
 pub use novarocks_coordination::cluster_memory::LowMemoryKillerPolicy;
 pub(crate) use novarocks_coordination::cluster_memory::{Manager, Subscription};
-#[cfg(novarocks_dev_controls)]
-pub(crate) use telemetry::observe_conclusion;
+
 pub(crate) use telemetry::{Metrics, Telemetry};
 
 #[cfg(test)]

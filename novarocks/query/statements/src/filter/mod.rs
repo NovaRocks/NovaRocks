@@ -16,6 +16,7 @@
 // under the License.
 
 //! Attempt-local feedback interpretation and scan readiness.
-pub mod declaration;
 pub mod feedback;
 pub mod scan_inquiry;
+
+pub mod reader;

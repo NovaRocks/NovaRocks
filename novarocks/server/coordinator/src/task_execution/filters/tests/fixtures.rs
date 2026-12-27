@@ -131,7 +131,7 @@ impl Fixture {
     pub(super) fn waiting(&self) -> bool {
         self.filters
             .owner()
-            .feedback
+            .state()
             .initial_split_feedback_wait(ScanNodeKey::new(FragmentId::from(2u32), 17), [7])
             == InitialSplitFeedbackWait::Pending
     }
@@ -183,10 +183,10 @@ pub(super) fn exact() -> Vec<u8> {
 }
 use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 
-use novarocks_query::filter::declaration::{
+use novarocks_coordination::runtime_filter::declaration::{
     CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
     CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
     CoordinatorRuntimeFilterFeedbackScanBinding,
 };
 
-use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+use novarocks_coordination::runtime_filter::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;

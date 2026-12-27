@@ -38,3 +38,6 @@ use novarocks_coordination::execution::assert_shutdown_complete;
 mod client_failure_tests;
 #[cfg(test)]
 mod memory_tests;
+
+pub mod binding;
+pub mod publish;

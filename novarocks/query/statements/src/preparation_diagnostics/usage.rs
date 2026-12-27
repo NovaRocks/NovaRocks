@@ -16,18 +16,18 @@
 // under the License.
 
 use super::StatementObservationHandle;
+use crate::cancellation::StatementDecision;
+use crate::statement_usage::StatementUsageReader;
 use novarocks_execution_types::{TaskExecutionCounters, TaskIdentity};
-use novarocks_query::cancellation::StatementDecision;
-use novarocks_query::statement_usage::StatementUsageReader;
 
 #[derive(Clone)]
-pub(crate) struct UsageObservation {
+pub struct UsageObservation {
     handle: StatementObservationHandle,
     reader: StatementUsageReader,
 }
 
 impl UsageObservation {
-    pub(crate) fn new(handle: StatementObservationHandle, decision: &StatementDecision) -> Self {
+    pub fn new(handle: StatementObservationHandle, decision: &StatementDecision) -> Self {
         let original = handle.clone();
         decision.observe_permit_return(move |usage| {
             if let Some((token, statement)) = original.statement_target() {
@@ -47,7 +47,7 @@ impl UsageObservation {
 
     /// The published batch is already committed. Do not keep the publisher
     /// lock while checking the journal generation or writing diagnostics.
-    pub(crate) fn accepted(
+    pub fn accepted(
         &self,
         task: TaskIdentity,
         source: &str,

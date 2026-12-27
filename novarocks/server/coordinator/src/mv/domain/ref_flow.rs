@@ -86,7 +86,7 @@ pub(crate) fn prepare_resolved_tag(
     action: TrinoTagAction,
     connector_context: &ConnectorRequestContext,
 ) -> Result<PreparedRefMutation, CommandError> {
-    crate::connector::validate_request_context(connector_context)?;
+    novarocks_query::preparation::request::validate_request_context(connector_context)?;
     require_external_target(&target.catalog, &target.namespace)?;
     if target.connector_name.as_str() != "iceberg"
         || planning.binding().descriptor().connector_name != target.connector_name
@@ -112,7 +112,7 @@ pub(crate) fn execute_with_ports(
     stmt: &AlterIcebergTableSqlCommand,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, novarocks_query::api::CommandError> {
-    crate::connector::validate_request_context(connector_context)?;
+    novarocks_query::preparation::request::validate_request_context(connector_context)?;
     // 1. Resolve qualified name — must be 3-part (catalog.namespace.table).
     let IcebergTableSqlAction::Reference(action) = &stmt.action else {
         return Err(("Iceberg ref executor received a non-reference action".to_string()).into());
@@ -132,7 +132,7 @@ pub(crate) fn prepare_target(
     table: &ObjectName,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
-    crate::connector::validate_request_context(connector_context)?;
+    novarocks_query::preparation::request::validate_request_context(connector_context)?;
     let (catalog_name, namespace, table_name) = resolve_table_parts(table)?;
     require_external_target(&catalog_name, &namespace)?;
     let exact_lease =

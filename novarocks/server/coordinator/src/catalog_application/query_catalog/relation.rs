@@ -20,6 +20,12 @@
 use super::{CatalogResolutionError, CatalogResolutionResult, ConnectorQueryTableMaterialization};
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::ConnectorReadReferenceKind;
+use novarocks_sql::planning::catalog::{
+    SqlTimeTravelNamedReferenceFacts, SqlTimeTravelReferenceKind,
+    SqlTimeTravelReferenceMetadataFacts, SqlTimeTravelSnapshotLogFacts,
+};
+
 use novarocks_connector_types::{
     CatalogName, ConnectorCurrentView, ConnectorError, ConnectorErrorKind,
     ConnectorNamespaceIdentity, ConnectorObjectKind, ConnectorReadReferenceFacts,
@@ -35,6 +41,41 @@ use novarocks_sql::planning::catalog::{
     SqlViewOrigin,
 };
 use std::sync::Arc;
+
+/// Project connector metadata into the immutable facts required by SQL
+/// time-travel analysis.  This conversion is intentionally application-owned:
+/// the compiler never receives an Iceberg `TableMetadata` object.
+fn project_iceberg_ref_metadata(
+    facts: &ConnectorReadReferenceFacts,
+) -> Result<SqlTimeTravelReferenceMetadataFacts, String> {
+    let refs = facts
+        .named_references()
+        .iter()
+        .map(|reference| {
+            let kind = match reference.kind {
+                ConnectorReadReferenceKind::Branch => SqlTimeTravelReferenceKind::Branch,
+                ConnectorReadReferenceKind::Tag => SqlTimeTravelReferenceKind::Tag,
+            };
+            SqlTimeTravelNamedReferenceFacts::try_new(
+                reference.name.to_string(),
+                kind,
+                reference.snapshot_id,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    SqlTimeTravelReferenceMetadataFacts::try_new(
+        facts.snapshot_ids().to_vec(),
+        facts
+            .snapshot_log()
+            .iter()
+            .map(|entry| {
+                SqlTimeTravelSnapshotLogFacts::new(entry.snapshot_id, entry.timestamp_millis)
+            })
+            .collect(),
+        refs,
+        facts.current_snapshot_id(),
+    )
+}
 
 #[derive(Clone)]
 pub struct ConnectorQueryViewMaterialization {
@@ -182,7 +223,10 @@ pub(in crate::catalog_application) async fn load_statement_relation(
             });
         let observed = match held_mutation {
             Some((original, pin)) => {
-                let context = crate::connector::context_for_planning_pin_typed(&pin, context)
+                let context =
+                    novarocks_query::preparation::request::context_for_planning_pin_typed(
+                        &pin, context,
+                    )
                     .map_err(CatalogResolutionError::from_connector)?;
                 state.remember_table(original, pin, context)
             }
@@ -229,7 +273,8 @@ pub(crate) async fn observe_public_view(
     context: ConnectorRequestContext,
     io: Option<&MvRefreshPreparationIo>,
 ) -> Result<Option<ConnectorCurrentView>, ConnectorError> {
-    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)?;
     context.original_operation_control().check_active()?;
     if identity.catalog_name != planning.binding().descriptor().catalog_name {
         return Err(ConnectorError::new(
@@ -326,7 +371,8 @@ async fn observe_public_view_storage_for_operation(
         )
         .into());
     }
-    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)?;
     context.original_operation_control().check_active()?;
     let table = ConnectorTableIdentity {
         catalog_name: view.identity.catalog_name.clone(),
@@ -601,14 +647,16 @@ async fn classify_missing_statement_relation(
         },
         context: context.clone(),
     };
-    if let Err(error) = crate::connector::validate_request_context_typed(context) {
+    if let Err(error) =
+        novarocks_query::preparation::request::validate_request_context_typed(context)
+    {
         return CatalogResolutionError::from_connector(error);
     }
     match metadata
         .namespace_exists_async(request)
         .await
         .and_then(|exists| {
-            crate::connector::validate_request_context_typed(context)?;
+            novarocks_query::preparation::request::validate_request_context_typed(context)?;
             Ok(exists)
         }) {
         Ok(true) => {
@@ -738,8 +786,11 @@ pub(crate) fn begin(
     let relation = need.relation();
     let planning_pin = crate::connector::metadata_binding_typed(controls, &relation.catalog)
         .map_err(CatalogResolutionError::from_connector)?;
-    let context = crate::connector::context_for_planning_pin_typed(&planning_pin, context)
-        .map_err(CatalogResolutionError::from_connector)?;
+    let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+        &planning_pin,
+        context,
+    )
+    .map_err(CatalogResolutionError::from_connector)?;
     context
         .original_operation_control()
         .check_active()
@@ -756,9 +807,7 @@ pub(crate) fn project_reference(
     need: &CatalogRelationNeed,
     references: &ConnectorReadReferenceFacts,
 ) -> CatalogResolutionResult<CatalogTimeTravelResolution> {
-    let facts =
-        crate::query_execution::planning::time_travel::project_iceberg_ref_metadata(references)
-            .map_err(CatalogResolutionError::failed)?;
+    let facts = project_iceberg_ref_metadata(references).map_err(CatalogResolutionError::failed)?;
     need.resolve_time_travel(&facts)
         .map_err(|error| CatalogResolutionError::failed(error.to_string()))
 }

@@ -88,7 +88,7 @@ impl LogicalExecutionLauncher for Launch {
     fn resolve_statement_observation(
         &self,
         _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
+    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
         None
     }
     fn start_read_in(
@@ -98,7 +98,7 @@ impl LogicalExecutionLauncher for Launch {
         _: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
-        _: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+        _: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     ) -> Result<(), QueryExecutionError> {
         unreachable!()
     }
@@ -109,7 +109,7 @@ impl LogicalExecutionLauncher for Launch {
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         _: &Arc<MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
-        _: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+        _: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     ) -> Result<(), QueryExecutionError> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         let request = computation

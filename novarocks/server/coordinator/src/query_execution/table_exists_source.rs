@@ -18,8 +18,7 @@
 //! One governed LIKE source read; column projection and target mutation are
 use super::maintenance::io_admission::MetadataIoAdmission;
 use crate::{
-    connector::{context_for_planning_pin_typed, mutation::command_error_from_connector},
-    query::product_command_service_error,
+    connector::mutation::command_error_from_connector, query::product_command_service_error,
 };
 use novarocks_connector_api::connector::{
     ConnectorMetadataMaintenanceIoProfile, ConnectorTableRequest, ConnectorTableResolution,
@@ -311,3 +310,5 @@ fn connector(error: ConnectorError) -> QueryServiceError {
 fn unproven(message: &'static str, error: StatementError) -> StatementBackendHealthFailure {
     StatementBackendHealthFailure::actual_exit_unproven(message, Arc::new(error))
 }
+
+use novarocks_query::preparation::request::context_for_planning_pin_typed;

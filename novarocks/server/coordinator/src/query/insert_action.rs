@@ -49,8 +49,10 @@ impl WriteStatementFamily for InsertFamily {
     ) -> Result<Arc<PreparedIcebergWrite>, crate::dml::error::DmlExecutionError> {
         use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
         use novarocks_connector_types::ConnectorTableIdentity;
-        let context =
-            crate::connector::context_for_planning_pin(&input.planning_pin, input.context.clone())?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin(
+            &input.planning_pin,
+            input.context.clone(),
+        )?;
         let table = crate::connector::schema_creation::load_coordinator_table_async(
             input.planning_pin.binding().metadata().as_ref(),
             ConnectorTableRequest {
@@ -140,7 +142,8 @@ pub(crate) async fn describe(
     )
     .map_err(|cause| internal(cause.to_string()))?;
     let context =
-        crate::connector::context_for_planning_pin(&pin, input.connector).map_err(internal)?;
+        novarocks_query::preparation::request::context_for_planning_pin(&pin, input.connector)
+            .map_err(internal)?;
     let table = crate::connector::schema_creation::load_coordinator_table_async(
         pin.binding().metadata().as_ref(),
         ConnectorTableRequest {

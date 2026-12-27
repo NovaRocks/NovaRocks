@@ -132,8 +132,11 @@ impl ViewEngine for CoordinatorViewEngine {
             &target.catalog,
         )
         .map_err(command_error)?;
-        let context = crate::connector::context_for_planning_pin_typed(&pin, context.clone())
-            .map_err(command_error)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            &pin,
+            context.clone(),
+        )
+        .map_err(command_error)?;
         let binding = pin.binding();
         let views = binding.view_metadata().ok_or_else(|| {
             command_error(ConnectorError::new(
@@ -306,9 +309,11 @@ impl ViewEngine for CoordinatorViewEngine {
             &target.catalog,
         )
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-        let context =
-            crate::connector::context_for_planning_pin_typed(&planning_pin, context.clone())
-                .map_err(crate::connector::mutation::command_error_from_connector)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            &planning_pin,
+            context.clone(),
+        )
+        .map_err(crate::connector::mutation::command_error_from_connector)?;
         let binding = planning_pin.binding();
         let capability = binding.view_metadata().ok_or_else(|| {
             crate::connector::mutation::command_error_from_connector(ConnectorError::new(

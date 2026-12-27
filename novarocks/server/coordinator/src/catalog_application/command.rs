@@ -644,13 +644,13 @@ pub(crate) fn execute_show_create_table(
         namespace: Arc::from(target.namespace.as_str()),
         table: Arc::from(target.table.as_str()),
     };
-    let connector_context =
-        crate::connector::context_for_planning_pin_typed(&lease, connector_context.clone())
-            .map_err(|error| {
-                CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                    error,
-                ))
-            })?;
+    let connector_context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+        &lease,
+        connector_context.clone(),
+    )
+    .map_err(|error| {
+        CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
+    })?;
     let metadata = lease.binding().metadata();
     let loaded = metadata
         .load_coordinator_table(novarocks_connector_api::connector::ConnectorTableRequest {

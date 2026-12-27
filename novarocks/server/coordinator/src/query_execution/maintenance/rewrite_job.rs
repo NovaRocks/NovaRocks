@@ -116,7 +116,7 @@ pub(crate) struct RewriteDomain {
     stopping: bool,
     stop_reason: Option<TerminalError>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 pub(crate) type RewriteDomainAlias = Arc<tokio::sync::Mutex<RewriteDomain>>;
 pub(crate) type RewriteDomainView = Weak<tokio::sync::Mutex<RewriteDomain>>;
@@ -319,7 +319,7 @@ impl RewriteDomain {
                 execution.result_capacity().unwrap().scope().cancellation(),
                 None,
             );
-            let context = crate::connector::query_connector_request_context(
+            let context = novarocks_query::preparation::request::query_connector_request_context(
                 self.context.deadline(),
                 cancellation,
                 self.context.identity().clone(),
@@ -638,7 +638,7 @@ fn form_original_domain(
     io: Arc<MetadataIoAdmission>,
     target: &MaintenanceTarget,
     #[cfg(novarocks_dev_controls)] observation: Option<
-        crate::preparation_diagnostics::StatementObservationHandle,
+        novarocks_query::preparation_diagnostics::StatementObservationHandle,
     >,
 ) -> Result<RewriteDomainAlias, TerminalError> {
     let runtime = engine

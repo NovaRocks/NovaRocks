@@ -563,7 +563,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployme
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1], &[1]);
     let graph = multicast_graph(&schedule, &processes);
-    let statement_stages = crate::task_execution::statement_plan::statement_stages(&graph);
+    let statement_stages = novarocks_query::preparation::statement_plan::statement_stages(&graph);
     let leaf_stage = graph
         .tasks()
         .find(|task| task.fragment_id() == LEAF_FRAGMENT)
@@ -1097,7 +1097,6 @@ fn a_union_node_counts_every_producer_of_every_edge_that_feeds_it() {
 
 #[test]
 fn original_manifest_and_passive_activation_form_one_attempt_projection() {
-    use super::manifest_projection::{AttemptManifestProjection, ManifestAttemptInputs};
     use novarocks_attempt::{
         AttemptCore, Core,
         ids::IdSeed,
@@ -1109,6 +1108,9 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
     use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
     use novarocks_execution::task_execution::{
         CredentialDomainId, CredentialEpoch, CredentialUpdate, NodeExecutionRef,
+    };
+    use novarocks_query::preparation::manifest_projection::{
+        AttemptManifestProjection, ManifestAttemptInputs,
     };
     use std::time::Duration;
 

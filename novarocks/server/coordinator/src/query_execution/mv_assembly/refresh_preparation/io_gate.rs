@@ -998,7 +998,7 @@ impl MvRefreshPreparationIo {
                             Err(error) => return Response::SourceRead(Err(error)),
                         };
                         let metadata = read.metadata();
-                        let session = match crate::query_execution::compiler::connector_session(
+                        let session = match novarocks_query::preparation::request::connector_session(
                             planning.request(),
                         ) {
                             Ok(session) => session,
@@ -1209,7 +1209,10 @@ impl MvRefreshPreparationIo {
         table: &str,
         resolution: ConnectorTableResolution,
     ) -> Result<ConnectorTableMetadata, ConnectorError> {
-        let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context,
+        )?;
         context.original_operation_control().check_active()?;
         let request = ConnectorTableRequest {
             table: ConnectorTableIdentity {
@@ -1261,8 +1264,10 @@ impl MvRefreshPreparationIo {
                 "MV content statistics metadata belongs to another connector",
             ));
         }
-        let context =
-            crate::connector::context_for_planning_pin_typed(planning_pin, context.clone())?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context.clone(),
+        )?;
         let source = metadata.source_read_facts().ok_or_else(|| {
             ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::CorruptData,
@@ -1330,7 +1335,10 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<novarocks_connector_types::ConnectorViewCapabilities, ConnectorError> {
-        let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context,
+        )?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
@@ -1356,7 +1364,10 @@ impl MvRefreshPreparationIo {
         operation: novarocks_connector_api::connector::ConnectorMaterializedViewMutation,
         context: ConnectorRequestContext,
     ) -> Result<Arc<[novarocks_connector_types::ConnectorViewColumn]>, ConnectorError> {
-        let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context,
+        )?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
@@ -1382,8 +1393,10 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         request: novarocks_connector_api::connector::ConnectorViewRequest,
     ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, ConnectorError> {
-        let context =
-            crate::connector::context_for_planning_pin_typed(planning_pin, request.context)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            request.context,
+        )?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
@@ -1412,7 +1425,10 @@ impl MvRefreshPreparationIo {
         identity: ConnectorTableIdentity,
         context: ConnectorRequestContext,
     ) -> Result<novarocks_connector_types::ConnectorViewMetadataValue, ConnectorError> {
-        let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context,
+        )?;
         context.original_operation_control().check_active()?;
         let capability = planning_pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
@@ -1459,8 +1475,11 @@ impl MvRefreshPreparationIo {
         request: ConnectorReadSourcePreparationRequest,
         context: ConnectorRequestContext,
     ) -> Result<ConnectorPreparedSourceRead, MvApplicationError> {
-        let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)
-            .map_err(connector_error)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context,
+        )
+        .map_err(connector_error)?;
         let Response::SourceRead(closed) = self
             .exchange(Request::SourceRead {
                 source: source.clone(),
@@ -1482,7 +1501,10 @@ impl MvRefreshPreparationIo {
         namespace: &str,
         table: &str,
     ) -> Result<ConnectorTableMetadata, ConnectorError> {
-        let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning_pin,
+            context,
+        )?;
         context.original_operation_control().check_active()?;
         let request = ConnectorTableRequest {
             table: ConnectorTableIdentity {

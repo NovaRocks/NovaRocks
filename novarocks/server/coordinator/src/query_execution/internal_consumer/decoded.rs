@@ -59,7 +59,8 @@ pub(crate) struct DecodedConsumerRuntime {
     pub(crate) runtime: CoordinatorDataRuntime,
     pub(crate) cancellation: QueryCancellationView,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

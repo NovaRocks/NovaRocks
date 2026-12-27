@@ -77,7 +77,7 @@ impl MvPhase {
         launcher: Arc<dyn LogicalExecutionLauncher>,
         assembly: PreparedMvWriteAssembly,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Self {
         let session = assembly.write_session().clone();

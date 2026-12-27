@@ -229,8 +229,9 @@ async fn prepare_description_properties(
         .read_binding()
         .map_err(product_command_service_error)?;
     let pin = target.planning();
-    let connector_context = crate::connector::context_for_planning_pin_typed(pin, input.connector)
-        .map_err(connector)?;
+    let connector_context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(pin, input.connector)
+            .map_err(connector)?;
     let exists = pin
         .binding()
         .metadata()

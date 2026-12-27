@@ -51,7 +51,8 @@ pub(crate) fn current_from_storage_documents(
     context: ConnectorRequestContext,
 ) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
     let catalog = planning.binding().catalog_handle()?.clone();
-    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)?;
     let storage = planning.derive_document_storage_lease()?;
     if metadata.identity != view.table || storage.owner() != &view.owner {
         return Err(MvDocumentError::Contract(
@@ -103,7 +104,8 @@ pub(crate) fn named_document_view(
 ) -> Result<Option<novarocks_connector_api::connector::KeyedDocumentView>, MvDocumentError> {
     use novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER;
 
-    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)?;
     let documents = planning.derive_document_storage_lease()?;
     let view = documents.project_keyed_documents_from_observed(metadata, context)?;
     Ok(view.roots.contains_key(MV_DOCUMENT_OWNER).then_some(view))

@@ -41,7 +41,6 @@ use crate::{
         connector_read_facts::ConnectorReadError,
         kernels::QueryPreparationKernel,
         mv_write::PreparedMvWriteAssembly,
-        planning::statistics::{QueryStatisticsContext, StatisticsSnapshotFailure},
         write_session::ConnectorWriteSession,
     },
 };
@@ -246,7 +245,7 @@ impl MvWritePreparationCustody {
         // while the async observer reads the exact captured binding set.
         self.statistics = Some(
             QueryStatisticsContext::from_statistics_resolver_with_bindings_async_typed(
-                &self.kernel,
+                self.kernel.unified_statistics(),
                 self.bindings.as_ref().unwrap().clone(),
                 &self.context,
             )
@@ -301,7 +300,7 @@ impl MvWritePreparationCustody {
             &self.connector,
             self.owners.clone(),
             scope,
-            crate::query_execution::compiler::connector_session(&self.context)
+            novarocks_query::preparation::request::connector_session(&self.context)
                 .map_err(|error| F::Domain(contract_error(error)))?,
             Arc::clone(self.execution.session_property_inputs()),
         )
@@ -385,3 +384,5 @@ impl MvWritePreparationCustody {
         Ok(())
     }
 }
+
+use novarocks_query::preparation::statistics::{QueryStatisticsContext, StatisticsSnapshotFailure};

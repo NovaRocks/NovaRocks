@@ -33,12 +33,11 @@ use super::CoordinatorFixture;
 use super::drive_until_with_original_clock;
 use crate::coordination::install::Process;
 use crate::fixtures::static_fragments::frozen_package;
-use crate::query_execution::{
-    internal_consumer::attempt_handoff::{AttemptHandoffProducer, AttemptHandoffResources},
-    logical_binding::LogicalAttemptBindingCell,
+use crate::query_execution::internal_consumer::attempt_handoff::{
+    AttemptHandoffProducer, AttemptHandoffResources,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::task_execution::{clock::ManualClock, manifest_projection::ManifestAttemptInputs};
+use crate::task_execution::clock::ManualClock;
 use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::delivery::{RootRelayBinding, RootRelayFrontier};
@@ -59,6 +58,7 @@ use novarocks_query::api::{
 };
 use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
 use novarocks_query::preparation::artifact::{TaskManifestBinding, ValidatedSubmission};
+use novarocks_query::preparation::manifest_projection::ManifestAttemptInputs;
 use novarocks_query_results::ResultWindowAlias;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
@@ -102,8 +102,9 @@ pub(crate) struct RecipeObservation {
     pub(crate) profile_observer:
         Mutex<Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>>,
     /// The original statement that receives counters and operator details.
-    pub(crate) statement:
-        Mutex<Option<crate::query_execution::logical_execution::StatementExecutionProjection>>,
+    pub(crate) statement: Mutex<
+        Option<novarocks_query::preparation::manifest_projection::StatementExecutionProjection>,
+    >,
     pub(crate) graph_capture_requested: AtomicBool,
     pub(crate) graph_capture: Mutex<Option<RecipeGraphSnapshot>>,
     #[cfg(novarocks_dev_controls)]
@@ -126,7 +127,7 @@ pub(crate) struct RecipeObservation {
     /// Hold activation before its materials are prepared instead of after.
     pub(crate) hold_unprepared: AtomicBool,
     pub(crate) lifecycle:
-        Arc<crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
+        Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
     released: AtomicBool,
     changed: tokio::sync::Notify,
     configured: tokio::sync::Notify,
@@ -1757,3 +1758,5 @@ impl ObservedLogicalRequest {
         case
     }
 }
+
+use crate::coordination::LogicalAttemptBindingCell;

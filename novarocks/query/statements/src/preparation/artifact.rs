@@ -43,13 +43,13 @@ use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
 use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 
-use novarocks_execution_types::RuntimeEndpoint;
-
 use crate::preparation::attempt_plan_facts::PlanOutputColumn;
 use crate::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::preparation::frozen::FragmentAttachment;
 use crate::preparation::lifecycle_plan::{CatalogProjection, MaterializedCatalogs};
-use crate::preparation::runtime_filter_view::RuntimeFilterDeploymentFactsView;
+use novarocks_coordination::runtime_filter::schedule::{
+    RuntimeFilterDeploymentFactsView, RuntimeFilterScheduledView, RuntimeFilterWorkerTopologyEntry,
+};
 use novarocks_execution_types::QueryExecutionId;
 
 pub type FragmentId = u32;
@@ -840,18 +840,17 @@ impl ScheduleBoundDistributedQuery {
                 })
             })
             .collect::<Result<Vec<_>, DistributedQueryError>>()?;
+        let filters = self.plan_facts.runtime_filters();
         Ok(RuntimeFilterScheduledView {
-            artifact_id: RuntimeFilterArtifactId(self.schedule.handoff_id),
             execution_id: self.schedule.execution_id,
             scheduled_backend_ids: self.schedule.backend_ids(),
             frozen_live_backend_ids: self.schedule.frozen_live_backend_ids(),
             frozen_live_backends,
-            has_runtime_filter_channels: self.plan_facts.runtime_filters().has_channels(),
-            deployment_facts: RuntimeFilterDeploymentFactsView::new(
-                self.plan_facts.runtime_filters(),
-                self.schedule.planning_schedule(),
-            ),
-            _private: std::marker::PhantomData,
+            deployment_facts: RuntimeFilterDeploymentFactsView {
+                channels: filters.channels(),
+                bindings: filters.deployment_bindings(),
+                schedule: self.schedule.planning_schedule(),
+            },
         })
     }
 
@@ -859,7 +858,35 @@ impl ScheduleBoundDistributedQuery {
         &self,
         contributions: impl IntoIterator<Item = (usize, Contribution)>,
     ) -> Result<RuntimeFilterDeploymentAttachment<Contribution>, DistributedQueryError> {
-        self.runtime_filter_scheduled_view()?.seal(contributions)
+        let view = self.runtime_filter_scheduled_view()?;
+        let mut by_backend = BTreeMap::new();
+        for (worker_index, contribution) in contributions {
+            if by_backend.insert(worker_index, contribution).is_some() {
+                return Err(contract_error(format!(
+                    "runtime filter deployment attachment repeats backend {worker_index}"
+                )));
+            }
+        }
+        if !by_backend.is_empty() {
+            let expected = view
+                .frozen_live_backend_ids
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            let actual = by_backend.keys().copied().collect::<BTreeSet<_>>();
+            if actual != expected {
+                let missing = expected.difference(&actual).copied().collect::<Vec<_>>();
+                let unknown = actual.difference(&expected).copied().collect::<Vec<_>>();
+                return Err(contract_error(format!(
+                    "runtime filter deployment attachment backend set mismatch: missing={missing:?} unknown={unknown:?}"
+                )));
+            }
+        }
+        Ok(RuntimeFilterDeploymentAttachment {
+            artifact_id: RuntimeFilterArtifactId(self.schedule.handoff_id),
+            execution_id: view.execution_id,
+            contributions: by_backend,
+        })
     }
 
     pub fn attach_runtime_filter_deployment<Contribution>(
@@ -883,118 +910,6 @@ impl ScheduleBoundDistributedQuery {
             runtime_filter_contributions: attachment.contributions,
             read_catalogs: self.read_catalogs,
         })
-    }
-}
-
-/// Coordinator-only schedule/topology facts. It has no constructor and exposes no
-/// mutable schedule, graph, or SQL planner type.
-#[derive(Clone)]
-pub struct RuntimeFilterScheduledView<'a> {
-    artifact_id: RuntimeFilterArtifactId,
-    execution_id: QueryExecutionId,
-    scheduled_backend_ids: Vec<usize>,
-    frozen_live_backend_ids: Vec<usize>,
-    frozen_live_backends: Vec<RuntimeFilterWorkerTopologyEntry>,
-    has_runtime_filter_channels: bool,
-    deployment_facts: RuntimeFilterDeploymentFactsView<'a>,
-    _private: std::marker::PhantomData<&'a ()>,
-}
-
-impl<'a> RuntimeFilterScheduledView<'a> {
-    pub fn artifact_id(self) -> RuntimeFilterArtifactId {
-        self.artifact_id
-    }
-
-    pub fn query_id(self) -> novarocks_execution_types::QueryId {
-        self.execution_id.query_id()
-    }
-
-    pub fn deployment_epoch(self) -> u64 {
-        self.execution_id.attempt_id().get()
-    }
-
-    pub fn scheduled_backend_ids(self) -> impl ExactSizeIterator<Item = usize> + 'a {
-        self.scheduled_backend_ids.into_iter()
-    }
-
-    pub fn frozen_live_backend_ids(self) -> impl ExactSizeIterator<Item = usize> + 'a {
-        self.frozen_live_backend_ids.into_iter()
-    }
-
-    pub fn frozen_live_backends(
-        self,
-    ) -> impl ExactSizeIterator<Item = RuntimeFilterWorkerTopologyEntry> + 'a {
-        self.frozen_live_backends.into_iter()
-    }
-
-    /// A sealed graph-level fact only. It deliberately exposes neither the
-    /// SQL graph nor a reconstruction handle; Coordinator uses it to preserve
-    /// the distinct empty-graph lifecycle contract.
-    pub fn has_runtime_filter_channels(&self) -> bool {
-        self.has_runtime_filter_channels
-    }
-
-    /// The deployment owner receives immutable planner and schedule facts,
-    /// never a SQL graph, placement draft, or compiler handle.
-    pub fn deployment_facts(&self) -> RuntimeFilterDeploymentFactsView<'a> {
-        self.deployment_facts
-    }
-
-    pub fn seal<Contribution>(
-        self,
-        contributions: impl IntoIterator<Item = (usize, Contribution)>,
-    ) -> Result<RuntimeFilterDeploymentAttachment<Contribution>, DistributedQueryError> {
-        let mut by_backend = BTreeMap::new();
-        for (worker_index, contribution) in contributions {
-            if by_backend.insert(worker_index, contribution).is_some() {
-                return Err(contract_error(format!(
-                    "runtime filter deployment attachment repeats backend {worker_index}"
-                )));
-            }
-        }
-        if !by_backend.is_empty() {
-            let expected = self
-                .frozen_live_backend_ids
-                .iter()
-                .copied()
-                .collect::<BTreeSet<_>>();
-            let actual = by_backend.keys().copied().collect::<BTreeSet<_>>();
-            if actual != expected {
-                let missing = expected.difference(&actual).copied().collect::<Vec<_>>();
-                let unknown = actual.difference(&expected).copied().collect::<Vec<_>>();
-                return Err(contract_error(format!(
-                    "runtime filter deployment attachment backend set mismatch: missing={missing:?} unknown={unknown:?}"
-                )));
-            }
-        }
-        Ok(RuntimeFilterDeploymentAttachment {
-            artifact_id: self.artifact_id,
-            execution_id: self.execution_id,
-            contributions: by_backend,
-        })
-    }
-}
-
-/// One backend of the frozen live topology, addressed by its round-local
-/// scheduling ordinal. Runtime-filter deployment turns these into participants.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterWorkerTopologyEntry {
-    worker_index: usize,
-    endpoint: RuntimeEndpoint,
-    process_id: WorkerProcessId,
-}
-
-impl RuntimeFilterWorkerTopologyEntry {
-    pub const fn worker_index(&self) -> usize {
-        self.worker_index
-    }
-
-    pub const fn endpoint(&self) -> &RuntimeEndpoint {
-        &self.endpoint
-    }
-
-    pub const fn process_id(&self) -> WorkerProcessId {
-        self.process_id
     }
 }
 

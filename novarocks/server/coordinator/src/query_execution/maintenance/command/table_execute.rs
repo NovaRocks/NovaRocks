@@ -200,7 +200,7 @@ impl MaintenanceCommandExecutor {
         constants: &mut dyn DdlPropertyConstantPort,
         family: ClientPresentationFamily,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<PreparedTableExecute, CommandError> {
         let target = crate::catalog_application::resolver::resolve_existing_table_target(
@@ -345,7 +345,7 @@ impl MaintenanceCommandExecutor {
         family: ClientPresentationFamily,
         mv_step: Option<super::super::MvMaintenanceStep>,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<PreparedTableExecute, CommandError> {
         let mv_target = mv_step.as_ref().map(|step| step.target.constraint());

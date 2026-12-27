@@ -56,7 +56,7 @@ struct CommandContextInput {
     cancellation: QueryCancellationView,
     deadline: Option<Instant>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 struct CommandEntry {
@@ -348,11 +348,12 @@ impl CoordinatorQuerySession {
             .with_prepared_parameters(parameters)
             .with_result_capacity(capacity)
             .map_err(|error| internal_error(error.to_string()))?;
-            let connector = crate::connector::connector_request_context_for_execution(
-                Some(&options),
-                request.execution(),
-            )
-            .map_err(|error| internal_error(error.to_string()))?;
+            let connector =
+                novarocks_query::preparation::request::connector_request_context_for_execution(
+                    Some(&options),
+                    request.execution(),
+                )
+                .map_err(|error| internal_error(error.to_string()))?;
             #[cfg(novarocks_dev_controls)]
             let request = match observation.as_ref().and_then(|handle| handle.nomination()) {
                 Some(nomination) => {
@@ -797,7 +798,7 @@ async fn capture_view_definition(
         custody,
         compiler.completion_fact_owners(),
         scope,
-        crate::query_execution::compiler::connector_session(connector).map_err(internal)?,
+        novarocks_query::preparation::request::connector_session(connector).map_err(internal)?,
         Arc::clone(execution.session_property_inputs()),
         preparation,
     )

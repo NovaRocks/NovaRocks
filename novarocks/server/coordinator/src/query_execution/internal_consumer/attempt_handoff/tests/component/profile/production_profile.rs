@@ -30,7 +30,6 @@ use crate::query_execution::{
         CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
         original_install_fixture::OriginalInstallProbe,
     },
-    lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
     logical_execution::{
         ComputationDiagnostics, LogicalExecutionLauncher, OriginalComputationStart,
         PreparedLogicalComputation,
@@ -783,3 +782,5 @@ async fn finish_original_run(
 async fn profile_root_disconnect_preserves_the_original_worker_failure_without_restart() {
     run_original(Scenario::Disconnect).await;
 }
+
+use novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;

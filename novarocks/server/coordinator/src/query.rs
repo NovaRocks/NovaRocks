@@ -512,20 +512,6 @@ impl StatisticsCommandConsumer for CoordinatorStatisticsCommandConsumer {
     }
 }
 
-/// Project only the domain author's retained verdict into supervisor metadata.
-/// The original Lake terminal, target, receipt, and cause remain domain-owned.
-pub(crate) const fn external_effect_from_lake(
-    disposition: novarocks_connector_types::LakePublicationDisposition,
-) -> novarocks_query::api::StatementExternalEffectDisposition {
-    use novarocks_connector_types::LakePublicationDisposition as D;
-    use novarocks_query::api::StatementExternalEffectDisposition as E;
-    match disposition {
-        D::KnownUncommitted => E::KnownUncommitted,
-        D::CommitUnknown => E::CommitUnknown,
-        D::KnownCommitted => E::KnownCommitted,
-    }
-}
-
 pub(crate) fn maintenance_command_error(
     error: novarocks_table_maintenance::runtime::TerminalError,
 ) -> CommandError {
@@ -1100,7 +1086,8 @@ fn product_command_error(error: CommandError) -> RoutedExecutionError {
 pub struct CoordinatorQueryService {
     query_reaper: Arc<crate::query_reaper::QueryReaper>,
     #[cfg(novarocks_dev_controls)]
-    statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
+    statement_observation:
+        Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
     #[cfg(novarocks_dev_controls)]
     result_handoff: Option<Arc<crate::test_session::result_handoff::ResultHandoffControl>>,
     session_catalog_resolver: SessionCatalogService,
@@ -1138,7 +1125,7 @@ impl CoordinatorQueryService {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_statement_observation(
         mut self,
-        owner: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
+        owner: Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
     ) -> Self {
         self.statement_observation = owner;
         self
@@ -1524,7 +1511,7 @@ impl CoordinatorQuerySession {
                 caller.clone(),
             )
         };
-        let connector_context = crate::connector::statement_request_context(
+        let connector_context = novarocks_query::preparation::request::statement_request_context(
             cancellation.clone(),
             novarocks_connector_types::OperationIdentity::Statement(caller),
         )
@@ -2461,7 +2448,7 @@ mod tests {
         ));
         let command = CommandContext::new(
             root.statement.clone(),
-            crate::connector::statement_request_context(
+            novarocks_query::preparation::request::statement_request_context(
                 cancellation,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
@@ -3177,3 +3164,5 @@ mod product_user_error_projection_tests {
         }
     }
 }
+
+use novarocks_query::preparation::request::external_effect_from_lake;

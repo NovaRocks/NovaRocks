@@ -19,74 +19,95 @@
 //! The original job keeps its open sources, Connector access and credential
 //! table. Dropping a waiter never hands the worker an installation capability.
 
-use super::*;
-use crate::runtime_filter::compiler::compile_scheduled_runtime_filter_deployment;
-use crate::task_execution::manifest_projection::ManifestAttemptInputs;
-
+use super::manifest_projection::ManifestAttemptInputs;
+use crate::{
+    api::{AttemptActivationFailure, AttemptPreparationFailure},
+    cancellation::deadlines::CancellationView,
+    cpu::DispatchExecutor,
+    execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
+    filter::feedback::RuntimeFilterFeedbackState,
+    preparation::{
+        artifact::{TaskExecutionPreparedQuery, TaskManifestBinding},
+        contract::{DistributedQueryError, ResolvedQueryOptions},
+    },
+};
 use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 use novarocks_connector_types::{CatalogProperties, OperationIdentity};
-use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
-use novarocks_query::filter::feedback::PreparedFeedback;
-use novarocks_query::preparation::artifact::ScheduleBoundDistributedQuery;
-use novarocks_query::preparation::artifact::submission::bind_task_placements;
-use novarocks_query::preparation::lifecycle_plan::QueryInitOptions;
+use novarocks_coordination::header::{
+    ActivationEncoding, CreationHeaderMaterialPreparation, HeaderInputs,
+};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
+use std::{sync::Arc, time::Instant};
 
+use crate::filter::feedback::PreparedFeedback;
+use crate::preparation::artifact::ScheduleBoundDistributedQuery;
+use crate::preparation::artifact::submission::bind_task_placements;
+use crate::preparation::lifecycle_plan::QueryInitOptions;
+
+use crate::cancellation::QueryCancellationView;
+use crate::cpu::ExecutorRunError;
+use crate::preparation::attempt_plan_facts::StatementDetailNodes;
 use novarocks_execution_types::{OperationKind, OperationWaitCaps};
-use novarocks_query::cancellation::QueryCancellationView;
-use novarocks_query::cpu::ExecutorRunError;
-use novarocks_query::preparation::attempt_plan_facts::StatementDetailNodes;
 
-pub(super) struct ActivationWork {
-    pub(super) scheduled: ScheduleBoundDistributedQuery,
-    pub(super) catalog_mode: novarocks_execution_types::CatalogManagementMode,
-    pub(super) manifest: Arc<TaskManifestBinding>,
-    pub(super) options: Arc<ResolvedQueryOptions>,
-    pub(super) identity: OperationIdentity,
-    pub(super) descriptors: Vec<CredentialLeaseDescriptor>,
-    pub(super) writer: Option<CatalogProperties>,
-    pub(super) limits: novarocks_attempt::config::FrozenTransportLimits,
-    pub(super) creation: &'static novarocks_coordination::creation::CreationServices,
-    pub(super) price_header: novarocks_coordination::header::HeaderPricing,
-    pub(super) wait_caps: OperationWaitCaps,
-    pub(super) query_deadline: Option<Instant>,
-    pub(super) statement_detail_nodes: Option<Arc<StatementDetailNodes>>,
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(super) probe: Option<Arc<super::tests::activation::Probe>>,
+#[cfg(novarocks_dev_controls)]
+pub trait ActivationProbe: Send + Sync {
+    fn published(&self);
+    fn mapping(&self);
+    fn graph(&self);
+    fn before_install(&self) -> futures::future::BoxFuture<'_, ()>;
 }
 
-pub(super) struct ComputedActivation {
-    pub(super) task_prepared:
-        TaskExecutionPreparedQuery<novarocks_proto::novarocks::RuntimeFilterContribution>,
-    pub(super) inputs: ManifestAttemptInputs,
-    pub(super) prices: novarocks_coordination::graph::CreationPrices,
-    pub(super) creation_header_preparation: CreationHeaderMaterialPreparation,
+pub struct ActivationWork<E: ActivationEncoding> {
+    pub encoding: E,
+    pub scheduled: ScheduleBoundDistributedQuery,
+    pub catalog_mode: novarocks_execution_types::CatalogManagementMode,
+    pub manifest: Arc<TaskManifestBinding>,
+    pub options: Arc<ResolvedQueryOptions>,
+    pub identity: OperationIdentity,
+    pub descriptors: Vec<CredentialLeaseDescriptor>,
+    pub writer: Option<CatalogProperties>,
+    pub limits: novarocks_attempt::config::FrozenTransportLimits,
+    pub creation: &'static novarocks_coordination::creation::CreationServices,
+    pub price_header: novarocks_coordination::header::HeaderPricing,
+    pub wait_caps: OperationWaitCaps,
+    pub query_deadline: Option<Instant>,
+    pub statement_detail_nodes: Option<Arc<StatementDetailNodes>>,
+    #[cfg(novarocks_dev_controls)]
+    pub probe: Option<Arc<dyn ActivationProbe>>,
 }
 
-pub(super) fn check_stop(cancellation: &CancellationView) -> Result<(), AttemptActivationFailure> {
+pub struct ComputedActivation<C> {
+    pub task_prepared: TaskExecutionPreparedQuery<C>,
+    pub inputs: ManifestAttemptInputs,
+    pub prices: novarocks_coordination::graph::CreationPrices,
+    pub creation_header_preparation: CreationHeaderMaterialPreparation,
+}
+
+pub fn check_stop(cancellation: &CancellationView) -> Result<(), AttemptActivationFailure> {
     if let Some(reason) = cancellation.reason() {
         return Err(AttemptActivationFailure::new(
             AttemptPreparationFailure::from_input(
-                novarocks_query::session_outcome::governed_cancellation_failure_input(reason),
+                crate::session_outcome::governed_cancellation_failure_input(reason),
             ),
         ));
     }
     Ok(())
 }
 
-impl ActivationWork {
-    pub(super) async fn dispatch(
+impl<E: ActivationEncoding> ActivationWork<E> {
+    pub async fn dispatch(
         self,
         dispatcher: &DispatchExecutor,
         cancellation: &CancellationView,
         feedback: &RuntimeFilterFeedbackState,
-    ) -> Result<(ComputedActivation, bool), AttemptActivationFailure> {
-        #[cfg(all(test, novarocks_dev_controls))]
+    ) -> Result<(ComputedActivation<E::Contribution>, bool), AttemptActivationFailure> {
+        #[cfg(novarocks_dev_controls)]
         let install = self.probe.clone();
         let worker = cancellation.clone();
         let result = novarocks_coordination::dispatch::run_dispatch_job(
             &dispatcher.governed(QueryCancellationView::governed(cancellation.clone(), None)),
             move || {
-                #[cfg(all(test, novarocks_dev_controls))]
+                #[cfg(novarocks_dev_controls)]
                 if let Some(probe) = &self.probe {
                     probe.published();
                 }
@@ -95,7 +116,7 @@ impl ActivationWork {
             },
         )
         .await;
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(novarocks_dev_controls)]
         if let Some(probe) = install {
             probe.before_install().await;
         }
@@ -111,7 +132,7 @@ impl ActivationWork {
             }
             Err(ExecutorRunError::Cancelled(_)) => Err(AttemptActivationFailure::new(
                 AttemptPreparationFailure::from_input(
-                    novarocks_query::session_outcome::governed_cancellation_failure_input(
+                    crate::session_outcome::governed_cancellation_failure_input(
                         cancellation.cancelled().await,
                     ),
                 ),
@@ -139,17 +160,25 @@ impl ActivationWork {
         }
     }
 
-    fn compute(self) -> Result<(ComputedActivation, PreparedFeedback), AttemptActivationFailure> {
+    fn compute(
+        self,
+    ) -> Result<(ComputedActivation<E::Contribution>, PreparedFeedback), AttemptActivationFailure>
+    {
         let manifest = self.manifest.as_ref();
         let execution = manifest.execution();
         let scheduled = self.scheduled;
-        let deployment = compile_scheduled_runtime_filter_deployment(
+        let deployment = E::filters(
             scheduled
                 .runtime_filter_scheduled_view()
                 .map_err(projection_failure)?,
         )
-        .map_err(projection_failure)?;
-        #[cfg(all(test, novarocks_dev_controls))]
+        .map_err(|error| {
+            projection_failure(DistributedQueryError::new(
+                crate::preparation::contract::DistributedQueryErrorKind::ContractViolation,
+                error.0,
+            ))
+        })?;
+        #[cfg(novarocks_dev_controls)]
         if let Some(probe) = &self.probe {
             probe.mapping();
         }
@@ -158,12 +187,12 @@ impl ActivationWork {
             .iter()
             .map(|task| (task.task_key(), task.identity()))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let mapping = PreparedFeedback::new(deployment.feedback_declaration(), |key| {
+        let mapping = PreparedFeedback::new(&deployment.declaration, |key| {
             tasks_by_key.get(&key).copied()
         })
         .map_err(projection_message)?;
         let deployment = scheduled
-            .seal_runtime_filter_deployment(deployment.contributions())
+            .seal_runtime_filter_deployment(deployment.contributions)
             .map_err(projection_failure)?;
         let ready = scheduled
             .attach_runtime_filter_deployment(deployment)
@@ -182,9 +211,9 @@ impl ActivationWork {
         let options = match (catalog_mode, self.writer.as_ref()) {
             (novarocks_execution_types::CatalogManagementMode::Static, _) => options,
             (_, Some(writer)) => {
-                let catalogs = novarocks_query::preparation::artifact::merge_write_session_catalog(
+                let catalogs = crate::preparation::artifact::merge_write_session_catalog(
                     options.catalog_set(),
-                    novarocks_coordinator_rpc::creation_header::project_catalogs,
+                    E::project_catalogs,
                     writer,
                 )
                 .map_err(projection_failure)?;
@@ -193,11 +222,7 @@ impl ActivationWork {
             (_, None) => options,
         };
         let task_prepared = ready
-            .prepare_task_execution(
-                options,
-                Some(catalog_mode),
-                novarocks_coordinator_rpc::creation_header::project_catalogs,
-            )
+            .prepare_task_execution(options, Some(catalog_mode), E::project_catalogs)
             .map_err(projection_failure)?;
         let submission = bind_task_placements(
             &task_prepared
@@ -232,22 +257,21 @@ impl ActivationWork {
             runtime_filters.push((backend.process_id(), contribution));
         }
         let query_options = task_prepared.init_options().submission_options();
-        let creation_header = AttemptCreationHeaderFacts::freeze_managed(
-            catalog_mode,
-            manifest.node_execution_catalogs(),
-            task_prepared.catalog_set(),
-            runtime_filters,
-            query_options,
-            &self.descriptors,
-            self.identity.clone(),
-        )
-        .map_err(|error| projection_message(error.to_string()))?
-        .with_query_deadline(self.query_deadline);
-
+        let creation_header = E::header(HeaderInputs {
+            mode: catalog_mode,
+            required: manifest.node_execution_catalogs(),
+            catalogs: task_prepared.catalog_set(),
+            filters: runtime_filters,
+            options: query_options,
+            descriptors: &self.descriptors,
+            identity: self.identity,
+            deadline: self.query_deadline,
+        })
+        .map_err(|error| projection_message(error.to_string()))?;
         let mut plans = manifest
             .index_submissions(submissions)
             .map_err(|error| projection_message(error.to_string()))?;
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(novarocks_dev_controls)]
         if let Some(probe) = &self.probe {
             probe.graph();
         }
@@ -255,7 +279,7 @@ impl ActivationWork {
             ManifestAttemptInputs::freeze(manifest, &mut plans, self.limits, self.creation)
                 .map_err(|error| projection_message(error.to_string()))?;
         inputs.statement_detail = self.statement_detail_nodes.and_then(|plan_nodes| {
-            crate::task_execution::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
+            crate::preparation::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
         });
         let mut creation_header_preparation =
             CreationHeaderMaterialPreparation::new(self.price_header);
@@ -288,4 +312,41 @@ impl ActivationWork {
             mapping,
         ))
     }
+}
+
+pub fn projection_failure(error: DistributedQueryError) -> AttemptActivationFailure {
+    AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
+        error.into_execution_failure_input(),
+    ))
+}
+
+pub fn projection_message(message: impl Into<String>) -> AttemptActivationFailure {
+    AttemptActivationFailure::new(attempt_runtime_failure(
+        QueryFailureReason::PreparationProtocol,
+        message.into(),
+    ))
+}
+
+pub fn attempt_runtime_failure(
+    reason: QueryFailureReason,
+    diagnostic: impl std::fmt::Display,
+) -> AttemptPreparationFailure {
+    tracing::debug!(reason = ?reason, error = %diagnostic, "Attempt preparation failed");
+    // These are this owner's reasons. Foreign display strings remain private
+    // diagnostics and never supply machine facts or a client-safe promise.
+    let safe = match reason {
+        QueryFailureReason::Cancelled => "logical execution was cancelled during preparation",
+        QueryFailureReason::DeadlineExceeded => {
+            "logical execution deadline expired during preparation"
+        }
+        QueryFailureReason::PreparationProtocol => "attempt preparation contract failed",
+        QueryFailureReason::ObservationLost => "attempt topology observation became unavailable",
+        QueryFailureReason::NoNodesAvailable => "No nodes available to run query",
+        _ => "attempt preparation failed",
+    };
+    AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+        reason.failure_fact(),
+        SafeDetail::truncating(safe),
+        ExecutionFailureSite::Coordinator,
+    ))
 }

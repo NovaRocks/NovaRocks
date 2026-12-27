@@ -351,6 +351,51 @@ impl TaskSplitState {
     }
 }
 
+/// The admitted tasks that will read each connector scan node.
+///
+/// Derived from the schedule rather than from placed splits: with runtime
+/// assignment every instance of a fragment that owns the scan node is a
+/// legitimate destination, and deriving from placement would silently exclude
+/// an instance that happened to receive nothing at planning time.
+pub fn assignment_targets(
+    placements_by_fragment: &BTreeMap<FragmentId, Vec<crate::placement::TaskPlacement>>,
+    scan_nodes: &[(FragmentId, i32)],
+) -> BTreeMap<ScanNodeKey, Vec<AssignmentTarget>> {
+    let mut targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>> = BTreeMap::new();
+    for &(fragment_id, plan_node_id) in scan_nodes {
+        let Some(placements) = placements_by_fragment.get(&fragment_id) else {
+            continue;
+        };
+        let entry = targets
+            .entry(ScanNodeKey::new(fragment_id, plan_node_id))
+            .or_default();
+        for placement in placements {
+            entry.push(AssignmentTarget {
+                worker_index: placement.worker_index,
+                task_key: placement.task_key,
+            });
+        }
+    }
+    targets
+}
+
+/// Freeze the original placement identity for each task before starting its source.
+pub fn task_targets(
+    targets: &BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
+    tasks: &BTreeMap<UniqueId, novarocks_execution_types::TaskIdentity>,
+) -> BTreeMap<novarocks_execution_types::TaskIdentity, AssignmentTarget> {
+    targets
+        .values()
+        .flatten()
+        .map(|target| {
+            let task = tasks
+                .get(&target.task_key)
+                .expect("every split target is a frozen Task");
+            (*task, target.clone())
+        })
+        .collect()
+}
+
 /// The coordinator-side scheduler for one execution round.
 pub struct SplitAssignmentScheduler {
     codec: &'static dyn SplitCodec,

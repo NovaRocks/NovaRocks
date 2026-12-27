@@ -409,11 +409,11 @@ pub(crate) async fn compile_routed_mutation_write(
         .await
         .map_err(DmlError::from)?;
     let planning = async {
-        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_query::preparation::statistics::QueryStatisticsContext;
         use novarocks_sql::compiler::SqlOptimizeRequest;
         let analyzed = cpu.run("logical", move |_| bound.plan()).await?;
         let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
-            state,
+            state.unified_statistics(),
             Arc::clone(bindings),
             context,
         )
@@ -500,7 +500,7 @@ fn install_dml_fact_source(
             novarocks_query::preparation::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        crate::query_execution::compiler::connector_session(context)?,
+        novarocks_query::preparation::request::connector_session(context)?,
         Arc::clone(execution.session_property_inputs()),
     )
 }

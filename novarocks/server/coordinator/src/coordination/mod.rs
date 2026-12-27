@@ -24,7 +24,9 @@ pub(crate) mod writer;
 pub(crate) mod install {
     use super::Coordinator;
     pub(crate) type Process = novarocks_coordination::runtime::install::Process<Coordinator>;
+    #[cfg(test)]
     pub(crate) type Binding = novarocks_coordination::runtime::install::Binding<Coordinator>;
+    #[cfg(test)]
     pub(crate) type Installer = novarocks_coordination::runtime::install::Installer<Coordinator>;
     #[cfg(test)]
     use super::handle::Handle;
@@ -52,3 +54,6 @@ mod message {
 pub(crate) mod jobs {
     pub(crate) use novarocks_coordination::runtime::testing::{SplitJob, SplitJobKind};
 }
+
+pub(crate) type LogicalAttemptBindingCell =
+    novarocks_query::coordination::binding::LogicalAttemptBindingCell<Coordinator>;

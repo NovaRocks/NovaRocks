@@ -18,16 +18,16 @@
 //! Check the private projection of query authority and stop signals into requests.
 use std::time::{Duration, Instant};
 
-use super::connector_request_context_for_execution;
+use crate::admitted_query_context::{RequestAdmission, RequestContext};
+use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
+use crate::preparation::request::connector_request_context_for_execution;
 use novarocks_cluster_types::ClusterRole;
-use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
 use novarocks_sql::compiler::SessionOptimizerSettings;
 
 #[tokio::test]
 async fn registered_publication_follows_the_original_decision_across_stop_replacement() {
-    use novarocks_query::cancellation::deadlines::StatementService;
-    use novarocks_query::{
+    use crate::cancellation::deadlines::StatementService;
+    use crate::{
         api::StatementExternalEffectDisposition as Effect,
         query_control::QueryApplicationControl,
         session_control::{QueryControlService, SessionIdentity},
@@ -39,7 +39,7 @@ async fn registered_publication_follows_the_original_decision_across_stop_replac
     let session = service
         .register_session(SessionIdentity::client_statement(
             service.mint_client_query_id(),
-            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            crate::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let workload =
@@ -98,11 +98,11 @@ async fn connector_context_preserves_admitted_deadline_and_cancellation() {
         None,
         "db".to_string(),
         ClusterRole::Coordinator,
-        novarocks_query::statement_workers::testkit::statement_workers(0),
+        crate::statement_workers::testkit::statement_workers(0),
         Some(deadline),
         cancellation.view(),
         SessionOptimizerSettings::default(),
-        crate::connector::test_statement_settings(),
+        super::test_statement_settings(),
         Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
             novarocks_result_types::TrinoJsonFacts {
                 parametric_datetime: true,
@@ -127,7 +127,7 @@ async fn connector_context_preserves_admitted_deadline_and_cancellation() {
         )
     );
     assert_eq!(
-        crate::query_execution::compiler::connector_session(&connector)
+        crate::preparation::request::connector_session(&connector)
             .unwrap()
             .user(),
         "alice"
@@ -155,11 +155,11 @@ async fn connector_context_without_admitted_deadline_uses_bounded_fallback() {
         None,
         "db".to_string(),
         ClusterRole::Coordinator,
-        novarocks_query::statement_workers::testkit::statement_workers(0),
+        crate::statement_workers::testkit::statement_workers(0),
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),
-        crate::connector::test_statement_settings(),
+        super::test_statement_settings(),
         Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
             novarocks_result_types::TrinoJsonFacts {
                 parametric_datetime: true,

@@ -16,98 +16,25 @@
 // under the License.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
-use novarocks_execution_types::query_options::QueryOptions;
+#[cfg(test)]
+use novarocks_query::preparation::request::ungoverned_connector_deadline;
+use novarocks_query::preparation::request::{
+    context_for_planning_pin, context_for_planning_pin_typed, validate_request_context_typed,
+};
+
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
-    ConnectorPublicationAuthority, ConnectorPublicationOperation,
-    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorRequestInitiation,
-    ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorTableRequest,
+    ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
-    LakePublicationDisposition,
 };
 #[cfg(test)]
 use novarocks_resource_api::stop::StopSource;
-
-struct QueryPublication(novarocks_query::api::StatementPublication);
-struct QueryOperation(novarocks_query::cancellation::PublicationOperation);
-
-impl ConnectorPublicationAuthority for QueryPublication {
-    fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
-        Some(Arc::new(QueryOperation(self.0.operation()?)))
-    }
-}
-
-impl ConnectorPublicationOperation for QueryOperation {
-    fn authorize(&self) -> bool {
-        self.0.authorize()
-    }
-
-    fn observe(
-        &self,
-        disposition: Option<LakePublicationDisposition>,
-        confirmed_deletion: bool,
-        finished: bool,
-    ) {
-        self.0.observe(
-            novarocks_query::api::PublicationFacts {
-                disposition: disposition.map(crate::query::external_effect_from_lake),
-                confirmed_deletion,
-            },
-            finished,
-        );
-    }
-}
-
-/// Wait for one read-only Connector call, or for its request to stop.
-///
-/// A planning segment ends only when its future returns, so a Connector that
-/// does not notice the stop must not keep an expired segment waiting.
-pub(crate) async fn until_stopped<T, E: From<ConnectorError>>(
-    context: &ConnectorRequestContext,
-    call: impl Future<Output = Result<T, E>>,
-) -> Result<T, E> {
-    tokio::select! {
-        biased;
-        () = context.stop().stopped() => Err(ConnectorError::observed_cancellation(
-            "Connector read was stopped",
-        )
-        .into()),
-        result = call => result,
-    }
-}
-
-pub(crate) fn query_connector_request_context(
-    deadline: Instant,
-    cancellation: novarocks_query::cancellation::QueryCancellationView,
-    identity: novarocks_connector_types::OperationIdentity,
-) -> Result<ConnectorRequestContext, String> {
-    ConnectorRequestContext::try_new(deadline, cancellation.stop_token(), identity)
-        .map(|request| match request.initiation() {
-            ConnectorRequestInitiation::Statement => {
-                request.with_statement_publication(cancellation.publication().map(|original| {
-                    Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
-                }))
-            }
-            ConnectorRequestInitiation::Background => request,
-        })
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) fn background_request_context(
-    stop: novarocks_resource_api::stop::StopToken,
-) -> Result<ConnectorRequestContext, ConnectorError> {
-    ConnectorRequestContext::try_new(
-        ungoverned_connector_deadline(),
-        stop,
-        novarocks_connector_types::OperationIdentity::Background,
-    )
-}
 
 #[cfg(test)]
 pub fn connector_request_context(
@@ -121,111 +48,10 @@ pub fn connector_request_context(
     .map_err(|error| error.to_string())
 }
 
-/// Freeze connector request facts from the admitted coordinator statement.
-///
-/// Coordinator-owned typed command capabilities use this same constructor so
-/// connector requests share the statement cancellation identity and options.
-#[cfg(test)]
-pub fn connector_request_context_for_query(
-    cancellation: novarocks_query::cancellation::QueryCancellationView,
-) -> Result<ConnectorRequestContext, String> {
-    statement_request_context(
-        cancellation,
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-}
-
-pub(crate) fn statement_request_context(
-    cancellation: novarocks_query::cancellation::QueryCancellationView,
-    identity: novarocks_connector_types::OperationIdentity,
-) -> Result<ConnectorRequestContext, String> {
-    query_connector_request_context(
-        cancellation
-            .deadline()
-            .unwrap_or_else(ungoverned_connector_deadline),
-        cancellation,
-        identity,
-    )
-}
-
-/// Derive connector admission from the immutable query execution captured by
-/// the coordinator. A request deadline is authoritative; only requests without an
-/// admission deadline use the bounded connector fallback.
-pub fn connector_request_context_for_execution(
-    query_options: Option<&QueryOptions>,
-    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-) -> Result<ConnectorRequestContext, String> {
-    let deadline = match execution
-        .deadline()
-        .or_else(|| execution.cancellation().deadline())
-    {
-        Some(deadline) => deadline,
-        None if query_options.is_some_and(|options| options.query_max_run_time_ms.is_some()) => {
-            return Err("configured query run time has no admitted deadline".into());
-        }
-        None => ungoverned_connector_deadline(),
-    };
-    let caller = execution
-        .connector_identity()
-        .ok_or("Missing admitted statement identity")?;
-    let context = query_connector_request_context(
-        deadline,
-        execution.cancellation().clone(),
-        novarocks_connector_types::OperationIdentity::Statement(caller.clone()),
-    )?;
-    #[cfg(novarocks_dev_controls)]
-    if let Some(nomination) = execution.test_statement_nomination() {
-        let actual = context.request_scope_extension_or_insert_with(|| nomination.as_ref().clone());
-        if actual != *nomination {
-            return Err("connector execution scope has a foreign statement nomination".into());
-        }
-    }
-    Ok(context)
-}
-
-fn ungoverned_connector_deadline() -> Instant {
-    tokio::time::Instant::now().into_std() + Duration::from_secs(300)
-}
-
-pub fn validate_request_context(context: &ConnectorRequestContext) -> Result<(), String> {
-    validate_request_context_typed(context).map_err(|error| error.message().to_owned())
-}
-
-pub(crate) fn validate_request_context_typed(
-    context: &ConnectorRequestContext,
-) -> Result<(), ConnectorError> {
-    if context.is_cancelled() {
-        return Err(ConnectorError::observed_cancellation(
-            "connector request was cancelled",
-        ));
-    }
-    if Instant::now() >= context.deadline() {
-        return Err(ConnectorError::observed_deadline(
-            "connector request deadline elapsed",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn test_statement_settings() -> novarocks_sql::sql_mode::SqlSemanticSettings {
-    use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
-    let identity = novarocks_connector_types::ConnectorIdentity::new(
-        "alice",
-        vec!["writers".into(), "readers".into()],
-    )
-    .unwrap();
-    SqlSemanticSettings::default()
-        .with_statement_session(Some(StatementSessionEnvironment::new(identity, None, None)))
-}
-
 #[cfg(test)]
 pub fn test_request_context() -> ConnectorRequestContext {
     connector_request_context(StopSource::new().view()).expect("test connector request context")
 }
-
-#[cfg(test)]
-mod tests;
 
 fn metadata_binding(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
@@ -272,36 +98,6 @@ pub(crate) async fn metadata_namespace_exists_async(
         .await?;
     validate_request_context_typed(&context)?;
     Ok(exists)
-}
-
-/// Attach a query-attempt vended-credential collector to one exact catalog
-/// generation. Every connector metadata entry point that can transitively load
-/// a table must use this adapter; callers may not recreate an unbound context
-/// after query admission.
-pub(crate) fn context_for_planning_pin(
-    binding: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    context: ConnectorRequestContext,
-) -> Result<ConnectorRequestContext, String> {
-    context_for_planning_pin_typed(binding, context).map_err(|error| error.to_string())
-}
-
-/// Attaches attempt-scoped credential collection while preserving connector
-/// error classification for lifecycle callers.
-pub(crate) fn context_for_planning_pin_typed(
-    binding: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    context: ConnectorRequestContext,
-) -> Result<ConnectorRequestContext, ConnectorError> {
-    if context.vended_credential_lease_sink().is_some() {
-        context
-            .with_vended_credential_lease_collection(
-                binding.binding().catalog_properties()?.clone(),
-            )
-            .map_err(|error| {
-                ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
-            })
-    } else {
-        Ok(context)
-    }
 }
 
 /// Read immutable branch/tag/snapshot facts using the original planning pin.

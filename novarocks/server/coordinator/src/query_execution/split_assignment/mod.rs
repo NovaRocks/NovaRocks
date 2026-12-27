@@ -23,8 +23,6 @@
 #[cfg(test)]
 mod scheduler;
 pub(crate) mod source;
-#[cfg(novarocks_dev_controls)]
-pub(crate) mod window;
 
 /// An installed Task with an empty queue.
 #[cfg(test)]

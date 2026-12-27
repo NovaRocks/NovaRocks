@@ -19,13 +19,7 @@
 //! waits for nobody.
 
 use super::*;
-use crate::{
-    fixtures::recipe::empty_description,
-    query_execution::{
-        lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
-        logical_binding::LogicalAttemptBindingCell,
-    },
-};
+use crate::fixtures::recipe::empty_description;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::AttemptSchedule;
 use novarocks_coordination::members::{FrozenMember, Members};
@@ -420,3 +414,7 @@ async fn activation_observes_the_first_replacement_during_source_open() {
 async fn activation_ignores_replacement_in_a_new_registration_of_the_same_process() {
     original_registration_during_initialization(true).await;
 }
+
+use novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;
+
+use crate::coordination::LogicalAttemptBindingCell;

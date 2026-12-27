@@ -80,16 +80,7 @@ pub(crate) fn prepare(
             )
         }))
         .collect();
-    let by_task = targets
-        .values()
-        .flatten()
-        .map(|target| {
-            let task = tasks
-                .get(&target.task_key)
-                .expect("every split target is a frozen Task");
-            (*task, target.clone())
-        })
-        .collect();
+    let by_task = novarocks_coordination::split::task_targets(&targets, &tasks);
     let scheduler = SplitAssignmentScheduler::new(
         &novarocks_coordinator_rpc::split::SplitEncoding,
         execution,
@@ -100,7 +91,7 @@ pub(crate) fn prepare(
     let scheduler = {
         let mut scheduler = scheduler;
         scheduler.observe_windows(
-            crate::query_execution::split_assignment::window::WindowProbe::granted(runtime),
+            novarocks_coordinator_rpc::split::window::WindowProbe::granted(&runtime.calls),
         );
         scheduler
     };

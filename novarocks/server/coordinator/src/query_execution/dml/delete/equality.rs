@@ -22,14 +22,14 @@ use arrow::datatypes::{DataType, Field, TimeUnit};
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::query_execution::planning::write_sink::{
-    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
-};
 use novarocks_connector_api::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
 };
 use novarocks_connector_types::ConnectorWriteFieldRequest;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_query::preparation::write_sink::{
+    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
+};
 use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to_micros};
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;

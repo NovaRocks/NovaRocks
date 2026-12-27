@@ -759,12 +759,13 @@ impl OwnedMvInventory for LakeMvInventory {
                 continue;
             };
             let catalog = scope.pin.pin().binding().descriptor().catalog_name.clone();
-            let typed_context = crate::connector::context_for_planning_pin_typed(
-                scope.pin.pin(),
-                context
-                    .clone()
-                    .with_metadata_cpu(source.metadata_cpu(catalog.as_str(), &scope.pin)?),
-            )?;
+            let typed_context =
+                novarocks_query::preparation::request::context_for_planning_pin_typed(
+                    scope.pin.pin(),
+                    context
+                        .clone()
+                        .with_metadata_cpu(source.metadata_cpu(catalog.as_str(), &scope.pin)?),
+                )?;
             let InventoryKind::Public {
                 freshness,
                 definition,
@@ -922,7 +923,7 @@ impl CoordinatorSystemTableFacts {
         names: &mut BTreeSet<String>,
     ) -> Result<(), SystemTableError> {
         let pin = self.pin(catalog)?;
-        let context = crate::connector::context_for_planning_pin_typed(
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
             pin.pin(),
             self.scope
                 .access
@@ -1091,7 +1092,7 @@ impl CoordinatorSystemTableFacts {
         if !(freshness || states) {
             return Ok(Some(row));
         }
-        let context = crate::connector::context_for_planning_pin_typed(
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
             pin.pin(),
             self.scope
                 .access

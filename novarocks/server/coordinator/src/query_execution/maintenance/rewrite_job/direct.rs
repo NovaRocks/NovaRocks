@@ -38,7 +38,7 @@ struct Starting {
     product: Arc<TableMaintenanceProduct>,
     dependencies: Vec<novarocks_resource_api::SharedDependency>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
     controls: Option<Arc<crate::table_maintenance::test_controls::MaintenanceTestControls>>,
 }
@@ -78,7 +78,7 @@ pub(crate) fn prepare_resolved_optimize(
     execution: &QueryExecutionContext,
     family: novarocks_result_types::ClientPresentationFamily,
     #[cfg(novarocks_dev_controls)] observation: Option<
-        crate::preparation_diagnostics::StatementObservationHandle,
+        novarocks_query::preparation_diagnostics::StatementObservationHandle,
     >,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     prepare_resolved_intent(
@@ -105,7 +105,7 @@ fn prepare_resolved_intent(
     execution: &QueryExecutionContext,
     family: novarocks_result_types::ClientPresentationFamily,
     #[cfg(novarocks_dev_controls)] observation: Option<
-        crate::preparation_diagnostics::StatementObservationHandle,
+        novarocks_query::preparation_diagnostics::StatementObservationHandle,
     >,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     let capacity = execution.result_capacity().ok_or_else(|| {
@@ -464,7 +464,7 @@ impl GovernedStatementAction for DirectRewriteAction {
         self.state
             .as_ref()
             .and_then(|s| s.disposition)
-            .map(crate::query::external_effect_from_lake)
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.state

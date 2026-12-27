@@ -105,7 +105,8 @@ pub(super) struct QueryActionInputs {
     pub(super) timing: Option<ClientQueryTiming>,
     pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     #[cfg(novarocks_dev_controls)]
-    pub(super) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(super) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
     pub(super) statement_token: StatementToken,
 }
@@ -128,7 +129,7 @@ struct ScopedQueryAction {
     action: Option<Box<dyn GovernedStatementAction>>,
     statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
     statement_token: StatementToken,
 }

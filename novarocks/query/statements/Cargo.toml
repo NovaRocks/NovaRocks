@@ -11,6 +11,8 @@ workspace = true
 test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+hex.workspace = true
+novarocks-attempt.workspace = true
 novarocks-expression.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-functions.workspace = true
@@ -54,7 +56,7 @@ bytes.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 novarocks-string-functions.workspace = true

@@ -39,13 +39,13 @@ use crate::catalog_application::query_materializer::{
 use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
-use crate::query_execution::compiler;
 use crate::query_execution::completion_facts::{
     CoordinatorCompletionCustody, StatementFactScope, install_coordinator_fact_source,
 };
 use crate::query_execution::connector_read_facts;
 use crate::query_execution::kernels::DmlExecutionKernel;
 use novarocks_query::preparation::bindings::{QueryTableBindingAdmission, QueryTableBindingKey};
+use novarocks_query::preparation::request::connector_session;
 
 pub(crate) enum DeletePath {
     Empty,
@@ -139,7 +139,7 @@ async fn prove_delete_path(
     .map_err(|error| error.to_string())?
     .with_query_local_overlays(vec![overlay])
     .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone());
-    let session = compiler::connector_session(connector)?;
+    let session = connector_session(connector)?;
     install_coordinator_fact_source(
         facts,
         state.completion_fact_owners()?,

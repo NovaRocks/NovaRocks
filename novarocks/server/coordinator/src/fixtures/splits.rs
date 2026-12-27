@@ -27,17 +27,15 @@ use novarocks_connector_api::connector::{
     self as spi, ConnectorReadWireEncoder, read_stack as read,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_coordination::runtime_filter::declaration::{
+    CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
+    CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
+    CoordinatorRuntimeFilterFeedbackScanBinding,
+};
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_coordination::split::{MeasuredSplit, SplitUpdateSource};
 use novarocks_execution_types::{PlanNodeId, SplitOffer, TaskIdentity};
-use novarocks_query::filter::{
-    declaration::{
-        CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
-        CoordinatorRuntimeFilterFeedbackPublisherOwner,
-        CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
-    },
-    feedback::RuntimeFilterFeedbackState,
-};
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
 use novarocks_query::preparation::scan_source::OwnedSource;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
@@ -508,4 +506,4 @@ pub(crate) fn filtered_source(
     )
 }
 
-use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+use novarocks_coordination::runtime_filter::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;

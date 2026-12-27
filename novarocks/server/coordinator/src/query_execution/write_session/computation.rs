@@ -38,7 +38,7 @@ pub(crate) struct WriteComputationDecode {
     decoder: Arc<dyn ConnectorWriteFragmentWireDecoder>,
     receiving: WriteReceivingPort,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(test)]
     query_targets: Arc<[WriteTargetOrdinal]>,
     #[cfg(test)]
@@ -88,7 +88,7 @@ impl WriteComputationDecode {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_observation(
         mut self,
-        observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+        observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     ) -> Self {
         self.observation = observation;
         self

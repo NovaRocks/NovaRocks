@@ -42,13 +42,7 @@ use crate::{
         application::MvApplicationError, iceberg_refresh::IcebergMvCorePorts,
         refresh::target_binding::MvTargetBinding,
     },
-    query_execution::{
-        kernels::QueryPreparationKernel,
-        planning::write_sink::{
-            admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
-        },
-        write_session::ConnectorWriteSession,
-    },
+    query_execution::{kernels::QueryPreparationKernel, write_session::ConnectorWriteSession},
 };
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
@@ -585,3 +579,7 @@ fn validate_target(
     }
     Ok(())
 }
+
+use novarocks_query::preparation::write_sink::{
+    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
+};

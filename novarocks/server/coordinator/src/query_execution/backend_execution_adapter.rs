@@ -22,7 +22,9 @@ use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
 };
-mod activation_cpu;
+use novarocks_query::preparation::activation::{
+    self as activation_cpu, attempt_runtime_failure, projection_failure, projection_message,
+};
 
 use novarocks_query::cpu::DispatchExecutor;
 use std::sync::{Arc, Weak};
@@ -69,7 +71,6 @@ use crate::query_execution::logical_execution::{
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::task_execution::activation::{Activation, release::BackendOriginals};
-use crate::task_execution::manifest_projection::PreparedManifestAttempt;
 use crate::task_execution::profile_diagnostics::{
     ProfileDiagnosticObserver, ProfileDiagnosticSnapshot,
 };
@@ -83,7 +84,8 @@ use novarocks_query::preparation::artifact::{
     ManifestBoundAttemptInputs, PreparedDistributedAttemptTemplate, PreparedDistributedQuery,
     SnapshotBoundDormantAttemptInputs, TaskExecutionPreparedQuery, TaskManifestBinding,
 };
-use novarocks_query::preparation::contract::{DistributedQueryError, ResolvedQueryOptions};
+use novarocks_query::preparation::contract::ResolvedQueryOptions;
+use novarocks_query::preparation::manifest_projection::PreparedManifestAttempt;
 
 /// Stateless process adapter which consumes the exact Backend seed already
 /// sealed into an executable Query Application request.
@@ -112,8 +114,9 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     #[cfg(all(test, novarocks_dev_controls))]
     original_install_probe: Option<Arc<original_install_fixture::OriginalInstallProbe>>,
     #[cfg(novarocks_dev_controls)]
-    statement_observation:
-        Option<std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
+    statement_observation: Option<
+        std::sync::Weak<novarocks_query::preparation_diagnostics::StatementObservationOwner>,
+    >,
     clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     #[cfg(novarocks_dev_controls)]
     split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
@@ -130,7 +133,7 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
     lifecycle_diagnostics:
-        Arc<crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
+        Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
 }
 
 impl std::fmt::Debug for CoordinatorBackendLogicalExecutionRuntime {
@@ -155,7 +158,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         &self,
     ) -> Result<
         (
-            Arc<super::logical_binding::LogicalAttemptBindingCell>,
+            Arc<crate::coordination::LogicalAttemptBindingCell>,
             novarocks_query::api::LogicalRuntimeComposition,
         ),
         QueryExecutionError,
@@ -168,9 +171,8 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             .error()
             .clone()
         })?;
-        let binding = super::logical_binding::LogicalAttemptBindingCell::new(
-            self.lifecycle_diagnostics.clone(),
-        );
+        let binding =
+            crate::coordination::LogicalAttemptBindingCell::new(self.lifecycle_diagnostics.clone());
         let installer = binding.writer_installer(&process);
         #[cfg(novarocks_dev_controls)]
         let installer = {
@@ -197,7 +199,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         controls: Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
         observations: Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
         statement_observation: Option<
-            std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>,
+            std::sync::Weak<novarocks_query::preparation_diagnostics::StatementObservationOwner>,
         >,
         split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
         control_rpc: Option<Arc<novarocks_coordinator_rpc::control_rpc::ControlRpc>>,
@@ -222,7 +224,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
         lifecycle_diagnostics: Arc<
-            crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
+            novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
         >,
         clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     ) -> Self {
@@ -259,7 +261,7 @@ pub(crate) struct CoordinatorBackendLogicalExecutionLauncher {
 }
 
 #[cfg(novarocks_dev_controls)]
-use crate::preparation_diagnostics::UsageObservation;
+use novarocks_query::preparation_diagnostics::UsageObservation;
 
 impl CoordinatorBackendLogicalExecutionLauncher {
     #[cfg(novarocks_dev_controls)]
@@ -293,7 +295,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
     fn resolve_statement_observation(
         &self,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
+    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
         let owner = self
             .runtime
             .statement_observation
@@ -310,7 +312,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         original: &mut crate::query_execution::logical_execution::OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         let refused = |detail: &'static str| {
@@ -416,7 +418,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         original: &mut crate::query_execution::logical_execution::OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         let refused = |detail: &'static str| {
@@ -585,12 +587,13 @@ enum OriginalAttemptMetadataSource {
 
 struct ProductionManifestAttemptProjection {
     identity: novarocks_connector_types::OperationIdentity,
-    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement:
+        Option<novarocks_query::preparation::manifest_projection::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
     #[cfg(novarocks_dev_controls)]
     usage_observation: Option<UsageObservation>,
     statement_deadline: Option<Instant>,
-    logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
+    logical_binding: Arc<crate::coordination::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     work_scope: novarocks_query::cancellation::deadlines::StatementContext,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
@@ -606,7 +609,8 @@ struct ProductionManifestAttemptProjection {
     pending_projected: Option<ProjectedManifestAttempt>,
     credential_anchor: Option<Arc<InitialComputationCredentials>>,
     #[cfg(novarocks_dev_controls)]
-    attempt_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    attempt_observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl std::fmt::Debug for ProductionManifestAttemptProjection {
@@ -746,10 +750,11 @@ pub(crate) struct ProjectedManifestAttempt {
 }
 
 struct DormantManifest {
-    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement:
+        Option<novarocks_query::preparation::manifest_projection::StatementExecutionProjection>,
     statement_deadline: Option<Instant>,
     activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
-    logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
+    logical_binding: Arc<crate::coordination::LogicalAttemptBindingCell>,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
     prepared: Option<PreparedManifestAttempt>,
     ready: Option<AttemptReady>,
@@ -759,7 +764,7 @@ struct DormantManifest {
     profile: Option<tokio::sync::watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
     dynamic: Option<Arc<RuntimeFilterFeedbackState>>,
     #[cfg(novarocks_dev_controls)]
-    filter_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    filter_observer: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl DormantManifest {
@@ -958,11 +963,12 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 
 struct ProductionDormantAttemptFactory {
     identity: novarocks_connector_types::OperationIdentity,
-    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement:
+        Option<novarocks_query::preparation::manifest_projection::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
     #[cfg(novarocks_dev_controls)]
     usage_observation: Option<UsageObservation>,
-    logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
+    logical_binding: Arc<crate::coordination::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
     options: Arc<ResolvedQueryOptions>,
@@ -972,7 +978,8 @@ struct ProductionDormantAttemptFactory {
     pending_projection: Option<ProductionManifestAttemptProjection>,
     pending_handoff: Option<AttemptHandoffProducer>,
     #[cfg(novarocks_dev_controls)]
-    attempt_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    attempt_observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl std::fmt::Debug for ProductionDormantAttemptFactory {
@@ -1271,15 +1278,16 @@ impl ProductionManifestAttemptProjection {
                 .map_err(projection_failure)?,
             None => RoundCredentialLeaseSource::fresh(execution),
         });
-        let connector_context = crate::connector::query_connector_request_context(
-            deadline,
-            novarocks_query::cancellation::QueryCancellationView::governed(
-                cancellation.clone(),
-                timeout_ms,
-            ),
-            self.identity.clone(),
-        )
-        .map_err(projection_message)?;
+        let connector_context =
+            novarocks_query::preparation::request::query_connector_request_context(
+                deadline,
+                novarocks_query::cancellation::QueryCancellationView::governed(
+                    cancellation.clone(),
+                    timeout_ms,
+                ),
+                self.identity.clone(),
+            )
+            .map_err(projection_message)?;
         // The original action strongly owns and drives this source until all
         // original initializers actually exit. A scope cannot replace it.
         let unavailable = || {
@@ -1397,6 +1405,7 @@ impl ProductionManifestAttemptProjection {
             .slot
             .request;
         let work = activation_cpu::ActivationWork {
+            encoding: novarocks_coordinator_rpc::creation_header::RpcActivationEncoding,
             scheduled,
             catalog_mode: manifest.catalog_management_mode().ok_or_else(|| {
                 projection_message("backend placement has no catalog management mode")
@@ -1416,7 +1425,7 @@ impl ProductionManifestAttemptProjection {
             wait_caps: request.wait_caps,
             query_deadline,
             statement_detail_nodes,
-            #[cfg(all(test, novarocks_dev_controls))]
+            #[cfg(novarocks_dev_controls)]
             probe: None,
         };
         let (
@@ -1574,19 +1583,6 @@ fn write_production_failure(
             SafeDetail::truncating("backend write production responsibility was refused"),
             ExecutionFailureSite::Coordinator,
         ),
-    ))
-}
-
-fn projection_failure(error: DistributedQueryError) -> AttemptActivationFailure {
-    AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
-        error.into_execution_failure_input(),
-    ))
-}
-
-pub(crate) fn projection_message(message: impl Into<String>) -> AttemptActivationFailure {
-    AttemptActivationFailure::new(attempt_runtime_failure(
-        QueryFailureReason::PreparationProtocol,
-        message.into(),
     ))
 }
 
@@ -1974,7 +1970,7 @@ struct CoordinatorAttemptPreparationState<F: CoordinatorDormantAttemptFactory> {
     topology: WorkerTopologyService,
     dormant_factory: F,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
     controls: Option<Arc<novarocks_dev_controls::rpc_binding::RpcBindings>>,
     #[cfg(novarocks_dev_controls)]
@@ -2001,7 +1997,7 @@ where
         topology: WorkerTopologyService,
         dormant_factory: F,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
         #[cfg(novarocks_dev_controls)] controls: Option<
             Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
@@ -2146,30 +2142,6 @@ fn attempt_failure(
 ) -> AttemptPreparationError {
     attempt_runtime_failure(reason, diagnostic).into()
 }
-fn attempt_runtime_failure(
-    reason: QueryFailureReason,
-    diagnostic: impl std::fmt::Display,
-) -> AttemptPreparationFailure {
-    tracing::debug!(reason = ?reason, error = %diagnostic, "Attempt preparation failed");
-    // These are this owner's reasons. Foreign display strings remain private
-    // diagnostics and never supply machine facts or a client-safe promise.
-    let safe = match reason {
-        QueryFailureReason::Cancelled => "logical execution was cancelled during preparation",
-        QueryFailureReason::DeadlineExceeded => {
-            "logical execution deadline expired during preparation"
-        }
-        QueryFailureReason::PreparationProtocol => "attempt preparation contract failed",
-        QueryFailureReason::ObservationLost => "attempt topology observation became unavailable",
-        QueryFailureReason::NoNodesAvailable => "No nodes available to run query",
-        _ => "attempt preparation failed",
-    };
-    AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(safe),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use novarocks_query::cancellation::deadlines::CancellationView;

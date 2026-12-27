@@ -145,9 +145,11 @@ impl ControlSource {
             _ => None,
         };
         self.check_business_refusal()?;
-        let context =
-            crate::connector::context_for_planning_pin_typed(&planning, body.context.clone())
-                .map_err(connector)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            &planning,
+            body.context.clone(),
+        )
+        .map_err(connector)?;
         context
             .original_operation_control()
             .check_active()
@@ -383,11 +385,12 @@ impl ControlSource {
                         }
                     })?
                 };
-                let target_context = crate::connector::context_for_planning_pin_typed(
-                    &target_pin,
-                    body.context.clone(),
-                )
-                .map_err(connector)?;
+                let target_context =
+                    novarocks_query::preparation::request::context_for_planning_pin_typed(
+                        &target_pin,
+                        body.context.clone(),
+                    )
+                    .map_err(connector)?;
                 let existing_view = match target_pin.binding().view_metadata() {
                     Some(capability) => capability
                         .current_view(ConnectorViewRequest {

@@ -35,11 +35,11 @@ pub mod dml;
 pub(crate) mod internal_consumer;
 pub(crate) mod internal_result_cpu;
 pub mod kernels;
-pub(crate) mod lifecycle_diagnostics;
+
 #[cfg(test)]
 mod lifecycle_plan;
 pub(crate) mod like_source_read;
-pub(crate) mod logical_binding;
+
 pub(crate) mod logical_execution;
 #[cfg(test)]
 pub(crate) mod logical_execution_test_profile;
@@ -56,7 +56,8 @@ pub(crate) mod package_writes;
 #[cfg(test)]
 pub(crate) mod physical_encoding;
 pub(crate) mod pinned_connector_read;
-pub mod planning;
+#[cfg(test)]
+mod planning;
 
 pub(crate) mod profile;
 

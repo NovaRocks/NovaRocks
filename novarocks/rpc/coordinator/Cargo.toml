@@ -12,6 +12,12 @@ workspace = true
 test-support = []
 
 [dependencies]
+arrow.workspace = true
+sha2.workspace = true
+novarocks-local-program.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-plan-codec.workspace = true
 novarocks-query-results.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-statement-context.workspace = true
@@ -43,6 +49,9 @@ tracing.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
+novarocks-query.workspace = true
+novarocks-sql.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }
 loom.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }

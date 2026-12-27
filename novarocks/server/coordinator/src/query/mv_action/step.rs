@@ -189,7 +189,7 @@ struct StepExecution {
     future_busy: bool,
     retained_health: StatementBackendHealthFailure,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     distributed_phase: Option<MvPhase>,
     publication: Option<StatementPublication>,
     call_context: Option<ConnectorRequestContext>,

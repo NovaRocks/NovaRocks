@@ -230,7 +230,10 @@ impl MvRefreshPreparationIo {
                 .into());
             }
         };
-        let scoped = crate::connector::context_for_planning_pin_typed(&planning, context.clone())?;
+        let scoped = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            &planning,
+            context.clone(),
+        )?;
         let storage = planning.derive_document_storage_lease()?;
         let strict = resolve_current_view_documents_with_history(
             documents,

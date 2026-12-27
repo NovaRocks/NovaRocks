@@ -37,6 +37,7 @@ use novarocks_query::preparation::contract::{
 use novarocks_query::preparation::credentials::{
     AttemptCredentialStorage, AttemptTerminalCredentialResolver,
 };
+use novarocks_query::preparation::manifest_projection::StatementExecutionProjection;
 use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 use std::sync::{Arc, Mutex};
 
@@ -54,7 +55,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
     fn resolve_statement_observation(
         &self,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<crate::preparation_diagnostics::StatementObservationHandle>;
+    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>;
 
     fn start_read_in(
         &self,
@@ -64,7 +65,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
         io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError>;
 
@@ -76,7 +77,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError>;
 }
@@ -116,7 +117,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
     fn resolve_statement_observation(
         &self,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
+    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
         self.inner.resolve_statement_observation(nomination)
     }
 
@@ -128,7 +129,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
         io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         self.inner.start_read_in(
@@ -150,7 +151,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         self.inner.start_computation_in(
@@ -179,13 +180,6 @@ pub(crate) struct OriginalComputationStart {
     pub(super) decision: Option<Arc<novarocks_query::cancellation::StatementDecision>>,
     pub(super) operation_identity: Option<novarocks_connector_types::OperationIdentity>,
     auxiliary: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct StatementExecutionProjection {
-    pub(crate) writer: novarocks_query::query_control::StatementExecutionWriter,
-    pub(crate) output: bool,
-    pub(crate) retention: Option<novarocks_query_results::ResultWindowAlias>,
 }
 
 impl OriginalComputationStart {

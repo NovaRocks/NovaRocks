@@ -19,11 +19,11 @@
 //! writer. Both are ordinary query failures that the writer settles itself.
 
 use super::*;
-use crate::query_execution::lifecycle_diagnostics::{
+use novarocks_coordination_types::QueryExecutionErrorKind;
+use novarocks_query::lifecycle_diagnostics::{
     QueryLifecycleConvergenceSnapshot, RuntimeFilterTerminalRollupSnapshot,
     RuntimeFilterTerminalRollupUnavailable,
 };
-use novarocks_coordination_types::QueryExecutionErrorKind;
 
 /// Activation is held where it will be refused: before `Activation::prepare`
 /// transfers the materials, or after.

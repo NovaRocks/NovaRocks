@@ -385,7 +385,7 @@ impl State {
             return Poll::Pending;
         }
         let input = self.input.take().expect("one Iceberg DROP input");
-        let context = crate::connector::context_for_planning_pin_typed(
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
             &input.pin,
             self.command
                 .connector_context()

@@ -236,8 +236,10 @@ async fn load_equality_delete_target_async(
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<crate::connector::write_target::ConnectorWriteTargetBinding, String> {
-    let context =
-        crate::connector::context_for_planning_pin(&planning_pin, connector_context.clone())?;
+    let context = novarocks_query::preparation::request::context_for_planning_pin(
+        &planning_pin,
+        connector_context.clone(),
+    )?;
     let metadata = crate::connector::schema_creation::load_coordinator_table_async(
         planning_pin.binding().metadata().as_ref(),
         novarocks_connector_api::connector::ConnectorTableRequest {
@@ -288,7 +290,8 @@ pub struct DeleteStatementInput {
     pub(crate) launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 pub struct DeleteDescriptionInput {
@@ -317,7 +320,8 @@ pub struct DeleteExplainStatementInput {
     pub(crate) environment: crate::query::QueryActionEnvironment,
     pub(crate) family: novarocks_result_types::ClientPresentationFamily,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 /// One-to-one core capability used only by the coordinator DML application owner.

@@ -39,30 +39,8 @@ use tokio::time::Instant;
 mod filter;
 use filter::classify_dynamic_filter_status;
 pub use filter::{decode_dynamic_filter_response, encode_dynamic_filter_request};
-/// What one dynamic filter read answered.
-///
-/// A version of `None` is the settled "nothing to fetch": either the task has
-/// advertised nothing at all, or it went terminal and no longer retains the
-/// payload it advertised. Both are answers, not failures -- the split source's
-/// own wait cap degrades to unpruned enumeration -- so neither is an error
-/// here.
-#[derive(Clone, Debug)]
-pub struct DynamicFilterRead {
-    version: Option<DomainVersion>,
-    feedback: Vec<TaskRuntimeFilterFeedback>,
-}
-
-impl DynamicFilterRead {
-    pub const fn version(&self) -> Option<DomainVersion> {
-        self.version
-    }
-
-    pub fn feedback(&self) -> &[TaskRuntimeFilterFeedback] {
-        &self.feedback
-    }
-}
-
 pub use novarocks_coordination::filters::DynamicFilterReadError;
+use novarocks_coordination::filters::FilterRead as DynamicFilterRead;
 use novarocks_execution_types::NodeExecutionRef;
 
 use novarocks_execution_types::filter_feedback::{TaskFeedbackOutcome, TaskRuntimeFilterFeedback};

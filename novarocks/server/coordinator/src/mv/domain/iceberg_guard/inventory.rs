@@ -447,7 +447,8 @@ pub(crate) async fn confirm_private_mv_drop(
 ) -> Result<ConfirmedPrivateMvDrop, ConnectorError> {
     use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
     use novarocks_connector_types::ConnectorMvStorageReferenceSearch;
-    let context = crate::connector::context_for_planning_pin_typed(pin, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(pin, context)?;
     let lease = pin.derive_document_storage_lease()?;
     let before =
         observe_exact_documents(&lease, target.clone(), expected.clone(), &context).await?;
@@ -595,7 +596,8 @@ pub(crate) async fn prepare_namespace_cascade(
     };
     use novarocks_connector_types::ConnectorMutationOperationId;
     use novarocks_connector_types::{ConnectorObjectKind, DropPolicy};
-    let context = crate::connector::context_for_planning_pin_typed(pin, context)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(pin, context)?;
     if namespace.catalog_name != pin.binding().descriptor().catalog_name {
         return Err(orphan_refused(
             "Iceberg CASCADE must use its original catalog binding",

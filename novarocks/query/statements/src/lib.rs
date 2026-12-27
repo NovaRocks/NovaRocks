@@ -124,3 +124,7 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 mod engine_error_codes;
 
 pub mod filter;
+
+pub mod lifecycle_diagnostics;
+#[cfg(novarocks_dev_controls)]
+pub mod preparation_diagnostics;

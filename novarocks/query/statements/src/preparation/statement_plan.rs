@@ -19,10 +19,8 @@
 use novarocks_coordination::graph::TaskGraph;
 use novarocks_execution_types::{PlanNodeId, StageId, TaskIdentity};
 use std::collections::BTreeMap;
-pub(crate) fn statement_stages(
-    graph: &TaskGraph,
-) -> Vec<novarocks_query::query_control::StatementStagePlan> {
-    use novarocks_query::query_control::StatementStagePlan;
+pub fn statement_stages(graph: &TaskGraph) -> Vec<crate::query_control::StatementStagePlan> {
+    use crate::query_control::StatementStagePlan;
 
     let mut stages = BTreeMap::<StageId, (Vec<TaskIdentity>, Vec<StageId>, bool)>::new();
     for task in graph.tasks() {
@@ -54,11 +52,11 @@ pub(crate) fn statement_stages(
         .collect()
 }
 
-pub(crate) fn statement_detail_plan(
+pub fn statement_detail_plan(
     graph: &TaskGraph,
-    nodes: &novarocks_query::preparation::attempt_plan_facts::StatementDetailNodes,
-) -> Option<novarocks_query::query_control::StatementDetailPlan> {
-    use novarocks_query::query_control::{
+    nodes: &crate::preparation::attempt_plan_facts::StatementDetailNodes,
+) -> Option<crate::query_control::StatementDetailPlan> {
+    use crate::query_control::{
         StatementDetailEdge, StatementDetailPlan, StatementDetailStagePlan,
     };
 

@@ -47,12 +47,9 @@ pub(crate) mod metrics;
 mod mv;
 mod rpc;
 
-#[cfg(novarocks_dev_controls)]
-mod preparation_diagnostics;
 pub(crate) mod query;
 mod query_execution;
 mod query_reaper;
-pub(crate) mod runtime_filter;
 pub(crate) mod server;
 
 pub use metrics::CoordinatorProcessMemoryObservation;

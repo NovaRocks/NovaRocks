@@ -106,7 +106,8 @@ pub struct MutationStatementInput {
     pub(crate) launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 /// Original mutation syntax and authority consumed for a SchemaOnly description.

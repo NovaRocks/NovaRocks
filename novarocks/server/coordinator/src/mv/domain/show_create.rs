@@ -44,8 +44,9 @@ pub(crate) async fn execute(
     producer: LocalResultProducer,
 ) -> Result<OwnedLocalResult, QueryServiceError> {
     let (target, planning) = binding.into_parts();
-    let context = crate::connector::context_for_planning_pin_typed(&planning, context)
-        .map_err(connector_application_error)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(&planning, context)
+            .map_err(connector_application_error)?;
     let view = observe_public_view(
         &planning,
         ConnectorViewIdentity {

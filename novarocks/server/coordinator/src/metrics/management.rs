@@ -31,7 +31,6 @@ use novarocks_http_access::{
     WORKERS_PATH,
 };
 
-use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
 use crate::topology::{CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshotReader};
 use crate::workload_lifecycle::{
     CoordinatorCatalogServingSnapshot, CoordinatorDrainServingSnapshot, CoordinatorServingSnapshot,
@@ -40,6 +39,7 @@ use crate::workload_lifecycle::{
 #[cfg(novarocks_dev_controls)]
 use axum::routing::post;
 use novarocks_coordination::topology::{WorkerClusterSnapshot, WorkerTopologyRow};
+use novarocks_query::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
 use novarocks_query::serving_admission::CoordinatorServingState;
 
 use novarocks_memory::LocalMemoryManager;
@@ -57,7 +57,8 @@ struct CoordinatorManagementState {
     local_memory: Arc<LocalMemoryManager>,
     catalog_activity: Option<Weak<dyn novarocks_catalog::CatalogApplicationPort>>,
     #[cfg(novarocks_dev_controls)]
-    statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
+    statement_observation:
+        Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
 }
 
 /// Versioned management document composed from independent read-only owners.
@@ -323,7 +324,7 @@ pub(crate) fn coordinator_management_router_with_readers(
     catalog_activity: Option<Weak<dyn novarocks_catalog::CatalogApplicationPort>>,
     access: HttpAccess,
     #[cfg(novarocks_dev_controls)] statement_observation: Option<
-        Arc<crate::preparation_diagnostics::StatementObservationOwner>,
+        Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>,
     >,
 ) -> Router {
     let state = CoordinatorManagementState {
@@ -425,7 +426,7 @@ pub(crate) fn coordinator_management_router_with_readers(
 async fn arm_statement_observation(
     State(state): State<CoordinatorManagementState>,
     headers: HeaderMap,
-    Json(request): Json<crate::preparation_diagnostics::StatementObservationArmRequest>,
+    Json(request): Json<novarocks_query::preparation_diagnostics::StatementObservationArmRequest>,
 ) -> axum::response::Response {
     let Some(owner) = state.statement_observation.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -443,7 +444,7 @@ async fn arm_statement_observation(
 async fn peek_statement_observation(
     State(state): State<CoordinatorManagementState>,
     headers: HeaderMap,
-    Json(request): Json<crate::preparation_diagnostics::ControlRequest>,
+    Json(request): Json<novarocks_query::preparation_diagnostics::ControlRequest>,
 ) -> axum::response::Response {
     let Some(owner) = state.statement_observation.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -452,7 +453,10 @@ async fn peek_statement_observation(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match owner.peek(&request.run_token) {
-        Ok(response) => Json(response).into_response(),
+        Ok(response) => {
+            Json(response.map_snapshot(super::lifecycle_debug::lifecycle_convergence_debug_json))
+                .into_response()
+        }
         Err(error) => (StatusCode::CONFLICT, error).into_response(),
     }
 }
@@ -461,7 +465,7 @@ async fn peek_statement_observation(
 async fn drain_statement_observation(
     State(state): State<CoordinatorManagementState>,
     headers: HeaderMap,
-    Json(request): Json<crate::preparation_diagnostics::ControlRequest>,
+    Json(request): Json<novarocks_query::preparation_diagnostics::ControlRequest>,
 ) -> axum::response::Response {
     let Some(owner) = state.statement_observation.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -470,14 +474,17 @@ async fn drain_statement_observation(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match owner.drain(&request.run_token) {
-        Ok(response) => Json(response).into_response(),
+        Ok(response) => {
+            Json(response.map_snapshot(super::lifecycle_debug::lifecycle_convergence_debug_json))
+                .into_response()
+        }
         Err(error) => (StatusCode::CONFLICT, error).into_response(),
     }
 }
 
 #[cfg(novarocks_dev_controls)]
 fn preparation_diagnostic_authorized(
-    owner: &crate::preparation_diagnostics::StatementObservationOwner,
+    owner: &novarocks_query::preparation_diagnostics::StatementObservationOwner,
     headers: &HeaderMap,
 ) -> bool {
     owner.authorize(
@@ -558,7 +565,7 @@ async fn cluster_readyz(State(state): State<CoordinatorManagementState>) -> Stat
 #[cfg(novarocks_dev_controls)]
 async fn latest_lifecycle_convergence_snapshot(
     reader: Arc<dyn QueryLifecycleConvergenceReader>,
-    owner: Arc<crate::preparation_diagnostics::StatementObservationOwner>,
+    owner: Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>,
     headers: HeaderMap,
 ) -> axum::response::Response {
     if !preparation_diagnostic_authorized(&owner, &headers) {
@@ -585,9 +592,6 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{CoordinatorMetricsRegistry, coordinator_management_router_with_readers};
-    use crate::query_execution::lifecycle_diagnostics::{
-        QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
-    };
     use crate::topology::{
         CoordinatorNodeIdentity, WorkerClusterSnapshotReader, WorkerManagementSnapshot,
     };
@@ -597,6 +601,9 @@ mod tests {
     };
     use novarocks_cluster_types::NodeVersion;
     use novarocks_coordination::topology::WorkerClusterSnapshot;
+    use novarocks_query::lifecycle_diagnostics::{
+        QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
+    };
 
     struct EmptyConvergenceReader;
 

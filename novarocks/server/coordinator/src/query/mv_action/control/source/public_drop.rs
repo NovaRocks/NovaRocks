@@ -83,9 +83,11 @@ impl ControlSource {
             view: self.target.name().into(),
         };
         self.check_business_refusal()?;
-        let context =
-            crate::connector::context_for_planning_pin_typed(planning, body.context.clone())
-                .map_err(connector)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning,
+            body.context.clone(),
+        )
+        .map_err(connector)?;
         let mut current = None;
         if let Some(capability) = planning.binding().view_metadata()
             && capability

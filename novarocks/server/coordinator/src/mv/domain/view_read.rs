@@ -319,8 +319,9 @@ fn project_storage_candidate(
     let storage = planning
         .derive_document_storage_lease()
         .map_err(connector_error)?;
-    let context = crate::connector::context_for_planning_pin_typed(planning, context)
-        .map_err(connector_error)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)
+            .map_err(connector_error)?;
     let observe =
         |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, context.clone());
     let current = if let Some(edge) = expected {
@@ -357,8 +358,9 @@ async fn complete_governed_storage(
     original: &ConnectorTableMetadata,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorTableMetadata, SqlCompileError> {
-    let context = crate::connector::context_for_planning_pin_typed(planning, context)
-        .map_err(connector_error)?;
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)
+            .map_err(connector_error)?;
     let connector = planning.binding().metadata();
     if connector
         .observed_read_references(original, &context)
@@ -635,8 +637,11 @@ impl MvStorageReadCandidate {
                     .exact_planning_pin()
                     .map_err(SqlCompileError::Compilation)?;
                 let context =
-                    crate::connector::context_for_planning_pin_typed(&pin, context.clone())
-                        .map_err(connector_error)?;
+                    novarocks_query::preparation::request::context_for_planning_pin_typed(
+                        &pin,
+                        context.clone(),
+                    )
+                    .map_err(connector_error)?;
                 match source_window_relation(
                     &pin,
                     metadata,
@@ -684,8 +689,10 @@ impl MvStorageReadCandidate {
         context: ConnectorRequestContext,
     ) -> Result<QualifiedMvStorageRead, SqlCompileError> {
         let planning = self.planning_pin();
-        let context = crate::connector::context_for_planning_pin_typed(planning, context)
-            .map_err(connector_error)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning, context,
+        )
+        .map_err(connector_error)?;
         let current = &self.current;
         let scan_snapshot = current
             .scan_snapshot

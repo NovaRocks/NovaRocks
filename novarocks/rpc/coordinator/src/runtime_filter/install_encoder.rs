@@ -1,23 +1,40 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 //! Coordinator-owned runtime-filter lifecycle contribution encoder.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use novarocks_coordination::runtime_filter::DeploymentError;
 use novarocks_proto::novarocks as service;
-use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 use super::model::{
     CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant, transport_options,
 };
 
-fn encoding_error(message: impl Into<String>) -> DistributedQueryError {
-    DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
+fn encoding_error(message: impl Into<String>) -> DeploymentError {
+    DeploymentError(message.into())
 }
 
-use novarocks_query::filter::declaration::CoordinatorRuntimeFilterFeedbackDeclaration;
+use novarocks_coordination::runtime_filter::declaration::CoordinatorRuntimeFilterFeedbackDeclaration;
 /// A Coordinator-owned, deterministically ordered contribution table.  The caller
 /// seals it with the Core schedule view; this type cannot attach itself to an
 /// arbitrary query artifact.
-pub(crate) struct EncodedRuntimeFilterDeployment {
+pub struct EncodedRuntimeFilterDeployment {
     contributions: BTreeMap<usize, service::RuntimeFilterContribution>,
     /// Backends present only to satisfy the retiring `InitQuery` coverage
     /// rule. They host no task and own no filter role.
@@ -25,12 +42,9 @@ pub(crate) struct EncodedRuntimeFilterDeployment {
     feedback_declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
 }
 
-#[allow(
-    dead_code,
-    reason = "Retained for target-specific coordinator integration and regression coverage."
-)]
 impl EncodedRuntimeFilterDeployment {
-    pub(crate) fn contributions(
+    #[cfg(test)]
+    fn contributions(
         &self,
     ) -> impl ExactSizeIterator<Item = (usize, service::RuntimeFilterContribution)> + '_ {
         self.contributions
@@ -43,7 +57,8 @@ impl EncodedRuntimeFilterDeployment {
     /// This is the deployment's own truth. [`Self::contributions`] can be
     /// wider, because the retiring `InitQuery` path requires a manifest for
     /// every frozen live backend; see [`Self::pad_to_frozen_live_backends`].
-    pub(crate) fn task_hosting_contributions(
+    #[cfg(test)]
+    fn task_hosting_contributions(
         &self,
     ) -> impl Iterator<Item = (usize, &service::RuntimeFilterContribution)> + '_ {
         self.contributions
@@ -65,7 +80,7 @@ impl EncodedRuntimeFilterDeployment {
     pub(crate) fn pad_to_frozen_live_backends(
         &mut self,
         frozen_live_backend_ids: impl IntoIterator<Item = usize>,
-    ) -> Result<(), DistributedQueryError> {
+    ) -> Result<(), DeploymentError> {
         if self.contributions.is_empty() {
             // An empty graph contributes nothing at all, and the attachment
             // accepts that as a whole. Padding it would invent a deployment.
@@ -84,12 +99,18 @@ impl EncodedRuntimeFilterDeployment {
         Ok(())
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.contributions.is_empty()
     }
 
-    pub(crate) fn feedback_declaration(&self) -> &CoordinatorRuntimeFilterFeedbackDeclaration {
-        &self.feedback_declaration
+    pub(crate) fn into_deployment(
+        self,
+    ) -> novarocks_coordination::header::FilterDeployment<service::RuntimeFilterContribution> {
+        novarocks_coordination::header::FilterDeployment {
+            declaration: self.feedback_declaration,
+            contributions: self.contributions,
+        }
     }
 }
 
@@ -100,7 +121,7 @@ impl EncodedRuntimeFilterDeployment {
 pub(crate) fn encode_install_contributions(
     deployment: &CoordinatorRuntimeFilterDeployment,
     feedback_declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
-) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
+) -> Result<EncodedRuntimeFilterDeployment, DeploymentError> {
     let mut contributions = BTreeMap::new();
     for participant in deployment.participants() {
         let contribution = encode_participant(participant);

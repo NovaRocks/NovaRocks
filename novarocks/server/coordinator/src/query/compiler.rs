@@ -20,7 +20,6 @@
 use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::connector::connector_request_context_for_execution;
 use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
 use crate::query_execution::completion_facts::CompletionFactOwners;
@@ -31,6 +30,7 @@ use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_query::preparation::planning::sql_compile_control_from_execution;
+use novarocks_query::preparation::request::connector_request_context_for_execution;
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileError, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,

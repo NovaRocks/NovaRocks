@@ -321,7 +321,7 @@ struct ExplainPreparationInput {
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     io: Arc<ReadMetadataIoSource>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 struct PreparedExplain {
     value: PreparedAsyncExplain,
@@ -449,7 +449,7 @@ struct ExplainStatementAction {
     local: Option<OwnedLocalResult>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 impl GovernedStatementAction for ExplainStatementAction {
     fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
@@ -1082,7 +1082,7 @@ struct ExplainActionAdmission {
     prefix: Option<Arc<CoordinatorCompletionCustody>>,
     preparation_bytes: usize,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 struct ExplainActionSources {
@@ -1205,7 +1205,7 @@ mod tests {
         fn resolve_statement_observation(
             &self,
             _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-        ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
+        ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
             panic!("this fixture cannot resolve a Statement execution observation")
         }
 
@@ -1220,7 +1220,7 @@ mod tests {
             _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
             _: &mut OriginalComputationStart,
             #[cfg(novarocks_dev_controls)] _: Option<
-                crate::preparation_diagnostics::StatementObservationHandle,
+                novarocks_query::preparation_diagnostics::StatementObservationHandle,
             >,
         ) -> Result<(), QueryExecutionError> {
             panic!("EXPLAIN fixture cannot start ordinary Read")
@@ -1233,7 +1233,7 @@ mod tests {
             _: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
             _: &mut OriginalComputationStart,
             #[cfg(novarocks_dev_controls)] _: Option<
-                crate::preparation_diagnostics::StatementObservationHandle,
+                novarocks_query::preparation_diagnostics::StatementObservationHandle,
             >,
         ) -> Result<(), QueryExecutionError> {
             panic!("Local EXPLAIN cannot start backend work")

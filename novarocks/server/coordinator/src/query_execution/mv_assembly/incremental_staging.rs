@@ -20,10 +20,10 @@
 use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::query_execution::planning::write_sink::{
+use crate::query_execution::write_session::ConnectorWriteSession;
+use novarocks_query::preparation::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
-use crate::query_execution::write_session::ConnectorWriteSession;
 
 /// The publication's branches, in the order their sealed write target ordinals
 /// put them.

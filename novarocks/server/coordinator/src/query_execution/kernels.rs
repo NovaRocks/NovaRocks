@@ -24,7 +24,6 @@
 use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
-use crate::connector::unified_statistics::UnifiedStatisticsResolver;
 use crate::query_execution::maintenance::TableMaintenanceService;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog::ConnectorControlHost;
@@ -32,6 +31,7 @@ use novarocks_connector_api::connector::ConnectorControlRegistry;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
+use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
@@ -281,7 +281,10 @@ impl DmlExecutionKernel {
         query_options: Option<&novarocks_execution_types::query_options::QueryOptions>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
-        crate::connector::connector_request_context_for_execution(query_options, execution)
+        novarocks_query::preparation::request::connector_request_context_for_execution(
+            query_options,
+            execution,
+        )
     }
 
     pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {

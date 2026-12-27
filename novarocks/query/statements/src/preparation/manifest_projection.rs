@@ -17,6 +17,7 @@
 
 //! Frozen protocol facts and original payload ownership from one bound manifest.
 
+use crate::preparation::artifact::TaskManifestBinding;
 use novarocks_attempt::config::FrozenTransportLimits;
 use novarocks_attempt::start::{AttemptStart, PayloadRef};
 use novarocks_coordination::activation::{
@@ -31,7 +32,6 @@ use novarocks_coordination::{
 use novarocks_coordination::{header::CreationHeaderMaterialPreparation, members::FrozenMember};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::WorkerProcessDescriptor;
-use novarocks_query::preparation::artifact::TaskManifestBinding;
 use novarocks_result_types::PerKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,21 +40,21 @@ use std::{
 };
 
 /// Facts owned by the projected attempt across the handoff to the original QA drive.
-pub(crate) struct ManifestAttemptInputs {
-    pub(crate) plan: PlanSeal,
-    pub(crate) graph: TaskGraph,
-    pub(crate) transport: FrozenTransportLimits,
-    pub(crate) writers: BTreeSet<TaskIdentity>,
-    pub(crate) summary_sources: PerKind<BTreeSet<TaskIdentity>>,
-    pub(crate) members: Arc<[FrozenMember]>,
-    pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
-    pub(crate) statement_detail: Option<novarocks_query::query_control::StatementDetailPlan>,
-    pub(crate) statement_analyzed: bool,
-    pub(crate) require_all_task_terminals: bool,
+pub struct ManifestAttemptInputs {
+    pub plan: PlanSeal,
+    pub graph: TaskGraph,
+    pub transport: FrozenTransportLimits,
+    pub writers: BTreeSet<TaskIdentity>,
+    pub summary_sources: PerKind<BTreeSet<TaskIdentity>>,
+    pub members: Arc<[FrozenMember]>,
+    pub backends: Arc<[WorkerProcessDescriptor]>,
+    pub statement_detail: Option<crate::query_control::StatementDetailPlan>,
+    pub statement_analyzed: bool,
+    pub require_all_task_terminals: bool,
 }
 
 impl ManifestAttemptInputs {
-    pub(crate) fn freeze(
+    pub fn freeze(
         manifest: &TaskManifestBinding,
         plans: &mut dyn TaskPlanSource,
         transport: FrozenTransportLimits,
@@ -108,7 +108,7 @@ impl ManifestAttemptInputs {
     /// Reserve the one public status and protocol-fact projections while the
     /// dormant owner still holds the same frozen Backend manifest. The active
     /// owner will bind their publishers to the original QA drive.
-    pub(crate) fn prepare_publications(
+    pub fn prepare_publications(
         self,
         prices: novarocks_coordination::graph::CreationPrices,
     ) -> Result<PreparedManifestAttempt, TaskExecutionError> {
@@ -132,30 +132,27 @@ impl ManifestAttemptInputs {
     }
 }
 
-pub(crate) struct ManifestPublications {
+pub struct ManifestPublications {
     #[cfg(novarocks_dev_controls)]
-    pub(super) usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
-    pub(in crate::task_execution) protocol: AttemptProtocolFactsPublisher,
-    pub(crate) protocol_facts: Option<AttemptProtocolFactsReceiver>,
-    pub(in crate::task_execution) unobserved_statement: Option<(
-        novarocks_query::query_control::StatementExecutionWriter,
-        bool,
-    )>,
+    pub usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
+    pub protocol: AttemptProtocolFactsPublisher,
+    pub protocol_facts: Option<AttemptProtocolFactsReceiver>,
+    pub unobserved_statement: Option<(crate::query_control::StatementExecutionWriter, bool)>,
 }
 
-pub(crate) struct PreparedManifestAttempt {
+pub struct PreparedManifestAttempt {
     inputs: ManifestAttemptInputs,
     prices: novarocks_coordination::graph::CreationPrices,
-    pub(crate) publications: ManifestPublications,
+    pub publications: ManifestPublications,
 }
 
 impl PreparedManifestAttempt {
-    pub(crate) fn graph(&self) -> &TaskGraph {
+    pub fn graph(&self) -> &TaskGraph {
         &self.inputs.graph
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn bind_usage_observation(
+    pub fn bind_usage_observation(
         &mut self,
         observer: Option<crate::preparation_diagnostics::UsageObservation>,
     ) {
@@ -164,22 +161,19 @@ impl PreparedManifestAttempt {
 
     /// The attempt owns the per-Task baselines. They leave with its publisher
     /// and do not consume result-window retention for optional details.
-    pub(crate) fn bind_statement_usage(
-        &mut self,
-        writer: novarocks_query::statement_usage::StatementUsageWriter,
-    ) {
+    pub fn bind_statement_usage(&mut self, writer: crate::statement_usage::StatementUsageWriter) {
         self.publications.protocol.bind_statement_usage(writer);
     }
 
     /// Try to retain optional statistics backing before the host issues work.
     /// On ordinary capacity refusal the host commits a compact unavailable
     /// observation at the original startup gate, without refusing the graph.
-    pub(crate) fn bind_statement_execution(
+    pub fn bind_statement_execution(
         &mut self,
-        observation: &crate::query_execution::logical_execution::StatementExecutionProjection,
+        observation: &StatementExecutionProjection,
         deadline: Option<std::time::Instant>,
-    ) -> Result<bool, novarocks_query::query_control::StatementExecutionError> {
-        use novarocks_query::query_control::{StatementExecutionError, StatementExecutionWriter};
+    ) -> Result<bool, crate::query_control::StatementExecutionError> {
+        use crate::query_control::{StatementExecutionError, StatementExecutionWriter};
 
         let graph = self.graph();
         let root = graph.root_identity();
@@ -233,20 +227,20 @@ impl PreparedManifestAttempt {
     }
 }
 
-pub(crate) struct AttemptManifestProjection {
-    pub(crate) start: AttemptStart,
-    pub(crate) members: Arc<[FrozenMember]>,
-    pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
-    pub(crate) publications: ManifestPublications,
-    pub(crate) creations: BTreeMap<PayloadRef, PricedTaskCreation>,
-    pub(crate) requests: FrozenSendRequests,
+pub struct AttemptManifestProjection {
+    pub start: AttemptStart,
+    pub members: Arc<[FrozenMember]>,
+    pub backends: Arc<[WorkerProcessDescriptor]>,
+    pub publications: ManifestPublications,
+    pub creations: BTreeMap<PayloadRef, PricedTaskCreation>,
+    pub requests: FrozenSendRequests,
 }
 
 impl AttemptManifestProjection {
     /// Move the already bound graph's creation seeds and retain the creation header
     /// backing with one payload identity sequence. Core receives only the
     /// frozen protocol projection.
-    pub(crate) fn from_prepared_manifest(
+    pub fn from_prepared_manifest(
         prepared: PreparedManifestAttempt,
         creation_header: &mut CreationHeaderMaterialPreparation,
         activation: AttemptActivationInputs,
@@ -297,6 +291,13 @@ impl AttemptManifestProjection {
 use novarocks_coordination::error::TaskExecutionError;
 type AttemptProtocolFactsPublisher =
     novarocks_coordination::protocol_facts::AttemptProtocolFactsPublisher<
-        novarocks_query::query_control::StatementExecutionWriter,
+        crate::query_control::StatementExecutionWriter,
     >;
 use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;
+
+#[derive(Clone)]
+pub struct StatementExecutionProjection {
+    pub writer: crate::query_control::StatementExecutionWriter,
+    pub output: bool,
+    pub retention: Option<novarocks_query_results::ResultWindowAlias>,
+}

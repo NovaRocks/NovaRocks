@@ -26,6 +26,7 @@ use crate::{
 };
 #[cfg(test)]
 pub(crate) use novarocks_coordination::runtime::release::Release;
+#[cfg(test)]
 pub(crate) use novarocks_coordination::runtime::release::ResourceExit;
 use novarocks_query::preparation::artifact::{
     ManifestBoundAttemptOriginals, TaskExecutionPreparedQuery,

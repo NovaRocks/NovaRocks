@@ -33,8 +33,7 @@ use novarocks_execution_types::RuntimeEndpoint;
 
 use super::data_runtime::WorkerCalls;
 use crate::reads::{
-    DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalReadError,
-    FinalTaskInfoRead,
+    DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead,
 };
 use crate::reads::{RootFailureKind, RootReadFailure};
 use crate::transport::Client;
@@ -128,9 +127,21 @@ impl RpcTaskResultTransport {
         })
     }
 
+    fn client_of(&self, identity: TaskIdentity) -> Result<(&Client, String), String> {
+        let process = identity.worker_process_id();
+        let client = self.clients.get(&process).ok_or_else(|| {
+            format!("task {identity} names a backend process this attempt did not freeze")
+        })?;
+        let address = self.endpoints[&process].to_string();
+        Ok((client, address))
+    }
+}
+
+use novarocks_coordination::filters::{FilterRead as DynamicFilterRead, FilterReadPort};
+impl FilterReadPort for RpcTaskResultTransport {
     /// Asynchronous form over the same original Client/cache. The admitted
     /// executor supplies the operation identity; no ID or retry is minted here.
-    pub fn dynamic_filters_async(
+    fn dynamic_filters_async(
         &self,
         operation: TaskOperationId,
         identity: TaskIdentity,
@@ -152,17 +163,7 @@ impl RpcTaskResultTransport {
             Ok(read)
         })
     }
-
-    fn client_of(&self, identity: TaskIdentity) -> Result<(&Client, String), String> {
-        let process = identity.worker_process_id();
-        let client = self.clients.get(&process).ok_or_else(|| {
-            format!("task {identity} names a backend process this attempt did not freeze")
-        })?;
-        let address = self.endpoints[&process].to_string();
-        Ok((client, address))
-    }
 }
-
 fn root_failure_input(
     reason: QueryFailureReason,
     site: ExecutionFailureSite,
@@ -260,14 +261,7 @@ impl OriginalRootReadObservation {
 }
 
 #[cfg(novarocks_dev_controls)]
-pub trait RootReadObserver: Send + Sync + 'static {
-    fn observe_first_root_read(
-        &self,
-        request: &novarocks_execution_types::root_result::RootResultRead,
-    );
-    fn observe_root_delivery(&self, root: TaskIdentity, sequence: u64);
-}
-
+use novarocks_coordination::diagnostics::RootReadObserver;
 pub struct RpcBoundedRootReadPort {
     #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
     original_read_observation:

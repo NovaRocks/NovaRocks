@@ -1,3 +1,20 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 //! Coordinator-owned runtime-filter semantic encoding.
 //!
 //! Core exposes sealed SQL facts only.  This module is the sole owner of the
@@ -5,23 +22,35 @@
 //! bindings and participant deployment/install contributions.
 
 use arrow::datatypes::{DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DataType, TimeUnit};
-use novarocks_execution::runtime_filter::{
-    RuntimeFilterMembershipSchema,
-    RuntimeFilterNullSemantics as ExecutionRuntimeFilterNullSemantics,
+use novarocks_coordination::runtime_filter::DeploymentError;
+use novarocks_coordination::runtime_filter::facts::{
+    RuntimeFilterLogicalDomainFacts, RuntimeFilterNullOrder, RuntimeFilterNullSemantics,
+    RuntimeFilterSortDirection,
+};
+use novarocks_local_program::{
+    FilterMembershipSchema, FilterNullSemantics as ExecutionRuntimeFilterNullSemantics,
 };
 use novarocks_plan_codec::execution_type_table::{
     EncodedExecutionTypeTable, ExecutionTypeRoot, ExecutionTypeTableBuilder,
     ExecutionTypeTableLimits,
 };
 use novarocks_proto::{common, plan};
-use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
-use novarocks_query::preparation::runtime_filter_view::{
-    RuntimeFilterLogicalDomainFacts, RuntimeFilterNullOrder, RuntimeFilterNullSemantics,
-    RuntimeFilterSortDirection,
-};
 use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use sha2::{Digest, Sha256};
+
+// Type encoding runs inside the governed activation job. It has no
+// independent deadline or work budget.
+struct TypeEncodingControl;
+impl novarocks_scalar_types::PureCompileControl for TypeEncodingControl {
+    fn checkpoint(
+        &self,
+        _: CompilePhase,
+        _: u32,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+        Ok(())
+    }
+}
 
 const ORDER_CONTRACT_DOMAIN: &[u8] = b"novarocks.runtime-filter.order-contract";
 const CONTRACT_VERSION: u16 = 1;
@@ -57,7 +86,7 @@ impl EncodedRuntimeFilterDomain {
 
 pub(crate) fn encode_logical_domain(
     facts: RuntimeFilterLogicalDomainFacts,
-) -> Result<EncodedRuntimeFilterDomain, DistributedQueryError> {
+) -> Result<EncodedRuntimeFilterDomain, DeploymentError> {
     use plan::runtime_filter_contract::Kind;
 
     match facts {
@@ -84,16 +113,14 @@ pub(crate) fn encode_logical_domain(
                     ExecutionRuntimeFilterNullSemantics::NullSafeEqual
                 }
             };
-            let membership_schema_digest = RuntimeFilterMembershipSchema::new(
-                value_type.data_type(),
-                execution_null_semantics,
-            )
-            .map_err(|error| {
-                contract_error(format!(
-                    "runtime filter membership execution schema is invalid: {error}"
-                ))
-            })?
-            .digest();
+            let membership_schema_digest =
+                FilterMembershipSchema::try_new(value_type.data_type(), execution_null_semantics)
+                    .map_err(|error| {
+                        contract_error(format!(
+                            "runtime filter membership execution schema is invalid: {error}"
+                        ))
+                    })?
+                    .digest();
             let (table, references) = encode_domain_type_refs(&[&value_type])?;
             let value_type_wire = references[0];
             Ok(EncodedRuntimeFilterDomain {
@@ -225,7 +252,7 @@ pub(crate) fn encode_logical_domain(
 
 // The original RF carrier capability is independent of its complete
 // declaration. Retain that capability gate without authoring semantics from it.
-fn validate_type(data_type: &DataType) -> Result<(), DistributedQueryError> {
+fn validate_type(data_type: &DataType) -> Result<(), DeploymentError> {
     match data_type {
         DataType::Boolean
         | DataType::Int8
@@ -258,8 +285,8 @@ fn validate_type(data_type: &DataType) -> Result<(), DistributedQueryError> {
 
 fn encode_domain_type_refs(
     values: &[&novarocks_physical_plan::ValueType],
-) -> Result<(plan::ExecutionTypeTable, Vec<common::TypeDesc>), DistributedQueryError> {
-    let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
+) -> Result<(plan::ExecutionTypeTable, Vec<common::TypeDesc>), DeploymentError> {
+    let control = TypeEncodingControl;
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode)
         .map_err(|error| contract_error(error.to_string()))?;
     let roots = values
@@ -272,7 +299,7 @@ fn encode_domain_type_refs(
                 value,
             })
         })
-        .collect::<Result<Vec<_>, DistributedQueryError>>()?;
+        .collect::<Result<Vec<_>, DeploymentError>>()?;
     let limits = ExecutionTypeTableLimits::for_validated_root_count(roots.len())
         .map_err(|error| contract_error(error.to_string()))?;
     // FE observes the existing structural model only. No memory factory or
@@ -307,7 +334,7 @@ fn encode_domain_type_refs(
 fn encode_membership_schema_type(
     data_type: &DataType,
     output: &mut Vec<u8>,
-) -> Result<(), DistributedQueryError> {
+) -> Result<(), DeploymentError> {
     match data_type {
         DataType::Boolean => output.push(1),
         DataType::Int8 => output.push(2),
@@ -374,14 +401,14 @@ fn ordered_key_type_supported(data_type: &DataType) -> bool {
     ) || matches!(data_type, DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH)
 }
 
-fn contract_error(message: impl Into<String>) -> DistributedQueryError {
-    DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
+fn contract_error(message: impl Into<String>) -> DeploymentError {
+    DeploymentError(message.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_query::preparation::runtime_filter_view::RuntimeFilterOrderKeyFacts;
+    use novarocks_coordination::runtime_filter::facts::RuntimeFilterOrderKeyFacts;
 
     fn assert_complete_domain(
         encoded: &EncodedRuntimeFilterDomain,
@@ -389,7 +416,7 @@ mod tests {
     ) {
         use novarocks_plan_codec::execution_type_table::decode_execution_type_table_observed;
         use novarocks_scalar_types::ValueTypeStorageLifetime;
-        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
+        let control = TypeEncodingControl;
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
         let table = decode_execution_type_table_observed(
             &encoded.execution_types,
@@ -491,7 +518,7 @@ mod tests {
             assert_eq!(
                 encoded.membership_schema_digest(),
                 Some(
-                    RuntimeFilterMembershipSchema::new(&DataType::Int32, execution_null_semantics,)
+                    FilterMembershipSchema::try_new(&DataType::Int32, execution_null_semantics,)
                         .expect("execution schema is valid")
                         .digest()
                 )
@@ -523,7 +550,7 @@ mod tests {
         assert_eq!(
             encoded.membership_schema_digest(),
             Some(
-                RuntimeFilterMembershipSchema::new(
+                FilterMembershipSchema::try_new(
                     &carrier,
                     ExecutionRuntimeFilterNullSemantics::NeverMatches,
                 )
@@ -644,7 +671,7 @@ mod tests {
             }) else {
                 panic!("JSON is not an admitted runtime filter carrier");
             };
-            assert_eq!(error.kind(), DistributedQueryErrorKind::ContractViolation);
+
             assert!(
                 error
                     .to_string()
@@ -662,7 +689,7 @@ mod tests {
         }) else {
             panic!("empty ordered contract must fail");
         };
-        assert_eq!(err.kind(), DistributedQueryErrorKind::ContractViolation);
+        assert_eq!(err.0, "runtime filter ordered contract has no keys");
         let opaque = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::Binary,
             true,
@@ -675,7 +702,7 @@ mod tests {
         })
         .err()
         .expect("the original RF Binary capability remains unsupported");
-        assert_eq!(error.kind(), DistributedQueryErrorKind::ContractViolation);
+
         assert!(
             error
                 .to_string()

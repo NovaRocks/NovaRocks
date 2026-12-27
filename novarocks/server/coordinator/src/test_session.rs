@@ -121,9 +121,10 @@ impl CoordinatorTestSessionConfig {
                 )?,
             ))
         };
-        let statement = crate::preparation_diagnostics::StatementObservationOwner::from_grants(
-            scope.grants_for("statement-observation"),
-        )?;
+        let statement =
+            novarocks_query::preparation_diagnostics::StatementObservationOwner::from_grants(
+                scope.grants_for("statement-observation"),
+            )?;
         let work_grants = scope.grants_for(novarocks_dev_controls::STATEMENT_WORK_HOLD_DOMAIN);
         if !work_grants.is_empty() {
             let holds = novarocks_dev_controls::statement_work::StatementWorkHolds::from_grants(
@@ -246,7 +247,8 @@ pub(crate) struct CoordinatorTestSession {
     pub(crate) rpc_controls: Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
     pub(crate) observation:
         Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
-    pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
+    pub(crate) statement:
+        Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,
     pub(crate) control_rpc: Option<Arc<control_rpc::ControlRpc>>,
@@ -263,9 +265,7 @@ impl CoordinatorTestSession {
     }
     pub(crate) fn start_cleanup(
         &mut self,
-        diagnostics: Arc<
-            crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
-        >,
+        diagnostics: Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
         projection: Arc<crate::catalog_application::CatalogRuntimeProjection>,
     ) -> Result<(), String> {
         let scope = self.role.scope().clone();

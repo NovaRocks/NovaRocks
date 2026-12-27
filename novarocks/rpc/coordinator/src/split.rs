@@ -109,3 +109,6 @@ pub fn encode_assignment(
         no_more_splits: offer.no_more_splits(),
     })
 }
+
+#[cfg(novarocks_dev_controls)]
+pub mod window;

@@ -1,3 +1,20 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 //! Production entrypoint for Coordinator runtime-filter deployment compilation.
 //!
 //! Core supplies only sealed schedule and planner facts.  This module projects
@@ -6,32 +23,34 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-use novarocks_proto::{common, filter, plan};
-use novarocks_query::preparation::artifact::RuntimeFilterScheduledView;
-use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
-use novarocks_query::preparation::runtime_filter_view::{
-    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation,
-    RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
-    RuntimeFilterLateApplyGranularity,
+use novarocks_cluster_types::UniqueId;
+
+use novarocks_coordination::runtime_filter::{
+    DeploymentError,
+    facts::{
+        RuntimeFilterArtifactCapability as Capability, RuntimeFilterConsumerActivation,
+        RuntimeFilterLateApplyGranularity, RuntimeFilterProducerWait,
+        feedback_value_type_supported,
+    },
+    routes::*,
+    schedule::*,
 };
+use novarocks_proto::{common, filter, plan};
+
 use sha2::{Digest, Sha256};
 
 use super::install_encoder::{EncodedRuntimeFilterDeployment, encode_install_contributions};
 use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
-use novarocks_coordination::split::ScanNodeKey;
-use novarocks_query::filter::declaration::{
+use novarocks_coordination::runtime_filter::declaration::{
     CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
     CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
     CoordinatorRuntimeFilterFeedbackScanBinding,
 };
-use novarocks_query::preparation::attempt_runtime_filter_facts::{
-    RuntimeFilterProducerWait, feedback_value_type_supported,
-};
+use novarocks_coordination::split::ScanNodeKey;
 
-fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
-    DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
+fn compilation_error(message: impl Into<String>) -> DeploymentError {
+    DeploymentError(message.into())
 }
 
 /// Compile a deployment from one sealed SQL/schedule/topology handoff.
@@ -39,24 +58,23 @@ fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
 /// An empty graph deliberately produces no contribution. A nonempty graph
 /// produces one typed install per backend that hosts a task, which is an
 /// explicitly empty install when that backend carries no filter role.
-pub(crate) fn compile_scheduled_runtime_filter_deployment(
+pub fn compile_scheduled_runtime_filter_deployment(
     view: RuntimeFilterScheduledView<'_>,
-) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
-    if view.clone().has_runtime_filter_channels() {
+) -> Result<EncodedRuntimeFilterDeployment, DeploymentError> {
+    if !view.deployment_facts.channels.is_empty() {
         return compile_nonempty_deployment(view);
     }
 
     let deployment = CoordinatorRuntimeFilterDeployment::new(
-        view.clone().artifact_id(),
         {
-            let id = view.clone().query_id();
+            let id = view.execution_id.query_id();
             novarocks_proto::common::UniqueId {
                 hi: id.high(),
                 lo: id.low(),
             }
         },
-        view.clone().deployment_epoch(),
-        view.scheduled_backend_ids(),
+        view.execution_id.attempt_id().get(),
+        view.scheduled_backend_ids,
         std::iter::empty(),
     )
     .map_err(|error| compilation_error(error.to_string()))?;
@@ -77,44 +95,9 @@ struct ChannelSpec {
     policy: filter::RuntimeFilterPolicyRequirement,
 }
 
-#[derive(Clone)]
-struct BindingSpec {
-    binding_id: u32,
-    channel_id: u32,
-    fragment_id: u32,
-    node_id: i32,
-    role: BindingRole,
-    feedback_wait: Option<CoordinatorRuntimeFilterFeedbackWaitEligibility>,
-    content_demand: bool,
-    required_scope: bool,
-}
-
-#[derive(Clone)]
-enum BindingRole {
-    Producer,
-    Consumer {
-        capabilities: BTreeSet<Capability>,
-        activation: plan::RuntimeFilterConsumerActivation,
-        feedback_scan_type: Option<novarocks_physical_plan::ValueType>,
-    },
-}
-
-#[derive(Clone)]
-struct ParticipantTopology {
-    endpoint: String,
-    process_id: WorkerProcessId,
-}
-
 struct FeedbackCompilation {
     declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
     publications: BTreeMap<(u32, u32), filter::RuntimeFilterCoordinatorFeedbackPublication>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Capability {
-    Membership,
-    OrderedRange,
-    EmptyDomain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -123,79 +106,6 @@ enum RouteRole {
     Aggregator,
     Consumer(u32),
 }
-
-#[derive(Clone, Copy)]
-enum RouteKind {
-    Direct,
-    ToAggregator,
-    FromAggregator,
-}
-
-#[derive(Clone, Copy)]
-struct Route {
-    edge_id: u32,
-    kind: RouteKind,
-    from_participant: u32,
-    from_binding: u32,
-    to_participant: u32,
-    to_binding: u32,
-}
-
-#[derive(Default)]
-struct RoleChannel {
-    producer_binding: u32,
-    /// Participants that host a producer task.
-    producers: BTreeSet<u32>,
-    consumers: BTreeMap<u32, BTreeSet<u32>>,
-    aggregator: Option<u32>,
-    producer_instances: BTreeMap<(u32, UniqueId), u32>,
-    required_scope_producer: Option<(u32, UniqueId)>,
-    routes: Vec<Route>,
-    inbound: BTreeMap<u32, Vec<usize>>,
-    outbound: BTreeMap<u32, Vec<usize>>,
-    deliveries: BTreeMap<(u32, u32), Vec<u32>>,
-}
-
-impl RoleChannel {
-    fn add_route(&mut self, route: Route) {
-        let index = self.routes.len();
-        self.inbound
-            .entry(route.to_participant)
-            .or_default()
-            .push(index);
-        self.outbound
-            .entry(route.from_participant)
-            .or_default()
-            .push(index);
-        if matches!(route.kind, RouteKind::Direct | RouteKind::FromAggregator) {
-            self.deliveries
-                .entry((route.to_participant, route.to_binding))
-                .or_default()
-                .push(route.edge_id);
-        }
-        self.routes.push(route);
-    }
-
-    fn outbound_routes(&self, participant: u32) -> impl Iterator<Item = &Route> {
-        self.outbound
-            .get(&participant)
-            .into_iter()
-            .flatten()
-            .map(|&index| &self.routes[index])
-    }
-}
-
-type ChannelBindings<'a> = BTreeMap<u32, Vec<&'a BindingSpec>>;
-
-fn bindings_by_channel(bindings: &BTreeMap<u32, BindingSpec>) -> ChannelBindings<'_> {
-    let mut grouped = ChannelBindings::new();
-    for binding in bindings.values() {
-        grouped.entry(binding.channel_id).or_default().push(binding);
-    }
-    grouped
-}
-
-type Instances = BTreeMap<(u32, u32, u32), BTreeSet<UniqueId>>;
 
 /// Coordinator-private, immutable deployment input copied from the sealed Core
 /// view before placement, routing and liveness compilation begins.
@@ -207,9 +117,9 @@ struct DeploymentInput {
 }
 
 impl DeploymentInput {
-    fn from_sealed(view: RuntimeFilterScheduledView<'_>) -> Result<Self, DistributedQueryError> {
-        let topology = sealed_topology(view.clone())?;
-        let facts = view.deployment_facts();
+    fn from_sealed(view: &RuntimeFilterScheduledView<'_>) -> Result<Self, DeploymentError> {
+        let topology = sealed_topology(view)?;
+        let facts = view.deployment_facts;
         let channels = materialize_channels(facts)?;
         let (bindings, instances) = materialize_bindings(facts, &channels, &topology)?;
         Ok(Self {
@@ -223,8 +133,8 @@ impl DeploymentInput {
 
 fn compile_nonempty_deployment(
     view: RuntimeFilterScheduledView<'_>,
-) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
-    let input = DeploymentInput::from_sealed(view.clone())?;
+) -> Result<EncodedRuntimeFilterDeployment, DeploymentError> {
+    let input = DeploymentInput::from_sealed(&view)?;
     if input.channels.is_empty() {
         return Err(compilation_error(
             "runtime filter nonempty handoff has no channel facts",
@@ -232,7 +142,11 @@ fn compile_nonempty_deployment(
     }
     let grouped = bindings_by_channel(&input.bindings);
     validate_channel_bindings(&input.channels, &grouped)?;
-    let roles = build_roles(&input.channels, &grouped, &input.instances)?;
+    let roles = build_roles(
+        input.channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+        &grouped,
+        &input.instances,
+    )?;
     let feedback =
         compile_feedback_declaration(&input.channels, &grouped, &roles, &input.topology)?;
 
@@ -279,102 +193,39 @@ fn compile_nonempty_deployment(
         participants.push(participant);
     }
     let deployment = CoordinatorRuntimeFilterDeployment::new(
-        view.clone().artifact_id(),
         {
-            let id = view.clone().query_id();
+            let id = view.execution_id.query_id();
             novarocks_proto::common::UniqueId {
                 hi: id.high(),
                 lo: id.low(),
             }
         },
-        view.clone().deployment_epoch(),
+        view.execution_id.attempt_id().get(),
         input.topology.keys().copied(),
         participants,
     )
     .map_err(|error| compilation_error(error.to_string()))?;
     let mut encoded = encode_install_contributions(&deployment, feedback.declaration)?;
-    encoded.pad_to_frozen_live_backends(view.frozen_live_backend_ids())?;
+    encoded.pad_to_frozen_live_backends(view.frozen_live_backend_ids)?;
     Ok(encoded)
-}
-
-/// The backends a deployment may address: exactly those hosting a task.
-///
-/// A filter role has to belong to real work. A backend the schedule placed
-/// nothing on can neither produce a contribution nor consume an artifact, so
-/// giving it a participant identity created a control-plane member with no
-/// execution behind it — which is what the task protocol replaces with "one
-/// query context per backend carrying at least one task".
-///
-/// The endpoint and process identity still come from the frozen live snapshot,
-/// because that is the only place they are frozen; this narrows *which*
-/// entries become participants, never where their addresses come from.
-fn sealed_topology(
-    view: RuntimeFilterScheduledView<'_>,
-) -> Result<BTreeMap<usize, ParticipantTopology>, DistributedQueryError> {
-    let scheduled = view
-        .clone()
-        .scheduled_backend_ids()
-        .collect::<BTreeSet<_>>();
-    let live = view
-        .clone()
-        .frozen_live_backend_ids()
-        .collect::<BTreeSet<_>>();
-    if let Some(unknown) = scheduled.difference(&live).next() {
-        return Err(compilation_error(format!(
-            "runtime filter schedule places work on backend {unknown} which is absent from the \
-             frozen live-backend snapshot"
-        )));
-    }
-    let mut topology = BTreeMap::new();
-    for entry in view.frozen_live_backends() {
-        if !scheduled.contains(&entry.worker_index()) {
-            continue;
-        }
-        let process_id = entry.process_id();
-        if topology
-            .insert(
-                entry.worker_index(),
-                ParticipantTopology {
-                    endpoint: entry.endpoint().to_string(),
-                    process_id,
-                },
-            )
-            .is_some()
-        {
-            return Err(compilation_error(format!(
-                "runtime filter frozen topology repeats backend {}",
-                entry.worker_index()
-            )));
-        }
-    }
-    if topology.is_empty() {
-        return Err(compilation_error(
-            "runtime filter deployment requires at least one backend hosting a task",
-        ));
-    }
-    if scheduled != topology.keys().copied().collect() {
-        return Err(compilation_error(
-            "runtime filter frozen topology id set does not match topology entries",
-        ));
-    }
-    Ok(topology)
 }
 
 fn materialize_channels(
     facts: RuntimeFilterDeploymentFactsView<'_>,
-) -> Result<BTreeMap<u32, ChannelSpec>, DistributedQueryError> {
+) -> Result<BTreeMap<u32, ChannelSpec>, DeploymentError> {
     let mut channels = BTreeMap::new();
-    for fact in facts.channels() {
-        let channel_id = require_nonzero(fact.channel_id(), "channel id")?;
-        let encoded_domain = semantic_encoder::encode_logical_domain(fact.logical_domain())?;
+    for fact in facts.channels {
+        let channel_id = require_nonzero(fact.channel_id, "channel id")?;
+        let encoded_domain = semantic_encoder::encode_logical_domain(fact.logical_domain.clone())?;
         let logical_domain = filter::RuntimeFilterLogicalDomain {
             value_type: Some(encoded_domain.value_type()),
             contract: Some(encoded_domain.contract()),
 
             execution_types: Some(encoded_domain.execution_types()),
         };
-        let required_capabilities = unique_capabilities(fact.required_consumer_capabilities())?;
-        let policy = fact.policy();
+        let required_capabilities =
+            unique_capabilities(fact.required_consumer_capabilities.clone())?;
+        let policy = fact.policy;
         if policy.max_contribution_bytes == 0 || policy.max_artifact_bytes == 0 {
             return Err(compilation_error(format!(
                 "runtime filter channel {channel_id} has a zero resource limit"
@@ -384,7 +235,7 @@ fn materialize_channels(
             channel_id,
             logical_domain,
             membership_schema_digest: encoded_domain.membership_schema_digest(),
-            producer_wait: fact.producer_wait(),
+            producer_wait: fact.producer_wait,
             required_capabilities,
             policy: filter::RuntimeFilterPolicyRequirement {
                 max_contribution_bytes: policy.max_contribution_bytes,
@@ -400,94 +251,10 @@ fn materialize_channels(
     Ok(channels)
 }
 
-fn materialize_bindings(
-    facts: RuntimeFilterDeploymentFactsView<'_>,
-    channels: &BTreeMap<u32, ChannelSpec>,
-    topology: &BTreeMap<usize, ParticipantTopology>,
-) -> Result<(BTreeMap<u32, BindingSpec>, Instances), DistributedQueryError> {
-    let mut placements: BTreeMap<u32, Vec<(usize, UniqueId)>> = BTreeMap::new();
-    for placement in facts.placements() {
-        if !topology.contains_key(&placement.worker_index()) {
-            return Err(compilation_error(format!(
-                "scheduled backend {} is absent from frozen topology",
-                placement.worker_index()
-            )));
-        }
-        let instance = placement.task_key();
-        if instance.high() == 0 && instance.low() == 0 {
-            return Err(compilation_error(
-                "runtime filter placement has a zero fragment catalog name",
-            ));
-        }
-        placements
-            .entry(placement.fragment_id())
-            .or_default()
-            .push((placement.worker_index(), instance));
-    }
-    let mut bindings = BTreeMap::new();
-    let mut instances = Instances::new();
-    for fact in facts.bindings() {
-        let binding_id = require_nonzero(fact.binding_id(), "binding id")?;
-        let channel_id = require_nonzero(fact.channel_id(), "binding channel id")?;
-        if !channels.contains_key(&channel_id) {
-            return Err(compilation_error(format!(
-                "runtime filter binding {binding_id} references unknown channel {channel_id}"
-            )));
-        }
-        let placements_for_fragment = placements.get(&fact.fragment_id()).ok_or_else(|| {
-            compilation_error(format!(
-                "runtime filter binding {binding_id} fragment {} has no validated placement",
-                fact.fragment_id()
-            ))
-        })?;
-        if placements_for_fragment.is_empty() {
-            return Err(compilation_error(format!(
-                "runtime filter binding {binding_id} fragment {} has an empty placement",
-                fact.fragment_id()
-            )));
-        }
-        let role = match fact.role() {
-            RuntimeFilterDeploymentBindingRoleFacts::Producer => BindingRole::Producer,
-            RuntimeFilterDeploymentBindingRoleFacts::Consumer {
-                capabilities,
-                activation,
-                feedback_scan_type,
-                ..
-            } => BindingRole::Consumer {
-                capabilities: unique_capabilities(capabilities)?,
-                activation: activation_wire(activation),
-                feedback_scan_type,
-            },
-        };
-        let spec = BindingSpec {
-            binding_id,
-            channel_id,
-            fragment_id: fact.fragment_id(),
-            node_id: fact.node_id(),
-            role,
-            feedback_wait: fact.feedback_wait(),
-            content_demand: fact.content_demand(),
-            required_scope: fact.required_scope(),
-        };
-        if bindings.insert(binding_id, spec).is_some() {
-            return Err(compilation_error(format!(
-                "runtime filter repeats binding {binding_id}"
-            )));
-        }
-        for (worker_index, instance) in placements_for_fragment {
-            instances
-                .entry((channel_id, binding_id, participant_id(*worker_index)?))
-                .or_default()
-                .insert(*instance);
-        }
-    }
-    Ok((bindings, instances))
-}
-
 fn validate_channel_bindings(
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &ChannelBindings<'_>,
-) -> Result<(), DistributedQueryError> {
+) -> Result<(), DeploymentError> {
     for (&channel_id, channel) in channels {
         let (mut producers, mut consumers) = (0_usize, 0_usize);
         for binding in bindings.get(&channel_id).into_iter().flatten() {
@@ -513,96 +280,6 @@ fn validate_channel_bindings(
     Ok(())
 }
 
-fn build_roles(
-    channels: &BTreeMap<u32, ChannelSpec>,
-    bindings: &ChannelBindings<'_>,
-    instances: &Instances,
-) -> Result<BTreeMap<u32, RoleChannel>, DistributedQueryError> {
-    let mut all = BTreeMap::new();
-    let mut next_edge = 1u32;
-    for (&channel_id, channel) in channels {
-        let mut role = RoleChannel::default();
-
-        let bindings = &bindings[&channel_id];
-        let requires_scope = bindings.iter().any(|binding| binding.required_scope);
-        // Binding order followed by participant order is also the edge allocation order.
-        let mut consumers = Vec::new();
-        for binding in bindings {
-            let id = binding.binding_id;
-            for (&(_, _, participant), tasks) in
-                instances.range((channel_id, id, 0)..=(channel_id, id, u32::MAX))
-            {
-                match binding.role {
-                    BindingRole::Producer => {
-                        role.producer_binding = id;
-                        role.producers.insert(participant);
-                        for &task in tasks {
-                            role.producer_instances.insert((id, task), participant);
-                        }
-                    }
-                    BindingRole::Consumer { .. } if !requires_scope => {
-                        role.consumers.entry(participant).or_default().insert(id);
-                        consumers.push((id, participant));
-                    }
-                    BindingRole::Consumer { .. } => {}
-                }
-            }
-        }
-        if requires_scope {
-            role.required_scope_producer =
-                Some(required_scope_producer(channel_id, &role, instances)?);
-            all.insert(channel_id, role);
-            continue;
-        }
-        let producer = role.producer_binding;
-        let producers = role.producers.clone();
-        let local = producers.len() == 1 && producers.iter().eq(role.consumers.keys());
-        if local || channel.producer_wait == RuntimeFilterProducerWait::AnyReplica {
-            for sender in producers {
-                for &(consumer, participant) in &consumers {
-                    role.add_route(Route {
-                        edge_id: allocate_edge(&mut next_edge)?,
-                        kind: RouteKind::Direct,
-                        from_participant: sender,
-                        from_binding: producer,
-                        to_participant: participant,
-                        to_binding: consumer,
-                    });
-                }
-            }
-        } else {
-            let aggregator = *producers.first().ok_or_else(|| {
-                compilation_error(format!(
-                    "runtime filter channel {channel_id} has no producer participant"
-                ))
-            })?;
-            role.aggregator = Some(aggregator);
-            for participant in producers {
-                role.add_route(Route {
-                    edge_id: allocate_edge(&mut next_edge)?,
-                    kind: RouteKind::ToAggregator,
-                    from_participant: participant,
-                    from_binding: producer,
-                    to_participant: aggregator,
-                    to_binding: producer,
-                });
-            }
-            for (consumer, participant) in consumers {
-                role.add_route(Route {
-                    edge_id: allocate_edge(&mut next_edge)?,
-                    kind: RouteKind::FromAggregator,
-                    from_participant: aggregator,
-                    from_binding: consumer,
-                    to_participant: participant,
-                    to_binding: consumer,
-                });
-            }
-        }
-        all.insert(channel_id, role);
-    }
-    Ok(all)
-}
-
 /// Project the sealed deployment into one immutable FE declaration and the
 /// matching participant-local publication fields.  This is intentionally one
 /// compilation step so later admission cannot authorize a publisher the BE
@@ -613,7 +290,7 @@ fn compile_feedback_declaration(
     bindings: &ChannelBindings<'_>,
     roles: &BTreeMap<u32, RoleChannel>,
     topology: &BTreeMap<usize, ParticipantTopology>,
-) -> Result<FeedbackCompilation, DistributedQueryError> {
+) -> Result<FeedbackCompilation, DeploymentError> {
     let mut declarations = Vec::new();
     let mut publications = BTreeMap::new();
     for (&channel_id, channel) in channels {
@@ -768,28 +445,9 @@ fn compile_feedback_declaration(
     })
 }
 
-/// The required physical stage guarantees one task for the complete R stream.
-fn required_scope_producer(
-    channel_id: u32,
-    role: &RoleChannel,
-    instances: &Instances,
-) -> Result<(u32, UniqueId), DistributedQueryError> {
-    let mut producers = role.producers.iter().flat_map(|&participant| {
-        instances[&(channel_id, role.producer_binding, participant)]
-            .iter()
-            .map(move |&task| (participant, task))
-    });
-    match (producers.next(), producers.next()) {
-        (Some(producer), None) => Ok(producer),
-        _ => Err(compilation_error(format!(
-            "required aggregate group scope channel {channel_id} has no unique local producer task"
-        ))),
-    }
-}
-
 fn membership_feedback_contract_digest(
     channel: &ChannelSpec,
-) -> Result<Option<[u8; 32]>, DistributedQueryError> {
+) -> Result<Option<[u8; 32]>, DeploymentError> {
     let Some(plan::runtime_filter_contract::Kind::Membership(_)) = channel
         .logical_domain
         .contract
@@ -807,25 +465,6 @@ fn membership_feedback_contract_digest(
     .map(Some)
 }
 
-/// A single complete sender reports to the FE. Other replicas keep their
-/// normal artifact routes to all backend consumers.
-fn feedback_publisher(
-    role: &RoleChannel,
-) -> Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, u32)> {
-    let participant = role
-        .routes
-        .iter()
-        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
-        .map(|route| route.from_participant)
-        .min()?;
-    let owner = if role.aggregator.is_some() {
-        CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator
-    } else {
-        CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource
-    };
-    Some((owner, participant))
-}
-
 fn participant_install(
     participant: u32,
     channels: &BTreeMap<u32, ChannelSpec>,
@@ -834,7 +473,7 @@ fn participant_install(
     roles: &[(u32, &RoleChannel)],
     topology: &BTreeMap<usize, ParticipantTopology>,
     publications: &BTreeMap<(u32, u32), filter::RuntimeFilterCoordinatorFeedbackPublication>,
-) -> Result<filter::RuntimeFilterParticipantInstall, DistributedQueryError> {
+) -> Result<filter::RuntimeFilterParticipantInstall, DeploymentError> {
     let mut core_channels = Vec::new();
     let mut routing_channels = Vec::new();
     for &(channel_id, role) in roles {
@@ -862,7 +501,7 @@ fn core_channel(
     instances: &Instances,
     role: &RoleChannel,
     coordinator_feedback_publication: Option<&filter::RuntimeFilterCoordinatorFeedbackPublication>,
-) -> Result<filter::RuntimeFilterChannelDeployment, DistributedQueryError> {
+) -> Result<filter::RuntimeFilterChannelDeployment, DeploymentError> {
     // The aggregator waits for every producer task, a direct source for its own.
     let binding_id = role.producer_binding;
     let producer_tasks = if role.aggregator == Some(participant) {
@@ -924,7 +563,7 @@ fn core_channel(
         let profile = artifact_profile(channel, capabilities)?;
         consumers.push(filter::RuntimeFilterConsumerDeployment {
             binding_id: *binding_id,
-            activation: Some(*activation),
+            activation: Some(activation_wire(*activation)),
             capabilities: capabilities.iter().copied().map(capability_wire).collect(),
             artifact_profile: Some(profile),
             route_edge_ids: route_ids.clone(),
@@ -985,7 +624,7 @@ fn routing_channel(
     channel_id: u32,
     role: &RoleChannel,
     topology: &BTreeMap<usize, ParticipantTopology>,
-) -> Result<filter::RuntimeFilterChannelRoutingView, DistributedQueryError> {
+) -> Result<filter::RuntimeFilterChannelRoutingView, DeploymentError> {
     let mut local_roles = BTreeSet::new();
     local_roles.extend(
         role.producers
@@ -1043,7 +682,7 @@ fn routing_edge(
     route: &Route,
     outbound: bool,
     topology: &BTreeMap<usize, ParticipantTopology>,
-) -> Result<filter::RuntimeFilterRoutingEdgeView, DistributedQueryError> {
+) -> Result<filter::RuntimeFilterRoutingEdgeView, DeploymentError> {
     let (source_role, target_role, allowed_kinds) = match route.kind {
         RouteKind::Direct => (
             RouteRole::Producer(route.from_binding),
@@ -1103,25 +742,6 @@ fn routing_edge(
     })
 }
 
-fn unique_capabilities(
-    values: Vec<RuntimeFilterArtifactCapability>,
-) -> Result<BTreeSet<Capability>, DistributedQueryError> {
-    let values = values
-        .into_iter()
-        .map(|value| match value {
-            RuntimeFilterArtifactCapability::Membership => Capability::Membership,
-            RuntimeFilterArtifactCapability::OrderedRange => Capability::OrderedRange,
-            RuntimeFilterArtifactCapability::EmptyDomain => Capability::EmptyDomain,
-        })
-        .collect::<BTreeSet<_>>();
-    if values.is_empty() {
-        return Err(compilation_error(
-            "runtime filter consumer capabilities must be nonempty",
-        ));
-    }
-    Ok(values)
-}
-
 fn activation_wire(
     value: RuntimeFilterConsumerActivation,
 ) -> plan::RuntimeFilterConsumerActivation {
@@ -1154,7 +774,7 @@ fn activation_wire(
 fn artifact_profile(
     channel: &ChannelSpec,
     capabilities: &BTreeSet<Capability>,
-) -> Result<filter::RuntimeFilterConsumerArtifactProfile, DistributedQueryError> {
+) -> Result<filter::RuntimeFilterConsumerArtifactProfile, DeploymentError> {
     let (kinds, order) = match channel
         .logical_domain
         .contract
@@ -1259,40 +879,18 @@ fn contribution_kinds() -> Vec<i32> {
         filter::RuntimeFilterEnvelopeKind::ProducerUnavailable as i32,
     ]
 }
-fn participant_id(worker_index: usize) -> Result<u32, DistributedQueryError> {
-    let value = worker_index.checked_add(1).ok_or_else(|| {
-        compilation_error("runtime filter backend index overflows participant identity")
-    })?;
-    u32::try_from(value).map_err(|_| {
-        compilation_error("runtime filter backend index exceeds participant identity width")
-    })
-}
+
 fn unique_id_wire(value: UniqueId) -> common::UniqueId {
     common::UniqueId {
         hi: value.high(),
         lo: value.low(),
     }
 }
-fn require_nonzero(value: u32, label: &str) -> Result<u32, DistributedQueryError> {
-    if value == 0 {
-        Err(compilation_error(format!(
-            "runtime filter {label} must be nonzero"
-        )))
-    } else {
-        Ok(value)
-    }
-}
-fn allocate_edge(next: &mut u32) -> Result<u32, DistributedQueryError> {
-    let id = *next;
-    *next = next.checked_add(1).ok_or_else(|| {
-        compilation_error("runtime filter route edge identity space is exhausted")
-    })?;
-    Ok(id)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_coordination::runtime_filter::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
 
     fn membership_channel(membership_schema_digest: Option<[u8; 32]>) -> ChannelSpec {
         ChannelSpec {
@@ -1334,7 +932,7 @@ mod tests {
             } else {
                 BindingRole::Consumer {
                     capabilities: BTreeSet::from([Capability::Membership]),
-                    activation: Default::default(),
+                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
                     feedback_scan_type: Some(novarocks_physical_plan::ValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
@@ -1375,7 +973,12 @@ mod tests {
                 ((7, 7, first), BTreeSet::from([local, UniqueId::new(9, 11)])),
                 ((7, 8, 1), BTreeSet::from([UniqueId::new(5, 8)])),
             ]);
-            let roles = build_roles(&channels, &grouped, &instances).unwrap();
+            let roles = build_roles(
+                channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+                &grouped,
+                &instances,
+            )
+            .unwrap();
             let feedback =
                 compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
             let slot = feedback.declaration.channels().next().unwrap().publisher;
@@ -1406,7 +1009,11 @@ mod tests {
         let compile = |bindings: &BTreeMap<u32, BindingSpec>| {
             let grouped = bindings_by_channel(bindings);
             validate_channel_bindings(&channels, &grouped)?;
-            let roles = build_roles(&channels, &grouped, &instances)?;
+            let roles = build_roles(
+                channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+                &grouped,
+                &instances,
+            )?;
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
         let feedback = compile(&bindings).unwrap();
@@ -1486,11 +1093,15 @@ mod tests {
             ((7, 7, 1), BTreeSet::from([task_key])),
             ((7, 10, 1), BTreeSet::from([UniqueId::new(5, 10)])),
         ]);
-        let compile = |channel, scan| {
+        let compile = |channel: ChannelSpec, scan| {
             let channels = BTreeMap::from([(7, channel)]);
             let bindings = BTreeMap::from([(7, binding(7, 7, true)), (10, scan)]);
             let grouped = bindings_by_channel(&bindings);
-            let roles = build_roles(&channels, &grouped, &instances)?;
+            let roles = build_roles(
+                channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+                &grouped,
+                &instances,
+            )?;
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
         assert_eq!(
@@ -1546,7 +1157,12 @@ mod tests {
         }
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
-        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+        let roles = build_roles(
+            channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+            &grouped,
+            &instances,
+        )
+        .unwrap();
         let topology = topology(3);
         let install = |participant| {
             participant_install(
@@ -1689,7 +1305,12 @@ mod tests {
         }
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
-        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+        let roles = build_roles(
+            channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+            &grouped,
+            &instances,
+        )
+        .unwrap();
         let install = participant_install(
             1,
             &channels,
@@ -1970,7 +1591,12 @@ mod tests {
             }
             let grouped = bindings_by_channel(&bindings);
             validate_channel_bindings(&channels, &grouped).unwrap();
-            let roles = build_roles(&channels, &grouped, &instances).unwrap();
+            let roles = build_roles(
+                channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+                &grouped,
+                &instances,
+            )
+            .unwrap();
             let role = &roles[&7];
             assert_eq!(role.aggregator, aggregator, "{label}");
             assert_eq!(edges(role), routes, "{label}");
@@ -2039,7 +1665,7 @@ mod tests {
         ]);
         assert!(
             build_roles(
-                &BTreeMap::from([(7, channel)]),
+                [(7, channel.producer_wait)],
                 &bindings_by_channel(&bindings),
                 &instances,
             )
@@ -2053,7 +1679,7 @@ mod tests {
     #[test]
     fn a_completed_plan_deploys_its_partitioned_and_broadcast_filters() {
         use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
-        use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+        use novarocks_execution_types::RuntimeEndpoint;
         use novarocks_physical_plan::{
             FragmentCutDerivation,
             testkit::runtime_filter_binding::{
@@ -2100,7 +1726,11 @@ mod tests {
             root_worker_index: 0,
             by_fragment,
         };
-        let view = RuntimeFilterDeploymentFactsView::new(&facts, &schedule);
+        let view = RuntimeFilterDeploymentFactsView {
+            channels: facts.channels(),
+            bindings: facts.deployment_bindings(),
+            schedule: &schedule,
+        };
         let topology = topology(3);
         let channels = materialize_channels(view).unwrap();
         assert!(channels.values().all(|channel| {
@@ -2113,7 +1743,12 @@ mod tests {
         let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
-        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+        let roles = build_roles(
+            channels.iter().map(|(&id, c)| (id, c.producer_wait)),
+            &grouped,
+            &instances,
+        )
+        .unwrap();
 
         assert_eq!(roles[&PARTITIONED_FILTER].aggregator, Some(1));
         assert_eq!(
@@ -2142,46 +1777,6 @@ mod tests {
                     1
                 )
             )]
-        );
-    }
-
-    #[test]
-    fn only_the_participants_that_send_complete_results_report_feedback() {
-        let route = |edge_id, kind, from_participant, to_participant| Route {
-            edge_id,
-            kind,
-            from_participant,
-            from_binding: 7,
-            to_participant,
-            to_binding: 8,
-        };
-        let mut direct = RoleChannel::default();
-        assert_eq!(feedback_publisher(&direct), None);
-        direct.add_route(route(1, RouteKind::Direct, 2, 1));
-        direct.add_route(route(2, RouteKind::Direct, 1, 1));
-        direct.add_route(route(3, RouteKind::Direct, 1, 2));
-        assert_eq!(
-            feedback_publisher(&direct),
-            Some((
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                1
-            ))
-        );
-
-        let mut gathered = RoleChannel {
-            aggregator: Some(1),
-            ..Default::default()
-        };
-        gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
-        gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
-        assert_eq!(feedback_publisher(&gathered), None);
-        gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
-        assert_eq!(
-            feedback_publisher(&gathered),
-            Some((
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                1
-            ))
         );
     }
 
@@ -2258,5 +1853,3 @@ mod tests {
         assert!(error.to_string().contains("missing from semantic encoding"));
     }
 }
-
-use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;

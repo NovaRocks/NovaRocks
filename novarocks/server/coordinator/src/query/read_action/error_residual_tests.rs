@@ -29,7 +29,7 @@ impl LogicalExecutionLauncher for NoLaunch {
     fn resolve_statement_observation(
         &self,
         _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
+    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
         panic!("this fixture cannot resolve a Statement execution observation")
     }
 
@@ -44,7 +44,7 @@ impl LogicalExecutionLauncher for NoLaunch {
         _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] _: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         panic!("Failed Read fixture cannot start ordinary Read")
@@ -57,7 +57,7 @@ impl LogicalExecutionLauncher for NoLaunch {
         _: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         _: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] _: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         panic!("Failed Read cannot start Work")

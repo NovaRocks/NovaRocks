@@ -24,9 +24,7 @@ use super::iceberg_guard::inventory::{
 use crate::catalog_application::query_catalog::relation::{
     NamedViewStorage, observe_public_view, observe_storage_ownership,
 };
-use crate::connector::{
-    context_for_planning_pin_typed, schema_creation::load_coordinator_table_async,
-};
+use crate::connector::schema_creation::load_coordinator_table_async;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorMvMaintenanceTarget, ConnectorMvPeer,
     ConnectorMvStorageRole, ConnectorMvStorageScope, ConnectorOperationControl,
@@ -378,3 +376,5 @@ fn replaced(message: &'static str) -> MvDocumentError {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_query::preparation::request::context_for_planning_pin_typed;

@@ -27,15 +27,15 @@ use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
-use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use super::bindings::{BindingScope, CatalogBindings};
+use crate::preparation::bindings::{
+    QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey, QueryWriteTargetAdmission,
+};
 use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteLayoutPreference, ConnectorWriteTargetPlan,
 };
 use novarocks_connector_types::ConnectorWriteInputShape;
-use novarocks_query::preparation::bindings::{
-    QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey, QueryWriteTargetAdmission,
-};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::dml::{
     DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget, DmlWriteTargetField,
@@ -50,8 +50,8 @@ use novarocks_sql::planning::query_execution::{
 /// new application entry points must not receive the private planner write
 /// contract.  The request-local binding keeps the same exact planning pin
 /// and connector preparation through terminal planning and fragment setup.
-pub(crate) fn dml_write_plan_input_for_admitted_target(
-    bindings: &QueryTableBindingStore,
+pub fn dml_write_plan_input_for_admitted_target(
+    bindings: &BindingScope<impl CatalogBindings, impl Default>,
     binding: SqlTableBindingId,
     mode: DmlWriteSinkMode,
     input: novarocks_sql::planning::dml::ConnectorWriteInputBinding,
@@ -101,8 +101,8 @@ pub(crate) fn dml_write_plan_input_for_admitted_target(
 /// shape and nothing else the connector owns. The exact planning pin is the
 /// same one the session was begun on, which is what keeps the generation that
 /// signed the recipe alive through planning.
-pub(crate) fn admit_session_connector_write_target(
-    bindings: &QueryTableBindingStore,
+pub fn admit_session_connector_write_target(
+    bindings: &BindingScope<impl CatalogBindings, impl Default>,
     identity: FrozenConnectorScanIdentity,
     target: &ConnectorWriteTargetPlan,
     planning_pin: ConnectorControlPlanningPin,
@@ -145,7 +145,7 @@ pub(crate) fn admit_session_connector_write_target(
 
 fn admitted_write_target(
     binding: &QueryTableBinding,
-) -> Result<&novarocks_query::preparation::bindings::QueryWriteTargetAdmission, String> {
+) -> Result<&crate::preparation::bindings::QueryWriteTargetAdmission, String> {
     binding
         .write_target_admission
         .as_ref()

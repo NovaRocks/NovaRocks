@@ -365,8 +365,9 @@ impl State {
                 None => super::rewrite_job::computation_service_error(error),
             };
             match disposition {
-                Some(d) => error
-                    .attach_external_effect_disposition(crate::query::external_effect_from_lake(d)),
+                Some(d) => error.attach_external_effect_disposition(
+                    novarocks_query::preparation::request::external_effect_from_lake(d),
+                ),
                 None => error,
             }
         })?;
@@ -386,7 +387,9 @@ impl State {
                 .map(StatementActionValue::Local)
                 .map_err(|error| match disposition {
                     Some(disposition) => error.attach_external_effect_disposition(
-                        crate::query::external_effect_from_lake(disposition),
+                        novarocks_query::preparation::request::external_effect_from_lake(
+                            disposition,
+                        ),
                     ),
                     None => error,
                 }),
@@ -483,7 +486,7 @@ impl GovernedStatementAction for Action {
         self.state
             .as_ref()
             .and_then(|state| state.wake.publication_fact().0)
-            .map(crate::query::external_effect_from_lake)
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.state.as_ref().and_then(State::local_health)

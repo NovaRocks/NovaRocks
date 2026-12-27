@@ -33,6 +33,7 @@ use novarocks_coordination::{
 };
 use novarocks_coordination_types::ClusterMemoryFailure;
 use novarocks_execution_types::QueryId;
+use novarocks_query::lifecycle_diagnostics::cluster_memory_label as label;
 use prometheus::{IntCounter, IntCounterVec, IntGauge, Opts, Registry};
 #[cfg(novarocks_dev_controls)]
 use serde_json::{Value, json};
@@ -130,7 +131,8 @@ impl Metrics {
 pub(crate) struct Telemetry {
     metrics: Metrics,
     #[cfg(novarocks_dev_controls)]
-    observer: Option<std::sync::Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
+    observer:
+        Option<std::sync::Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
     #[cfg(novarocks_dev_controls)]
     origin: Instant,
     #[cfg(novarocks_dev_controls)]
@@ -210,70 +212,11 @@ impl Evidence {
     }
 }
 
-fn label(reason: ClusterMemoryFailure) -> &'static str {
-    match reason {
-        ClusterMemoryFailure::UserLimit(_) => "user",
-        ClusterMemoryFailure::TotalLimit(_) => "total",
-        ClusterMemoryFailure::Pressure => "pressure",
-    }
-}
-
-/// Observe the original Core choice once, after withdrawal. A Root request
-/// and a missing cluster reason cannot identify the chosen failure.
-#[cfg(novarocks_dev_controls)]
-pub(crate) fn observe_conclusion(facts: &novarocks_logical_execution::facts::LogicalFacts<'_>) {
-    let query = facts.identity();
-    let (conclusion, failure) = match facts.conclusion() {
-        Some(choice) => (format!("{choice:?}"), facts.failure()),
-        None => ("Supervised".to_owned(), facts.supervision_failure()),
-    };
-    let body = json!({
-        "id": [query.high(), query.low()], "generation": facts.actor().get(),
-        "conclusion": conclusion,
-        "error_kind": failure.map(|error| format!("{:?}", error.kind())),
-        "failure": failure.and_then(|error| error.execution_failure()).map(failure_evidence),
-    });
-    tracing::info!(evidence_hex=%hex::encode(body.to_string()),"{}",novarocks_observation_markers::CLUSTER_MEMORY_CONCLUSION);
-}
-
-#[cfg(novarocks_dev_controls)]
-fn failure_evidence(input: &novarocks_coordination_types::ExecutionFailureInput) -> Value {
-    use novarocks_coordination_types::ExecutionFailureSite;
-    use novarocks_execution_types::local_memory::{LocalMemoryLimitFacts, ProcessMemoryLimitFacts};
-
-    let fact = input.fact();
-    let reason = if let Some(cluster) = input.cluster_memory_failure() {
-        label(cluster)
-    } else if ProcessMemoryLimitFacts::from_failure(fact, input.detail().as_str()).is_some() {
-        "process"
-    } else if LocalMemoryLimitFacts::from_failure(fact, input.detail().as_str()).is_some() {
-        "query"
-    } else {
-        "other"
-    };
-    let mut value = json!({
-        "reason": reason, "class": format!("{:?}", fact.class()),
-        "domain": fact.reason().domain(), "code": fact.reason().code(),
-        "scope": fact.resource().and_then(|r| r.constraint_scope).map(|s| format!("{s:?}")),
-        "limit": fact.resource().and_then(|r| r.limit),
-        "live": fact.resource().and_then(|r| r.live),
-    });
-    if let ExecutionFailureSite::Task { identity, phase } = input.site() {
-        value["task"] = json!({
-            "process": identity.worker_process_id().to_string(),
-            "attempt": identity.query_execution_id().attempt_id().get(),
-            "stage": identity.stage_id().get(), "task": identity.task_id().get(),
-            "phase": format!("{phase:?}"),
-        });
-    }
-    value
-}
-
 impl Telemetry {
     pub(crate) fn new(
         metrics: Metrics,
         #[cfg(novarocks_dev_controls)] observer: Option<
-            std::sync::Arc<crate::preparation_diagnostics::StatementObservationOwner>,
+            std::sync::Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>,
         >,
     ) -> Self {
         Self {
@@ -528,7 +471,6 @@ impl Telemetry {
 mod tests {
     use super::*;
     use novarocks_coordination::memory::ClusterMemoryLimits;
-    use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
 
     #[test]
     fn cluster_memory_actual_traversals_distinguish_empty_partial_and_skipped_coverage() {
@@ -584,63 +526,5 @@ mod tests {
             e.body["pressure"],
             json!({"coverage":"skipped", "skip_reason":"waiting"})
         );
-    }
-
-    #[test]
-    fn cluster_memory_observed_process_failure_requires_original_typed_facts() {
-        use novarocks_cluster_types::testkit::worker_process_id;
-        use novarocks_execution_types::{
-            AttemptId, QueryExecutionId, SafeDetail, StageId, TaskFailurePhase, TaskId,
-            TaskIdentity,
-            failure::{
-                FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
-                memory_reason,
-            },
-        };
-        let worker = worker_process_id();
-        let identity = TaskIdentity::new(
-            QueryExecutionId::new(QueryId::new(3, 5), AttemptId::new(2).unwrap()).unwrap(),
-            StageId::new(4).unwrap(),
-            TaskId::new(7).unwrap(),
-            worker,
-        );
-        for live in [Some(16), None] {
-            let fact = FailureFact::new(
-                FailureClass::Resource,
-                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
-            )
-            .with_resource(ResourceFacts {
-                request_scope: None,
-                constraint_scope: Some(ResourceScope::Process),
-                dimension: ResourceDimension::Bytes,
-                requested: None,
-                required_growth: None,
-                limit: Some(16),
-                live,
-                committed: None,
-            });
-            let input = ExecutionFailureInput::new(
-                fact,
-                SafeDetail::truncating("diagnostic only"),
-                ExecutionFailureSite::Task {
-                    identity,
-                    phase: TaskFailurePhase::Execution,
-                },
-            );
-            assert_eq!(input.cluster_memory_failure(), None);
-            let projected = failure_evidence(&input);
-            assert_eq!(
-                projected["reason"],
-                if live.is_some() { "process" } else { "other" }
-            );
-            assert_eq!(
-                projected["task"],
-                json!({"process": worker.to_string(), "attempt":2,
-                "stage":4, "task":7, "phase":"Execution"})
-            );
-            assert_eq!(projected["live"], json!(live));
-        }
-        let pressure = ExecutionFailureInput::cluster_memory(ClusterMemoryFailure::Pressure);
-        assert_eq!(failure_evidence(&pressure)["reason"], "pressure");
     }
 }

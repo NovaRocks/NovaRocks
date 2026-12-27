@@ -28,7 +28,6 @@ use novarocks_connector_api::connector::ConnectorControlRegistry;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::catalog_application::{command as catalog_command, iceberg_ref_command};
-use crate::connector::UnifiedStatisticsResolver;
 use crate::mv::service::MvRewritePorts;
 use crate::query_execution::dml::{add_files, ctas, delete, insert, mutation, truncate};
 use crate::query_execution::kernels as domain;
@@ -38,6 +37,7 @@ use novarocks_catalog::CatalogApplicationPort;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
+use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
 

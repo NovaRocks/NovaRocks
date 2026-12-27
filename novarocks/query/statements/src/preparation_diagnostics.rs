@@ -32,20 +32,20 @@ use std::sync::{Arc, Mutex, Weak};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot;
+use crate::api::StatementExternalEffectDisposition;
+use crate::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot;
+use crate::session_control::{ClientQueryId, SessionToken, StatementToken};
 use novarocks_execution_types::{QueryExecutionId, QueryId};
 use novarocks_execution_types::{TaskIdentity, TaskStatusVersion};
-use novarocks_query::api::StatementExternalEffectDisposition;
-use novarocks_query::session_control::{ClientQueryId, SessionToken, StatementToken};
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct ControlRequest {
+pub struct ControlRequest {
     pub run_token: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StatementObservationArmRequest {
+pub struct StatementObservationArmRequest {
     pub run_token: String,
     #[serde(default, deserialize_with = "deserialize_observation_target")]
     pub client_query_id: Option<String>,
@@ -77,7 +77,7 @@ impl StatementObservationArmRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct StatementObservationResponse {
+pub struct StatementObservationResponse<S = QueryLifecycleConvergenceSnapshot> {
     pub schema_version: u8,
     pub run_token: String,
     pub work_id: Option<String>,
@@ -86,23 +86,46 @@ pub(crate) struct StatementObservationResponse {
     pub query_process_namespace: Option<String>,
     pub query_local_sequence: Option<u64>,
     pub attempt_id: Option<u64>,
-    pub snapshot: Option<serde_json::Value>,
+    pub snapshot: Option<S>,
     pub root_status: Option<StatementRootStatusResponse>,
     pub finish_invocations: Option<usize>,
     pub rejected_feedback: Option<RejectedFeedback>,
 }
 
+impl StatementObservationResponse {
+    /// Only the management endpoint encodes a snapshot for the wire.
+    pub fn map_snapshot<S>(
+        self,
+        render: impl FnOnce(QueryLifecycleConvergenceSnapshot) -> S,
+    ) -> StatementObservationResponse<S> {
+        StatementObservationResponse {
+            schema_version: self.schema_version,
+            run_token: self.run_token,
+            work_id: self.work_id,
+            logical_execution_id: self.logical_execution_id,
+            execution_id: self.execution_id,
+            query_process_namespace: self.query_process_namespace,
+            query_local_sequence: self.query_local_sequence,
+            attempt_id: self.attempt_id,
+            snapshot: self.snapshot.map(render),
+            root_status: self.root_status,
+            finish_invocations: self.finish_invocations,
+            rejected_feedback: self.rejected_feedback,
+        }
+    }
+}
+
 /// Scalar facts copied only by the original attempt's root-status author.
 /// This value owns no execution, admission, result or cleanup authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StatementRootStatusObservation {
-    pub(crate) root: TaskIdentity,
-    pub(crate) installed: bool,
-    pub(crate) status_version: TaskStatusVersion,
+pub struct StatementRootStatusObservation {
+    pub root: TaskIdentity,
+    pub installed: bool,
+    pub status_version: TaskStatusVersion,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct StatementRootStatusResponse {
+pub struct StatementRootStatusResponse {
     pub execution_id: String,
     pub stage_id: u32,
     pub task_id: u32,
@@ -113,16 +136,16 @@ pub(crate) struct StatementRootStatusResponse {
 
 const MAX_STATEMENT_OBSERVERS: usize = 64;
 
-pub(crate) type StatementInputFreezer =
+pub type StatementInputFreezer =
     Arc<dyn Fn(&StatementInputNomination) -> Result<(), String> + Send + Sync>;
-pub(crate) type StatementNominationFreezer = Arc<
+pub type StatementNominationFreezer = Arc<
     dyn Fn(&StatementInputNomination, &StatementWorkNomination) -> Result<(), String> + Send + Sync,
 >;
 
 /// An observation capability only: neither its lifetime nor its contents
 /// control admission, execution, recovery, result visibility, or cleanup.
 #[derive(Clone, Debug)]
-pub(crate) struct StatementObservationHandle {
+pub struct StatementObservationHandle {
     run_token: String,
     generation: u64,
     owner: Option<Weak<StatementObservationOwner>>,
@@ -349,7 +372,7 @@ impl StatementObservers {
                 .transpose()?;
         let snapshot = run.snapshot.as_deref().map(|snapshot| {
             debug_assert_eq!(run.execution, Some(snapshot.execution_id));
-            crate::metrics::lifecycle_debug::lifecycle_convergence_debug_json(snapshot.clone())
+            snapshot.clone()
         });
         Ok(StatementObservationResponse {
             schema_version: 1,
@@ -408,7 +431,7 @@ impl StatementObservers {
 
 /// The role composition passes this owner explicitly to HTTP and statement callers.
 /// A closed session invalidates every old handle and releases the bounded journal.
-pub(crate) struct StatementObservationOwner {
+pub struct StatementObservationOwner {
     feedback_rejection_token: Option<String>,
     diagnostic_socket: Option<std::path::PathBuf>,
     authorization: DiagnosticAuthorization,
@@ -435,14 +458,14 @@ struct ObservationGrant {
     bearer_secret: String,
 }
 impl StatementObservationOwner {
-    pub(crate) fn diagnostic_socket(&self) -> Result<&std::path::Path, String> {
+    pub fn diagnostic_socket(&self) -> Result<&std::path::Path, String> {
         self.diagnostic_socket
             .as_deref()
             .ok_or_else(|| "statement observation requires a private socket".into())
     }
 
-    pub(crate) const DOMAIN: &'static str = "statement-observation";
-    pub(crate) fn from_grants(grants: Vec<GrantHandle>) -> Result<Option<Arc<Self>>, String> {
+    pub const DOMAIN: &'static str = "statement-observation";
+    pub fn from_grants(grants: Vec<GrantHandle>) -> Result<Option<Arc<Self>>, String> {
         if grants.is_empty() {
             return Ok(None);
         }
@@ -482,7 +505,7 @@ impl StatementObservationOwner {
             state: Mutex::new(StatementObservers::default()),
         })))
     }
-    pub(crate) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.cancellation.is_active()
     }
     fn active(&self, state: &mut StatementObservers) -> bool {
@@ -493,13 +516,13 @@ impl StatementObservationOwner {
             false
         }
     }
-    pub(crate) fn authorize(&self, header: Option<&str>) -> bool {
+    pub fn authorize(&self, header: Option<&str>) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
         self.active(&mut state) && self.authorization.authorized(header)
     }
-    pub(crate) fn arm(&self, request: StatementObservationArmRequest) -> Result<(), String> {
+    pub fn arm(&self, request: StatementObservationArmRequest) -> Result<(), String> {
         let mut state = self
             .state
             .lock()
@@ -545,7 +568,7 @@ impl StatementObservationOwner {
 
     /// Resolve only the originally armed query. Registration calls this before
     /// returning its SessionToken, so no statement exists when input is frozen.
-    pub(crate) fn on_client_statement_session_registered(
+    pub fn on_client_statement_session_registered(
         &self,
         query: &ClientQueryId,
         session: SessionToken,
@@ -570,7 +593,7 @@ impl StatementObservationOwner {
         }
     }
 
-    pub(crate) fn peek(&self, token: &str) -> Result<StatementObservationResponse, String> {
+    pub fn peek(&self, token: &str) -> Result<StatementObservationResponse, String> {
         let mut state = self
             .state
             .lock()
@@ -580,7 +603,7 @@ impl StatementObservationOwner {
         }
         state.response(token)
     }
-    pub(crate) fn drain(&self, token: &str) -> Result<StatementObservationResponse, String> {
+    pub fn drain(&self, token: &str) -> Result<StatementObservationResponse, String> {
         let mut state = self
             .state
             .lock()
@@ -590,7 +613,7 @@ impl StatementObservationOwner {
         }
         state.drain(token)
     }
-    pub(crate) fn install_work_holds(
+    pub fn install_work_holds(
         &self,
         holds: novarocks_dev_controls::statement_work::StatementWorkHolds,
     ) -> Result<(), String> {
@@ -599,15 +622,12 @@ impl StatementObservationOwner {
             .map_err(|_| "Statement work holds already installed".into())
     }
 
-    pub(crate) fn install_input_freezer(
-        &self,
-        freezer: StatementInputFreezer,
-    ) -> Result<(), String> {
+    pub fn install_input_freezer(&self, freezer: StatementInputFreezer) -> Result<(), String> {
         self.input_freezer
             .set(freezer)
             .map_err(|_| "statement input freezer was already installed".into())
     }
-    pub(crate) fn install_nomination_freezer(
+    pub fn install_nomination_freezer(
         &self,
         freezer: StatementNominationFreezer,
     ) -> Result<(), String> {
@@ -615,7 +635,7 @@ impl StatementObservationOwner {
             .set(freezer)
             .map_err(|_| "statement nomination freezer was already installed".to_owned())
     }
-    pub(crate) fn bind_statement(
+    pub fn bind_statement(
         self: &Arc<Self>,
         statement: StatementToken,
         sql: &str,
@@ -672,7 +692,7 @@ impl StatementObservationOwner {
     }
     /// Borrow only the existing journal entry named by the complete nomination.
     /// The role's grant and active journal remain the observation authority.
-    pub(crate) fn observation_for_nomination(
+    pub fn observation_for_nomination(
         self: &Arc<Self>,
         nomination: &StatementWorkNomination,
     ) -> Option<StatementObservationHandle> {
@@ -698,7 +718,7 @@ impl StatementObservationOwner {
         }
     }
 
-    pub(crate) fn bound_statement(
+    pub fn bound_statement(
         self: &Arc<Self>,
         statement: StatementToken,
     ) -> Option<StatementObservationHandle> {
@@ -712,7 +732,7 @@ impl StatementObservationOwner {
     }
     /// Resolve the existing journal generation only after its exact attempt
     /// binding. The returned handle keeps the same weak owner and no grant.
-    pub(crate) fn observed_memory_queries(&self) -> std::collections::BTreeSet<QueryId> {
+    pub fn observed_memory_queries(&self) -> std::collections::BTreeSet<QueryId> {
         let Ok(mut state) = self.state.lock() else {
             return Default::default();
         };
@@ -729,10 +749,7 @@ impl StatementObservationOwner {
 
     /// The memory registry may expose an installed computation before
     /// attempt preparation publishes the first QueryExecutionId.
-    pub(crate) fn memory_probe_statements(
-        &self,
-        participants: &[String],
-    ) -> Option<Vec<StatementToken>> {
+    pub fn memory_probe_statements(&self, participants: &[String]) -> Option<Vec<StatementToken>> {
         let mut state = self.state.lock().ok()?;
         if !self.active(&mut state) {
             return None;
@@ -751,7 +768,7 @@ impl StatementObservationOwner {
         )
     }
 
-    pub(crate) fn root_observer_for_execution(
+    pub fn root_observer_for_execution(
         self: &Arc<Self>,
         execution: QueryExecutionId,
     ) -> Option<StatementObservationHandle> {
@@ -764,24 +781,24 @@ impl StatementObservationOwner {
         Some(handle)
     }
 
-    pub(crate) fn publish(&self, snapshot: &QueryLifecycleConvergenceSnapshot) {
+    pub fn publish(&self, snapshot: &QueryLifecycleConvergenceSnapshot) {
         if let Ok(mut state) = self.state.lock()
             && self.active(&mut state)
         {
             state.publish(snapshot);
         }
     }
-    pub(crate) fn close_observation(&self) {
+    pub fn close_observation(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.runs.clear();
         }
     }
 }
 mod usage;
-pub(crate) use usage::UsageObservation;
+pub use usage::UsageObservation;
 
 impl StatementObservationHandle {
-    pub(crate) fn selected_work_hold(
+    pub fn selected_work_hold(
         &self,
     ) -> Option<novarocks_dev_controls::statement_work::StatementWorkHold> {
         self.owner
@@ -792,7 +809,7 @@ impl StatementObservationHandle {
             .select(&self.nomination()?)
     }
 
-    pub(crate) fn nomination(
+    pub fn nomination(
         &self,
     ) -> Option<novarocks_dev_controls::target_binding::StatementWorkNomination> {
         self.nomination_for_observed_execution(None)
@@ -800,7 +817,7 @@ impl StatementObservationHandle {
 
     /// Refine statement evidence through the existing journal's exact binding.
     /// Other logical work and superseded attempts keep executing unobserved.
-    pub(crate) fn nomination_for_exact_execution(
+    pub fn nomination_for_exact_execution(
         &self,
         execution: QueryExecutionId,
     ) -> Option<novarocks_dev_controls::target_binding::StatementWorkNomination> {
@@ -836,7 +853,7 @@ impl StatementObservationHandle {
     }
 
     /// A nomination is observation identity only, never injection authority.
-    pub(crate) fn statement_target(&self) -> Option<(String, StatementToken)> {
+    pub fn statement_target(&self) -> Option<(String, StatementToken)> {
         let owner = self.owner.as_ref()?.upgrade()?;
         let mut state = owner.state.lock().ok()?;
         if !owner.active(&mut state) {
@@ -845,7 +862,7 @@ impl StatementObservationHandle {
         let run = state.run_mut(self)?;
         Some((self.run_token.clone(), run.statement?))
     }
-    pub(crate) fn publish_root_status(&self, fact: StatementRootStatusObservation) {
+    pub fn publish_root_status(&self, fact: StatementRootStatusObservation) {
         let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
             return;
         };
@@ -859,7 +876,7 @@ impl StatementObservationHandle {
     /// Called by the original MV Action only after its complete retirement poll.
     /// The root identity is copied from the original status author for this
     /// authenticated statement and exact bound attempt.
-    pub(crate) fn observe_mv_action_actual_exit(
+    pub fn observe_mv_action_actual_exit(
         &self,
         external_effect: Option<StatementExternalEffectDisposition>,
     ) {
@@ -914,7 +931,7 @@ impl StatementObservationHandle {
         Some((query.clone(), run.statement?, fact))
     }
 
-    pub(crate) fn observe_root_delivery(&self, root: TaskIdentity, sequence: u64) {
+    pub fn observe_root_delivery(&self, root: TaskIdentity, sequence: u64) {
         if let Some((query, _, fact)) = self.exact_installed_root()
             && fact.root == root
         {
@@ -932,7 +949,7 @@ impl StatementObservationHandle {
         }
     }
 
-    pub(crate) fn observe_write_root_segment(
+    pub fn observe_write_root_segment(
         &self,
         execution: QueryExecutionId,
         sequence: u64,
@@ -954,7 +971,7 @@ impl StatementObservationHandle {
         }
     }
 
-    pub(crate) fn observe_write_fragment_arrival(
+    pub fn observe_write_fragment_arrival(
         &self,
         execution: QueryExecutionId,
         extent: (u64, usize),
@@ -982,7 +999,7 @@ impl StatementObservationHandle {
 
     /// Snapshot the already-applied Host observation at the first read call.
     /// An absent or foreign Installed observation remains absent in this fact.
-    pub(crate) fn observe_first_root_read(
+    pub fn observe_first_root_read(
         &self,
         request: &novarocks_execution_types::root_result::RootResultRead,
     ) {
@@ -1030,7 +1047,7 @@ impl StatementObservationHandle {
         );
     }
 
-    pub(crate) fn observe_feedback_rejection(&self, task: TaskIdentity, reason: FeedbackRejection) {
+    pub fn observe_feedback_rejection(&self, task: TaskIdentity, reason: FeedbackRejection) {
         let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
             return;
         };
@@ -1049,7 +1066,7 @@ impl StatementObservationHandle {
     }
 
     /// The bound statement copies the original write session's count at settlement.
-    pub(crate) fn observe_finish_invocations(&self, count: usize) {
+    pub fn observe_finish_invocations(&self, count: usize) {
         let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
             return;
         };
@@ -1062,7 +1079,7 @@ impl StatementObservationHandle {
         }
     }
 
-    pub(crate) fn bind_attempt(&self, execution: QueryExecutionId) {
+    pub fn bind_attempt(&self, execution: QueryExecutionId) {
         let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
             return;
         };
@@ -1103,6 +1120,131 @@ impl DiagnosticAuthorization {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+impl novarocks_coordination::runtime::ports::MemoryObserver for StatementObservationOwner {
+    fn observe(&self, facts: &novarocks_logical_execution::facts::LogicalFacts<'_>) {
+        if self.observed_memory_queries().contains(&facts.identity()) {
+            observe_conclusion(facts);
+        }
+    }
+}
+
+use serde_json::{Value, json};
+/// Observe the original Core choice once, after withdrawal. A Root request
+/// and a missing cluster reason cannot identify the chosen failure.
+#[cfg(novarocks_dev_controls)]
+fn observe_conclusion(facts: &novarocks_logical_execution::facts::LogicalFacts<'_>) {
+    let query = facts.identity();
+    let (conclusion, failure) = match facts.conclusion() {
+        Some(choice) => (format!("{choice:?}"), facts.failure()),
+        None => ("Supervised".to_owned(), facts.supervision_failure()),
+    };
+    let body = json!({
+        "id": [query.high(), query.low()], "generation": facts.actor().get(),
+        "conclusion": conclusion,
+        "error_kind": failure.map(|error| format!("{:?}", error.kind())),
+        "failure": failure.and_then(|error| error.execution_failure()).map(failure_evidence),
+    });
+    tracing::info!(evidence_hex=%hex::encode(body.to_string()),"{}",novarocks_observation_markers::CLUSTER_MEMORY_CONCLUSION);
+}
+
+#[cfg(novarocks_dev_controls)]
+fn failure_evidence(input: &novarocks_coordination_types::ExecutionFailureInput) -> Value {
+    use novarocks_coordination_types::ExecutionFailureSite;
+    use novarocks_execution_types::local_memory::{LocalMemoryLimitFacts, ProcessMemoryLimitFacts};
+
+    let fact = input.fact();
+    let reason = if let Some(cluster) = input.cluster_memory_failure() {
+        crate::lifecycle_diagnostics::cluster_memory_label(cluster)
+    } else if ProcessMemoryLimitFacts::from_failure(fact, input.detail().as_str()).is_some() {
+        "process"
+    } else if LocalMemoryLimitFacts::from_failure(fact, input.detail().as_str()).is_some() {
+        "query"
+    } else {
+        "other"
+    };
+    let mut value = json!({
+        "reason": reason, "class": format!("{:?}", fact.class()),
+        "domain": fact.reason().domain(), "code": fact.reason().code(),
+        "scope": fact.resource().and_then(|r| r.constraint_scope).map(|s| format!("{s:?}")),
+        "limit": fact.resource().and_then(|r| r.limit),
+        "live": fact.resource().and_then(|r| r.live),
+    });
+    if let ExecutionFailureSite::Task { identity, phase } = input.site() {
+        value["task"] = json!({
+            "process": identity.worker_process_id().to_string(),
+            "attempt": identity.query_execution_id().attempt_id().get(),
+            "stage": identity.stage_id().get(), "task": identity.task_id().get(),
+            "phase": format!("{phase:?}"),
+        });
+    }
+    value
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use novarocks_coordination_types::{
+        ClusterMemoryFailure, ExecutionFailureInput, ExecutionFailureSite,
+    };
+    #[test]
+    fn cluster_memory_observed_process_failure_requires_original_typed_facts() {
+        use novarocks_cluster_types::testkit::worker_process_id;
+        use novarocks_execution_types::{
+            AttemptId, QueryExecutionId, SafeDetail, StageId, TaskFailurePhase, TaskId,
+            TaskIdentity,
+            failure::{
+                FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
+                memory_reason,
+            },
+        };
+        let worker = worker_process_id();
+        let identity = TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(3, 5), AttemptId::new(2).unwrap()).unwrap(),
+            StageId::new(4).unwrap(),
+            TaskId::new(7).unwrap(),
+            worker,
+        );
+        for live in [Some(16), None] {
+            let fact = FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(ResourceFacts {
+                request_scope: None,
+                constraint_scope: Some(ResourceScope::Process),
+                dimension: ResourceDimension::Bytes,
+                requested: None,
+                required_growth: None,
+                limit: Some(16),
+                live,
+                committed: None,
+            });
+            let input = ExecutionFailureInput::new(
+                fact,
+                SafeDetail::truncating("diagnostic only"),
+                ExecutionFailureSite::Task {
+                    identity,
+                    phase: TaskFailurePhase::Execution,
+                },
+            );
+            assert_eq!(input.cluster_memory_failure(), None);
+            let projected = failure_evidence(&input);
+            assert_eq!(
+                projected["reason"],
+                if live.is_some() { "process" } else { "other" }
+            );
+            assert_eq!(
+                projected["task"],
+                json!({"process": worker.to_string(), "attempt":2,
+                "stage":4, "task":7, "phase":"Execution"})
+            );
+            assert_eq!(projected["live"], json!(live));
+        }
+        let pressure = ExecutionFailureInput::cluster_memory(ClusterMemoryFailure::Pressure);
+        assert_eq!(failure_evidence(&pressure)["reason"], "pressure");
+    }
+}
 #[cfg(test)]
 mod authorization_tests {
     use super::*;
@@ -1153,7 +1295,7 @@ mod authorization_tests {
                     sql_sha256: format!("{:x}", Sha256::digest(b"SELECT 1")),
                 },
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new((91_u64 << 32) | 1_u64)
+                    crate::session_control::ClientSessionKey::new((91_u64 << 32) | 1_u64)
                         .expect("nonzero fixture session"),
                 ),
             )
@@ -1173,7 +1315,7 @@ mod authorization_tests {
 #[cfg(test)]
 mod statement_observation_tests {
     use super::*;
-    use crate::query_execution::lifecycle_diagnostics::{
+    use crate::lifecycle_diagnostics::{
         RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
     };
     use novarocks_execution_types::AttemptId;
@@ -1193,7 +1335,7 @@ mod statement_observation_tests {
     fn statement(connection: u32, epoch: u64, generation: u64) -> StatementToken {
         StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
+                crate::session_control::ClientSessionKey::new(
                     (u64::from(connection) << 32) | epoch,
                 )
                 .unwrap(),
@@ -1367,7 +1509,7 @@ mod statement_observation_tests {
             .arm(
                 arm_request("selected", 7, "SELECT k FROM t"),
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(session_key)
+                    crate::session_control::ClientSessionKey::new(session_key)
                         .expect("nonzero fixture session"),
                 ),
             )
@@ -1433,7 +1575,7 @@ mod statement_observation_tests {
             .arm(
                 arm_request("selected", 7, "SELECT k FROM t"),
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 9_u64)
+                    crate::session_control::ClientSessionKey::new((7_u64 << 32) | 9_u64)
                         .expect("nonzero fixture session"),
                 ),
             )
@@ -1460,17 +1602,18 @@ mod statement_observation_tests {
         state.publish(&snapshot(replacement));
         let response = state.response("selected").unwrap();
         assert_eq!(response.execution_id.as_deref(), Some("-19:41:2"));
-        let wire = response.snapshot.unwrap();
-        assert_eq!(wire["execution_id"], "-19:41:2");
+        let snapshot = response.snapshot.unwrap();
+        assert_eq!(snapshot.execution_id, replacement);
+        let attribution = replacement.query_id().process_attribution().unwrap();
         assert_eq!(
-            wire["query_process_namespace"],
+            attribution.namespace().to_string(),
             response.query_process_namespace.unwrap()
         );
         assert_eq!(
-            wire["query_local_sequence"],
+            attribution.sequence().get(),
             response.query_local_sequence.unwrap()
         );
-        assert_eq!(wire["query_attempt_id"], response.attempt_id.unwrap());
+        assert_eq!(replacement.attempt_id().get(), response.attempt_id.unwrap());
     }
 
     #[test]
@@ -1481,7 +1624,7 @@ mod statement_observation_tests {
                 .arm(
                     arm_request("zero", 0, "SELECT 1"),
                     SessionToken::new(
-                        novarocks_query::session_control::ClientSessionKey::new(1_u64)
+                        crate::session_control::ClientSessionKey::new(1_u64)
                             .expect("nonzero fixture session")
                     )
                 )
@@ -1492,7 +1635,7 @@ mod statement_observation_tests {
                 .arm(
                     arm_request(&format!("run-{connection}"), connection, "SELECT 1"),
                     SessionToken::new(
-                        novarocks_query::session_control::ClientSessionKey::new(
+                        crate::session_control::ClientSessionKey::new(
                             (u64::from(connection) << 32) | 1,
                         )
                         .unwrap(),
@@ -1505,10 +1648,8 @@ mod statement_observation_tests {
                 .arm(
                     arm_request("run-1", 100, "SELECT 1"),
                     SessionToken::new(
-                        novarocks_query::session_control::ClientSessionKey::new(
-                            (100_u64 << 32) | 1_u64
-                        )
-                        .expect("nonzero fixture session")
+                        crate::session_control::ClientSessionKey::new((100_u64 << 32) | 1_u64)
+                            .expect("nonzero fixture session")
                     )
                 )
                 .is_err()
@@ -1518,10 +1659,8 @@ mod statement_observation_tests {
                 .arm(
                     arm_request("another", 1, "SELECT 1"),
                     SessionToken::new(
-                        novarocks_query::session_control::ClientSessionKey::new(
-                            (1_u64 << 32) | 1_u64
-                        )
-                        .expect("nonzero fixture session")
+                        crate::session_control::ClientSessionKey::new((1_u64 << 32) | 1_u64)
+                            .expect("nonzero fixture session")
                     )
                 )
                 .is_err()
@@ -1531,10 +1670,8 @@ mod statement_observation_tests {
                 .arm(
                     arm_request("overflow", 100, "SELECT 1"),
                     SessionToken::new(
-                        novarocks_query::session_control::ClientSessionKey::new(
-                            (100_u64 << 32) | 1_u64
-                        )
-                        .expect("nonzero fixture session")
+                        crate::session_control::ClientSessionKey::new((100_u64 << 32) | 1_u64)
+                            .expect("nonzero fixture session")
                     )
                 )
                 .is_err()
@@ -1556,7 +1693,7 @@ mod statement_observation_tests {
             .arm(
                 arm_request("run-1", 1, "SELECT 1"),
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new((1_u64 << 32) | 1_u64)
+                    crate::session_control::ClientSessionKey::new((1_u64 << 32) | 1_u64)
                         .expect("nonzero fixture session"),
                 ),
             )
@@ -1574,10 +1711,8 @@ mod statement_observation_tests {
                 .arm(
                     arm_request("exhausted", 1, "SELECT 1"),
                     SessionToken::new(
-                        novarocks_query::session_control::ClientSessionKey::new(
-                            (1_u64 << 32) | 1_u64
-                        )
-                        .expect("nonzero fixture session")
+                        crate::session_control::ClientSessionKey::new((1_u64 << 32) | 1_u64)
+                            .expect("nonzero fixture session")
                     )
                 )
                 .is_err()
@@ -1643,8 +1778,8 @@ mod session_owner_tests {
         )
         .unwrap()
         .unwrap();
-        let control = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
-        let service = novarocks_query::session_control::QueryControlService::new(control.clone());
+        let control = Arc::new(crate::query_control::QueryApplicationControl::default());
+        let service = crate::session_control::QueryControlService::new(control.clone());
         let weak = Arc::downgrade(&owner);
         control
             .install_client_statement_observer(Arc::new(move |query, session| {
@@ -1667,13 +1802,10 @@ mod session_owner_tests {
             })
             .unwrap();
         let session = service
-            .register_session(
-                novarocks_query::session_control::SessionIdentity::client_statement(
-                    query,
-                    novarocks_query::identity::StatementIdentity::declared("observer-test")
-                        .unwrap(),
-                ),
-            )
+            .register_session(crate::session_control::SessionIdentity::client_statement(
+                query,
+                crate::identity::StatementIdentity::declared("observer-test").unwrap(),
+            ))
             .unwrap();
         let mut actual = service.begin_statement(session.token()).unwrap();
         let token = actual.token();
@@ -1701,7 +1833,7 @@ mod session_owner_tests {
     struct ObserverFixture {
         root: std::path::PathBuf,
         owner: Arc<StatementObservationOwner>,
-        service: novarocks_query::session_control::QueryControlService,
+        service: crate::session_control::QueryControlService,
         role: novarocks_dev_controls::liveness::RoleSessionOwner,
         runner: RunnerSession,
     }
@@ -1748,10 +1880,8 @@ mod session_owner_tests {
             )
             .unwrap()
             .unwrap();
-            let control =
-                Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
-            let service =
-                novarocks_query::session_control::QueryControlService::new(control.clone());
+            let control = Arc::new(crate::query_control::QueryApplicationControl::default());
+            let service = crate::session_control::QueryControlService::new(control.clone());
             let observer = Arc::downgrade(&owner);
             control
                 .install_client_statement_observer(Arc::new(move |query, session| {
@@ -1772,25 +1902,15 @@ mod session_owner_tests {
                 runner,
             }
         }
-        fn session(
-            &self,
-            query: &ClientQueryId,
-        ) -> novarocks_query::session_control::QuerySessionLease {
+        fn session(&self, query: &ClientQueryId) -> crate::session_control::QuerySessionLease {
             self.service
-                .register_session(
-                    novarocks_query::session_control::SessionIdentity::client_statement(
-                        query.clone(),
-                        novarocks_query::identity::StatementIdentity::declared("observer-only")
-                            .unwrap(),
-                    ),
-                )
+                .register_session(crate::session_control::SessionIdentity::client_statement(
+                    query.clone(),
+                    crate::identity::StatementIdentity::declared("observer-only").unwrap(),
+                ))
                 .unwrap()
         }
-        fn arm_session(
-            &self,
-            token: &str,
-            sql: &str,
-        ) -> novarocks_query::session_control::QuerySessionLease {
+        fn arm_session(&self, token: &str, sql: &str) -> crate::session_control::QuerySessionLease {
             let query = self.service.mint_client_query_id();
             self.owner.arm(client_arm(token, &query, sql)).unwrap();
             self.session(&query)
@@ -1848,25 +1968,19 @@ mod session_owner_tests {
         );
         let unrelated = fixture
             .service
-            .register_session(
-                novarocks_query::session_control::SessionIdentity::client_statement(
-                    fixture.service.mint_client_query_id(),
-                    novarocks_query::identity::StatementIdentity::declared("observer-only")
-                        .unwrap(),
-                ),
-            )
+            .register_session(crate::session_control::SessionIdentity::client_statement(
+                fixture.service.mint_client_query_id(),
+                crate::identity::StatementIdentity::declared("observer-only").unwrap(),
+            ))
             .unwrap();
         assert!(frozen.lock().unwrap().is_empty());
         drop(unrelated);
         let lease = fixture
             .service
-            .register_session(
-                novarocks_query::session_control::SessionIdentity::client_statement(
-                    query.clone(),
-                    novarocks_query::identity::StatementIdentity::declared("observer-only")
-                        .unwrap(),
-                ),
-            )
+            .register_session(crate::session_control::SessionIdentity::client_statement(
+                query.clone(),
+                crate::identity::StatementIdentity::declared("observer-only").unwrap(),
+            ))
             .unwrap();
         let inputs = frozen.lock().unwrap();
         assert_eq!(inputs.len(), 1);
@@ -1922,13 +2036,10 @@ mod session_owner_tests {
             .unwrap();
         let lease = fixture
             .service
-            .register_session(
-                novarocks_query::session_control::SessionIdentity::client_statement(
-                    query,
-                    novarocks_query::identity::StatementIdentity::declared("observer-only")
-                        .unwrap(),
-                ),
-            )
+            .register_session(crate::session_control::SessionIdentity::client_statement(
+                query,
+                crate::identity::StatementIdentity::declared("observer-only").unwrap(),
+            ))
             .unwrap();
         let mut statement = fixture.service.begin_statement(lease.token()).unwrap();
         assert!(
@@ -2028,7 +2139,7 @@ mod session_owner_tests {
             .unwrap()
         };
         let snapshot = |execution_id| {
-            use crate::query_execution::lifecycle_diagnostics::{
+            use crate::lifecycle_diagnostics::{
                 RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
             };
             QueryLifecycleConvergenceSnapshot {
@@ -2424,9 +2535,7 @@ mod session_owner_tests {
             novarocks_execution_types::AttemptId::new(1).unwrap(),
         )
         .unwrap();
-        let diagnostics =
-            crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics::default(
-            );
+        let diagnostics = crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics::default();
         assert!(diagnostics.root_observer_for_execution(execution).is_none());
         diagnostics.activate(&fixture.owner).unwrap();
         assert!(diagnostics.root_observer_for_execution(execution).is_none());
@@ -2495,9 +2604,7 @@ mod session_owner_tests {
 }
 
 #[cfg(novarocks_dev_controls)]
-impl novarocks_coordinator_rpc::task_result_transport::RootReadObserver
-    for StatementObservationHandle
-{
+impl novarocks_coordination::diagnostics::RootReadObserver for StatementObservationHandle {
     fn observe_first_root_read(
         &self,
         request: &novarocks_execution_types::root_result::RootResultRead,

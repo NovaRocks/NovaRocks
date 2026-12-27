@@ -197,11 +197,12 @@ impl CoordinatorQueryCompiler {
                     unreachable!("table_changes returned the same EXPLAIN state");
                 };
                 logical = prepared;
-                let session =
-                    match crate::query_execution::compiler::connector_session(connector_context) {
-                        Ok(session) => session,
-                        Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
-                    };
+                let session = match novarocks_query::preparation::request::connector_session(
+                    connector_context,
+                ) {
+                    Ok(session) => session,
+                    Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
+                };
                 let facts = match catalog.resolve_table_changes(session, &needs).await {
                     Ok(facts) => facts,
                     Err(error) => {
@@ -319,7 +320,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::connector_session(connector_context)
+                novarocks_query::preparation::request::connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
@@ -448,7 +449,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::connector_session(
+                novarocks_query::preparation::request::connector_session(
                     connector_planning_context.request(),
                 )
                 .map_err(CoordinatorQueryCompilerError::Engine)?,

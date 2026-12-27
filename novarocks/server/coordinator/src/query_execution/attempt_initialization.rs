@@ -24,7 +24,7 @@
 //! [`AttemptReady`] can hand the artifacts,
 //! source plan, and sealed credential leases to task-round construction.
 
-use novarocks_coordination::split::ScanNodeKey;
+use novarocks_coordination::split::{ScanNodeKey, assignment_targets};
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,14 +36,14 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_types::ConnectorReadBinding;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::failure::SharedFailureCause;
 use novarocks_query::preparation::artifact::FragmentId;
-use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::completion::QueryAttemptReservation;
 use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, RoundSplitAssignmentPlan, RoundSplitSourceRecipe, SourceCloseJob,
-    SourceClosing, assignment_targets,
+    SourceClosing,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::task_execution::blocking_io::{ConnectorBlockingIoError, ConnectorBlockingIoSupervisor};
@@ -882,7 +882,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
         if self.session.is_none() {
             self.session = Some(
-                crate::query_execution::compiler::connector_session(&self.connector_context)
+                novarocks_query::preparation::request::connector_session(&self.connector_context)
                     .map_err(failed)?,
             );
         }
@@ -1041,7 +1041,10 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 "attempt initializer cannot become ready with unopened split sources",
             ));
         }
-        let targets = assignment_targets(self.schedule.as_ref().unwrap(), &self.scan_keys);
+        let targets = assignment_targets(
+            self.schedule.as_ref().unwrap().fragment_placements(),
+            &self.scan_keys,
+        );
         for scan in self.sources.scans() {
             if targets.get(&scan).is_none_or(|targets| targets.is_empty()) {
                 return Err(failed(format!(

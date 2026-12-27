@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_physical_plan::wait_graph::{CycleWitness, OperatorRef, WaitGraph, WaitGraphError};
+use novarocks_physical_plan::wait_graph::{OperatorRef, WaitGraph, WaitGraphError};
 use novarocks_physical_plan::{
     FragmentId as PhysicalFragmentId, JoinDistribution, NodeId, NodeKind, PhysicalPlan,
     RuntimeFilter, RuntimeFilterId, RuntimeFilterProducerTarget as PhysicalProducerTarget,
@@ -31,69 +31,7 @@ use novarocks_physical_plan::{
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-#[derive(Clone, Debug)]
-pub enum AttemptRuntimeFilterLogicalDomainFacts {
-    Membership {
-        value_type: novarocks_physical_plan::ValueType,
-        null_semantics: AttemptRuntimeFilterNullSemantics,
-    },
-    Ordered {
-        keys: Vec<AttemptRuntimeFilterOrderKeyFacts>,
-        inclusive: bool,
-        comparator_digest: [u8; 32],
-    },
-}
-#[derive(Clone, Debug)]
-pub struct AttemptRuntimeFilterOrderKeyFacts {
-    pub value_type: novarocks_physical_plan::ValueType,
-    pub direction: AttemptRuntimeFilterSortDirection,
-    pub null_order: AttemptRuntimeFilterNullOrder,
-}
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptRuntimeFilterNullSemantics {
-    NeverMatches,
-    NullSafeEqual,
-}
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptRuntimeFilterSortDirection {
-    Ascending,
-    Descending,
-}
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptRuntimeFilterNullOrder {
-    First,
-    Last,
-}
-#[derive(Clone, Debug)]
-pub enum AttemptRuntimeFilterBindingRoleFacts {
-    Producer,
-    Consumer {
-        capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
-        activation: AttemptRuntimeFilterConsumerActivation,
-        #[cfg(test)]
-        target: AttemptRuntimeFilterConsumerTarget,
-        feedback_scan_type: Option<novarocks_physical_plan::ValueType>,
-    },
-}
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptRuntimeFilterArtifactCapability {
-    Membership,
-    OrderedRange,
-    EmptyDomain,
-}
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptRuntimeFilterConsumerActivation {
-    BlockingSnapshot,
-    NonBlockingLive(AttemptRuntimeFilterLateApplyGranularity),
-}
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptRuntimeFilterLateApplyGranularity {
-    Row,
-    Batch,
-    RowGroup,
-    Split,
-    File,
-}
+use novarocks_coordination::runtime_filter::facts::*;
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub enum AttemptRuntimeFilterConsumerTarget {
@@ -101,50 +39,11 @@ pub enum AttemptRuntimeFilterConsumerTarget {
     SourceBoundary,
 }
 
-#[derive(Clone, Debug)]
-pub struct AttemptRuntimeFilterChannelFacts {
-    pub channel_id: u32,
-    pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
-    pub producer_wait: RuntimeFilterProducerWait,
-    pub required_consumer_capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
-    pub policy: AttemptRuntimeFilterPolicyFacts,
-}
-/// How many of the filter's producer tasks one complete result needs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterProducerWait {
-    /// Every participant that hosts a producer task sees the whole build, so
-    /// each one completes the filter on its own.
-    AnyReplica,
-    /// Each producer task sees its own part, so all of them must finish.
-    AllTasks,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct AttemptRuntimeFilterPolicyFacts {
-    pub max_contribution_bytes: u64,
-    pub max_artifact_bytes: u64,
-}
-#[derive(Clone, Debug)]
-pub struct AttemptRuntimeFilterDeploymentBindingFacts {
-    pub binding_id: u32,
-    pub channel_id: u32,
-    pub fragment_id: u32,
-    pub node_id: i32,
-    pub role: AttemptRuntimeFilterBindingRoleFacts,
-    pub feedback_wait: Option<CoordinatorRuntimeFilterFeedbackWaitEligibility>,
-    pub content_demand: bool,
-    pub required_scope: bool,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CoordinatorRuntimeFilterFeedbackWaitEligibility {
-    Eligible,
-    IneligibleCycle { witness: Arc<CycleWitness> },
-}
-
 /// One plan's runtime filters, as the attempt that deploys them reads them.
 #[derive(Clone, Debug, Default)]
 pub struct AttemptRuntimeFilterFacts {
-    channels: Vec<AttemptRuntimeFilterChannelFacts>,
-    deployment_bindings: Vec<AttemptRuntimeFilterDeploymentBindingFacts>,
+    channels: Vec<RuntimeFilterChannelFacts>,
+    deployment_bindings: Vec<RuntimeFilterDeploymentBindingFacts>,
 }
 
 impl AttemptRuntimeFilterFacts {
@@ -166,7 +65,7 @@ impl AttemptRuntimeFilterFacts {
             let filter = &plan.runtime_filters()[&binding.filter];
             let role = match binding.role {
                 novarocks_physical_plan::RuntimeFilterBindingRole::Producer => {
-                    AttemptRuntimeFilterBindingRoleFacts::Producer
+                    RuntimeFilterBindingRoleFacts::Producer
                 }
                 novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) => {
                     let consumer = &filter.consumers[index];
@@ -206,7 +105,7 @@ impl AttemptRuntimeFilterFacts {
                     completed_consumer_role(consumer, scan_type)?
                 }
             };
-            deployment_bindings.push(AttemptRuntimeFilterDeploymentBindingFacts {
+            deployment_bindings.push(RuntimeFilterDeploymentBindingFacts {
                 binding_id: binding.binding_id.get(),
                 channel_id: filter.id.get(),
                 fragment_id: binding.fragment.get(),
@@ -236,16 +135,12 @@ impl AttemptRuntimeFilterFacts {
         })
     }
 
-    pub fn channels(&self) -> &[AttemptRuntimeFilterChannelFacts] {
+    pub fn channels(&self) -> &[RuntimeFilterChannelFacts] {
         &self.channels
     }
 
-    pub fn deployment_bindings(&self) -> &[AttemptRuntimeFilterDeploymentBindingFacts] {
+    pub fn deployment_bindings(&self) -> &[RuntimeFilterDeploymentBindingFacts] {
         &self.deployment_bindings
-    }
-
-    pub fn has_channels(&self) -> bool {
-        !self.channels.is_empty()
     }
 }
 
@@ -297,19 +192,19 @@ fn producer_wait(
 fn completed_channel(
     plan: &PhysicalPlan,
     filter: &RuntimeFilter,
-) -> Result<AttemptRuntimeFilterChannelFacts, String> {
-    use novarocks_physical_plan::{RuntimeFilterDomain, RuntimeFilterNullSemantics};
+) -> Result<RuntimeFilterChannelFacts, String> {
+    use novarocks_physical_plan::{
+        RuntimeFilterDomain, RuntimeFilterNullSemantics as PhysicalNullSemantics,
+    };
 
     let logical_domain = match &filter.domain {
         RuntimeFilterDomain::Membership { ty, null_semantics } => {
-            AttemptRuntimeFilterLogicalDomainFacts::Membership {
+            RuntimeFilterLogicalDomainFacts::Membership {
                 value_type: ty.clone(),
                 null_semantics: match null_semantics {
-                    RuntimeFilterNullSemantics::NeverMatches => {
-                        AttemptRuntimeFilterNullSemantics::NeverMatches
-                    }
-                    RuntimeFilterNullSemantics::NullSafeEqual => {
-                        AttemptRuntimeFilterNullSemantics::NullSafeEqual
+                    PhysicalNullSemantics::NeverMatches => RuntimeFilterNullSemantics::NeverMatches,
+                    PhysicalNullSemantics::NullSafeEqual => {
+                        RuntimeFilterNullSemantics::NullSafeEqual
                     }
                 },
             }
@@ -321,24 +216,22 @@ fn completed_channel(
                     filter.id.get()
                 )
             })?;
-            AttemptRuntimeFilterLogicalDomainFacts::Ordered {
-                keys: vec![AttemptRuntimeFilterOrderKeyFacts {
+            RuntimeFilterLogicalDomainFacts::Ordered {
+                keys: vec![RuntimeFilterOrderKeyFacts {
                     value_type: key.ty.clone(),
                     direction: match key.direction {
                         novarocks_physical_plan::SortDirection::Ascending => {
-                            AttemptRuntimeFilterSortDirection::Ascending
+                            RuntimeFilterSortDirection::Ascending
                         }
                         novarocks_physical_plan::SortDirection::Descending => {
-                            AttemptRuntimeFilterSortDirection::Descending
+                            RuntimeFilterSortDirection::Descending
                         }
                     },
                     null_order: match key.null_ordering {
                         novarocks_physical_plan::NullOrdering::First => {
-                            AttemptRuntimeFilterNullOrder::First
+                            RuntimeFilterNullOrder::First
                         }
-                        novarocks_physical_plan::NullOrdering::Last => {
-                            AttemptRuntimeFilterNullOrder::Last
-                        }
+                        novarocks_physical_plan::NullOrdering::Last => RuntimeFilterNullOrder::Last,
                     },
                 }],
                 inclusive: *inclusive,
@@ -346,12 +239,12 @@ fn completed_channel(
             }
         }
     };
-    Ok(AttemptRuntimeFilterChannelFacts {
+    Ok(RuntimeFilterChannelFacts {
         channel_id: filter.id.get(),
         logical_domain,
         producer_wait: producer_wait(plan, filter)?,
         required_consumer_capabilities: completed_consumer_capabilities(filter),
-        policy: AttemptRuntimeFilterPolicyFacts {
+        policy: RuntimeFilterPolicyFacts {
             max_contribution_bytes: filter.policy.max_contribution_bytes,
             max_artifact_bytes: filter.policy.max_artifact_bytes,
         },
@@ -359,9 +252,7 @@ fn completed_channel(
 }
 
 /// Every artifact capability some consumer of this filter needs, once each.
-fn completed_consumer_capabilities(
-    filter: &RuntimeFilter,
-) -> Vec<AttemptRuntimeFilterArtifactCapability> {
+fn completed_consumer_capabilities(filter: &RuntimeFilter) -> Vec<RuntimeFilterArtifactCapability> {
     use novarocks_physical_plan::RuntimeFilterArtifactCapability as Physical;
 
     let mut seen = [false; 3];
@@ -375,9 +266,9 @@ fn completed_consumer_capabilities(
         }
     }
     [
-        AttemptRuntimeFilterArtifactCapability::Membership,
-        AttemptRuntimeFilterArtifactCapability::OrderedRange,
-        AttemptRuntimeFilterArtifactCapability::EmptyDomain,
+        RuntimeFilterArtifactCapability::Membership,
+        RuntimeFilterArtifactCapability::OrderedRange,
+        RuntimeFilterArtifactCapability::EmptyDomain,
     ]
     .into_iter()
     .enumerate()
@@ -451,58 +342,46 @@ fn consumer_target_facts(
 fn completed_consumer_role(
     consumer: &novarocks_physical_plan::RuntimeFilterConsumer,
     scan_type: Option<&novarocks_physical_plan::ValueType>,
-) -> Result<AttemptRuntimeFilterBindingRoleFacts, String> {
+) -> Result<RuntimeFilterBindingRoleFacts, String> {
     use novarocks_physical_plan::{
         LateApplyGranularity, RuntimeFilterArtifactCapability as PhysicalCapability,
         RuntimeFilterConsumerActivation as PhysicalActivation,
     };
 
     let activation = match consumer.activation {
-        PhysicalActivation::BlockingSnapshot => {
-            AttemptRuntimeFilterConsumerActivation::BlockingSnapshot
-        }
+        PhysicalActivation::BlockingSnapshot => RuntimeFilterConsumerActivation::BlockingSnapshot,
         PhysicalActivation::NonBlockingLive { late_apply }
         | PhysicalActivation::StartUnfilteredThenApplyComplete { late_apply } => {
-            AttemptRuntimeFilterConsumerActivation::NonBlockingLive(match late_apply {
-                LateApplyGranularity::Row => AttemptRuntimeFilterLateApplyGranularity::Row,
-                LateApplyGranularity::Batch => AttemptRuntimeFilterLateApplyGranularity::Batch,
-                LateApplyGranularity::RowGroup => {
-                    AttemptRuntimeFilterLateApplyGranularity::RowGroup
-                }
-                LateApplyGranularity::Split => AttemptRuntimeFilterLateApplyGranularity::Split,
-                LateApplyGranularity::File => AttemptRuntimeFilterLateApplyGranularity::File,
+            RuntimeFilterConsumerActivation::NonBlockingLive(match late_apply {
+                LateApplyGranularity::Row => RuntimeFilterLateApplyGranularity::Row,
+                LateApplyGranularity::Batch => RuntimeFilterLateApplyGranularity::Batch,
+                LateApplyGranularity::RowGroup => RuntimeFilterLateApplyGranularity::RowGroup,
+                LateApplyGranularity::Split => RuntimeFilterLateApplyGranularity::Split,
+                LateApplyGranularity::File => RuntimeFilterLateApplyGranularity::File,
             })
         }
     };
     validate_consumer_target(consumer, scan_type)?;
-    #[cfg(test)]
-    let target = consumer_target_facts(consumer);
-    Ok(AttemptRuntimeFilterBindingRoleFacts::Consumer {
+
+    Ok(RuntimeFilterBindingRoleFacts::Consumer {
         capabilities: consumer
             .capabilities
             .iter()
             .map(|capability| match capability {
-                PhysicalCapability::Membership => {
-                    AttemptRuntimeFilterArtifactCapability::Membership
-                }
-                PhysicalCapability::OrderedRange => {
-                    AttemptRuntimeFilterArtifactCapability::OrderedRange
-                }
-                PhysicalCapability::EmptyDomain => {
-                    AttemptRuntimeFilterArtifactCapability::EmptyDomain
-                }
+                PhysicalCapability::Membership => RuntimeFilterArtifactCapability::Membership,
+                PhysicalCapability::OrderedRange => RuntimeFilterArtifactCapability::OrderedRange,
+                PhysicalCapability::EmptyDomain => RuntimeFilterArtifactCapability::EmptyDomain,
             })
             .collect(),
         activation,
-        #[cfg(test)]
-        target,
+
         feedback_scan_type: scan_type.cloned(),
     })
 }
 
 fn seal_split_feedback_waits(
     plan: &PhysicalPlan,
-    bindings: &mut [AttemptRuntimeFilterDeploymentBindingFacts],
+    bindings: &mut [RuntimeFilterDeploymentBindingFacts],
     control: &dyn PureCompileControl,
 ) -> Result<(), PhysicalEncodeError> {
     if bindings.is_empty() {
@@ -515,7 +394,7 @@ fn seal_split_feedback_waits(
 
 fn seal_split_feedback_waits_observed(
     plan: &PhysicalPlan,
-    bindings: &mut [AttemptRuntimeFilterDeploymentBindingFacts],
+    bindings: &mut [RuntimeFilterDeploymentBindingFacts],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PhysicalEncodeError> {
     use novarocks_physical_plan::RuntimeFilterDomain;
@@ -528,7 +407,7 @@ fn seal_split_feedback_waits_observed(
             binding.feedback_wait = Some(CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible);
             continue;
         }
-        if matches!(&binding.role, AttemptRuntimeFilterBindingRoleFacts::Consumer {
+        if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
             feedback_scan_type: Some(ty), ..
         } if ty.value_type().temporal().is_none())
         {
@@ -548,7 +427,7 @@ fn seal_split_feedback_waits_observed(
         let mut supported = true;
         for binding in &scans {
             work.step()?;
-            if matches!(&binding.role, AttemptRuntimeFilterBindingRoleFacts::Consumer {
+            if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
                 feedback_scan_type: Some(ty), ..
             } if !feedback_value_type_supported(ty.data_type()))
             {
@@ -604,27 +483,6 @@ fn wait_graph_error(error: WaitGraphError) -> PhysicalEncodeError {
     }
 }
 
-pub fn feedback_value_type_supported(value: &arrow::datatypes::DataType) -> bool {
-    use arrow::datatypes::DataType;
-
-    matches!(
-        value,
-        DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::Date32
-            | DataType::Decimal128(_, _)
-            | DataType::FixedSizeBinary(_)
-            | DataType::Timestamp(_, _)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::DataType;
@@ -653,16 +511,14 @@ mod tests {
             target: novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey,
         };
         let role = completed_consumer_role(&consumer, None).expect("a probe key names its input");
-        let AttemptRuntimeFilterBindingRoleFacts::Consumer {
-            target,
-            feedback_scan_type,
-            ..
+        let RuntimeFilterBindingRoleFacts::Consumer {
+            feedback_scan_type, ..
         } = role
         else {
             panic!("a consumer binding has a consumer role");
         };
         assert!(matches!(
-            target,
+            consumer_target_facts(&consumer),
             AttemptRuntimeFilterConsumerTarget::DirectInput { input_ordinal: 0 }
         ));
         assert!(feedback_scan_type.is_none());
@@ -685,16 +541,14 @@ mod tests {
         };
         let ty = novarocks_physical_plan::ValueType::new(DataType::Int32, true);
         let role = completed_consumer_role(&consumer, Some(&ty)).expect("scan type is pinned");
-        let AttemptRuntimeFilterBindingRoleFacts::Consumer {
-            target,
-            feedback_scan_type,
-            ..
+        let RuntimeFilterBindingRoleFacts::Consumer {
+            feedback_scan_type, ..
         } = role
         else {
             panic!("a consumer binding has a consumer role");
         };
         assert!(matches!(
-            target,
+            consumer_target_facts(&consumer),
             AttemptRuntimeFilterConsumerTarget::SourceBoundary
         ));
         assert_eq!(feedback_scan_type, Some(ty));

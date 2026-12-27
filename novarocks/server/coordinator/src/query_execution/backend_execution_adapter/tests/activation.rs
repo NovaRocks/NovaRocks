@@ -18,11 +18,16 @@
 //! Exercise the actual activation job with two admitted Roots. These tests
 //! need the private handoff so they can hold a dispatcher thread or stop the
 //! receiver immediately before installation, independently of the writer.
-use super::super::{
-    activation_cpu::{ActivationWork, ComputedActivation},
-    child_tests,
-};
+use super::super::child_tests;
 use super::{CancellationReason, governed_cancellation};
+use novarocks_coordinator_rpc::creation_header::RpcActivationEncoding;
+use novarocks_query::preparation::activation::ActivationProbe;
+type ActivationWork =
+    novarocks_query::preparation::activation::ActivationWork<RpcActivationEncoding>;
+type ComputedActivation = novarocks_query::preparation::activation::ComputedActivation<
+    novarocks_proto::novarocks::RuntimeFilterContribution,
+>;
+
 use crate::{
     fixtures::{
         recipe::HoldGate,
@@ -34,7 +39,6 @@ use crate::{
     rpc::data_runtime::CoordinatorDataRuntime,
     task_execution::{
         creation::tests::{deployment_freezes_on_this_thread, pause_next_price},
-        manifest_projection::AttemptManifestProjection,
         tests::activation_manifest,
     },
 };
@@ -102,29 +106,33 @@ impl Probe {
             self.gate.wait();
         }
     }
-
-    pub(in crate::query_execution::backend_execution_adapter) fn published(&self) {
+}
+impl ActivationProbe for Probe {
+    fn published(&self) {
         self.visit(Pause::Published);
     }
 
-    pub(in crate::query_execution::backend_execution_adapter) fn mapping(&self) {
+    fn mapping(&self) {
         self.visit(Pause::Mapping);
     }
 
-    pub(in crate::query_execution::backend_execution_adapter) fn graph(&self) {
+    fn graph(&self) {
         self.visit(Pause::Graph);
         if self.at == Pause::Price {
             pause_next_price(self.gate.clone());
         }
     }
 
-    pub(in crate::query_execution::backend_execution_adapter) async fn before_install(&self) {
-        if self.at == Pause::Install {
-            self.received.notify_one();
-            self.resume.notified().await;
-        }
+    fn before_install(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if self.at == Pause::Install {
+                self.received.notify_one();
+                self.resume.notified().await;
+            }
+        })
     }
-
+}
+impl Probe {
     async fn entered(&self) {
         if self.at == Pause::Install {
             self.received.notified().await;
@@ -150,6 +158,7 @@ fn work(
         manifest.root().worker_process_id(),
     );
     let work = ActivationWork {
+        encoding: RpcActivationEncoding,
         scheduled: ScheduleBoundDistributedQuery::protocol_fixture(&manifest),
         catalog_mode: CatalogManagementMode::Static,
         manifest,
@@ -168,7 +177,7 @@ fn work(
         wait_caps: OperationWaitCaps::DEFAULT,
         query_deadline: None,
         statement_detail_nodes: None,
-        probe,
+        probe: probe.map(|probe| probe as Arc<dyn ActivationProbe>),
     };
     (work, feedback)
 }
@@ -489,3 +498,5 @@ async fn cancellation_before_submission_and_dispatch_refusals_preserve_the_origi
 use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 
 use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+
+use novarocks_query::preparation::manifest_projection::AttemptManifestProjection;

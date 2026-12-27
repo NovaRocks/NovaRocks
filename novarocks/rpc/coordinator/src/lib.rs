@@ -132,3 +132,5 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 pub mod query_options;
 pub mod split;
+
+pub mod runtime_filter;

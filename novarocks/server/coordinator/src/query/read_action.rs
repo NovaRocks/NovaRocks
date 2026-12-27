@@ -71,7 +71,8 @@ pub(super) struct ReadPreparationInput {
     pub(super) planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     pub(super) io: Arc<ReadMetadataIoSource>,
     #[cfg(novarocks_dev_controls)]
-    pub(super) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    pub(super) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
     pub(super) statement_token: StatementToken,
 }
@@ -464,7 +465,7 @@ struct ReadStatementAction {
     result_transferred: bool,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 impl ReadStatementAction {
     fn poll_read(

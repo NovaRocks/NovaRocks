@@ -49,7 +49,7 @@ pub(super) fn prepare(
     started: std::time::SystemTime,
     constants: &mut dyn DdlPropertyConstantPort,
     #[cfg(novarocks_dev_controls)] observation: Option<
-        crate::preparation_diagnostics::StatementObservationHandle,
+        novarocks_query::preparation_diagnostics::StatementObservationHandle,
     >,
 ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
     let session = request.session();
@@ -77,7 +77,7 @@ pub(super) fn prepare(
     };
     let activity = mv.begin_maintenance()?;
     let pin = planning.clone();
-    let context = crate::connector::context_for_planning_pin_typed(
+    let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
         &planning,
         command.connector_context().clone(),
     )
@@ -118,7 +118,7 @@ struct Action {
     planning: ConnectorControlPlanningPin,
     family: ClientPresentationFamily,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     resolve: Option<Observation<OwnedStorage>>,
     storage: Option<OwnedStorage>,
     recheck: Option<Observation<StorageCheck>>,

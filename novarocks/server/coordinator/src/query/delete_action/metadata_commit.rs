@@ -208,9 +208,11 @@ impl DeleteCommitInput {
         }
         .map_err(|error| crate::query::internal_error(error.to_string()))?;
         result.map_err(|error| {
-            error.attach_external_effect_disposition(crate::query::external_effect_from_lake(
-                terminal.disposition(),
-            ))
+            error.attach_external_effect_disposition(
+                novarocks_query::preparation::request::external_effect_from_lake(
+                    terminal.disposition(),
+                ),
+            )
         })
     }
 }

@@ -256,7 +256,7 @@ impl SourceFixture {
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
             None,
             self.control_host(),
-            Arc::new(crate::connector::UnifiedStatisticsResolver::default()),
+            Arc::new(novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver::default()),
             index,
             self.clone(),
             executors.dispatcher(),

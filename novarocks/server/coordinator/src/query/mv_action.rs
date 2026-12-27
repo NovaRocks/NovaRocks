@@ -307,7 +307,7 @@ struct MvCommandOriginal {
     refresh_rows: Option<u64>,
     refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
-    exit_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    exit_observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 pub(crate) fn prepare(

@@ -326,7 +326,7 @@ pub(crate) struct StatementComputation<A: StatementComputationAssembly> {
     worker_wait: Option<WorkerWait>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 impl<A: StatementComputationAssembly> StatementComputation<A> {
     pub(crate) fn poll_supervision_failure(
@@ -345,7 +345,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         workers: Arc<StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
         #[cfg(novarocks_dev_controls)] observation: Option<
-            crate::preparation_diagnostics::StatementObservationHandle,
+            novarocks_query::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Self {
         Self {
@@ -832,7 +832,7 @@ mod tests {
         fn resolve_statement_observation(
             &self,
             _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-        ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
+        ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
             panic!("this fixture cannot resolve a Statement execution observation")
         }
 
@@ -844,7 +844,7 @@ mod tests {
             _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
             _: &mut OriginalComputationStart,
             #[cfg(novarocks_dev_controls)] _: Option<
-                crate::preparation_diagnostics::StatementObservationHandle,
+                novarocks_query::preparation_diagnostics::StatementObservationHandle,
             >,
         ) -> Result<(), QueryExecutionError> {
             panic!("the CPU-exit fixture cannot start a distributed read")
@@ -860,7 +860,7 @@ mod tests {
             _: &Arc<MetadataIoAdmission>,
             _: &mut OriginalComputationStart,
             #[cfg(novarocks_dev_controls)] _: Option<
-                crate::preparation_diagnostics::StatementObservationHandle,
+                novarocks_query::preparation_diagnostics::StatementObservationHandle,
             >,
         ) -> Result<(), QueryExecutionError> {
             panic!("Local EXPLAIN cannot start backend work")

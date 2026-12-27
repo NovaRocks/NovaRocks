@@ -59,9 +59,9 @@ impl DeferredScopeBinding {
 
 use novarocks_coordination::split::ScanNodeKey;
 
-use super::declaration::CoordinatorRuntimeFilterFeedbackDeclaration;
+use novarocks_coordination::runtime_filter::declaration::CoordinatorRuntimeFilterFeedbackDeclaration;
 
-use crate::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+use novarocks_coordination::runtime_filter::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
 mod required_scope;
 use required_scope::{RequiredScopeFeedback, decode_presence};
 
@@ -771,11 +771,11 @@ mod tests {
     use novarocks_execution_types::QueryId;
     use novarocks_execution_types::filter_domain::ValueDomainDelta;
 
-    use super::super::declaration::{
+    use super::*;
+    use novarocks_coordination::runtime_filter::declaration::{
         CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackPublisherOwner,
         CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
     };
-    use super::*;
 
     fn execution_id() -> QueryExecutionId {
         QueryExecutionId::new(

@@ -555,9 +555,11 @@ pub(crate) fn execute_drop_table_statement(
     let lease = exact_lease
         .derive_mutation_lease()
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-    let connector_context =
-        crate::connector::context_for_planning_pin_typed(&exact_lease, connector_context.clone())
-            .map_err(crate::connector::mutation::command_error_from_connector)?;
+    let connector_context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+        &exact_lease,
+        connector_context.clone(),
+    )
+    .map_err(crate::connector::mutation::command_error_from_connector)?;
     let catalog_name = exact_lease.binding().descriptor().catalog_name.clone();
     match crate::connector::mutation::resolve_catalog_mutation_with_lease(
         &lease,
@@ -670,7 +672,10 @@ fn external_view_kind(
             namespace: Arc::from(target.namespace.as_str()),
             view: Arc::from(target.table.as_str()),
         },
-        context: crate::connector::context_for_planning_pin(lease, connector_context.clone())?,
+        context: novarocks_query::preparation::request::context_for_planning_pin(
+            lease,
+            connector_context.clone(),
+        )?,
     }) {
         Err(error)
             if matches!(

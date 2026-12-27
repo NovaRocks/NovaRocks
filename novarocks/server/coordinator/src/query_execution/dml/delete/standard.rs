@@ -35,11 +35,11 @@ use crate::catalog_application::resolver::{ResolvedTableTarget, resolve_existing
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::query_execution::planning::write_sink::{
-    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
-};
 use arrow::datatypes::{DataType, TimeUnit};
 use chrono::NaiveDateTime;
+use novarocks_query::preparation::write_sink::{
+    admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
+};
 use novarocks_sql_parser::ast::{Expr, FunctionCall, LiteralKind, Predicate, Query, UnaryOperator};
 
 use super::PreparedPredicateDelete;

@@ -61,9 +61,6 @@ use crate::query_execution::backend_execution_adapter::{
     CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
     CoordinatorLogicalExecutionBackendPort,
 };
-use crate::query_execution::lifecycle_diagnostics::{
-    CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
-};
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
@@ -78,6 +75,9 @@ use novarocks_catalog::{
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
 use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
+use novarocks_query::lifecycle_diagnostics::{
+    CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
+};
 use novarocks_rpc_trust::RpcClientTransport;
 
 const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);

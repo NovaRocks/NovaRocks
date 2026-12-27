@@ -462,7 +462,7 @@ pub(crate) async fn prepare_original_cohort_in(
         connector,
         completion,
         scope,
-        crate::query_execution::compiler::connector_session(&engine.connector_context)?,
+        novarocks_query::preparation::request::connector_session(&engine.connector_context)?,
         Arc::clone(engine.execution.session_property_inputs()),
     )?;
     custody.sink = Some(ReadAccessSink::new());

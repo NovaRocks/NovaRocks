@@ -449,6 +449,10 @@ impl ControlRpc {
 
 #[cfg(novarocks_dev_controls)]
 impl novarocks_coordination::runtime::ports::ControlObserver for ControlRpc {
+    fn terminal_split_progress(&self, status: &novarocks_execution_types::TaskStatus) {
+        self.terminal_split_progress(status)
+    }
+
     fn panic_after_acceptance(&self, observation: &novarocks_attempt::input::OperationObservation) {
         self.panic_after_acceptance(observation)
     }

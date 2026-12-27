@@ -264,7 +264,7 @@ impl Fixture {
         );
         drop(source);
         let query_cancellation = owner.query_cancellation();
-        let connector_context = crate::connector::statement_request_context(
+        let connector_context = novarocks_query::preparation::request::statement_request_context(
             query_cancellation.clone(),
             novarocks_connector_types::OperationIdentity::Statement(identity.effective.clone()),
         )

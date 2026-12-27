@@ -54,6 +54,46 @@ impl fmt::Display for DynamicFilterReadError {
     }
 }
 
+/// What one dynamic filter read answered.
+///
+/// A version of `None` is the settled "nothing to fetch": either the task has
+/// advertised nothing at all, or it went terminal and no longer retains the
+/// payload it advertised. Both are answers, not failures -- the split source's
+/// own wait cap degrades to unpruned enumeration -- so neither is an error
+/// here.
+#[derive(Clone, Debug)]
+pub struct FilterRead {
+    version: Option<DomainVersion>,
+    feedback: Vec<novarocks_execution_types::filter_feedback::TaskRuntimeFilterFeedback>,
+}
+
+impl FilterRead {
+    pub fn new(
+        version: Option<DomainVersion>,
+        feedback: Vec<novarocks_execution_types::filter_feedback::TaskRuntimeFilterFeedback>,
+    ) -> Self {
+        Self { version, feedback }
+    }
+    pub const fn version(&self) -> Option<DomainVersion> {
+        self.version
+    }
+
+    pub fn feedback(
+        &self,
+    ) -> &[novarocks_execution_types::filter_feedback::TaskRuntimeFilterFeedback] {
+        &self.feedback
+    }
+}
+
+pub trait FilterReadPort: Send + Sync + 'static {
+    fn dynamic_filters_async(
+        &self,
+        operation: TaskOperationId,
+        identity: TaskIdentity,
+        acknowledged: Option<DomainVersion>,
+    ) -> futures::future::BoxFuture<'_, Result<FilterRead, DynamicFilterReadError>>;
+}
+
 /// One binding to the feedback used to open this execution's scan sources.
 pub trait FilterOwner: Send + Sync + 'static {
     type Read: Send;

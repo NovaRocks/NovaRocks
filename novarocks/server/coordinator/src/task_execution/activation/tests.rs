@@ -164,16 +164,16 @@ async fn release_panic_leaves_remaining_originals_after_the_exit_error() {
 
 #[test]
 fn declining_detail_retention_preserves_the_original_usage_binding() {
-    use crate::query_execution::logical_execution::{
-        OriginalComputationStart, StatementExecutionProjection,
-    };
+    use crate::query_execution::logical_execution::OriginalComputationStart;
     use crate::task_execution::{
-        manifest_projection::ManifestAttemptInputs,
         statement::tests::fixtures::with_statement_owner, tests::unstarted_chain_graph,
     };
     use novarocks_coordination::PlanSeal;
     use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
     use novarocks_physical_plan::PlanVersionId;
+    use novarocks_query::preparation::manifest_projection::{
+        ManifestAttemptInputs, StatementExecutionProjection,
+    };
 
     let graph = unstarted_chain_graph();
     let root = graph.root_identity();

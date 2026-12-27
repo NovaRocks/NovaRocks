@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+use super::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
 
-use crate::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use super::DeploymentError;
+use crate::split::ScanNodeKey;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-use novarocks_coordination::split::ScanNodeKey;
 use std::collections::{BTreeMap, BTreeSet};
-fn encoding_error(message: impl Into<String>) -> DistributedQueryError {
-    DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
+fn encoding_error(message: impl Into<String>) -> DeploymentError {
+    DeploymentError(message.into())
 }
 
 /// FE-private authority compiled from the same sealed deployment as the BE
@@ -38,7 +38,7 @@ pub struct CoordinatorRuntimeFilterFeedbackDeclaration {
 impl CoordinatorRuntimeFilterFeedbackDeclaration {
     pub fn new(
         channels: impl IntoIterator<Item = CoordinatorRuntimeFilterFeedbackChannel>,
-    ) -> Result<Self, DistributedQueryError> {
+    ) -> Result<Self, DeploymentError> {
         let mut by_channel = BTreeMap::new();
         for channel in channels {
             if by_channel.insert(channel.channel_id, channel).is_some() {

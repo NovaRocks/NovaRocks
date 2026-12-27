@@ -2290,10 +2290,11 @@ async fn prepare_coordinator_incremental_write(
         ) {
             let removal = if let Some(proof) = replacement.as_ref() {
                 let planning = target_binding.planning_pin();
-                let context = crate::connector::context_for_planning_pin_typed(
-                    planning,
-                    connector_context.clone(),
-                )?;
+                let context =
+                    novarocks_query::preparation::request::context_for_planning_pin_typed(
+                        planning,
+                        connector_context.clone(),
+                    )?;
                 match io
                     .prepare_partition_removal(
                         planning.derive_document_storage_lease()?,
