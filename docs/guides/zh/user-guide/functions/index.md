@@ -137,6 +137,9 @@
 | [`chr`](strings.md#chr) | scalar | `bigint` | `varchar(1)` |
 | [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
 | [`codepoint`](strings.md#codepoint) | scalar | `varchar(1)` | `integer` |
+| [`color`](scalar.md#color) | scalar | `double, color, color` | `color` |
+| [`color`](scalar.md#color) | scalar | `double, double, double, color, color` | `color` |
+| [`color`](scalar.md#color) | scalar | `varchar(x)` | `color` |
 | [`combinations`](collections.md#combinations) | scalar | `array(T), integer` | `array(array(T))` |
 | [`concat`](collections.md#concat-数组) | scalar | `T, array(T)` | `array(T)` |
 | [`concat`](collections.md#concat-数组) | scalar | `array(T), T` | `array(T)` |
@@ -533,12 +536,17 @@
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `real, real` | `real` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `double, double` | `double` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `real, real` | `real` |
+| [`render`](scalar.md#render) | scalar | `bigint, color` | `varchar(35)` |
+| [`render`](scalar.md#render) | scalar | `boolean` | `varchar(16)` |
+| [`render`](scalar.md#render) | scalar | `double, color` | `varchar(41)` |
+| [`render`](scalar.md#render) | scalar | `varchar(x), color` | `varchar(x+15)` |
 | [`repeat`](collections.md#repeat) | scalar | `T, bigint` | `array(T)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
 | [`reverse`](collections.md#reverse-数组) | scalar | `array(T)` | `array(T)` |
 | [`reverse`](binary.md#reverse-字节) | scalar | `varbinary` | `varbinary` |
 | [`reverse`](strings.md#reverse-文本) | scalar | `varchar(x)` | `varchar(x)` |
+| [`rgb`](scalar.md#rgb) | scalar | `bigint, bigint, bigint` | `color` |
 | [`round`](math.md#round) | scalar | `bigint` | `bigint` |
 | [`round`](math.md#round) | scalar | `bigint, integer` | `bigint` |
 | [`round`](math.md#round) | scalar | `decimal(p,s)` | `decimal(rp,0)` |

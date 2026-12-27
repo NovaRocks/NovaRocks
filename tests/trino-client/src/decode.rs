@@ -62,6 +62,7 @@ fn decode(signature: &TypeSignature, raw: &RawValue) -> Result<TrinoValue, State
         | "interval year to month"
         | "interval day to second"
         | "json" => TrinoValue::Text(serde_json::from_str(raw.get())?),
+        "color" => decode_color(serde_json::from_str(raw.get())?)?,
         "uuid" => decode_uuid(serde_json::from_str(raw.get())?)?,
         "varbinary" | "HyperLogLog" | "qdigest" | "tdigest" | "SetDigest" => {
             let text: String = serde_json::from_str(raw.get())?;
@@ -119,6 +120,23 @@ fn decode(signature: &TypeSignature, raw: &RawValue) -> Result<TrinoValue, State
         _ => return Err(StatementFailure::protocol("unsupported Trino type")),
     })
 }
+fn decode_color(text: String) -> Result<TrinoValue, StatementFailure> {
+    let named = matches!(
+        text.as_str(),
+        "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white"
+    );
+    let rgb = text.strip_prefix('#').is_some_and(|hex| {
+        hex.len() == 6
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if !named && !rgb {
+        return Err(StatementFailure::protocol("invalid COLOR wire text"));
+    }
+    Ok(TrinoValue::Text(text))
+}
+
 fn decode_uuid(text: String) -> Result<TrinoValue, StatementFailure> {
     let canonical = text.len() == 36
         && text.bytes().enumerate().all(|(index, byte)| {
@@ -185,6 +203,7 @@ pub fn decode_map_key(
         | "interval year to month"
         | "interval day to second"
         | "json" => Ok(TrinoValue::Text(text.to_owned())),
+        "color" => decode_color(text.to_owned()),
         "uuid" => decode_uuid(text.to_owned()),
         "varbinary" => Ok(TrinoValue::Binary(STANDARD.decode(text).map_err(|e| {
             StatementFailure::protocol(format!("invalid base64 map key: {e}"))

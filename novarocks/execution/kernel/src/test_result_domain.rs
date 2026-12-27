@@ -26,6 +26,7 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         | ValueLogicalType::Uuid
         | ValueLogicalType::JsonPath
         | ValueLogicalType::Number => ResultValueDomain::Plain,
+        ValueLogicalType::Color => ResultValueDomain::Color,
         ValueLogicalType::Json => ResultValueDomain::Json,
         ValueLogicalType::Variant => ResultValueDomain::Variant,
         ValueLogicalType::Object => ResultValueDomain::Object,

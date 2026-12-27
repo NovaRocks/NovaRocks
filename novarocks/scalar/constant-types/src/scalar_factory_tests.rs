@@ -705,3 +705,30 @@ fn interval_factory_preserves_three_independent_signed_units_nulls_and_exact_car
         assert!(null.try_interval_month_day_nano().is_err());
     }
 }
+
+#[test]
+fn color_constant_checks_the_declared_palette_without_restricting_integer() {
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, false, ValueLogicalType::Color)
+            .unwrap();
+    let make = |ty: &FunctionValueType, value| {
+        ConstantValue::from_i32(
+            field(ty),
+            ty.clone(),
+            value,
+            policy(),
+            CompilePhase::Validate,
+            &Control::default(),
+        )
+    };
+    for value in [-8, -1, 0, 0xff_ffff] {
+        assert_eq!(make(&color, value).unwrap().value_type(), &color);
+    }
+    for value in [-9, 0x100_0000] {
+        assert!(matches!(
+            make(&color, value),
+            Err(ConstantError::Invalid("invalid COLOR constant"))
+        ));
+        assert!(make(&physical(DataType::Int32, false), value).is_ok());
+    }
+}

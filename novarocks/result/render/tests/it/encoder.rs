@@ -267,6 +267,61 @@ fn bounded_varchar_values_write_the_evaluated_text_in_nested_json() {
 }
 
 #[test]
+fn color_preserves_palette_and_rgb_identity_in_rows_lists_and_map_keys() {
+    let list = ListArray::new(
+        Arc::new(Field::new("item", DataType::Int32, true)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 3])),
+        Arc::new(Int32Array::from(vec![Some(-1), Some(0), None])),
+        None,
+    );
+    let map = single_entry_map(
+        Arc::new(Int32Array::from(vec![0xff0000])),
+        Arc::new(Int64Array::from(vec![1])),
+    );
+    let batch = input(vec![
+        Arc::new(Int32Array::from(vec![-2])),
+        Arc::new(Int32Array::from(vec![0xff0000])),
+        Arc::new(Int32Array::from(vec![None::<i32>])),
+        Arc::new(list),
+        map,
+        Arc::new(StringArray::from(vec!["\x1b[31mred\x1b[0m"])),
+    ]);
+    let color = field(N::Color, P::TrinoValue, true);
+    let fields = vec![
+        color.clone(),
+        color.clone(),
+        color.clone(),
+        field(N::List(Box::new(color)), P::TrinoValue, true),
+        field(
+            N::Map {
+                key: Box::new(field(N::Color, P::TrinoValue, false)),
+                value: Box::new(field(N::SignedInteger(64), P::TrinoValue, true)),
+            },
+            P::TrinoValue,
+            true,
+        ),
+        field(N::String, P::TrinoValue, true),
+    ];
+    for size in [7, 128] {
+        assert_eq!(
+            encode(encoder(batch.clone(), fields.clone()), size).0,
+            row(br##"["red","#ff0000",null,["black","#000000",null],{"#ff0000":1},"\u001B[31mred\u001B[0m"]"##)
+        );
+    }
+}
+
+#[test]
+fn invalid_color_payloads_do_not_render_as_integers() {
+    for raw in [-9, 0x100_0000] {
+        let mut e = encoder(
+            input(vec![Arc::new(Int32Array::from(vec![raw]))]),
+            vec![field(N::Color, P::TrinoValue, true)],
+        );
+        assert_eq!(e.step(&mut [0; 128]).unwrap_err().kind, E::InvalidValue);
+    }
+}
+
+#[test]
 fn bounded_varchar_map_keys_check_direct_and_nested_width() {
     let text = format!("-1{}", "0".repeat(63));
     let keys: ArrayRef = Arc::new(StringViewArray::from(vec![text.as_str()]));
