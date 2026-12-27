@@ -287,15 +287,7 @@ impl S3WriteFault {
     /// The original role signs virtual-host requests. Only the loopback hop
     /// uses HTTP. Forward the original authority and target over HTTPS.
     pub fn start_oss(bucket: &str, region: &str, timeout: Duration) -> Result<Self> {
-        ensure!(
-            [bucket, region].iter().all(|s| !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
-            "invalid OSS bucket or region"
-        );
-        let origin = Url::parse(&format!(
-            "https://{bucket}.oss-{region}-internal.aliyuncs.com"
-        ))?;
+        let origin = oss_origin(bucket, region)?;
         Self::bind(origin, Some(bucket.to_owned()), timeout)
     }
 
@@ -585,7 +577,19 @@ async fn pause_response(
     pause.resumed.notified().await;
 }
 
-fn observed_path(
+pub(crate) fn oss_origin(bucket: &str, region: &str) -> Result<Url> {
+    ensure!(
+        [bucket, region].iter().all(|s| !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+        "invalid OSS bucket or region"
+    );
+    Ok(Url::parse(&format!(
+        "https://{bucket}.oss-{region}-internal.aliyuncs.com"
+    ))?)
+}
+
+pub(crate) fn observed_path(
     upstream: &Url,
     oss_bucket: Option<&str>,
     uri: &http::Uri,

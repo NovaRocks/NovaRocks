@@ -341,6 +341,8 @@ async fn build_fixture(
     let io = Arc::new(IoFixture {
         in_cpu: active.clone(),
         owned_reads: AtomicUsize::new(0),
+        retained: Default::default(),
+        reads: Default::default(),
     });
     let phase = Arc::new(PhasePort {
         in_cpu: active,
@@ -409,8 +411,9 @@ async fn build_fixture(
     let metadata = read.metadata();
     let session = session();
     let mut owner = None;
-    let prepared = metadata
-        .prepare_source_read(&session, &request, &cpu, &scope, &mut owner)
+    let prepared = io
+        .reads
+        .observe(metadata.prepare_source_read(&session, &request, &cpu, &scope, &mut owner))
         .await
         .unwrap();
     if snapshot_only {

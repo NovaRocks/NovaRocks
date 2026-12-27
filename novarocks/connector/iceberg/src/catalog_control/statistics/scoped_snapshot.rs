@@ -38,7 +38,7 @@ pub(crate) enum SnapshotReadKind {
     Statistics,
     Rewrite,
     ChangeWindow {
-        schema: Arc<crate::iceberg::spec::Schema>,
+        domains: [Arc<crate::delete_semantics::ReadDomain>; 2],
         /// Only this planning read may consult historical delete-key types.
         current_from: bool,
     },
@@ -49,8 +49,7 @@ pub(crate) enum SnapshotReadKind {
     },
 }
 pub(crate) struct ScopedReadSnapshot {
-    /// A validated historical equality key absent from the Current projection.
-    pub(crate) historical_equality_key: Option<i32>,
+    pub(crate) window: Option<[crate::read_snapshot::change_window::EndpointFiles; 2]>,
     pub(crate) files: Vec<crate::read_model::IcebergReadFile>,
     pub(crate) referenced_specs: Option<ReferencedSpecInventory>,
     pub(crate) rewrite_entries: Option<crate::read_snapshot::rewrite_entries::RewriteEntries>,

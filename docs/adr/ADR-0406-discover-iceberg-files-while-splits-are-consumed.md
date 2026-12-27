@@ -5,6 +5,10 @@ domain: [connector, iceberg]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0423
+    scope: "The last ruling on complete discovery at open no longer applies to prepared refresh Delta. Ordinary scans and full file inventories keep their own rules."
+    link: "ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md"
 partially-supersedes:
   - id: ADR-0298
     scope: "The premise that an ordinary table scan reads every kept manifest before its first split exists, and that only static predicates may skip a manifest."

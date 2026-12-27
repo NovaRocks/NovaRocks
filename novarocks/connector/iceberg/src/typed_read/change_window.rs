@@ -52,7 +52,7 @@ use novarocks_rpc_codec::connector_read::MAX_SCAN_ASSIGNMENTS;
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
-use super::column_handle::{IcebergColumnHandle, corrupt, invalid, unsupported};
+use super::column_handle::{IcebergColumnHandle, invalid, unsupported};
 use super::split::{
     IcebergDeleteFile, IcebergFileFormat, IcebergSplit, IcebergSplitDeletes,
     ParquetFileDecryptionData, validate_data_file_path,
@@ -1078,13 +1078,6 @@ impl IcebergChangeSplit {
             IcebergChangeSide::Reverse => -1,
         }
     }
-    pub(super) const fn variant(&self) -> ChangeVariant {
-        match self {
-            Self::AddedRows(_) => ChangeVariant::AddedRows,
-            Self::VisibilityDifference(_) => ChangeVariant::VisibilityDifference,
-            Self::DeletedDataFileRows(_) => ChangeVariant::DeletedDataFileRows,
-        }
-    }
     pub fn to_proto(&self) -> Result<dto::IcebergChangeSplit, ConnectorError> {
         use dto::iceberg_change_split::Rows;
         let rows = match self {
@@ -1169,133 +1162,6 @@ impl ConnectorSplit for IcebergChangeSplit {
         };
         size_of::<Self>() as u64 + inner + deletes
     }
-}
-
-/// One handle plus the complete, proven-disjoint split set for its window.
-#[derive(Clone, Debug)]
-pub struct IcebergChangeWindowPlan {
-    handle: IcebergChangeWindowHandle,
-    splits: Vec<IcebergChangeSplit>,
-}
-
-impl IcebergChangeWindowPlan {
-    /// Validate the split set for one exact change-window handle.
-    ///
-    /// The split set is checked as a whole because disjointness is a property
-    /// of the set, not of any one split: per data file the byte ranges of one
-    /// variant must tile the file exactly, and the variants that may coexist
-    /// are exactly the ones the endpoint difference allows.
-    pub fn try_plan(
-        handle: IcebergChangeWindowHandle,
-        splits: Vec<IcebergChangeSplit>,
-    ) -> Result<Self, ConnectorError> {
-        validate_disjoint_splits(&splits)?;
-        Ok(Self { handle, splits })
-    }
-
-    pub const fn handle(&self) -> &IcebergChangeWindowHandle {
-        &self.handle
-    }
-
-    pub fn splits(&self) -> &[IcebergChangeSplit] {
-        &self.splits
-    }
-
-    pub fn into_splits(self) -> Vec<IcebergChangeSplit> {
-        self.splits
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum ChangeVariant {
-    AddedRows,
-    VisibilityDifference,
-    DeletedDataFileRows,
-}
-impl ChangeVariant {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::AddedRows => "added rows",
-            Self::VisibilityDifference => "visibility difference",
-            Self::DeletedDataFileRows => "deleted data file rows",
-        }
-    }
-}
-#[derive(Default)]
-struct FileVariants {
-    file_size: Option<i64>,
-    ranges: BTreeMap<ChangeVariant, Vec<(i64, i64)>>,
-}
-fn validate_disjoint_splits(splits: &[IcebergChangeSplit]) -> Result<(), ConnectorError> {
-    let mut by_path: BTreeMap<&str, FileVariants> = BTreeMap::new();
-    for split in splits {
-        let data = split.data();
-        let entry = by_path.entry(data.path()).or_default();
-        if entry.file_size.is_some_and(|size| size != data.file_size()) {
-            return Err(corrupt(format!(
-                "iceberg change-window splits of {} disagree about the file size",
-                data.path()
-            )));
-        }
-        entry.file_size = Some(data.file_size());
-        entry
-            .ranges
-            .entry(split.variant())
-            .or_default()
-            .push((data.start(), data.length()));
-    }
-    for (path, entry) in by_path {
-        if entry.ranges.len() != 1 {
-            return Err(corrupt(format!(
-                "iceberg data file {path} has multiple change-window row owners"
-            )));
-        }
-        let file_size = entry
-            .file_size
-            .ok_or_else(|| corrupt("iceberg change split has no file size"))?;
-        for (variant, ranges) in entry.ranges {
-            validate_tiling(path, variant.name(), &ranges, file_size)?;
-        }
-    }
-    Ok(())
-}
-
-/// Byte ranges of one variant must cover the file's planned scan region
-/// exactly once.
-///
-/// A gap silently drops rows the difference owns; an overlap emits them twice.
-/// Both are indistinguishable from a correct answer downstream, so they are
-/// rejected here rather than surfaced as a wrong materialized view. The first
-/// range need not start at byte zero: manifest split offsets identify row-group
-/// boundaries, and a Parquet file commonly starts its first row group after
-/// the file header.
-fn validate_tiling(
-    path: &str,
-    variant: &'static str,
-    ranges: &[(i64, i64)],
-    file_size: i64,
-) -> Result<(), ConnectorError> {
-    let mut sorted = ranges.to_vec();
-    sorted.sort_unstable();
-    let mut cursor = sorted.first().map_or(0_i64, |(start, _)| *start);
-    for (start, length) in sorted {
-        if start != cursor {
-            return Err(corrupt(format!(
-                "iceberg change-window {variant} of {path} leave a gap or overlap at byte {start}"
-            )));
-        }
-        cursor = start.checked_add(length).ok_or_else(|| {
-            corrupt(format!(
-                "iceberg change-window {variant} of {path} overflow"
-            ))
-        })?;
-    }
-    if cursor != file_size {
-        return Err(corrupt(format!(
-            "iceberg change-window {variant} of {path} cover {cursor} of {file_size} bytes"
-        )));
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1552,9 +1418,6 @@ mod tests {
             .unwrap(),
         )
     }
-    fn plan(splits: Vec<IcebergChangeSplit>) -> Result<IcebergChangeWindowPlan, ConnectorError> {
-        IcebergChangeWindowPlan::try_plan(change_window_handle(), splits)
-    }
     #[test]
     fn complete_endpoint_variants_round_trip_with_derived_signs() {
         for split in [added("a"), removed("b", 0, 100), difference("c")] {
@@ -1572,20 +1435,6 @@ mod tests {
                 }
             );
         }
-        assert_eq!(
-            plan(vec![added("a"), removed("b", 0, 100), difference("c")])
-                .unwrap()
-                .splits()
-                .len(),
-            3,
-        );
-    }
-    #[test]
-    fn surviving_file_has_one_row_owner_and_exact_range_tiling() {
-        assert!(plan(vec![added("a"), difference("a")]).is_err());
-        assert!(plan(vec![removed("a", 0, 50), removed("a", 50, 50)]).is_ok());
-        assert!(plan(vec![removed("a", 0, 60), removed("a", 50, 50)]).is_err());
-        assert!(plan(vec![removed("a", 0, 40), removed("a", 50, 50)]).is_err());
     }
     #[test]
     fn a_visibility_difference_requires_the_complete_to_description() {

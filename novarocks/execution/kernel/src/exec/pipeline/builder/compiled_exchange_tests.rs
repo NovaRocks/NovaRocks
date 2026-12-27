@@ -450,6 +450,62 @@ fn compiled_gather_stream_reaches_compiled_exchange_source_positionally() {
 }
 
 #[test]
+fn compiled_gather_hands_off_a_short_batch_before_the_sender_finishes() {
+    use crate::exec::operators::ExchangeOperatorFactory;
+    use crate::exec::pipeline::step::NextStep;
+    use crate::exec::pipeline::test_driver::TestDriver;
+
+    let programs = programs();
+    let fixture = Fixture::new();
+    let node = i32::try_from(programs.receiver.get()).unwrap();
+    let endpoint = receivers(&programs, &fixture, CONSUMER_FINST)
+        .get(node)
+        .unwrap();
+    let mut source = ExchangeOperatorFactory::new_compiled(node, endpoint).create(1, 0);
+    let mut sink = fixture
+        .sink(
+            &programs.producer,
+            &stream_assignment(&fixture),
+            PRODUCER_FINST,
+            fixture.transport.clone(),
+            None,
+            None,
+        )
+        .unwrap()
+        .create(1, 0);
+    for (operator, instance) in [
+        (source.as_mut(), CONSUMER_FINST),
+        (sink.as_mut(), PRODUCER_FINST),
+    ] {
+        operator.set_construction_factory(fixture.creation(instance));
+        operator
+            .bind_runtime_state(&fixture.state(instance))
+            .unwrap();
+        operator.prepare().unwrap();
+    }
+    let mut sender = TestDriver::new(sink.as_mut(), &fixture.state(PRODUCER_FINST));
+    let mut receiver = TestDriver::new(source.as_mut(), &fixture.state(CONSUMER_FINST));
+    sender
+        .input_without_output(producer_chunk(&programs.producer))
+        .unwrap();
+    let step = receiver.advance_to_boundary().unwrap();
+    let chunk = step
+        .output
+        .expect("the compiled source can read before sender EOF");
+    assert_eq!(int64_column(&chunk, 0), [10, 20, 30]);
+    assert_eq!(int64_column(&chunk, 1), [1, 2, 3]);
+    step.exchange_handoff.unwrap().publish().unwrap();
+    assert!(matches!(
+        receiver.advance_to_boundary().unwrap().next,
+        NextStep::Wait(_)
+    ));
+
+    sender.signal_eos().unwrap();
+    assert!(sender.collect_until_finished().unwrap().is_empty());
+    assert!(receiver.collect_until_finished().unwrap().is_empty());
+}
+
+#[test]
 fn compiled_required_wire_reaches_nullable_local_source_without_changing_values_or_order() {
     assert_gather_stream_positionally(programs_with_widened_local_roots(), [true, true]);
 }

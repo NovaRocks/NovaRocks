@@ -23,12 +23,14 @@ use super::connector::{
     await_resource_convergence, connector_launch_config, create_catalog, create_warehouse,
     require_three_backends, resource_baseline,
 };
+use super::mv_uea7::ManagedMvRestFixture;
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultObservation, ExchangeFaultSelector,
     RootReplyFaultBounds, RootReplyFaultControl,
@@ -44,7 +46,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -746,11 +748,16 @@ fn plan_text(result: &StatementResult) -> Result<String> {
 fn seed(
     context: &mut ScenarioContext,
     include_broadcast_build: bool,
-) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
-    let warehouse = create_warehouse(context, "exchange-flow")?;
+    preconfigured: bool,
+) -> Result<Option<LocalWarehouseRestFixture>> {
+    let warehouse = (!preconfigured)
+        .then(|| create_warehouse(context, "exchange-flow"))
+        .transpose()?;
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    create_catalog(&mut control, CATALOG, &warehouse)?;
+    if let Some(local) = &warehouse {
+        create_catalog(&mut control, CATALOG, local)?;
+    }
     control.execute(format!("CREATE SCHEMA {CATALOG}.{DATABASE}"))?;
     // With six minimum-weight splits, the initial assignment gives each
     // of the three BE Tasks two files. A Parquet page belongs to one split.
@@ -859,6 +866,7 @@ enum Case {
 struct ExchangeFlow {
     case: Case,
     intent: SqlIntentOwner,
+    shared_warehouse: Mutex<Option<ManagedMvRestFixture>>,
 }
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -871,17 +879,33 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Case::Control,
     ]
     .into_iter()
-    .map(|case| {
-        Box::new(ExchangeFlow {
-            case,
-            intent: SqlIntentOwner::default(),
-        }) as Box<dyn Scenario>
-    })
+    .map(|case| Box::new(ExchangeFlow::new(case)) as Box<dyn Scenario>)
     .chain(cte_retained::scenarios())
     .collect()
 }
 
 impl ExchangeFlow {
+    fn new(case: Case) -> Self {
+        Self {
+            case,
+            intent: SqlIntentOwner::default(),
+            shared_warehouse: Mutex::new(None),
+        }
+    }
+
+    fn warehouse_profile(&self) -> ScenarioFixture {
+        match self.case {
+            Case::Bounded | Case::Replay => ScenarioFixture::PrivateWarehouseRest,
+            _ => ScenarioFixture::PrivateLocalWarehouseRest,
+        }
+    }
+
+    fn warehouse(&self) -> Result<MutexGuard<'_, Option<ManagedMvRestFixture>>> {
+        self.shared_warehouse
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Exchange warehouse lock poisoned"))
+    }
+
     fn receive_window_bytes(&self) -> u64 {
         match self.case {
             // The selected shuffle stream holds two Units totaling about 22 KiB.
@@ -968,7 +992,7 @@ impl Scenario for ExchangeFlow {
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
         .with_workers(REQUIRED_BACKENDS)
-        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_fixture(self.warehouse_profile())
         .with_environment(DOCKER_ENVIRONMENT)
         .with_observation(ScenarioObservation::Prelaunch("Task protocol and Exchange snapshots for the selected SQL and its original replay hold"))
     }
@@ -994,6 +1018,28 @@ impl Scenario for ExchangeFlow {
                 "novarocks.runtime.internal-communication-ingress.max-blocking-threads",
                 "1",
             );
+        }
+        Ok(config)
+    }
+
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        crate::scenario::check_scenario_deadline(deadline)?;
+        let mut config = self.launch_config(root)?;
+        if self.warehouse_profile().uses_selected_object_store()
+            && let Some(rest) = ManagedMvRestFixture::start_shared_warehouse(root, deadline)?
+        {
+            let mut owner = self.warehouse()?;
+            ensure!(owner.is_none(), "Exchange warehouse launched twice");
+            let fixture = owner.insert(rest);
+            // Install the same catalog on every role before startup. Keep the
+            // original exchange limits and both RPC fault configurations.
+            let launch = fixture.static_launch(root, CATALOG, fixture.rest_uri())?;
+            config.child_environment = launch.child_environment;
+            config.config_overlay.catalogs = launch.config_overlay.catalogs;
+            config
+                .config_overlay
+                .role_overrides
+                .extend(launch.config_overlay.role_overrides);
         }
         Ok(config)
     }
@@ -1059,7 +1105,8 @@ impl Scenario for ExchangeFlow {
         // open long-lived grant subscriptions. No fault is captured here.
         let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
-        let _warehouse = seed(context, matches!(self.case, Case::Bounded))?;
+        let preconfigured = self.warehouse()?.is_some();
+        let _warehouse = seed(context, matches!(self.case, Case::Bounded), preconfigured)?;
         await_resource_convergence(context, &baseline, "ordinary private Exchange seed SQL")?;
         let idle = await_flow_idle(context)?;
         ensure!(
@@ -1118,6 +1165,14 @@ impl Scenario for ExchangeFlow {
         // Actual role exit remains the existing managed process owner's job;
         // the runner records and joins it on success and failure alike.
         result
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let warehouse = self.warehouse()?.take();
+        match warehouse {
+            Some(mut fixture) => fixture.shutdown(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -3305,14 +3360,28 @@ mod tests {
     }
 
     #[test]
+    fn bounded_and_replay_can_use_the_selected_warehouse() {
+        for case in [Case::Bounded, Case::Replay] {
+            let declaration = ExchangeFlow::new(case).declaration();
+            assert!(matches!(
+                declaration.fixture,
+                ScenarioFixture::PrivateWarehouseRest
+            ));
+            assert!(declaration.fixture.uses_selected_object_store());
+            assert!(!declaration.fixture.uses_spark());
+        }
+        assert!(matches!(
+            ExchangeFlow::new(Case::Rebuild).declaration().fixture,
+            ScenarioFixture::PrivateLocalWarehouseRest
+        ));
+    }
+
+    #[test]
     fn explicit_flow_overlay_preserves_the_original_connector_configuration() {
         let base = connector_launch_config();
-        let configured = ExchangeFlow {
-            case: Case::Bounded,
-            intent: SqlIntentOwner::default(),
-        }
-        .launch_config(Path::new("unused"))
-        .unwrap();
+        let configured = ExchangeFlow::new(Case::Bounded)
+            .launch_config(Path::new("unused"))
+            .unwrap();
         let expected = crate::scenario::override_values(
             &base.config_overlay,
             RoleTarget::AllBe,

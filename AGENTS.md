@@ -306,6 +306,11 @@ SQL client
   见 [ADR-0407](docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)。
   存储结果可用时的查询只检查读者，见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
+- `novarocks/sql/planner/src/compiler/completion_driver/statistics_demand.rs` 在优化前按绑定合并统计需求。
+  `optimizer/statistics_demand.rs` 用规则的必要条件识别选择，沿输入及 CTE 引用追溯。
+  无其他选择的普通投影可直接优化，未请求的指标和内部成本占位不得显示为已知统计。
+  显式估算和写入按各自用途取证，见 [ADR-0425](docs/adr/ADR-0425-request-planning-statistics-by-bound-input.md)。
+
 - `novarocks/server/coordinator/src/query_execution/completion_facts/policies.rs` 获取每次关系引用的策略。
   `novarocks/sql/planner/src/analyzer/policy.rs` 绑定原始行、过滤和掩码投影，并在 INSERT 赋值后加入逐行断言。
   DELETE 命中过滤时先走行级路径。受影响的发布不参加透明改写，聚合刷新同时核对 S 与 T。
@@ -413,10 +418,16 @@ SQL client
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
+- `novarocks/server/coordinator/src/query_execution/mv_assembly/refresh_preparation/io_gate/cost_evidence.rs`
+  只在一次刷新成本比较内复用匹配的历史 From 准备结果和覆盖所需指标的统计。
+  `refresh_cost.rs` 按各候选自己的绑定和版本登记体量，差集与精确切片使用各自范围。
+  见 [ADR-0424](docs/adr/ADR-0424-share-cost-evidence-within-one-refresh-comparison.md)。
+
 - `novarocks/server/coordinator/src/query/mv_action/expiry.rs` 在 REFRESH 确证数据或进度发布后，
   用原语句与原目录代际依次过期结果表和本句实际引用的状态表。刷新准备从同一份状态表观察取得绑定和证明。
   过期另取完整历史、核对原对象，未知时在原调用内核实。保留原发布和计数，按真实退出释放。
   经公开视图的手动过期另保护发布路径，普通表入口仍禁止直接维护私有表。见 [ADR-0421](docs/adr/ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md)。
+
 - `novarocks/server/coordinator/src/query/mv_maintenance_action.rs` 在原语句内按结果表、状态表顺序执行
   ALTER MATERIALIZED VIEW EXECUTE，汇总同名指标。`mv/domain/maintenance.rs` 确认当前归属并在每表操作前复核，
   Iceberg 保护结果发布路径并在孤儿扫描前核对相互引用。见 [ADR-0411](docs/adr/ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md)。
@@ -676,7 +687,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/operators/data_stream_sink/output_groups.rs` 与
   `novarocks/execution/kernel/src/exec/chunk/output_batch.rs`
-  分别拥有准确流的发送组和收发共用的批构建器。LocalCompiler 冻结的顺序要求选择共享组或 driver 私有组。
+  分别拥有准确流的发送组和收发共用的批构建器。`novarocks/execution/local-compiler/src/stream_sink.rs`
+  在 Singleton 和广播降为同一路由表示前确定合批策略。普通无序关系 Gather 由各 driver 独立封出非空输入，
+  组仍协调发送、撤回与结束，见 [ADR-0422](docs/adr/ADR-0422-seal-unordered-gather-inputs-per-driver.md)。
   Task 行、字节政策与 BE 的 `driver.max-page-partitioning-buffer-size` 决定目的批。
   原边允许且发送留存可开始时在组锁外编码，广播沿各流信用共用一份编码。
   见 [ADR-0319](docs/adr/ADR-0319-share-partitioned-output-batches.md)。
@@ -897,6 +910,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/connector/iceberg/**`
   Iceberg control/execution contracts, catalog integrations, and storage facts.
+
+  `src/read_snapshot/change_window.rs` 依次处理两端清单列表、删除索引和候选数据清单。
+  `src/change_planning.rs` 逐文件比较可见性，`src/catalog_control/statistics/scoped_prepared_split.rs`
+  按本次权限复核冻结端点。已准备的 Delta 共用差异描述，每次打开独立切分范围，
+  见 [ADR-0423](docs/adr/ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md)。
 
   Iceberg 写出类型边界见 [ADR-0178](docs/adr/ADR-0178-iceberg-write-type-boundary-and-variant-layering.md)：
   `commit/write_stack/` 冻结完整目标 schema，`commit/frozen_write.rs` 投影 SDK writer schema，
@@ -1188,7 +1206,7 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   同一 catalog 代次的语句共用，0 表示逐份读取。作业在 `novarocks/connector/iceberg/src/read_snapshot/manifest_jobs.rs`，
   见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
   普通扫描由 `novarocks/connector/iceberg/src/typed_read/manifest_split_source.rs` 在取批时读清单，读完删除清单后边读边交，
-  见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新输入和指定文件集合仍在打开时读完。
+  见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新整端读取和指定文件集合仍在打开时完成发现。已准备的 Delta 见 ADR-0423。
 
 - Iceberg FE 目录属性 `iceberg.materialized-views.refresh-snapshot-retention-period` 默认 4h，
   `iceberg.materialized-views.refresh-max-snapshots-to-expire` 默认 200，0 关闭刷新后维护。

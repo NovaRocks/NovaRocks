@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::planning::statistics_bounds::statistics_metrics;
+mod statistics_demand;
 #[cfg(test)]
 use arrow::datatypes::DataType;
 use novarocks_physical_plan::{ConnectorReadOccurrenceId, PipelineDopDomain, PlanVersionId};
@@ -52,9 +52,9 @@ use super::{
 };
 use crate::binding::SqlTableBindingId;
 use crate::catalog::TableLookupMode;
-use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
+use crate::planner::logical::LogicalPlanKind;
 use crate::planner::physical::PhysicalPlanNode;
-use crate::planner::table::{ScanSource, TableDef};
+use crate::planner::table::ScanSource;
 use crate::planning::dml::DmlStatisticsSnapshot;
 
 /// Fully owned SQL input for producing one immutable final physical plan.
@@ -76,6 +76,7 @@ pub struct SqlFinalPlanCompileRequest {
     dop_domain: PipelineDopDomain,
     limits: CompletionLimits,
     require_relation_access: bool,
+    is_show: bool,
     catalog_qualifications: super::CatalogQualifications,
 }
 
@@ -126,8 +127,15 @@ impl SqlFinalPlanCompileRequest {
             dop_domain,
             limits,
             require_relation_access: false,
+            is_show: false,
             catalog_qualifications: super::CatalogQualifications::default(),
         }
+    }
+
+    /// SHOW is lowered to a query but retains its own statistics requirements.
+    pub fn for_show(mut self) -> Self {
+        self.is_show = true;
+        self
     }
 
     /// The coordinator requires a decision for every original relation,
@@ -177,6 +185,7 @@ impl SqlFinalPlanCompileRequest {
             dop_domain,
             limits,
             require_relation_access,
+            is_show,
             catalog_qualifications,
         } = self;
         control.check()?;
@@ -230,6 +239,7 @@ impl SqlFinalPlanCompileRequest {
             consumer_has_default_computation_semantics,
             statement_relation,
             require_relation_access,
+            is_show,
             catalog_qualifications,
             // `SqlCompilation::with_worker_count` replaces it before planning.
             workers: OptimizerWorkerCount::UNKNOWN,
@@ -314,6 +324,7 @@ struct FinalPlanCommon {
     root_session_admitted: bool,
     consumer_has_default_computation_semantics: bool,
     require_relation_access: bool,
+    is_show: bool,
     catalog_qualifications: super::CatalogQualifications,
     workers: OptimizerWorkerCount,
 }
@@ -354,6 +365,7 @@ pub(crate) struct SqlStatisticsCompletionState {
     common: FinalPlanCommon,
     analyzed: SqlAnalyzedQuery,
     needs: Box<[StatisticsNeed]>,
+    unrequested: Vec<(SqlTableBindingId, String)>,
     next_need_ordinal: u32,
 }
 
@@ -798,16 +810,20 @@ fn analyze_with_catalog(
 
 fn statistics_or_optimize_step(
     common: FinalPlanCommon,
-    analyzed: SqlAnalyzedQuery,
+    mut analyzed: SqlAnalyzedQuery,
     first_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    let (needs, next_need_ordinal) = collect_statistics_needs(&analyzed, first_need_ordinal)?;
+    let statistics_demand::Completion {
+        needs,
+        unrequested,
+        next_need_ordinal,
+    } = statistics_demand::collect(&common, &mut analyzed, first_need_ordinal, control)?;
     if needs.is_empty() {
         return optimize_and_prepare_connector(
             common,
             analyzed,
-            DmlStatisticsSnapshot::empty(),
+            DmlStatisticsSnapshot::from_completion([], unrequested),
             next_need_ordinal,
             control,
         );
@@ -818,6 +834,7 @@ fn statistics_or_optimize_step(
             common,
             analyzed,
             needs,
+            unrequested,
             next_need_ordinal,
         }),
     ))
@@ -847,81 +864,10 @@ pub(super) fn resume_statistics(
     optimize_and_prepare_connector(
         state.common,
         state.analyzed,
-        DmlStatisticsSnapshot::from_evidence(evidence),
+        DmlStatisticsSnapshot::from_completion(evidence, state.unrequested),
         state.next_need_ordinal,
         control,
     )
-}
-
-fn collect_statistics_needs(
-    analyzed: &SqlAnalyzedQuery,
-    mut next_need_ordinal: u32,
-) -> Result<(Box<[StatisticsNeed]>, u32), SqlCompileError> {
-    let mut tables = BTreeMap::<SqlTableBindingId, TableDef>::new();
-    collect_logical_scan_tables(&analyzed.logical_plan, &mut tables)?;
-    for (_, table) in super::mv_rewrite::completion_statistics_tables(&analyzed.mv_rewrite) {
-        insert_statistics_table(&mut tables, table)?;
-    }
-    let mut needs = Vec::with_capacity(tables.len());
-    for (binding, table) in tables {
-        let id = CompileNeedId::new(next_need_ordinal);
-        next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
-            SqlCompileError::Compilation("statistics completion need identity overflow".to_string())
-        })?;
-        needs.push(
-            StatisticsNeed::try_new(id, binding, statistics_metrics(&table.columns))
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?,
-        );
-    }
-    Ok((needs.into_boxed_slice(), next_need_ordinal))
-}
-
-fn collect_logical_scan_tables(
-    plan: &LogicalPlanNode,
-    output: &mut BTreeMap<SqlTableBindingId, TableDef>,
-) -> Result<(), SqlCompileError> {
-    let mut pending = vec![plan];
-    while let Some(node) = pending.pop() {
-        if let LogicalPlanKind::Scan(scan) = &node.kind {
-            insert_statistics_table(output, scan.table.clone())?;
-        }
-        pending.extend(node.children.iter().rev());
-    }
-    Ok(())
-}
-
-fn insert_statistics_table(
-    output: &mut BTreeMap<SqlTableBindingId, TableDef>,
-    table: TableDef,
-) -> Result<(), SqlCompileError> {
-    let ScanSource::Sql(source) = &table.source;
-    if matches!(
-        source.kind,
-        crate::planner::table::SqlScanKind::TableChanges { .. }
-    ) {
-        return Ok(());
-    }
-    match output.get(&source.binding) {
-        Some(existing) if !same_statistics_table(existing, &table) => {
-            Err(SqlCompileError::Compilation(format!(
-                "SQL table binding {:?} identifies conflicting statistics inputs",
-                source.binding
-            )))
-        }
-        Some(_) => Ok(()),
-        None => {
-            output.insert(source.binding, table);
-            Ok(())
-        }
-    }
-}
-
-fn same_statistics_table(left: &TableDef, right: &TableDef) -> bool {
-    let (ScanSource::Sql(left_source), ScanSource::Sql(right_source)) =
-        (&left.source, &right.source);
-    left_source.binding == right_source.binding
-        && left_source.table == right_source.table
-        && left.columns == right.columns
 }
 
 fn optimize_and_prepare_connector(
@@ -977,6 +923,7 @@ impl SqlCompiler {
             root_session_admitted: true,
             consumer_has_default_computation_semantics: false,
             require_relation_access: false,
+            is_show: false,
             catalog_qualifications: super::CatalogQualifications::default(),
             workers,
         };

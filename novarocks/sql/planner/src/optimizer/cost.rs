@@ -364,6 +364,9 @@ pub(crate) struct BroadcastDecision {
 }
 
 pub(crate) fn grounded_bytes(stats: &Statistics) -> Option<f64> {
+    if !stats.bytes_known() {
+        return None;
+    }
     let bytes = stats.grounded_rows.value()? * stats.avg_row_size();
     (bytes.is_finite() && bytes < MAX_FINITE_COST).then_some(bytes)
 }
@@ -673,8 +676,8 @@ fn estimate_hash_join_cost(input: &CostInput<'_>, join: &PhysicalHashJoinOp) -> 
         known: KnownCosts {
             cpu: probe_stats.is_none_or(Statistics::rows_known)
                 && build_stats.is_none_or(Statistics::rows_known)
-                && input.own_stats.rows_known(),
-            memory: build_stats.unwrap_or(input.own_stats).rows_known(),
+                && input.own_stats.bytes_known(),
+            memory: build_stats.unwrap_or(input.own_stats).bytes_known(),
             network: true,
         },
     }
@@ -708,7 +711,10 @@ fn estimate_nested_loop_join_cost(input: &CostInput<'_>) -> CostEstimate {
         network_cost: 0.0,
         known: KnownCosts {
             cpu: child_rows_known(input, 0) && right_known,
-            memory: right_known,
+            memory: input
+                .child_stats
+                .get(1)
+                .is_none_or(|stats| stats.bytes_known()),
             network: true,
         },
     }
@@ -753,8 +759,8 @@ pub(crate) fn estimate_distribution_cost_estimate(
         ),
         known: KnownCosts {
             cpu: true,
-            memory: stats.rows_known(),
-            network: stats.rows_known(),
+            memory: stats.bytes_known(),
+            network: stats.bytes_known(),
         },
     }
 }
@@ -770,7 +776,7 @@ pub(crate) fn estimate_sort_cost_estimate(
         network_cost: 0.0,
         known: KnownCosts {
             cpu: stats.rows_known(),
-            memory: stats.rows_known(),
+            memory: stats.bytes_known(),
             network: true,
         },
     }
@@ -791,7 +797,7 @@ fn child_rows_known(input: &CostInput<'_>, ordinal: usize) -> bool {
 fn input_cpu_own_memory(input: &CostInput<'_>) -> KnownCosts {
     KnownCosts {
         cpu: child_rows_known(input, 0),
-        memory: input.own_stats.rows_known(),
+        memory: input.own_stats.bytes_known(),
         network: true,
     }
 }
@@ -838,7 +844,7 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
                 network_cost: 0.0,
                 known: KnownCosts {
                     cpu: child_rows_known(input, 0),
-                    memory: passthrough || input.own_stats.rows_known(),
+                    memory: passthrough || input.own_stats.bytes_known(),
                     network: true,
                 },
             }

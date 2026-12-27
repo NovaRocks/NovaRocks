@@ -6,8 +6,8 @@ l_orderkey	l_partkey	l_suppkey
 -- query 4
 -- types	integer	integer	integer
 l_orderkey	l_partkey	l_suppkey
-2	3	NULL
 2	3	2
+2	3	NULL
 
 -- query 7
 -- types	integer	integer	integer
@@ -19,30 +19,30 @@ l_orderkey	l_partkey	l_suppkey
 1	1	1
 1	2	1
 1	3	2
-2	3	NULL
 2	3	2
+2	3	NULL
 11	1	11
 11	2	1
 
 -- query 9
 -- types	integer	integer	integer
 l_orderkey	l_partkey	l_suppkey
-NULL	NULL	NULL
 2	3	NULL
+NULL	NULL	NULL
 
 -- query 10
 -- types	integer	integer	integer
 l_orderkey	l_partkey	l_suppkey
-NULL	NULL	NULL
-2	3	NULL
 2	3	2
+2	3	NULL
+NULL	NULL	NULL
 
 -- query 11
 -- types	integer	integer	integer
 l_orderkey	l_partkey	l_suppkey
-NULL	NULL	NULL
-2	3	NULL
 2	3	2
+2	3	NULL
+NULL	NULL	NULL
 
 -- query 13
 -- types	bigint

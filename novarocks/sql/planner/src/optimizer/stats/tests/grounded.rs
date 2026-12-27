@@ -389,15 +389,37 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
         derive(alias.clone(), []).grounded_rows,
         GroundedRows::MissingBase
     );
-    let limited = LogicalPlanNode::new(
-        LogicalPlanKind::Limit(PlanLimitNode {
-            limit: Some(100),
-            offset: None,
-        }),
-        vec![alias],
-        None,
+    let limited = |input, limit, offset| {
+        LogicalPlanNode::new(
+            LogicalPlanKind::Limit(PlanLimitNode { limit, offset }),
+            vec![input],
+            None,
+        )
+    };
+    let filtered = project(
+        filter(scan("a", &["a"]), eq_expr(col("a"), int_lit(1))),
+        &[("k", col("a"))],
     );
-    check(derive(limited, []), 100., 9.);
+    for n in [100, 200_000] {
+        for input in [alias.clone(), filtered.clone()] {
+            let stats = derive(limited(input, Some(n), Some(7)), []);
+            assert_eq!(stats.output_row_count, n as f64);
+            assert_eq!(stats.grounded_rows, GroundedRows::UpperBound(n as f64));
+            assert_eq!(
+                crate::optimizer::cost::grounded_bytes(&stats),
+                Some(n as f64 * 9.)
+            );
+        }
+    }
+    let offset = derive(limited(alias.clone(), None, Some(7)), []);
+    assert!(!offset.rows_known());
+    assert_eq!(crate::optimizer::cost::grounded_bytes(&offset), None);
+    let small = derive(
+        limited(alias, Some(200_000), None),
+        [non_null_table("a", 7, &[])],
+    );
+    assert_eq!(small.output_row_count, 7.);
+    check(small, 7., 9.);
     let input = join(
         scan("a", &["l_key"]),
         scan("b", &["r_key"]),
@@ -412,6 +434,91 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
         .grounded_rows,
         GroundedRows::Unbounded
     );
+}
+
+#[test]
+fn an_outer_limit_cannot_price_unknown_text_after_an_unestimated_join() {
+    let limit = |input, count| {
+        LogicalPlanNode::new(
+            LogicalPlanKind::Limit(PlanLimitNode {
+                limit: Some(count),
+                offset: None,
+            }),
+            vec![input],
+            None,
+        )
+    };
+    let input = join(
+        limit(scan("a", &["l_key", "txt"]), 100),
+        limit(scan("b", &["r_key"]), 100),
+        JoinKind::Inner,
+        BinOp::Eq,
+    );
+    let bounded = |name| limit(project(input.clone(), &[(name, col(name))]), 10);
+    let text = derive(bounded("txt"), []);
+    assert_eq!(text.grounded_rows, GroundedRows::UpperBound(10.));
+    assert_eq!(crate::optimizer::cost::grounded_bytes(&text), None);
+    let key = derive(bounded("l_key"), []);
+    assert_eq!(crate::optimizer::cost::grounded_bytes(&key), Some(90.));
+}
+
+#[test]
+fn losing_a_bound_keeps_its_missing_base_in_either_input_order() {
+    let bound = GroundedRows::UpperBound(100.);
+    let unknown = GroundedRows::Unbounded;
+    for (left, right) in [(bound, unknown), (unknown, bound)] {
+        let sum = left.combine(right, |l, r| l + r);
+        assert_eq!(sum, GroundedRows::MissingBase);
+        assert_eq!(sum.limited(10.), GroundedRows::UpperBound(10.));
+    }
+    assert_eq!(bound.map(|_| f64::INFINITY), GroundedRows::MissingBase);
+    assert_eq!(unknown.limited(10.), GroundedRows::Known(10.));
+}
+
+#[test]
+fn intersect_preserves_the_missing_input_even_when_the_reported_side_is_smaller() {
+    let mut memo = Memo::new();
+    let a = set_op_child_group_without_column_stat(&mut memo, 100., Confidence::Estimated, "v");
+    let b = set_op_child_group_without_column_stat(&mut memo, 10., Confidence::Estimated, "v");
+    memo.groups[a].logical_props.as_mut().unwrap().grounded_rows = GroundedRows::UpperBound(100.);
+    for (other, bound) in [
+        (GroundedRows::Known(10.), 10.),
+        (GroundedRows::Unbounded, 100.),
+    ] {
+        memo.groups[b].logical_props.as_mut().unwrap().grounded_rows = other;
+        for inputs in [[a, b], [b, a]] {
+            let stats = derive_set_op_statistics(
+                &memo,
+                &inputs,
+                &[stats_output_column(10, "v")],
+                SetOpKind::Intersect,
+            );
+            assert_eq!(stats.grounded_rows, GroundedRows::UpperBound(bound));
+        }
+    }
+}
+
+#[test]
+fn a_row_bound_alone_cannot_supply_variable_bytes_or_distribution_facts() {
+    let input = project(scan("a", &["txt"]), &[("txt", col("txt"))]);
+    let stats = derive(
+        LogicalPlanNode::new(
+            LogicalPlanKind::Limit(PlanLimitNode {
+                limit: Some(200_000),
+                offset: None,
+            }),
+            vec![input],
+            None,
+        ),
+        [],
+    );
+    assert_eq!(rows(&stats), Some(200_000.));
+    assert_eq!(stats.output_row_count, 200_000.);
+    assert_eq!(crate::optimizer::cost::grounded_bytes(&stats), None);
+    let txt = &stats.column_statistics[&stats.row_layout[0]];
+    assert_eq!(txt.trusted_ndv_value(), None);
+    assert_eq!(txt.grounded.ndv, None);
+    assert_eq!(txt.reported_width_source, None);
 }
 
 #[test]

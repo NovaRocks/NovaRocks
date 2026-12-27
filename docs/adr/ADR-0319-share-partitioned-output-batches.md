@@ -8,7 +8,9 @@ partially-supersedes: [ADR-0313]
 partially-supersedes-scope:
   ADR-0313: "Rule 9 sender finalization granularity. The Driver still owns work pages and scheduling."
 superseded-by: null
-partially-superseded-by: [ADR-0363]
+partially-superseded-by: [ADR-0363, ADR-0422]
+partially-superseded-by-scope:
+  ADR-0422: "Rule 5 sealing and corresponding rule 1 builder sharing for ordinary unordered relational Gather. Shared stream coordination remains."
 date: 2026-12-11
 provenance:
   - "discussion: 2026-12-11 partitioned output builders and small partial limits"

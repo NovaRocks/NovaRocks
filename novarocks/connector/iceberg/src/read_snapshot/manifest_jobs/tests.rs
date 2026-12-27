@@ -49,7 +49,7 @@ pub(crate) struct ReadProbe {
     original: FileIO,
     held: Mutex<HashMap<String, Arc<Semaphore>>>,
     failing: Mutex<Vec<String>>,
-    started: Mutex<Vec<String>>,
+    reads: Mutex<Vec<String>>,
     active: AtomicUsize,
     pub(crate) peak: AtomicUsize,
     pub(crate) finished: AtomicUsize,
@@ -68,10 +68,11 @@ impl Drop for ActiveRead<'_> {
 
 impl ReadProbe {
     async fn read(&self, path: &str) -> IcebergResult<Bytes> {
+        self.reads.lock().unwrap().push(path.to_owned());
         if !path.contains("/manifest-") {
+            self.check_read(path)?;
             return self.original.new_input(path)?.read().await;
         }
-        self.started.lock().unwrap().push(path.to_owned());
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(active, Ordering::SeqCst);
         let _active = ActiveRead(self);
@@ -80,6 +81,13 @@ impl ReadProbe {
         if let Some(held) = held {
             held.acquire().await.unwrap().forget();
         }
+        self.check_read(path)?;
+        let bytes = self.original.new_input(path)?.read().await?;
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        Ok(bytes)
+    }
+
+    fn check_read(&self, path: &str) -> IcebergResult<()> {
         if self
             .failing
             .lock()
@@ -89,9 +97,7 @@ impl ReadProbe {
         {
             return Err(Error::new(ErrorKind::Unexpected, format!("{path} is gone")));
         }
-        let bytes = self.original.new_input(path)?.read().await?;
-        self.finished.fetch_add(1, Ordering::SeqCst);
-        Ok(bytes)
+        Ok(())
     }
 
     pub(crate) fn hold(&self, manifests: std::ops::Range<usize>) {
@@ -105,11 +111,25 @@ impl ReadProbe {
     }
 
     pub(crate) fn fail(&self, manifest: usize) {
-        self.failing.lock().unwrap().push(manifest_path(manifest));
+        self.fail_path(&manifest_path(manifest));
     }
 
+    pub(crate) fn fail_path(&self, path: &str) {
+        self.failing.lock().unwrap().push(path.to_owned());
+    }
+
+    pub(crate) fn reads(&self) -> Vec<String> {
+        self.reads.lock().unwrap().clone()
+    }
+
+    /// Only manifest bodies hold slots. Lists are visible in the I/O log.
     pub(crate) fn started(&self) -> usize {
-        self.started.lock().unwrap().len()
+        self.reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.contains("/manifest-"))
+            .count()
     }
 
     pub(crate) fn active(&self) -> usize {
@@ -129,7 +149,7 @@ impl ReadProbe {
     }
 }
 
-fn manifest_path(index: usize) -> String {
+pub(crate) fn manifest_path(index: usize) -> String {
     format!("memory:///manifest-{index}.avro")
 }
 
@@ -206,7 +226,7 @@ pub(crate) fn probed(original: &Table) -> (Table, Arc<ReadProbe>) {
         original: original.file_io().clone(),
         held: Mutex::default(),
         failing: Mutex::default(),
-        started: Mutex::default(),
+        reads: Mutex::default(),
         active: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
         finished: AtomicUsize::new(0),
@@ -484,7 +504,7 @@ async fn the_earliest_failure_is_returned_after_running_reads_end() {
     let serial = observe(&table, &context, None).await.unwrap_err();
     assert!(serial.message().contains("manifest-1"), "{serial:?}");
 
-    probe.started.lock().unwrap().clear();
+    probe.reads.lock().unwrap().clear();
     probe.hold(0..6);
     let jobs = jobs(4);
     let returned = AtomicUsize::new(0);
