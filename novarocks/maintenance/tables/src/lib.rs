@@ -38,23 +38,6 @@ pub struct MaintenanceTarget {
     pub table: String,
 }
 
-/// Caller-frozen identity of one automatic maintenance effect.
-///
-/// The owner freezes this value before entering the target's management gate.
-/// Table Maintenance passes it through unchanged to the connector adapter.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct MaintenanceEffectId([u8; 16]);
-
-impl MaintenanceEffectId {
-    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn to_bytes(self) -> [u8; 16] {
-        self.0
-    }
-}
-
 /// One typed maintenance operation after SQL lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MaintenanceActionRequest {

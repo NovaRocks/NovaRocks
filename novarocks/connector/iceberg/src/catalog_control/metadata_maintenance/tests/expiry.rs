@@ -1083,10 +1083,10 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
                 ConnectorMetadataMaintenancePlanningRequest::try_new(
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     key.clone(),
-                    ConnectorMetadataMaintenanceOperation::expire_table_versions(
-                        handle,
-                        Some(i64::MAX),
-                        Some(1),
+                    ConnectorMetadataMaintenanceOperation::expire_snapshots(handle,i64::MAX,Some(1),novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+ retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+ requested:novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS, session_minimum:None },
+ clean_expired_metadata:false },
                     )
                     .unwrap(),
                     context(),
@@ -1145,94 +1145,6 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
         vec![11, 22],
         "The independently retained source remains readable"
     );
-}
-
-#[test]
-fn expire_conflict_reloads_policy_without_accumulating_old_candidates_or_changing_fixed_intent() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let ((executor, _warehouse, base, key), conflict) = adapter_with_commit_conflicts();
-    let table = create_local_table(&executor, &base);
-    append_local_file(&executor, &base, table.identifier(), "first");
-    append_local_file(&executor, &base, table.identifier(), "second");
-    let source_uuid = table.metadata().uuid();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let seen = calls.clone();
-    let catalog = competing_adapter(&base);
-    let runtime = base.runtime.resources().catalog_runtime().clone();
-    let ident = table.identifier().clone();
-    let adapter = recorded_adapter(
-        &base,
-        Arc::new(move |requirements, updates| {
-            assert_eq!(
-                requirements
-                    .iter()
-                    .filter_map(|r| {
-                        if let crate::iceberg::TableRequirement::UuidMatch { uuid } = r {
-                            Some(*uuid)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                vec![source_uuid]
-            );
-            assert!(updates.iter().any(|update|matches!(update,crate::iceberg::TableUpdate::RemoveSnapshots{snapshot_ids} if snapshot_ids.len()==1)));
-            assert_eq!(seen.fetch_add(1, Ordering::SeqCst), 0);
-            foreign_properties(
-                runtime.clone(),
-                catalog.clone(),
-                ident.clone(),
-                HashMap::from([("history.expire.min-snapshots-to-keep".into(), "3".into())]),
-            );
-            conflict.store(true, Ordering::SeqCst);
-        }),
-    );
-    let lease = real_maintenance_lease(adapter);
-    let mut request = local_planning_request(&key, true);
-    // Use table defaults so the confirmed-conflict retry observes the new
-    // min-keep policy instead of a caller override.
-    request = ConnectorMetadataMaintenancePlanningRequest::try_new(
-        request.operation_id(),
-        key.clone(),
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(
-            request.operation().table().clone(),
-            Some(i64::MAX),
-            None,
-        )
-        .unwrap(),
-        context(),
-    )
-    .unwrap();
-    let plan = executor.block_on(lease.plan_maintenance(request)).unwrap();
-    let payload = plan.connector_payload().clone();
-    let intent = plan.intent_digest();
-    let outcome = executor
-        .block_on(lease.execute(
-            ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap(),
-        ))
-        .unwrap();
-    let ExternalMutationOutcome::KnownCommitted {
-        effect, receipt, ..
-    } = outcome
-    else {
-        panic!("fresh policy should produce a real no-op")
-    };
-    assert_eq!(effect, ExternalMutationEffect::NoOp);
-    assert_eq!(receipt.summary().affected_versions, 0);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let attempt: serde_json::Value = serde_json::from_slice(receipt.connector_payload()).unwrap();
-    assert_eq!(attempt["attempt_ordinal"], 1);
-    assert_eq!(plan.connector_payload(), &payload);
-    assert_eq!(plan.intent_digest(), intent);
-    assert_eq!(receipt.plan_digest(), plan.plan_digest());
-    assert_eq!(receipt.intent_digest(), intent);
-    let loaded = executor.block_on(
-        crate::catalog::admission_test_support::load_static_fixture_table(
-            &base.runtime,
-            table.identifier(),
-        ),
-    );
-    assert_eq!(loaded.metadata().snapshots().len(), 2);
 }
 
 fn explicit_expiry_request(

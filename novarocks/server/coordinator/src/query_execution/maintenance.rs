@@ -38,7 +38,7 @@ use novarocks_connector_api::connector::{ConnectorRewriteCohortRead, ConnectorWr
 use novarocks_connector_types::ConnectorWriteInputShape;
 use novarocks_table_maintenance::runtime::TerminalError;
 use novarocks_table_maintenance::{
-    MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceEffectId, MaintenanceTarget,
+    MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget,
 };
 
 pub const TABLE_MAINTENANCE_SERVICE_UNAVAILABLE: &str = "table maintenance service is not injected";
@@ -121,20 +121,6 @@ pub trait TableMaintenanceEngine: Send + Sync {
         state: &MaintenanceActionState,
         request: MaintenanceActionRequest,
     ) -> Result<MaintenanceActionOutcome, TerminalError>;
-
-    /// Automatic metadata effects retain the MV owner's exact identity and
-    /// the connector's typed terminal state. A missing implementation closes
-    /// management before a connector call.
-    async fn execute_automatic_metadata_action(
-        &self,
-        _state: &MaintenanceActionState,
-        _request: MaintenanceActionRequest,
-        _effect_id: MaintenanceEffectId,
-    ) -> Result<novarocks_table_maintenance::AutomaticMaintenanceOutcome, TerminalError> {
-        Err(TerminalError::pre_effect_failed(
-            "automatic metadata maintenance identity is unsupported",
-        ))
-    }
 }
 
 #[async_trait::async_trait]
@@ -422,18 +408,6 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
     ) -> Result<MaintenanceActionOutcome, TerminalError> {
         state.install_engine(self.clone())?;
         state.execute(request).await
-    }
-
-    async fn execute_automatic_metadata_action(
-        &self,
-        state: &MaintenanceActionState,
-        request: MaintenanceActionRequest,
-        effect_id: MaintenanceEffectId,
-    ) -> Result<novarocks_table_maintenance::AutomaticMaintenanceOutcome, TerminalError> {
-        state
-            .install_engine(self.clone())
-            .map_err(TerminalError::pre_effect_failed)?;
-        state.execute_automatic(request, effect_id).await
     }
 }
 

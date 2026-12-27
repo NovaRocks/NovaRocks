@@ -57,28 +57,9 @@ pub enum MetadataMaintenanceIntent {
         retain_last: Option<u32>,
         inputs: ConnectorExpireSnapshotsExecute,
     },
-    RewriteMetadataLayout,
-    ExpireTableVersions {
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    },
 }
 
 impl MetadataMaintenanceIntent {
-    pub const fn rewrite_metadata_layout() -> Self {
-        Self::RewriteMetadataLayout
-    }
-
-    pub const fn expire_table_versions(
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    ) -> Self {
-        Self::ExpireTableVersions {
-            older_than_ms,
-            retain_last,
-        }
-    }
-
     fn into_operation(
         self,
         table: ConnectorTableHandle,
@@ -108,17 +89,6 @@ impl MetadataMaintenanceIntent {
                     None => operation,
                 })
             }
-            Self::RewriteMetadataLayout => {
-                ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table)
-            }
-            Self::ExpireTableVersions {
-                older_than_ms,
-                retain_last,
-            } => ConnectorMetadataMaintenanceOperation::expire_table_versions(
-                table,
-                older_than_ms,
-                retain_last,
-            ),
         }
     }
 }
@@ -325,11 +295,7 @@ impl MetadataMaintenanceCall {
     }
 
     pub(crate) fn trino_execute(&self) -> Option<&MetadataMaintenanceIntent> {
-        match &self.intent {
-            MetadataMaintenanceIntent::TrinoOptimizeManifests { .. }
-            | MetadataMaintenanceIntent::TrinoExpireSnapshots { .. } => Some(&self.intent),
-            _ => None,
-        }
+        Some(&self.intent)
     }
 
     pub fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -1222,7 +1188,7 @@ mod tests {
             &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([9; 16]),
             table(&connector.descriptor.catalog_name),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .await
@@ -1254,7 +1220,7 @@ mod tests {
             .unwrap();
         let target = table(&connector.descriptor.catalog_name);
         let operation = ConnectorMutationOperationId::from_bytes([9; 16]);
-        let intent = MetadataMaintenanceIntent::rewrite_metadata_layout();
+        let intent = MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None };
         let mut call = MetadataMaintenanceCall::try_new_on_session(
             exact,
             operation,
@@ -1286,7 +1252,7 @@ mod tests {
             &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([7; 16]),
             table(&connector.descriptor.catalog_name),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .await
@@ -1314,7 +1280,7 @@ mod tests {
                     &connector.descriptor.catalog_name,
                     operation,
                     table(&connector.descriptor.catalog_name),
-                    MetadataMaintenanceIntent::rewrite_metadata_layout(),
+                    MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
                     context(),
                 )
                 .await
@@ -1326,7 +1292,7 @@ mod tests {
                     &connector.descriptor.catalog_name,
                     operation,
                     table(&connector.descriptor.catalog_name),
-                    MetadataMaintenanceIntent::rewrite_metadata_layout(),
+                    MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
                     context(),
                 )
                 .await
@@ -1684,7 +1650,19 @@ mod tests {
             &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&connector.descriptor.catalog_name),
-            MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
+            MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                mv_target: None,
+                older_than_ms: i64::MAX,
+                retain_last: Some(1),
+                inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                    retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                        requested:
+                            novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                        session_minimum: None,
+                    },
+                    clean_expired_metadata: false,
+                },
+            },
             context(),
         )
         .await
@@ -1719,7 +1697,19 @@ mod tests {
                 &connector.descriptor.catalog_name,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table(&connector.descriptor.catalog_name),
-                MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target: None,
+                    older_than_ms: i64::MAX,
+                    retain_last: Some(1),
+                    inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                        retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                            requested:
+                                novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                            session_minimum: None,
+                        },
+                        clean_expired_metadata: false,
+                    },
+                },
                 context(),
             )
             .unwrap_or_else(|_| panic!("original Call construction"));
@@ -1747,7 +1737,19 @@ mod tests {
                 &connector.descriptor.catalog_name,
                 ConnectorMutationOperationId::from_bytes([6; 16]),
                 table(&connector.descriptor.catalog_name),
-                MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target: None,
+                    older_than_ms: i64::MAX,
+                    retain_last: Some(1),
+                    inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                        retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                            requested:
+                                novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                            session_minimum: None
+                        },
+                        clean_expired_metadata: false
+                    }
+                },
                 context()
             )
             .await,
@@ -1768,7 +1770,7 @@ mod tests {
             &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&connector.descriptor.catalog_name),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .await
@@ -1806,7 +1808,7 @@ mod tests {
             &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&connector.descriptor.catalog_name),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .unwrap();
@@ -1842,7 +1844,7 @@ mod tests {
             &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             table(&connector.descriptor.catalog_name),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .unwrap();

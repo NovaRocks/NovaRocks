@@ -140,7 +140,7 @@ fn plan(
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         operation_id,
         key,
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table).expect("operation"),
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(table),
         context(),
     )
     .expect("planning request");
@@ -301,11 +301,22 @@ fn local_planning_request(
     )
     .expect("table handle");
     let operation = if expire {
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(table, Some(i64::MAX), Some(1))
+        ConnectorMetadataMaintenanceOperation::expire_snapshots(
+            table,
+            i64::MAX,
+            Some(1),
+            novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                    requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
+        )
+        .expect("valid SQL expiry")
     } else {
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table)
-    }
-    .expect("operation");
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(table)
+    };
     ConnectorMetadataMaintenancePlanningRequest::try_new(
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
         key.clone(),
@@ -859,14 +870,20 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
     };
     let adapter = IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
     for operation in [
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(admission_table(
             key.catalog_name.clone(),
-        ))
-        .expect("rewrite manifests"),
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(
+        )),
+        ConnectorMetadataMaintenanceOperation::expire_snapshots(
             admission_table(key.catalog_name.clone()),
-            None,
+            i64::MAX,
             Some(1),
+            novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                    requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
         )
         .expect("expire snapshots"),
     ] {

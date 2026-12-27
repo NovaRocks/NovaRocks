@@ -299,6 +299,18 @@ REST 视图端点，需服务实现对应操作。用普通视图的创建、读
 
 `catalog/*.properties` · FE · 非负整数，或核数的倍数（如 `2C`） · 默认值为 FE 核数的 2 倍，最多 32。示例为 `iceberg.split-manager-threads=16`。
 
+### `iceberg.materialized-views.refresh-snapshot-retention-period`
+
+REFRESH 发布后，结果表和本次引用的状态表分别检查严格早于截止时间的快照。缩短保留期可能影响仍在读取旧快照的查询。
+
+`catalog/*.properties` · FE · 非负时长 · 默认值为 `4h`。示例为 `iceberg.materialized-views.refresh-snapshot-retention-period=1d`。
+
+### `iceberg.materialized-views.refresh-max-snapshots-to-expire`
+
+每张表按该批量和首次观察的快照总数换算保留数。分支、标签和发布记录会影响实际移除数。设为 `0` 可关闭刷新后的过期维护。
+
+`catalog/*.properties` · FE · 整数，范围为 `0` 至 `2147483647` · 默认值为 `200`。示例为 `iceberg.materialized-views.refresh-max-snapshots-to-expire=0`。
+
 ### `iceberg.expire-snapshots.min-retention`
 
 <!-- doc:config catalog/*.properties -->

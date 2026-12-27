@@ -45,14 +45,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use novarocks_connector_api::connector::{
-    ConnectorMaxCompactableDataFiles, ConnectorMaxCompactableDataFilesRequest,
-    ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
-    ConnectorMetadataMaintenanceExecution, ConnectorMetadataMaintenanceExecutionSource,
-    ConnectorMetadataMaintenanceFuture, ConnectorMetadataMaintenanceOperation,
-    ConnectorMetadataMaintenanceOutcome, ConnectorMetadataMaintenancePlan,
-    ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest,
-    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary,
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
+    ConnectorExpiryPurpose, ConnectorMaxCompactableDataFiles,
+    ConnectorMaxCompactableDataFilesRequest, ConnectorMetadataMaintenance,
+    ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceExecution,
+    ConnectorMetadataMaintenanceExecutionSource, ConnectorMetadataMaintenanceFuture,
+    ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceOutcome,
+    ConnectorMetadataMaintenancePlan, ConnectorMetadataMaintenancePlanSummary,
+    ConnectorMetadataMaintenancePlanningRequest, ConnectorMetadataMaintenanceReceipt,
+    ConnectorMetadataMaintenanceReceiptSummary, ConnectorMutationFailure,
+    ConnectorMutationFailureKind, ConnectorRefreshSnapshotExpiryPolicy, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
@@ -97,7 +98,6 @@ struct IcebergMetadataMaintenancePlanPayloadV1 {
     older_than_ms: Option<i64>,
     retain_last: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    sql_execute: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clean_expired_metadata: bool,
 }
@@ -218,6 +218,28 @@ impl MaintenanceEngine {
         ConnectorError,
     > {
         let (namespace, table_name) = decode_base_table_target(request.operation().table())?;
+        let sql = match request.operation() {
+            ConnectorMetadataMaintenanceOperation::RewriteMetadataLayout { .. } => None,
+            ConnectorMetadataMaintenanceOperation::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Refresh { .. },
+                ..
+            } => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "refresh snapshot expiry is unavailable",
+                ));
+            }
+            ConnectorMetadataMaintenanceOperation::ExpireTableVersions {
+                purpose:
+                    ConnectorExpiryPurpose::Sql {
+                        older_than_ms,
+                        retain_last,
+                        execute,
+                        ..
+                    },
+                ..
+            } => Some((*older_than_ms, *retain_last, execute)),
+        };
         self.runtime
             .control_state()
             .invalidate_table_cache(&namespace, &table_name);
@@ -233,37 +255,25 @@ impl MaintenanceEngine {
             .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
         let table = loaded.into_table();
         let metadata = table.metadata();
-        let (older_than_ms, retain_last, sql_execute, clean_expired_metadata) = match request
-            .operation()
-        {
-            ConnectorMetadataMaintenanceOperation::RewriteMetadataLayout {
-                sql_execute, ..
-            } => (None, None, *sql_execute, false),
-            ConnectorMetadataMaintenanceOperation::ExpireTableVersions {
-                older_than_ms,
-                retain_last,
-                sql_execute,
-                ..
-            } => {
-                if let Some(inputs) = sql_execute {
-                    let config = self.runtime.control_state().configuration();
-                    validate_retention_procedure(
-                        RetentionProcedure::ExpireSnapshots,
-                        metadata.format_version() as u8,
-                        metadata
-                            .properties()
-                            .get("write.location-provider.impl")
-                            .map(String::as_str),
-                        &format!("{namespace}.{table_name}"),
-                        inputs.retention,
-                        config.maintenance,
-                        config.session.is_private(
-                            crate::catalog_config::EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
-                        ),
-                    )?;
-                }
-                let retain_last = match (retain_last, sql_execute) {
-                    (None, Some(_)) => {
+        let (older_than_ms, retain_last, clean_expired_metadata) =
+            if let Some((cutoff, retain_last, inputs)) = sql {
+                let config = self.runtime.control_state().configuration();
+                validate_retention_procedure(
+                    RetentionProcedure::ExpireSnapshots,
+                    metadata.format_version() as u8,
+                    metadata
+                        .properties()
+                        .get("write.location-provider.impl")
+                        .map(String::as_str),
+                    &format!("{namespace}.{table_name}"),
+                    inputs.retention,
+                    config.maintenance,
+                    config.session.is_private(
+                        crate::catalog_config::EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+                    ),
+                )?;
+                let retain_last = match retain_last {
+                    None => {
                         let default =
                             crate::iceberg::spec::TableProperties::new(metadata.properties())
                                 .min_snapshots_to_keep()
@@ -278,20 +288,16 @@ impl MaintenanceEngine {
                             })?;
                         Some(default as u32)
                     }
-                    (retain_last, _) => *retain_last,
+                    Some(value) => Some(value),
                 };
-                (
-                    *older_than_ms,
-                    retain_last,
-                    sql_execute.is_some(),
-                    sql_execute.is_some_and(|inputs| inputs.clean_expired_metadata),
-                )
-            }
-        };
+                (Some(cutoff), retain_last, inputs.clean_expired_metadata)
+            } else {
+                (None, None, false)
+            };
         let table_uuid = metadata.uuid().to_string();
         let mv_role = if let Some(target) = request.operation().mv_target() {
             use novarocks_connector_api::connector::ConnectorMvStorageRole;
-            if !sql_execute || table_uuid.as_bytes() != target.object.as_bytes().as_ref() {
+            if table_uuid.as_bytes() != target.object.as_bytes().as_ref() {
                 return Err(invalid(
                     "Iceberg MV maintenance requires its original storage object",
                 ));
@@ -313,7 +319,6 @@ impl MaintenanceEngine {
             operation_kind: request.operation().kind().to_string(),
             older_than_ms,
             retain_last,
-            sql_execute,
             clean_expired_metadata,
         };
         // Only immutable operation intent belongs to the plan digest. Current
@@ -627,7 +632,6 @@ impl MaintenanceEngine {
             plan: plan.clone(),
         };
         let preflight_journal = journal.clone();
-        let sql_execute = payload.sql_execute;
         let publisher = journal.observe_prepared(Arc::new(CatalogPublisher {
             expected_table_uuid: None,
             catalog_operation: CatalogOperation::RewriteManifests,
@@ -637,7 +641,7 @@ impl MaintenanceEngine {
             operation: token,
             recovery_preflight: Arc::new(move |request, operation| {
                 let receipt = seed
-                    .for_request(request, rewrite_summary(request, sql_execute)?)
+                    .for_request(request, rewrite_summary(request)?)
                     .map_err(as_iceberg_error)?;
                 preflight_journal.record(
                     evidence.clone(),
@@ -656,7 +660,6 @@ impl MaintenanceEngine {
         }));
         let preparer = RewriteManifestsPreparer::for_request(
             context.clone(),
-            sql_execute,
             payload.mv_role == Some(MvRole::Result),
         );
         let report = attempt::run(
@@ -669,11 +672,7 @@ impl MaintenanceEngine {
         )
         .await;
         let outcome = public_outcome(journal.project(report));
-        let outcome = if sql_execute {
-            project_commit_failure(outcome, CommitOperation::OptimizeManifests)
-        } else {
-            outcome
-        };
+        let outcome = project_commit_failure(outcome, CommitOperation::OptimizeManifests);
         self.runtime
             .control_state()
             .invalidate_table_cache(&payload.namespace, &payload.table);
@@ -730,7 +729,7 @@ impl MaintenanceEngine {
                         // The source reserves old journal decisions plus the new
                         // decision before any owned retention clone is formed.
                         context.reserve_owned_metadata(required).await?;
-                        let retention = if payload.sql_execute {
+                        let retention = {
                             let cutoff = payload.older_than_ms.ok_or_else(|| invalid("Explicit expiration has no frozen cutoff"))?;
                             let keep = payload.retain_last.ok_or_else(|| invalid("Explicit expiration has no frozen retention count"))?;
                             let protected = if payload.mv_role == Some(MvRole::Result) {
@@ -740,13 +739,6 @@ impl MaintenanceEngine {
                                 Default::default()
                             };
                             RetentionPlan::compute_execute(metadata, payload.evaluation_time_ms, cutoff, keep, protected)
-                        } else {
-                            RetentionPlan::compute(
-                                metadata,
-                                payload.evaluation_time_ms,
-                                payload.older_than_ms,
-                                payload.retain_last,
-                            )
                         }.map_err(iceberg_error)?;
                         let mut updates = retention.updates();
                         if payload.clean_expired_metadata {
@@ -795,7 +787,7 @@ impl MaintenanceEngine {
                     "Maintenance retry budget expired after preparation",
                 )));
             }
-            let reclaims_files = !payload.sql_execute || !retention.removed_snapshots.is_empty();
+            let reclaims_files = !retention.removed_snapshots.is_empty();
             let receipt = ReceiptSeed {
                 descriptor: self.descriptor.clone(),
                 incarnation: self.key.incarnation,
@@ -855,10 +847,8 @@ impl MaintenanceEngine {
             {
                 let wait = policy.backoff(ordinal);
                 if wait >= policy.total_timeout().saturating_sub(started.elapsed()) {
-                    return Ok(if payload.sql_execute {
+                    return Ok({
                         project_commit_failure(outcome, CommitOperation::ExpireSnapshots)
-                    } else {
-                        outcome
                     });
                 }
                 if let Err(error) = operation.pause(wait).await.map_err(iceberg_error) {
@@ -909,11 +899,7 @@ impl MaintenanceEngine {
                 record_reclamation_result(journal, entry, &report_slot, Ok(result));
                 return Ok(public_outcome(journal.catalog_entry_outcome(entry)));
             }
-            return Ok(if payload.sql_execute {
-                project_commit_failure(outcome, CommitOperation::ExpireSnapshots)
-            } else {
-                outcome
-            });
+            return Ok({ project_commit_failure(outcome, CommitOperation::ExpireSnapshots) });
         }
     }
 }
@@ -972,6 +958,15 @@ pub fn metadata_maintenance_io_geometry() -> Result<
 }
 
 impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
+    fn refresh_snapshot_expiry_policy(
+        &self,
+    ) -> Result<ConnectorRefreshSnapshotExpiryPolicy, ConnectorError> {
+        let config = self.runtime.control_state().configuration().maintenance;
+        Ok(ConnectorRefreshSnapshotExpiryPolicy {
+            retention_ms: config.refresh_snapshot_retention_ms,
+            max_snapshots_to_expire: config.refresh_max_snapshots_to_expire,
+        })
+    }
     fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
@@ -1342,27 +1337,15 @@ fn maintenance_snapshot_loading(operation_kind: &str) -> SnapshotLoading {
 
 fn rewrite_summary(
     request: &FrozenRequest,
-    sql_execute: bool,
 ) -> crate::iceberg::Result<ConnectorMetadataMaintenanceReceiptSummary> {
     let mut summary = ConnectorMetadataMaintenanceReceiptSummary::default();
     for update in request.updates() {
         if let crate::iceberg::TableUpdate::AddSnapshot { snapshot } = update {
             let properties = &snapshot.summary().additional_properties;
-            if sql_execute {
-                let metrics = execute_metrics(properties)?;
-                summary.rewritten_items = metrics.rewritten;
-                summary.added_items = metrics.added;
-                summary.manifest_rewrite_metrics = Some(metrics);
-                continue;
-            }
-            summary.rewritten_items = properties
-                .get("replaced-manifests-count")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            summary.added_items = properties
-                .get("added-manifests-count")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
+            let metrics = execute_metrics(properties)?;
+            summary.rewritten_items = metrics.rewritten;
+            summary.added_items = metrics.added;
+            summary.manifest_rewrite_metrics = Some(metrics);
         }
     }
     Ok(summary)
@@ -1425,10 +1408,8 @@ fn validate_payload_for_plan(
     payload: &IcebergMetadataMaintenancePlanPayloadV1,
 ) -> Result<(), ConnectorError> {
     if payload.version != PLAN_PAYLOAD_VERSION
-        || ((payload.mv_role.is_some() || payload.clean_expired_metadata) && !payload.sql_execute)
         || (payload.operation_kind
             == novarocks_connector_api::connector::EXPIRE_TABLE_VERSIONS_KIND
-            && payload.sql_execute
             && (payload.older_than_ms.is_none()
                 || !payload.retain_last.is_some_and(|count| count > 0)))
         || payload.operation_kind != plan.operation_kind()
