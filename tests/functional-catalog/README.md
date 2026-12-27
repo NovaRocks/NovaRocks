@@ -1674,6 +1674,7 @@ Runtime query memory attribution and retention
 **System secondary**
 
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 
 ### `query.recovery`
@@ -2471,6 +2472,7 @@ Window partitions, frames, offsets, and ranking results
 
 **System primary**
 
+- `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
 - `system-scenario:window/ordered-inputs` · [definition](../system-test-runner/src/scenarios/ordered_window.rs)
 
 ### `worker.membership`

@@ -23,3 +23,4 @@
 pub(crate) use super::node_test_support as node_fixture;
 
 mod receiver_rollback;
+mod window_memory;

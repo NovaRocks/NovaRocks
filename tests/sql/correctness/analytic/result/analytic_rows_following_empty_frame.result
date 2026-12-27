@@ -21,3 +21,16 @@ i	n	present_n	total
 2	2	1	-2
 3	1	0	NULL
 4	0	0	NULL
+
+-- query 6
+-- types	integer	bigint	bigint
+i	suffix_sum	present_n
+1	6	2
+2	4	1
+3	NULL	0
+
+-- query 7
+-- types	integer	bigint
+i	rest
+1	1
+2	9223372036854775807
