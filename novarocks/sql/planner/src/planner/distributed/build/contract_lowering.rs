@@ -2100,6 +2100,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         plan: &PhysicalPlanNode,
     ) -> Result<LoweredNode, ContractLoweringError> {
+        self.lower_node_with_parent_projection(plan, false)
+    }
+
+    fn lower_node_with_parent_projection(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        parent_projects: bool,
+    ) -> Result<LoweredNode, ContractLoweringError> {
         self.begin_lower_node(plan)?;
         let lowered = match &plan.kind {
             PhysicalPlanKind::Scan(scan) => self.lower_scan(plan, scan),
@@ -2117,7 +2125,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::AssertOneRow(assertion) => self.lower_assertion(plan, assertion),
             PhysicalPlanKind::GenerateSeries(series) => self.lower_generate_series(plan, series),
             PhysicalPlanKind::Repeat(repeat) => self.lower_repeat(plan, repeat),
-            PhysicalPlanKind::Window(window) => self.lower_window(plan, window),
+            PhysicalPlanKind::Window(window) => self.lower_window(plan, window, parent_projects),
             PhysicalPlanKind::TableFunction(function) => self.lower_table_function(plan, function),
             PhysicalPlanKind::Redistribute(redistribute) => {
                 self.lower_redistribute(plan, redistribute, None)
@@ -7835,7 +7843,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 actual: items.len(),
             });
         }
-        let child = self.lower_node(&plan.children[0])?;
+        let child = self.lower_node_with_parent_projection(&plan.children[0], true)?;
         let node = self.fragment_mut().reserve_node_id()?;
         let mut expressions = Vec::with_capacity(items.len());
         let mut output = Vec::with_capacity(items.len());
@@ -9109,6 +9117,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         plan: &PhysicalPlanNode,
         window: &crate::planner::payload::PlanWindowNode,
+        parent_projects: bool,
     ) -> Result<LoweredNode, ContractLoweringError> {
         expect_children(plan, 1)?;
         if window.window_exprs.is_empty() {
@@ -9152,6 +9161,18 @@ impl<'a> ContractLoweringVisitor<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         if current.output.as_ref() != visible.as_slice() {
+            current.columns = plan
+                .output_columns
+                .iter()
+                .zip(&visible)
+                .map(|(column, &value)| (column.column_id, value))
+                .collect();
+            // A directly consuming Project already reads by column identity
+            // and publishes its own layout. Keep the complete physical port
+            // until that Project, with only the visible column IDs in scope.
+            if parent_projects {
+                return Ok(current);
+            }
             let node = self.fragment_mut().reserve_node_id()?;
             let mut expressions = Vec::with_capacity(visible.len());
             for &value in &visible {
@@ -9180,12 +9201,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .node_output_properties(node)
                 .expect("window output projection was just inserted")
                 .clone();
-            current.columns = plan
-                .output_columns
-                .iter()
-                .zip(&visible)
-                .map(|(column, &value)| (column.column_id, value))
-                .collect();
         }
         current.output = visible.into_boxed_slice();
         current.display_names = plan
