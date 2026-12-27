@@ -46,6 +46,7 @@ under the License.
 | 需要本 crate 的领域 testkit | 只能是 `<crate>/tests/it/` |
 | 检查下游怎样消费上游的真实产物，且下游生产依赖上游 | 下游 crate |
 | 穿过“编译到执行”接缝、按[选层](#选层)属于接缝那一行的性质，例如期望值相对 SQL 文本陈述，或要靠非法 package 触发 | 接缝测试 package `tests/compile-to-execute`；一条语句端到端的结果归 SQL 套件 |
+| 从资源组文件的真实配置到各层加权选择及语句获准，验证需要指定票号 | 接缝测试 package [tests/resource-group-admission](../../../../../tests/resource-group-admission/tests/it/weighted.rs)。配置检查和调度算法各自在所属库测试，跨进程行为归 System |
 | 从物理计划片段经局部编译器取输入，检查 Execution 的行为 | Execution，见[输入契约生产者](#输入契约生产者) |
 | 需要 Loom、全局 allocator、自定义 harness 或 `required-features` | 该 crate 中同一理由的那一个独立 target，target 根的顶部写明理由；同时需要私有项的留在 `src/`，见[第 4 问](#第-4-问是否需要-target-级属性) |
 | 需要 nextest 资源组、更长的超时或 Miri | 沿用第 3 问的位置，按测试名选择，不为此拆 target |

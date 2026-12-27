@@ -270,8 +270,10 @@ SQL client
 - `novarocks/resource/file-resource-groups/src/lib.rs::FileConfiguration::parse`
   把 Trino 资源组 JSON 解释为不可变的组模板和有序选择器。`selection.rs` 按原请求选出首条匹配规则，
   按实际分段派生父路径，沿命中规则读取各级配置，不建组、不排队，见 [ADR-0418](docs/adr/ADR-0418-keep-resource-group-paths-and-template-bindings-together.md)。
-  `novarocks-server/library/src/deployment_config/resource_groups.rs` 选文件并标明错误来源。
-  内容正确的文件目前仍拒绝启动，见 [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)。
+  `novarocks-server/library/src/deployment_config/resource_groups.rs` 按
+  [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md) 标明错误来源。
+  `prepare` 对所有模板检查能力，预览与启动共用。缺少可选 properties 时使用默认组，文件模式由
+  `FileManager` 实现准入库的 `ConfigurationManager`，见[文件资源组部署](docs/guides/zh/user-guide/administration/resources.md#启用文件资源组)。
 
 ### 4.2 SQL Frontend: Parse, Plan, Admit
 
@@ -378,9 +380,12 @@ SQL client
   FE 的 `novarocks/coordination/host/src/protocol_facts.rs` 按冻结 Task 槽补差，`novarocks/query/statement-context/src/statement_usage.rs`
   独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0416](docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
 
-- `novarocks/query/admission/src/admission.rs` 与 Query Application 的
-  `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
-  获准后再查表和规划。会话命令、SQL kill_query 与普通读写同组，子计算和发布沿用原许可。
+- `novarocks/query/statements/src/session_control.rs::queue_original_query` 提交原语句的选择。
+  `novarocks/query/admission/src/admission.rs::StatementPlace::submit` 正式接收时发布分段路径。
+  默认 `global` 与文件组共用 `admission/tree.rs` 的运行树，`Queue::resolve` 按实际路径复用首次成功配置，
+  `Queue::refresh` 沿路径更新计数和候选，`admission/policy.rs` 逐级选取。取消后实际出队才退等待位。
+  会话命令、SQL kill_query 与普通读写都参与准入，获准后再查表和规划。子计算和发布沿用原许可。
+  见 [ADR-0422](docs/adr/ADR-0422-admit-statements-through-hierarchical-resource-groups.md)。
   管理 PUT /v1/query/:id/killed 与 DELETE /v1/query/:id 按调用者和原 ID 找取消决定。
   `novarocks/query/trino-http/src/registry.rs::reconcile` 在原成功条件和完整行发布后结算，
   原数据页、终页、在途响应和实际退出分别观察。结果缓冲、快照、内部数据、重放和响应按真实引用计量。
@@ -1622,7 +1627,9 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **语句准入、交付与作业监督** 见 ADR-0414 和 ADR-0378。
+- **语句准入、交付与作业监督** 见 ADR-0422、ADR-0414 和 ADR-0378。
+  层级调度从 `novarocks/query/admission/src/admission.rs::QueryAdmission::advance` 进入，
+  原查询观察和拒绝计数见 `novarocks/query/statements/src/query_control/client_lifecycle.rs`。
   先看 `novarocks/coordination/worker/src/coordination/{ports,execution_job,shared}.rs`、
   `novarocks/coordination/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。

@@ -1332,10 +1332,10 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     assert!(futures::poll!(&mut next).is_pending());
     assert_eq!(fixture.workload.admission.snapshot().queued_queries, 1);
 
-    let group = novarocks_query_admission::ResourceGroup::Global;
+    let group = &["global"];
     let queued = fixture.observe(&waiting, 2);
-    let facts = &queued.admission.as_ref().unwrap().admission;
-    assert_eq!(facts.group(), group);
+    let facts = queued.admission.as_ref().unwrap();
+    assert_eq!(facts.group().unwrap().segments(), group);
     assert!(facts.queued_at().is_some());
     assert!(facts.dequeued_at().is_none());
     assert!(
@@ -1343,7 +1343,6 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .observe(&registration, 2)
             .admission
             .unwrap()
-            .admission
             .granted_at()
             .is_some()
     );
@@ -1353,14 +1352,41 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         .service
         .begin_queued_governed_query_statement(third.token(), &admission, None, None, None)
         .await;
-    assert!(
-        matches!(outcome,Err(crate::session_control::GovernedQueryStatementBeginError::Admission(crate::statement_error::StatementError::Admission(novarocks_query_admission::AdmissionError::QueryQueueFull(g)))) if g==group)
-    );
+    assert!(matches!(
+        outcome,
+        Err(
+            crate::session_control::GovernedQueryStatementBeginError::Admission(
+                crate::statement_error::StatementError::Admission(
+                    novarocks_query_admission::AdmissionError::QueryQueueFull(
+                        novarocks_query_admission::QueueLimit::Default
+                    )
+                )
+            )
+        )
+    ));
     let refusal = fixture.observe(&refused, 2);
-    assert_eq!(refusal.admission.unwrap().admission.group(), group);
+    assert_eq!(
+        refusal.admission.unwrap().group().unwrap().segments(),
+        group
+    );
     assert_eq!(refusal.resource_group_wait, Duration::ZERO);
     assert_eq!(fixture.workload.admission.snapshot().queued_queries, 1);
     drop(third);
+    let rejected = fixture.control.client_business().rejected;
+    let full = ClientQueryConclusion::Failed(ClientQueryFailure {
+        code: 131074,
+        name: "QUERY_QUEUE_FULL",
+        error_type: "INSUFFICIENT_RESOURCES",
+    });
+    for proposal in [full.clone(), ClientQueryConclusion::Finished] {
+        assert_eq!(
+            fixture
+                .service
+                .settle_client_query(&refused, proposal, fixture.at(3)),
+            Some(full.clone())
+        );
+        assert_eq!(fixture.control.client_business().rejected, rejected + 1);
+    }
 
     // A driver failure can return its session before the HTTP registry has
     // recorded the conclusion. This is still the original live statement.
@@ -1378,6 +1404,13 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(queued.state, ClientQueryState::Queued);
+    assert!(facts.dequeued_at().is_none());
+    assert!(facts.granted_at().is_none());
+    let granted = fixture.observe(&waiting, 4000);
+    assert_eq!(granted.state, ClientQueryState::Running);
+    let facts = granted.admission.unwrap();
+    assert_eq!(facts.dequeued_at(), facts.granted_at());
     let duration = facts
         .dequeued_at()
         .unwrap()
@@ -1410,11 +1443,13 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .admission
             .as_ref()
             .unwrap()
-            .admission
             .released_at()
             .is_some()
     );
-    assert_eq!(historical.admission.unwrap().admission.group(), group);
+    assert_eq!(
+        historical.admission.unwrap().group().unwrap().segments(),
+        group
+    );
     assert_eq!(fixture.workload.admission.snapshot().admitted_queries, 0);
 }
 
@@ -1713,7 +1748,12 @@ fn details_list_the_slowest_rules_and_history_keeps_all_of_them() {
             .history
             .get_live(registration.id().as_str(), fixture.at(5).monotonic)
             .unwrap();
-        let kept = row.detail(ClientQueryColumns::default(), false, usize::MAX);
+        let kept = row.detail(
+            ClientQueryColumns::default(),
+            fixture.at(5),
+            false,
+            usize::MAX,
+        );
         assert_eq!(kept.optimizer_rules, expected);
     }
 }
@@ -1743,3 +1783,5 @@ fn first_claim_counts_before_session_and_only_until_settlement() {
     assert!(changed.has_changed().unwrap());
     assert_eq!(fixture.control.claimed_client_queries(), 0);
 }
+
+mod admission;

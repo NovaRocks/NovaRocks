@@ -954,6 +954,18 @@ impl RoleDirectory {
         Ok(Some(levels))
     }
 
+    pub(super) fn disable_default_group_limits(&mut self) {
+        for row in &mut self.report.properties {
+            if matches!(
+                row.property.as_str(),
+                "query.max-concurrent-queries" | "query.max-queued-queries"
+            ) {
+                row.runtime = RuntimeState::AcceptedNoEffect;
+                row.status = PropertyStatus::AcceptedNoEffect;
+            }
+        }
+    }
+
     pub(crate) fn report_mut(&mut self) -> &mut EffectiveReport {
         &mut self.report
     }

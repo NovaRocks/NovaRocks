@@ -415,7 +415,7 @@ async fn a_deadline_stops_an_execution_without_a_writer() {
         .statement(Some((Instant::now() + Duration::from_millis(25)).into()));
     scope
         .submit(
-            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::for_default_group(),
             None,
         )
         .unwrap()

@@ -76,7 +76,11 @@ pub(super) struct HistoricalQuery {
 }
 
 impl HistoricalQuery {
-    pub(super) fn observe(&self, columns: ClientQueryColumns) -> ClientQueryObservation {
+    pub(super) fn observe(
+        &self,
+        columns: ClientQueryColumns,
+        now: ClientQueryTime,
+    ) -> ClientQueryObservation {
         let state = if self.error.is_some() {
             ClientQueryState::Failed
         } else {
@@ -84,7 +88,8 @@ impl HistoricalQuery {
         };
         self.times.observation(
             self.id.clone(),
-            state,
+            now,
+            |_| state,
             columns.user.then(|| self.user.clone()),
             self.source.as_ref().filter(|_| columns.source).cloned(),
             self.text.as_ref().filter(|_| columns.query).cloned(),
@@ -96,6 +101,7 @@ impl HistoricalQuery {
     pub(super) fn detail(
         &self,
         columns: ClientQueryColumns,
+        now: ClientQueryTime,
         pruned: bool,
         rule_limit: usize,
     ) -> ClientQueryDetail {
@@ -106,7 +112,7 @@ impl HistoricalQuery {
         let message = self.message.as_ref().and_then(|slot| slot.text.get());
         ClientQueryDetail {
             failure_message: message.filter(|_| !pruned).cloned().flatten(),
-            observation: self.observe(columns),
+            observation: self.observe(columns, now),
             execution_started: self.execution_started,
             elapsed: self.ended_at.saturating_duration_since(self.created_at),
             execution,

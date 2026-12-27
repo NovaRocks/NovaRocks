@@ -485,7 +485,7 @@ async fn resumed_calls_use_the_original_generation_until_disposal_across_repeate
                 None,
                 None,
                 novarocks_query_results::ResultWindowClass::Local,
-                StatementScheduling::GLOBAL_DEFAULT,
+                StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

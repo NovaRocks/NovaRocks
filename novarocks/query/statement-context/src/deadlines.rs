@@ -71,15 +71,30 @@ impl StatementService {
     ) -> Result<Self, AdmissionError> {
         let dispatch: Dispatch = Arc::new(dispatch);
         let notify = dispatch.clone();
-        Ok(Self {
-            admission: QueryAdmission::new(config, move |w| notify(w))?,
+        let admission = QueryAdmission::new(config, move |w| notify(w))?;
+        Ok(Self::from_admission(admission, dispatch))
+    }
+
+    pub fn with_manager(
+        manager: Arc<dyn novarocks_query_admission::ConfigurationManager>,
+        dispatch: impl Fn(Waker) + Send + Sync + 'static,
+    ) -> Self {
+        let dispatch: Dispatch = Arc::new(dispatch);
+        let notify = dispatch.clone();
+        let admission = QueryAdmission::with_manager(manager, move |w| notify(w));
+        Self::from_admission(admission, dispatch)
+    }
+
+    fn from_admission(admission: QueryAdmission, dispatch: Dispatch) -> Self {
+        Self {
+            admission,
             results: QueryResults::default(),
             deadlines: Arc::new(Deadlines {
                 index: Mutex::default(),
                 changed: watch::Sender::new(()),
                 dispatch,
             }),
-        })
+        }
     }
 
     pub fn prepare(&self) -> StatementContext {
@@ -580,6 +595,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn internal_submission_claims_only_the_running_position() {
+        let service = service();
+        let statement = service.statement(None);
+        let history = statement.results().observation();
+        let claim = statement
+            .submit(
+                StatementScheduling::for_default_group(),
+                Some(ResultWindowClass::Internal),
+            )
+            .unwrap();
+        assert_eq!(history.snapshot().held_positions, [0; 4]);
+        assert!(claim.await.unwrap().is_none());
+        assert_eq!(service.admission.snapshot().admitted_queries, 1);
+        assert_eq!(history.snapshot().held_positions, [0; 4]);
+        assert!(statement.settle());
+        assert_eq!(service.admission.snapshot().admitted_queries, 0);
+        assert_eq!(history.snapshot().held_positions, [0; 4]);
+    }
+
+    #[tokio::test]
     async fn claimed_position_ends_at_cut_but_bytes_and_aliases_exit_independently() {
         for class in [ResultWindowClass::Local, ResultWindowClass::Client] {
             let service = service();
@@ -594,7 +629,7 @@ mod tests {
             let position = statement
                 .place()
                 .submit(
-                    StatementScheduling::GLOBAL_DEFAULT,
+                    StatementScheduling::for_default_group(),
                     Some(results.admission_count(class).unwrap()),
                 )
                 .unwrap()
@@ -631,15 +666,15 @@ mod tests {
         let third = service.statement(None);
         let grant = first
             .submit(
-                StatementScheduling::GLOBAL_DEFAULT,
+                StatementScheduling::for_default_group(),
                 Some(ResultWindowClass::Client),
             )
             .unwrap();
         let queued = second
-            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .submit(StatementScheduling::for_default_group(), None)
             .unwrap();
         assert!(matches!(
-            third.submit(StatementScheduling::GLOBAL_DEFAULT, None),
+            third.submit(StatementScheduling::for_default_group(), None),
             Err(AdmissionError::QueryQueueFull(_))
         ));
         assert!(matches!(
@@ -719,7 +754,7 @@ mod fixtures {
             use futures::FutureExt;
             let statement = self.statement(deadline);
             let window = statement
-                .submit(StatementScheduling::GLOBAL_DEFAULT, class)
+                .submit(StatementScheduling::for_default_group(), class)
                 .unwrap()
                 .now_or_never()
                 .expect("fixture needs a free running position")

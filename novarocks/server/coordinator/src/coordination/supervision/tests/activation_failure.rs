@@ -160,7 +160,7 @@ async fn committed_identity_survives_blocked_activation_and_late_completion() {
                 None,
                 None,
                 ResultWindowClass::Internal,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

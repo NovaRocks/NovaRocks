@@ -4424,6 +4424,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-resource-api",
  "novarocks-resource-group-types",
+ "rand 0.8.8",
  "tokio",
 ]
 
@@ -4962,6 +4963,14 @@ dependencies = [
  "anyhow",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "novarocks-test-resource-group-admission"
+version = "0.1.0"
+dependencies = [
+ "novarocks-query-admission",
+ "novarocks-server-application",
 ]
 
 [[package]]

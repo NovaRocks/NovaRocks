@@ -1,0 +1,200 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Observe the private preparation result before role assembly, including
+//! the shared path prefixes and omitted settings passed to admission.
+
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn checks_capabilities_even_on_unreferenced_subgroups() {
+    for (mut child, field, task) in [
+        (
+            json!({"softCpuLimit":"1s", "hardCpuLimit":"2s"}),
+            "softCpuLimit",
+            "RG-06",
+        ),
+        (json!({"hardCpuLimit":"1s"}), "hardCpuLimit", "RG-06"),
+        (
+            json!({"hardPhysicalDataScanLimit":"1GB"}),
+            "hardPhysicalDataScanLimit",
+            "RG-06",
+        ),
+        (json!({"softMemoryLimit":"1GB"}), "softMemoryLimit", "RG-07"),
+        (json!({"softMemoryLimit":"80%"}), "softMemoryLimit", "RG-07"),
+        (json!({"jmxExport":true}), "jmxExport", "RG-07"),
+    ] {
+        child["name"] = json!("unused");
+        child["hardConcurrencyLimit"] = json!(1);
+        let bytes = serde_json::to_vec(&json!({
+            "cpuQuotaPeriod":"1h", "physicalDataScanQuotaPeriod":"1h",
+            "rootGroups":[
+                {"name":"active", "hardConcurrencyLimit":1},
+                {"name":"other", "hardConcurrencyLimit":1, "subGroups":[child]}
+            ],
+            "selectors":[{"group":"active"}]
+        }))
+        .unwrap();
+        let Err((kind, error)) = prepare(&bytes) else {
+            panic!("unexpectedly accepted {field}");
+        };
+        assert_eq!(
+            kind,
+            DiagnosticKind::Unsupported(Impact::ResourceProtection)
+        );
+        assert_eq!(
+            error.path,
+            Some(format!("rootGroups[1].subGroups[0].{field}"))
+        );
+        assert!(error.reason.contains(task), "{error}");
+    }
+}
+
+#[test]
+fn file_validation_precedes_capability_checks() {
+    let bytes = br#"{
+        "rootGroups":[
+            {"name":"first","hardConcurrencyLimit":1,"jmxExport":true},
+            {"name":"second","hardConcurrencyLimit":1,"hardCpuLimit":"1s"}
+        ],
+        "selectors":[{"group":"first"}]
+    }"#;
+    let Err((kind, error)) = prepare(bytes) else {
+        panic!("accepted a CPU limit without cpuQuotaPeriod");
+    };
+    assert_eq!(kind, DiagnosticKind::InvalidValue);
+    assert_eq!(error.path.as_deref(), Some("rootGroups[1].hardCpuLimit"));
+    assert!(error.reason.contains("cpuQuotaPeriod"));
+}
+
+#[test]
+fn accepts_inactive_values_and_periods_without_quotas() {
+    let bytes = br#"{
+        "cpuQuotaPeriod":"1h", "physicalDataScanQuotaPeriod":"1h",
+        "rootGroups":[
+            {"name":"omitted","hardConcurrencyLimit":1},
+            {"name":"unset","hardConcurrencyLimit":1,"softCpuLimit":null,
+             "hardCpuLimit":null,"hardPhysicalDataScanLimit":null,
+             "softMemoryLimit":null,"jmxExport":null},
+            {"name":"defaults","hardConcurrencyLimit":1,"softMemoryLimit":"100%","jmxExport":false},
+            {"name":"decimal","hardConcurrencyLimit":1,"softMemoryLimit":"100.0%"}
+        ],
+        "selectors":[{"group":"defaults"}]
+    }"#;
+    prepare(bytes).unwrap();
+}
+
+fn select(
+    manager: &dyn ConfigurationManager,
+    source: &str,
+) -> Result<Option<Box<dyn SelectedGroup>>, ExpansionFailure> {
+    manager.select(SelectionCriteria {
+        user: "alice",
+        original_user: "alice",
+        groups: &[],
+        authenticated_user: None,
+        source: Some(source),
+        client_tags: &Default::default(),
+        estimates: Default::default(),
+        query_text: "SELECT 1",
+        query_type: None,
+    })
+}
+
+#[test]
+fn selection_distinguishes_misses_from_both_expansion_failures() {
+    let bytes = br#"{
+        "rootGroups":[{"name":"${tool}","hardConcurrencyLimit":1}],
+        "selectors":[{"source":"jdbc(?:#(?<tool>.*))?","group":"${tool}"}]
+    }"#;
+    let manager = prepare(bytes).unwrap();
+    assert!(select(&*manager, "other").unwrap().is_none());
+    assert!(matches!(
+        select(&*manager, "jdbc"),
+        Err(ExpansionFailure::MissingCapture)
+    ));
+    assert!(matches!(
+        select(&*manager, "jdbc#"),
+        Err(ExpansionFailure::EmptySegment)
+    ));
+}
+
+#[test]
+fn parent_context_shares_segments_and_preserves_the_selected_template() {
+    let bytes = br#"{
+        "rootGroups":[
+            {"name":"global","hardConcurrencyLimit":5,"schedulingPolicy":"weighted",
+             "subGroups":[
+                {"name":"${USER}","hardConcurrencyLimit":3,"schedulingWeight":2,
+                 "schedulingPolicy":"weighted_fair","subGroups":[
+                    {"name":"${SOURCE}","hardConcurrencyLimit":1,"softConcurrencyLimit":0,
+                     "maxQueued":2,"schedulingWeight":3,"schedulingPolicy":"fair"}
+                ]},
+                {"name":"alice","hardConcurrencyLimit":0,"schedulingWeight":1,
+                 "schedulingPolicy":"query_priority","subGroups":[
+                    {"name":"fixed","hardConcurrencyLimit":1}
+                ]}
+             ]}
+        ],
+        "selectors":[
+            {"source":"fixed","group":"global.alice.fixed"},
+            {"group":"global.${USER}.${SOURCE}"}
+        ]
+    }"#;
+    let manager = prepare(bytes).unwrap();
+    let leaf = select(&*manager, "a.b").unwrap().unwrap();
+    assert_eq!(leaf.path().segments(), ["global", "alice", "a.b"]);
+    let settings = leaf.configure();
+    assert_eq!(settings.hard_concurrency_limit, 1);
+    assert_eq!(settings.soft_concurrency_limit, Some(0));
+    assert_eq!(settings.max_queued, Some(2));
+    assert_eq!(settings.scheduling_weight, Some(3));
+    assert_eq!(settings.scheduling_policy, Some(SchedulingPolicy::Fair));
+
+    let parent = leaf.parent_context().unwrap();
+    assert!(parent.path().is_parent_of(&leaf.path()));
+    assert_eq!(parent.path().segments(), ["global", "alice"]);
+    assert_eq!(parent.configure().hard_concurrency_limit, 3);
+    assert_eq!(
+        parent.configure().scheduling_policy,
+        Some(SchedulingPolicy::WeightedFair)
+    );
+    let root = parent.parent_context().unwrap();
+    assert!(root.path().is_parent_of(&parent.path()));
+    assert_eq!(root.path().segments(), ["global"]);
+    assert_eq!(
+        root.configure().scheduling_policy,
+        Some(SchedulingPolicy::Weighted)
+    );
+    assert!(root.parent_context().is_none());
+
+    let fixed = select(&*manager, "fixed").unwrap().unwrap();
+    let settings = fixed.configure();
+    assert_eq!(settings.soft_concurrency_limit, None);
+    assert_eq!(settings.max_queued, None);
+    assert_eq!(settings.scheduling_weight, None);
+    assert_eq!(settings.scheduling_policy, None);
+    let other_parent = fixed.parent_context().unwrap();
+    assert_eq!(other_parent.path(), parent.path());
+    assert_eq!(other_parent.configure().hard_concurrency_limit, 0);
+    assert_eq!(
+        other_parent.configure().scheduling_policy,
+        Some(SchedulingPolicy::QueryPriority)
+    );
+}

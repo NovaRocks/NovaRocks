@@ -310,6 +310,14 @@ fn ordered_example_uses_the_first_complete_match() {
         ["global", "adhoc", "bi-bi.v2", "alice.smith"]
     );
     let tool = selection.parent_context().unwrap();
+    let parent = tool.shared_path();
+    let path_view = selection.shared_path();
+    assert!(parent.is_parent_of(&path_view));
+    assert_eq!(parent.segments(), tool.path());
+    assert!(std::ptr::eq(
+        parent.segments().as_ptr(),
+        path_view.segments().as_ptr()
+    ));
     let adhoc = tool.parent_context().unwrap();
     let root = adhoc.parent_context().unwrap();
     assert!(root.parent_context().is_none());
