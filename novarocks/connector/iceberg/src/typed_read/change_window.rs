@@ -52,7 +52,7 @@ use novarocks_rpc_codec::connector_read::MAX_SCAN_ASSIGNMENTS;
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
-use super::column_handle::{IcebergColumnHandle, corrupt, invalid, unsupported};
+use super::column_handle::{IcebergColumnHandle, invalid, unsupported};
 use super::split::{
     IcebergDeleteFile, IcebergFileFormat, IcebergSplit, IcebergSplitDeletes,
     ParquetFileDecryptionData, validate_data_file_path,
