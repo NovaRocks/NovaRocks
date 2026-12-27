@@ -38,6 +38,24 @@ pub enum BucketKind {
     PathPositions(Arc<str>),
 }
 
+impl BucketKind {
+    fn for_member(fact: &DeleteFact) -> Self {
+        match fact.kind() {
+            DeleteKind::Equality(fields) => Self::Equality(EqualityBucketKey {
+                scope: fact.equality_scope(),
+                fields: fields.clone(),
+            }),
+            DeleteKind::Position {
+                exact_target: Some(path),
+            } => Self::PathPositions(Arc::clone(path)),
+            DeleteKind::Position { exact_target: None } => {
+                Self::PartitionPositions(fact.partition().clone())
+            }
+            DeleteKind::DeletionVector { .. } => unreachable!("DVs have no bucket"),
+        }
+    }
+}
+
 /// One immutable sequence-sorted allocation shared by all file suffixes.
 #[derive(Debug)]
 pub struct FrozenBucket {
@@ -47,17 +65,27 @@ pub struct FrozenBucket {
 }
 
 impl FrozenBucket {
-    /// Preserve the original order and descriptor lengths. Every suffix and
-    /// every precomputed exclusion refers to positions in this exact order.
-    pub(super) fn for_window(
+    /// The union of all referenced suffixes starts at the smallest offset.
+    /// Exclusion indices are relative to each view, so member order must stay
+    /// intact. Borrow the key's shared payloads from a surviving member.
+    pub(super) fn for_window<E>(
         &self,
-        project: impl FnMut(&Arc<DeleteFact>) -> Arc<DeleteFact>,
-    ) -> Self {
-        Self {
-            kind: self.kind.clone(),
-            members: self.members.iter().map(project).collect(),
-            descriptor_variable_prefix: self.descriptor_variable_prefix.clone(),
-        }
+        start: usize,
+        project: impl FnMut(&Arc<DeleteFact>) -> std::result::Result<Arc<DeleteFact>, E>,
+    ) -> std::result::Result<Self, E> {
+        let members = self.members[start..]
+            .iter()
+            .map(project)
+            .collect::<std::result::Result<Box<[_]>, E>>()?;
+        let base = self.descriptor_variable_prefix[start];
+        Ok(Self {
+            kind: BucketKind::for_member(&members[0]),
+            members,
+            descriptor_variable_prefix: self.descriptor_variable_prefix[start..]
+                .iter()
+                .map(|bytes| bytes - base)
+                .collect(),
+        })
     }
 
     pub(super) fn window_storage_bytes(&self) -> usize {
@@ -302,31 +330,19 @@ impl DeleteCandidateIndex {
         for fact in facts {
             active().map_err(super::ConstructionFailure::Original)?;
             validate_partition_binding(&partition_bindings, fact.partition())?;
-            let kind = match fact.kind() {
-                DeleteKind::Equality(fields) => {
-                    if validated_groups.insert(fields.clone()) {
-                        let (binding, missing) = EqualityFieldGroup::binding_schema(
-                            fields.fields().iter().map(|&(id, _)| id),
-                            &schema,
-                            history.as_ref().map(|(schema, _)| *schema),
-                        );
-                        fields.validate_schema(binding)?;
-                        if let Some(id) = missing
-                            && let Some((_, first)) = &mut history
-                        {
-                            first.get_or_insert(id);
-                        }
+            match fact.kind() {
+                DeleteKind::Equality(fields) if validated_groups.insert(fields.clone()) => {
+                    let (binding, missing) = EqualityFieldGroup::binding_schema(
+                        fields.fields().iter().map(|&(id, _)| id),
+                        &schema,
+                        history.as_ref().map(|(schema, _)| *schema),
+                    );
+                    fields.validate_schema(binding)?;
+                    if let Some(id) = missing
+                        && let Some((_, first)) = &mut history
+                    {
+                        first.get_or_insert(id);
                     }
-                    BucketKind::Equality(EqualityBucketKey {
-                        scope: fact.equality_scope(),
-                        fields: fields.clone(),
-                    })
-                }
-                DeleteKind::Position {
-                    exact_target: Some(path),
-                } => BucketKind::PathPositions(Arc::clone(path)),
-                DeleteKind::Position { exact_target: None } => {
-                    BucketKind::PartitionPositions(fact.partition().clone())
                 }
                 DeleteKind::DeletionVector { exact_target } => {
                     if deletion_vectors
@@ -341,8 +357,12 @@ impl DeleteCandidateIndex {
                     }
                     continue;
                 }
-            };
-            groups.entry(kind).or_default().push(fact);
+                DeleteKind::Equality(_) | DeleteKind::Position { .. } => {}
+            }
+            groups
+                .entry(BucketKind::for_member(&fact))
+                .or_default()
+                .push(fact);
         }
         let mut result = Self {
             domain,

@@ -889,6 +889,83 @@ fn assert_window_view(original: &LoadView, projected: &LoadView) {
     );
 }
 
+fn freeze_views<'a>(views: impl IntoIterator<Item = &'a mut LoadView>) -> usize {
+    project_window_deletes(views, || Ok::<_, ()>(())).unwrap()
+}
+
+#[test]
+fn window_trims_each_bucket_to_the_earliest_changed_file_suffix() {
+    fn positions(view: &LoadView) -> &BucketView {
+        let PositionSource::Files(files) = view.logical().position() else {
+            panic!("partition position deletes");
+        };
+        &files[0]
+    }
+    let measure = |prefix: i64| {
+        let metrics = |lower| {
+            FileMetrics::new(BTreeMap::from([(
+                1,
+                long_metrics(lower, lower + 1, Some(0)),
+            )]))
+        };
+        let mut facts = Vec::new();
+        for sequence in 1..=prefix + 4 {
+            let n = sequence - prefix;
+            facts.push(with_metrics(
+                &equality(&format!("e{n}"), sequence, 0, None),
+                metrics(if n == 3 { 8 } else { 1 }),
+            ));
+            facts.push(fact(
+                &format!("p{n}"),
+                sequence,
+                partition(0, None),
+                DeleteKind::Position { exact_target: None },
+            ));
+        }
+        let candidates = index(facts);
+        // These deletes are still needed by an unchanged file, which does
+        // not contribute a view to the frozen difference.
+        let unchanged = candidates.for_data(&data("unchanged", 0, 0, None)).unwrap();
+        assert_eq!(unchanged.member_count(), 2 * (prefix as usize + 4));
+        let load = |path, sequence| {
+            let mut file = data(path, sequence, 0, None);
+            file.metrics = metrics(8);
+            candidates
+                .for_data(&file)
+                .unwrap()
+                .load_view(StatisticsPolicy::MetadataBudget {
+                    max_candidate_members: 10,
+                    max_field_comparisons: 10,
+                })
+        };
+        // Visit the shorter suffix first. Position membership is inclusive
+        // at the data sequence, whereas equality membership is strict.
+        let late = load("late", prefix + 3);
+        let early = load("early", prefix + 1);
+        let mut a = late.clone();
+        let mut b = early.clone();
+        let bytes = freeze_views([&mut a, &mut b]);
+        assert_window_view(&late, &a);
+        assert_window_view(&early, &b);
+        for (short, long, count) in [
+            (&a.logical().equality()[0], &b.logical().equality()[0], 3),
+            (positions(&a), positions(&b), 4),
+        ] {
+            assert!(Arc::ptr_eq(short.bucket(), long.bucket()));
+            assert_eq!((short.start(), long.start()), (2, 0));
+            assert_eq!(long.bucket().members().len(), count);
+        }
+        assert_eq!(
+            b.members()
+                .map(|fact| fact.address().path())
+                .collect::<Vec<_>>(),
+            ["p1", "p2", "p3", "p4", "e3"]
+        );
+        bytes
+    };
+    assert_eq!(measure(0), measure(128));
+}
+
 #[test]
 fn window_shares_frozen_suffixes_and_drops_wide_originals() {
     let measure = |width: i32| {
@@ -924,13 +1001,12 @@ fn window_shares_frozen_suffixes_and_drops_wide_originals() {
         let second = load("second", 3);
         let original_bucket = Arc::downgrade(first.logical().equality()[0].bucket());
         let original_delete = Arc::downgrade(first.logical().members().next().unwrap());
-        let mut window = WindowDeletes::default();
-        let a = window.project(&first);
-        let first_bytes = window.retained_bytes();
-        let duplicate = window.project(&first.clone());
+        let first_bytes = freeze_views([&mut first.clone()]);
+        let mut a = first.clone();
+        let mut duplicate = first.clone();
+        let mut b = second.clone();
+        let bytes = freeze_views([&mut a, &mut duplicate, &mut b]);
         assert!(std::ptr::eq(a.logical(), duplicate.logical()));
-        assert_eq!(window.retained_bytes(), first_bytes);
-        let b = window.project(&second);
         assert_window_view(&first, &a);
         assert_window_view(&second, &b);
         assert_eq!((a.member_count(), b.member_count()), (3, 2));
@@ -939,7 +1015,6 @@ fn window_shares_frozen_suffixes_and_drops_wide_originals() {
             a.logical().equality()[0].bucket(),
             b.logical().equality()[0].bucket()
         ));
-        let bytes = window.retained_bytes();
         assert_eq!(
             bytes - first_bytes,
             size_of::<DeleteSet>()
@@ -951,7 +1026,6 @@ fn window_shares_frozen_suffixes_and_drops_wide_originals() {
         drop((first, second, index));
         assert!(original_bucket.upgrade().is_none());
         assert!(original_delete.upgrade().is_none());
-        drop(window);
         assert_eq!(
             b.members().map(|m| m.address().path()).collect::<Vec<_>>(),
             ["e4", "e6"]
@@ -983,7 +1057,8 @@ fn window_storage_follows_the_last_projected_view_clone() {
     let prior = Arc::new(Backing);
     let prior_lifetime = Arc::downgrade(&prior);
     original.retain_window_storage(prior);
-    let mut projected = WindowDeletes::default().project(&original);
+    let mut projected = original.clone();
+    freeze_views([&mut projected]);
     drop(original);
     assert!(prior_lifetime.upgrade().is_none());
 
@@ -1008,8 +1083,7 @@ fn window_keeps_position_and_vector_applications_under_their_original_domains() 
             exact_target: Some(Arc::from("d")),
         },
     );
-    let mut window = WindowDeletes::default();
-    let mut projected = Vec::new();
+    let mut originals = Vec::new();
     for (snapshot, delete) in [(20, position), (21, dv("v", "d", 3))] {
         let index = DeleteCandidateIndex::try_new(
             domain(snapshot),
@@ -1021,9 +1095,12 @@ fn window_keeps_position_and_vector_applications_under_their_original_domains() 
             .for_data(&data("d", 3, 1, Some(1)))
             .unwrap()
             .load_view(StatisticsPolicy::Disabled);
-        let view = window.project(&original);
-        assert_window_view(&original, &view);
-        projected.push(view);
+        originals.push(original);
+    }
+    let mut projected = originals.clone();
+    freeze_views(&mut projected);
+    for (original, view) in originals.iter().zip(&projected) {
+        assert_window_view(original, view);
     }
     assert!(matches!(
         projected[0].logical().position(),

@@ -199,7 +199,6 @@ impl Work {
                 let partition_types =
                     crate::typed_boundary::change_window_partition_types(&domains[1])?;
                 let mut files = Vec::new();
-                let mut deletes = crate::delete_semantics::WindowDeletes::default();
                 let window_facts = crate::change_planning::analyze_change_window(
                     physical.table.metadata(),
                     &from.files,
@@ -210,7 +209,6 @@ impl Work {
                         files.push(crate::typed_read::WindowFile::project(
                             change,
                             &partition_types,
-                            &mut deletes,
                         )?);
                         Ok(())
                     },
@@ -237,8 +235,7 @@ impl Work {
                     self.window = Some(crate::typed_read::WindowFiles::freeze(
                         files,
                         specs,
-                        deletes,
-                        &self.context,
+                        Some(&self.context),
                     )?);
                     #[cfg(test)]
                     crate::read_snapshot::change_window::record_receipt(

@@ -35,6 +35,7 @@ use novarocks_connector_types::TupleDomain;
 use sha2::{Digest, Sha256};
 
 use crate::change_planning::{FileChange, compare_window_files};
+use crate::delete_semantics::{LoadView, project_window_deletes};
 use crate::iceberg::spec::Type;
 use crate::read_model::IcebergReadFile;
 #[cfg(test)]
@@ -753,7 +754,7 @@ pub(crate) struct WindowFile {
     partition: String,
     sequence: Option<i64>,
     first_row: Option<i64>,
-    deletes: IcebergSplitDeletes,
+    deletes: LoadView,
     change: WindowChange,
 }
 
@@ -761,24 +762,20 @@ pub(crate) struct WindowFile {
 enum WindowChange {
     Added,
     Removed,
-    Visibility(IcebergSplitDeletes),
+    Visibility(LoadView),
 }
 
 impl WindowFile {
     pub(crate) fn project(
         change: FileChange<'_, IcebergPlannedDataFile>,
         partition_types: &BTreeMap<i32, Type>,
-        deletes: &mut crate::delete_semantics::WindowDeletes,
     ) -> Result<Self, ConnectorError> {
         let (file, change) = match change {
             FileChange::Added(file) => (file, WindowChange::Added),
             FileChange::Removed(file) => (file, WindowChange::Removed),
-            FileChange::Visibility { from, to } => (
-                to,
-                WindowChange::Visibility(IcebergSplitDeletes::Planned(
-                    deletes.project(&from.read_file.deletes),
-                )),
-            ),
+            FileChange::Visibility { from, to } => {
+                (to, WindowChange::Visibility(from.read_file.deletes.clone()))
+            }
         };
         admit_readable_data_file(file)?;
         let data = &file.read_file;
@@ -813,8 +810,15 @@ impl WindowFile {
             partition: encode_partition_data_json(partition_type, data)?,
             sequence: data.data_sequence_number,
             first_row: data.first_row_id,
-            deletes: IcebergSplitDeletes::Planned(deletes.project(&data.deletes)),
+            deletes: data.deletes.clone(),
             change,
+        })
+    }
+
+    fn delete_views_mut(&mut self) -> impl Iterator<Item = &mut LoadView> {
+        std::iter::once(&mut self.deletes).chain(match &mut self.change {
+            WindowChange::Visibility(from) => Some(from),
+            WindowChange::Added | WindowChange::Removed => None,
         })
     }
 
@@ -825,6 +829,8 @@ impl WindowFile {
         affinity: &str,
         weights: IcebergSplitWeightParameters,
     ) -> Result<IcebergChangeSplit, ConnectorError> {
+        let deletes = IcebergSplitDeletes::Planned(self.deletes.clone());
+        let split_weight = iceberg_split_weight(length, &deletes, weights)?;
         let split = IcebergSplit::try_new(IcebergSplitParams {
             path: self.path.clone(),
             start,
@@ -834,12 +840,12 @@ impl WindowFile {
             file_format: self.format,
             partition_spec_id: self.spec,
             partition_data_json: self.partition.clone(),
-            deletes: self.deletes.clone(),
+            deletes,
             file_statistics_domain: TupleDomain::all(),
             data_sequence_number: self.sequence,
             file_first_row_id: self.first_row,
             decryption_data: None,
-            split_weight: iceberg_split_weight(length, &self.deletes, weights)?,
+            split_weight,
             affinity_key: Some(affinity.to_owned()),
         })?;
         Ok(match &self.change {
@@ -850,7 +856,10 @@ impl WindowFile {
                 IcebergChangeSplit::DeletedDataFileRows(IcebergDeletedDataFileRows::try_new(split)?)
             }
             WindowChange::Visibility(from) => IcebergChangeSplit::VisibilityDifference(
-                IcebergVisibilityDifferenceRows::from_endpoints(split, from.clone()),
+                IcebergVisibilityDifferenceRows::from_endpoints(
+                    split,
+                    IcebergSplitDeletes::Planned(from.clone()),
+                ),
             ),
         })
     }
@@ -880,28 +889,19 @@ pub fn plan_change_window_splits(
         }
     }
     let mut files = Vec::new();
-    let mut deletes = crate::delete_semantics::WindowDeletes::default();
     compare_window_files(
         endpoints.from_visible,
         endpoints.to_visible,
         |f| &f.read_file,
         check,
         |change| {
-            files.push(WindowFile::project(change, partition_types, &mut deletes)?);
+            files.push(WindowFile::project(change, partition_types)?);
             Ok(())
         },
     )?;
     // Explicit windows never reopen against another table observation, so
     // only the cursor and its output splits retain metadata after comparison.
-    let window = if let Some(context) = context {
-        WindowFiles::freeze(files, [&[], &[]], deletes, context)?
-    } else {
-        Arc::new(WindowFiles {
-            files,
-            specs: Default::default(),
-            _backing: None,
-        })
-    };
+    let window = WindowFiles::freeze(files, [&[], &[]], context)?;
     IcebergChangeWindowSplitEnumerator::open(window, options)
 }
 
@@ -925,16 +925,23 @@ impl WindowFiles {
     pub(crate) fn freeze(
         mut files: Vec<WindowFile>,
         specs: [&[i32]; 2],
-        deletes: crate::delete_semantics::WindowDeletes,
-        context: &ConnectorRequestContext,
+        context: Option<&ConnectorRequestContext>,
     ) -> Result<Arc<Self>, ConnectorError> {
-        let delete_bytes = deletes.retained_bytes();
+        // Only now are all surviving suffixes known, including both views
+        // of a visibility difference. Replace the original views as a group.
+        let check = || context.map_or(Ok(()), ConnectorOperationControl::check_active);
+        let delete_bytes = project_window_deletes(
+            files.iter_mut().flat_map(WindowFile::delete_views_mut),
+            check,
+        )?;
+        let reserve = |bytes: usize| match context {
+            Some(context) => context.reserve_metadata_backing(bytes as u64),
+            None => Ok(None),
+        };
         let retention: Option<
             Arc<dyn novarocks_connector_api::connector::ConnectorMetadataBacking>,
         > = if delete_bytes > 0 {
-            context
-                .reserve_metadata_backing(delete_bytes as u64)?
-                .map(Arc::from)
+            reserve(delete_bytes)?.map(Arc::from)
         } else {
             None
         };
@@ -945,14 +952,9 @@ impl WindowFiles {
                 .map(|ids| std::mem::size_of_val(*ids))
                 .sum::<usize>();
         for file in &mut files {
-            context.check_active()?;
+            check()?;
             if let Some(retention) = &retention {
-                if let IcebergSplitDeletes::Planned(view) = &mut file.deletes {
-                    view.retain_window_storage(retention.clone());
-                }
-                if let WindowChange::Visibility(IcebergSplitDeletes::Planned(view)) =
-                    &mut file.change
-                {
+                for view in file.delete_views_mut() {
                     view.retain_window_storage(retention.clone());
                 }
             }
@@ -960,7 +962,7 @@ impl WindowFiles {
                 + file.partition.capacity()
                 + file.offsets.capacity() * size_of::<i64>();
         }
-        let backing = context.reserve_metadata_backing(bytes as u64)?;
+        let backing = reserve(bytes)?;
         Ok(Arc::new(Self {
             files,
             specs: specs.map(Box::from),
