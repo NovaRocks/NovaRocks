@@ -98,3 +98,45 @@ pub mod rewrite;
 
 pub mod command_worker;
 pub mod table_operation;
+
+use crate::{
+    admitted_query_context::{RequestAdmission, RequestContext},
+    api::QueryExecutionError,
+    cancellation::{QueryCancellationReason, QueryCancellationView},
+    completion::PreparedQueryOperation,
+    logical_execution::LogicalExecutionLauncher,
+    session_control::StatementToken,
+    session_outcome::{cancellation_error, governed_query_execution_error},
+    sql::{
+        catalog::SessionCatalogService,
+        session::{SessionExecutionSettings, SessionSqlState},
+    },
+    statement_workers::StatementWorkers,
+};
+use compiler::{CoordinatorQueryCompiler, CoordinatorQueryPurpose};
+use novarocks_cluster_types::ClusterRole;
+use novarocks_coordination::WorkerTopologyService;
+use novarocks_execution_types::query_options::QueryOptions;
+use novarocks_query_results::ResultWindowAlias;
+use std::{pin::Pin, sync::Arc, time::Instant};
+pub mod explain_action;
+pub mod query_session_action;
+pub mod read_action;
+/// Capture the effective session settings before physical submission.
+pub fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
+    QueryOptions {
+        query_memory_limit_per_node_bytes: settings.query_mem_limit_bytes(),
+        query_max_run_time_ms: settings.query_max_run_time().map(|duration| {
+            u64::try_from(duration.as_millis()).expect("Admitted query run time fits u64")
+        }),
+        pipeline_dop: settings.pipeline_dop(),
+        runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
+        runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
+        cache: novarocks_execution_types::query_options::QueryCacheOptions {
+            enable_scan_datacache: settings.enable_scan_datacache(),
+            enable_populate_datacache: settings.enable_populate_datacache(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}

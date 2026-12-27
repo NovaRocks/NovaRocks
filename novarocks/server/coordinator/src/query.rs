@@ -28,8 +28,7 @@ use crate::catalog_application::command::CatalogCommandExecutor;
 use crate::catalog_application::iceberg_ref_command::IcebergRefCommandExecutor;
 use crate::dml::DmlService;
 use crate::mv::command::MvCommandExecutor;
-use crate::query::compiler::{CoordinatorQueryCompiler, CoordinatorQueryPurpose};
-use crate::query_execution::completion::PreparedQueryOperation;
+use crate::query::compiler::CoordinatorQueryCompiler;
 
 use crate::query_execution::dml::ctas::CtasEngine;
 use crate::query_execution::dml::delete::DeleteEngine;
@@ -49,7 +48,7 @@ use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
-    QueryExecutionError, StatisticsCommandConsumer,
+    StatisticsCommandConsumer,
 };
 use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::cancellation::deadlines::StatementService;
@@ -79,11 +78,13 @@ use novarocks_query::session_effects::SessionEffects;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::session_outcome::{
     cancellation_error, governed_cancellation_error, governed_query_deadline,
-    governed_query_execution_error, governed_statement_begin_error,
+    governed_statement_begin_error,
 };
 use novarocks_query::session_value::{PreparedStatementSnapshot, StatementSessionError};
 use novarocks_query::sql::catalog::SessionCatalogService;
-use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
+#[cfg(test)]
+use novarocks_query::sql::session::SessionExecutionSettings;
+use novarocks_query::sql::session::SessionSqlState;
 use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
@@ -101,9 +102,9 @@ pub(crate) mod catalog_property_computation;
 pub(crate) use novarocks_query::service::{compiler, routed_compiler_failure};
 pub(crate) use novarocks_table_write::actions::ctas_action;
 
-mod explain_action;
 pub(crate) use explain_action::prepare_delete_explain;
-pub(crate) use query_session_action::QueryActionEnvironment;
+use novarocks_query::service::query_options_from_session_settings;
+use novarocks_table_write::explain_delete as explain_action;
 mod command_task;
 
 use novarocks_query::service::{
@@ -112,6 +113,8 @@ use novarocks_query::service::{
     },
     table_operation,
 };
+#[cfg(test)]
+mod snapshot_wait;
 #[cfg(test)]
 mod table_operation_tests;
 
@@ -1341,25 +1344,6 @@ async fn resolve_database_context(
 }
 
 use novarocks_query::preparation::property_cpu_context::poisoned_state;
-
-/// Capture the effective session settings before physical submission.
-fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
-    QueryOptions {
-        query_memory_limit_per_node_bytes: settings.query_mem_limit_bytes(),
-        query_max_run_time_ms: settings.query_max_run_time().map(|duration| {
-            u64::try_from(duration.as_millis()).expect("Admitted query run time fits u64")
-        }),
-        pipeline_dop: settings.pipeline_dop(),
-        runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
-        runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
-        cache: novarocks_execution_types::query_options::QueryCacheOptions {
-            enable_scan_datacache: settings.enable_scan_datacache(),
-            enable_populate_datacache: settings.enable_populate_datacache(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
 
 #[cfg(test)]
 mod tests {

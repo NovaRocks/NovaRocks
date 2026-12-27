@@ -23,27 +23,28 @@ use super::read_action::{
 };
 use super::statement_computation::StatementStageAdmission;
 use super::*;
-use crate::query::compiler::{ExplainPreparationPorts, PreparedAsyncExplain, PreparedAsyncProfile};
-use crate::query_execution::completion_facts::{
-    CoordinatorCompletionCustody, CoordinatorPlanningCpuSource,
+use crate::service::compiler::{
+    ExplainPreparationPorts, PreparedAsyncExplain, PreparedAsyncProfile,
 };
-use crate::query_execution::dml::delete::{self, DeletePath, OwnedDeleteStatement};
-use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::query_execution::logical_execution::OriginalComputationStart;
+use crate::{
+    completion_custody::CoordinatorCompletionCustody, planning_cpu::CoordinatorPlanningCpuSource,
+};
+
+use crate::admitted_query_context::QueryResultCapacityBinding;
+use crate::api::StatementBackendHealthFailure;
+use crate::api::{ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult};
+use crate::logical_execution::OriginalComputationStart;
+use crate::session_control::{
+    GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
+};
+use crate::statement_error::StatementError;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
 };
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_query::api::{ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult};
-use novarocks_query::session_control::{
-    GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
-};
-use novarocks_query::statement_error::StatementError;
 use novarocks_resource_api::SharedDependency;
 use std::task::{Context, Poll};
 
-type PreparationFuture = Pin<
+pub type PreparationFuture = Pin<
     Box<
         dyn Future<
                 Output = Result<
@@ -53,7 +54,7 @@ type PreparationFuture = Pin<
             > + Send,
     >,
 >;
-type RenderProfile = Box<dyn FnOnce() -> Result<Vec<String>, QueryServiceError> + Send>;
+pub type RenderProfile = Box<dyn FnOnce() -> Result<Vec<String>, QueryServiceError> + Send>;
 
 /// Waits for the diagnostic snapshot until the statement is cancelled. Dropping
 /// it drops the snapshot receiver, which stops further diagnostic retries.
@@ -92,214 +93,6 @@ use super::{
     query_session_action::{QueryActionEnvironment, QueryActionInputs},
 };
 
-/// A read-only projection of the DELETE path already proved in the original
-/// statement. Row-level input is the ordinary rendered matching read.
-pub(super) enum DeleteExplainPlan<'a> {
-    Empty,
-    Metadata {
-        target: &'a crate::catalog_application::resolver::ResolvedTableTarget,
-        snapshot_id: Option<i64>,
-        constrained_columns: &'a [String],
-    },
-    RowLevel {
-        target: &'a crate::catalog_application::resolver::ResolvedTableTarget,
-        snapshot_id: Option<i64>,
-        strategy: novarocks_connector_api::connector::ConnectorRowMutationStrategy,
-        matching_read: Vec<String>,
-    },
-}
-
-pub(super) fn render_delete_plan(
-    plan: DeleteExplainPlan<'_>,
-) -> Result<Vec<String>, QueryServiceError> {
-    use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
-
-    let layout = "    Layout: [rows:bigint]".to_owned();
-    match plan {
-        DeleteExplainPlan::Empty => Ok(vec![
-            "Values (0 rows)".to_owned(),
-            layout,
-            "    (bigint '0')".to_owned(),
-        ]),
-        DeleteExplainPlan::Metadata {
-            target,
-            snapshot_id,
-            constrained_columns,
-        } => {
-            if snapshot_id.is_none() && !constrained_columns.is_empty() {
-                return Err(internal_error(
-                    "Filtered TableDelete has no original snapshot",
-                ));
-            }
-            let target = delete_target_label(target, snapshot_id);
-            let condition = if constrained_columns.is_empty() {
-                String::new()
-            } else {
-                let columns = constrained_columns
-                    .iter()
-                    .map(|column| delete_explain_identifier(column))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(" constraint on [{columns}]")
-            };
-            Ok(vec![
-                format!("TableDelete[target = {target}{condition}]"),
-                layout,
-            ])
-        }
-        DeleteExplainPlan::RowLevel {
-            target,
-            snapshot_id,
-            strategy,
-            matching_read,
-        } => {
-            let format = match strategy {
-                ConnectorRowMutationStrategy::DeletionVector => "DeletionVector",
-                ConnectorRowMutationStrategy::PositionDelete => "PositionDelete",
-                other => {
-                    return Err(internal_error(format!(
-                        "Cannot explain DELETE strategy {other:?}"
-                    )));
-                }
-            };
-            if matching_read.is_empty() {
-                return Err(internal_error("Row-level DELETE has no matching read plan"));
-            }
-            let target = delete_target_label(target, snapshot_id);
-            let mut lines = Vec::with_capacity(matching_read.len() + 2);
-            lines.push(format!(
-                "RowLevelDelete[target = {target}, format = {format}]"
-            ));
-            lines.push(layout);
-            lines.extend(matching_read);
-            Ok(lines)
-        }
-    }
-}
-
-fn delete_target_label(
-    target: &crate::catalog_application::resolver::ResolvedTableTarget,
-    snapshot_id: Option<i64>,
-) -> String {
-    use std::fmt::Write;
-    let mut label = format!(
-        "{}:{}.{}",
-        delete_explain_identifier(&target.catalog),
-        delete_explain_identifier(&target.namespace),
-        delete_explain_identifier(&target.table),
-    );
-    if let Some(snapshot_id) = snapshot_id {
-        write!(&mut label, "@{snapshot_id}").expect("write to a String");
-    }
-    label
-}
-
-fn delete_explain_identifier(value: &str) -> String {
-    let name = novarocks_sql_parser::build::object_name(vec![
-        novarocks_sql_parser::build::ident_from_catalog(value),
-    ])
-    .expect("one identifier forms a name");
-    novarocks_sql_parser::printer::print_object_name(&name)
-}
-
-#[cfg(test)]
-pub(super) fn explain_lines_result(
-    lines: Vec<String>,
-) -> Result<novarocks_query::api::QueryResult, QueryServiceError> {
-    novarocks_query::api::build_string_query_result("Explain String", lines).map_err(internal_error)
-}
-
-#[cfg(test)]
-mod delete_explain_tests {
-    use super::*;
-    use crate::catalog_application::resolver::ResolvedTableTarget;
-    use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
-    use novarocks_connector_types::ConnectorName;
-
-    fn target() -> ResolvedTableTarget {
-        ResolvedTableTarget {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog: "lake".into(),
-            namespace: "schema.with.dot".into(),
-            table: "source_table".into(),
-        }
-    }
-
-    #[test]
-    fn explain_delete_displays_the_original_metadata_target_and_layout() {
-        let target = target();
-        let lines = render_delete_plan(DeleteExplainPlan::Metadata {
-            target: &target,
-            snapshot_id: Some(57),
-            constrained_columns: &["p".into(), "Part Id".into()],
-        })
-        .unwrap();
-        assert_eq!(
-            lines,
-            [
-                r#"TableDelete[target = lake:"schema.with.dot".source_table@57 constraint on [p, "Part Id"]]"#,
-                "    Layout: [rows:bigint]",
-            ]
-        );
-        let all_rows = render_delete_plan(DeleteExplainPlan::Metadata {
-            target: &target,
-            snapshot_id: None,
-            constrained_columns: &[],
-        })
-        .unwrap();
-        assert_eq!(
-            all_rows[0],
-            r#"TableDelete[target = lake:"schema.with.dot".source_table]"#
-        );
-        let result = explain_lines_result(lines).unwrap();
-        assert_eq!(result.row_count(), 2);
-        assert_eq!(result.columns[0].name(), "Explain String");
-    }
-
-    #[test]
-    fn explain_delete_zero_path_displays_the_completed_zero_value() {
-        assert_eq!(
-            render_delete_plan(DeleteExplainPlan::Empty).unwrap(),
-            [
-                "Values (0 rows)",
-                "    Layout: [rows:bigint]",
-                "    (bigint '0')",
-            ]
-        );
-    }
-
-    #[test]
-    fn explain_delete_preserves_the_read_plan_and_connector_format() {
-        let target = target();
-        let read = vec!["SCAN t".to_owned(), "  Filter: data > 5".to_owned()];
-        for (strategy, label) in [
-            (
-                ConnectorRowMutationStrategy::DeletionVector,
-                "DeletionVector",
-            ),
-            (
-                ConnectorRowMutationStrategy::PositionDelete,
-                "PositionDelete",
-            ),
-        ] {
-            let lines = render_delete_plan(DeleteExplainPlan::RowLevel {
-                target: &target,
-                snapshot_id: Some(57),
-                strategy,
-                matching_read: read.clone(),
-            })
-            .unwrap();
-            assert_eq!(
-                lines[0],
-                format!(
-                    r#"RowLevelDelete[target = lake:"schema.with.dot".source_table@57, format = {label}]"#
-                )
-            );
-            assert_eq!(lines[2..], read);
-        }
-    }
-}
-
 struct ExplainPreparationInput {
     compiler: CoordinatorQueryCompiler,
     topology: WorkerTopologyService,
@@ -309,20 +102,20 @@ struct ExplainPreparationInput {
     explain: ExplainInput,
     parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     state: SessionSqlState,
-    timing: Option<novarocks_query::session_control::ClientQueryTiming>,
+    timing: Option<crate::session_control::ClientQueryTiming>,
     statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
-    scope: novarocks_query::cancellation::deadlines::StatementContext,
+    scope: crate::cancellation::deadlines::StatementContext,
     window: ResultWindowAlias,
-    connector_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
+    connector_source: Arc<crate::completion_custody::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     io: Arc<ReadMetadataIoSource>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
-struct PreparedExplain {
-    value: PreparedAsyncExplain,
+pub struct PreparedExplain {
+    pub value: PreparedAsyncExplain,
 }
 async fn make_explain_preparation(
     input: ExplainPreparationInput,
@@ -406,8 +199,8 @@ async fn make_explain_preparation(
         .map_err(|e| routed_execution_service_error(routed_compiler_failure(e, &input.sql))))
 }
 struct ProfileDiagnosticInput {
-    ready: crate::query_execution::internal_consumer::profile::ReadyProfileComputation,
-    completion: crate::query_execution::completion::PreparedQueryCompletion,
+    ready: crate::preparation::profile::ReadyProfileComputation,
+    completion: crate::completion::PreparedQueryCompletion,
 }
 async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfile {
     let snapshot = input.ready.wait_diagnostics().await;
@@ -419,12 +212,12 @@ async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfi
     })
 }
 
-struct ExplainStatementAction {
+pub struct ExplainStatementAction {
     family: novarocks_result_types::ClientPresentationFamily,
     // Outside the polled preparation F: async unwind may destroy its fields.
-    connector_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
+    connector_source: Arc<crate::completion_custody::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
-    prefix: Option<Arc<novarocks_table_write::planning::WriteSource>>,
+    prefix: Option<Arc<dyn ExplainPrefix>>,
     preparation_health: Option<StatementBackendHealthFailure>,
     connector_close: Option<ConnectorClose>,
     connector_close_result: Option<Result<(), StatementBackendHealthFailure>>,
@@ -447,10 +240,10 @@ struct ExplainStatementAction {
     local: Option<OwnedLocalResult>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
-    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
+    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 impl GovernedStatementAction for ExplainStatementAction {
-    fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
+    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         self.preparation_health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
@@ -861,251 +654,23 @@ pub(super) fn build_explain_action(
     )
 }
 
-struct DeleteExplainPreparation {
-    kernel: DmlExecutionKernel,
-    target: crate::catalog_application::resolver::ResolvedTableTarget,
-    planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    input: DeleteExplainStatementInput,
-    prefix: Arc<novarocks_table_write::planning::WriteSource>,
-    sources: ExplainActionSources,
-}
-
-/// Original Root and matching-read inputs for a read-only DELETE explanation.
-pub struct DeleteExplainStatementInput {
-    pub(crate) statement: OwnedDeleteStatement,
-    pub(crate) sql: Arc<str>,
-    pub(crate) context: novarocks_query::admitted_query_context::RequestContext,
-    pub(crate) command: novarocks_query::api::CommandContext,
-    pub(crate) query_options: QueryOptions,
-    pub(crate) detail: novarocks_query::sql::session::ExplainDetail,
-    pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
-    pub(crate) environment: crate::query::QueryActionEnvironment,
-    pub(crate) family: novarocks_result_types::ClientPresentationFamily,
+pub struct ExplainActionAdmission {
+    pub scope: crate::cancellation::deadlines::StatementContext,
+    pub family: novarocks_result_types::ClientPresentationFamily,
+    pub planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
+    pub prefix: Option<Arc<dyn ExplainPrefix>>,
+    pub preparation_bytes: usize,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) observation:
-        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
+    pub observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
-pub(crate) fn prepare_delete_explain(
-    kernel: DmlExecutionKernel,
-    input: DeleteExplainStatementInput,
-) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
-    let (target, _) = delete::resolve_target(
-        &kernel,
-        &input.statement,
-        input.context.session().current_catalog(),
-        input.context.session().current_database(),
-    )
-    .map_err(|error| error.into_service())?;
-    let planning = crate::connector::acquire_metadata_planning_pin(
-        kernel.connector_control().as_ref(),
-        &target.catalog,
-    )
-    .map_err(|error| {
-        let error = crate::catalog_application::resolver::TargetResolutionError::from(error);
-        error.into_service()
-    })?;
-    let prefix = kernel.source();
-    let admission = ExplainActionAdmission {
-        scope: input.command.scope().clone(),
-        family: input.family,
-        planning_cpu: None,
-        prefix: Some(prefix.clone()),
-        preparation_bytes: std::mem::size_of::<DeleteExplainPreparation>(),
-        #[cfg(novarocks_dev_controls)]
-        observation: input.observation.clone(),
-    };
-    let environment = input.environment.clone();
-    build_scoped_explain(&environment, admission, move |sources| {
-        Box::pin(make_delete_explain_preparation(DeleteExplainPreparation {
-            kernel,
-            target,
-            planning,
-            input,
-            prefix,
-            sources,
-        }))
-    })
+pub struct ExplainActionSources {
+    pub connector: Arc<CoordinatorCompletionCustody>,
+    pub cpu: Arc<CoordinatorPlanningCpuSource>,
+    pub io: Arc<ReadMetadataIoSource>,
 }
 
-async fn make_delete_explain_preparation(
-    preparation: DeleteExplainPreparation,
-) -> Result<Result<PreparedExplain, QueryServiceError>, StatementBackendHealthFailure> {
-    let DeleteExplainPreparation {
-        kernel,
-        target,
-        planning,
-        input,
-        prefix,
-        sources,
-    } = preparation;
-    let statement = match input.statement {
-        OwnedDeleteStatement::Predicate(statement) => statement,
-        #[cfg(novarocks_dev_controls)]
-        OwnedDeleteStatement::TrinoEquality { .. } => {
-            return Ok(Err(internal_error("EXPLAIN expected a SQL DELETE")));
-        }
-    };
-    let reference = if statement.target.branch_is_explicit() {
-        if statement.selection.is_none() {
-            return Ok(Err(QueryServiceError::new(
-                QueryServiceErrorKind::Unsupported,
-                "EXPLAIN does not support a whole-branch DELETE",
-            )));
-        }
-        match statement.target.table_and_reference() {
-            Ok((_, reference)) => Some(reference.to_owned()),
-            Err(error) => return Ok(Err(internal_error(error))),
-        }
-    } else {
-        None
-    };
-    let connector = input
-        .command
-        .connector_context()
-        .clone()
-        .with_io_admission(sources.io.clone())
-        .with_original_table_preparation_reuse();
-    let proved = delete::select_delete_path(
-        &kernel,
-        &target,
-        planning,
-        &statement,
-        &input.context,
-        &connector,
-        prefix.as_ref(),
-    )
-    .await;
-    prefix.close().await?;
-    let (original, decision) = match proved {
-        Ok(proved) => proved,
-        Err(error) => {
-            return Ok(Err(routed_execution_service_error(
-                dml_result::<()>(Err(error.into_dml_error(Some(&input.sql)))).unwrap_err(),
-            )));
-        }
-    };
-    let rendered = match decision.path {
-        DeletePath::Empty => render_delete_plan(DeleteExplainPlan::Empty),
-        DeletePath::Metadata { .. } => render_delete_plan(DeleteExplainPlan::Metadata {
-            target: &target,
-            snapshot_id: decision.snapshot_id,
-            constrained_columns: &decision.constrained_columns,
-        }),
-        DeletePath::RowLevel => {
-            let (snapshot_id, strategy) = if let Some(reference) = &reference {
-                match crate::query_execution::connector_read_facts::observe_delete_target_on_ref(
-                    kernel.connector_control_host(),
-                    &original,
-                    &connector,
-                    Some(reference),
-                ) {
-                    Ok(Some(facts)) => (facts.snapshot_id, facts.row_delete_strategy),
-                    Ok(None) => {
-                        return Ok(Err(internal_error(
-                            "DELETE branch has no original read facts",
-                        )));
-                    }
-                    Err(error) => {
-                        let projected = match error.into_original_cause() {
-                            Ok(cause) => QueryServiceError::from_failure_cause(cause),
-                            Err(error) => internal_error(error.to_string()),
-                        };
-                        return Ok(Err(projected));
-                    }
-                }
-            } else {
-                (decision.snapshot_id, decision.row_delete_strategy)
-            };
-            let Some(strategy) = strategy else {
-                return Ok(Err(QueryServiceError::new(
-                    QueryServiceErrorKind::Unsupported,
-                    "Iceberg table format does not support row-level DELETE",
-                )));
-            };
-            let prepared = (|| {
-                let query = delete::absorption::predicate_query(
-                    &target,
-                    statement.selection.map(Arc::unwrap_or_clone),
-                )
-                .map_err(internal_error)?;
-                let overlay = delete::absorption::original_target_explain_overlay(
-                    &target, &original, reference,
-                )
-                .map_err(internal_error)?;
-                let planning_context =
-                    novarocks_connector_api::connector::ConnectorPlanningContext::try_from_request(
-                        connector,
-                    )
-                    .map_err(|error| internal_error(error.to_string()))?;
-                Ok::<_, QueryServiceError>((query, overlay, planning_context))
-            })();
-            let (query, overlay, planning_context) = match prepared {
-                Ok(value) => value,
-                Err(error) => return Ok(Err(error)),
-            };
-            let matching = input
-                .environment
-                .compiler
-                .prepare_explain_async(
-                    ExplainInput::plan(Box::new(query)),
-                    input.detail,
-                    &input.context,
-                    Some(input.query_options),
-                    input.command.scope(),
-                    ExplainPreparationPorts {
-                        connector: &sources.connector,
-                        cpu: &sources.cpu,
-                        io: sources.io,
-                        timing: input.timing,
-                        query_local_overlays: vec![overlay],
-                        original_context: Some(planning_context),
-                    },
-                )
-                .await?;
-            let matching_read = match matching {
-                Ok(PreparedAsyncExplain::Lines(lines)) => lines,
-                Ok(PreparedAsyncExplain::Profile(_)) => {
-                    return Ok(Err(internal_error(
-                        "EXPLAIN DELETE acquired a Profile computation",
-                    )));
-                }
-                Err(error) => {
-                    return Ok(Err(routed_execution_service_error(
-                        routed_compiler_failure(error, &input.sql),
-                    )));
-                }
-            };
-            render_delete_plan(DeleteExplainPlan::RowLevel {
-                target: &target,
-                snapshot_id,
-                strategy,
-                matching_read,
-            })
-        }
-    };
-    Ok(rendered.map(|lines| PreparedExplain {
-        value: PreparedAsyncExplain::Lines(lines),
-    }))
-}
-
-struct ExplainActionAdmission {
-    scope: novarocks_query::cancellation::deadlines::StatementContext,
-    family: novarocks_result_types::ClientPresentationFamily,
-    planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-    prefix: Option<Arc<novarocks_table_write::planning::WriteSource>>,
-    preparation_bytes: usize,
-    #[cfg(novarocks_dev_controls)]
-    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
-}
-
-struct ExplainActionSources {
-    connector: Arc<CoordinatorCompletionCustody>,
-    cpu: Arc<CoordinatorPlanningCpuSource>,
-    io: Arc<ReadMetadataIoSource>,
-}
-
-fn build_scoped_explain(
+pub fn build_scoped_explain(
     environment: &QueryActionEnvironment,
     admission: ExplainActionAdmission,
     make_preparation: impl FnOnce(ExplainActionSources) -> PreparationFuture,
@@ -1129,8 +694,7 @@ fn build_scoped_explain(
     io.configure_read_source(&profile)
         .map_err(|error| internal_error(error.to_string()))?;
     let stage = StatementStageAdmission::new(scope.clone());
-    let connector_source =
-        crate::query_execution::completion_facts::CoordinatorCompletionCustody::new();
+    let connector_source = crate::completion_custody::CoordinatorCompletionCustody::new();
     let planning_cpu =
         planning_cpu.unwrap_or_else(|| environment.compiler.new_planning_cpu_source());
     let close_prefix = prefix.clone();
@@ -1192,25 +756,35 @@ fn explain_preparation_profile(
     }
     ConnectorMetadataMaintenanceIoProfile::try_new(
         std::num::NonZeroUsize::new(1).unwrap(),
-        std::num::NonZeroU64::new(crate::query_execution::maintenance::io_admission::MetadataIoAdmission::request_metadata_bytes())
-            .ok_or(StatementError::ArithmeticOverflow)?,
+        std::num::NonZeroU64::new(
+            crate::io_admission::MetadataIoAdmission::request_metadata_bytes(),
+        )
+        .ok_or(StatementError::ArithmeticOverflow)?,
         std::num::NonZeroU64::new(preparation_bytes as u64)
             .ok_or(StatementError::ArithmeticOverflow)?,
         dependencies,
-    ).map_err(|_| StatementError::InvalidConfig("local EXPLAIN preparation source declaration"))
+    )
+    .map_err(|_| StatementError::InvalidConfig("local EXPLAIN preparation source declaration"))
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    use crate::session_control::{QueryControlService, SessionIdentity};
+    #[cfg(test)]
+    use crate::session_error::QueryServiceErrorKind;
+
     use super::*;
-    use novarocks_query::cancellation::deadlines::StatementService;
-    use novarocks_query::session_control::GovernedQueryStatementOwner;
-    use novarocks_query::{
-        api::ReservedExecutionIdentity, query_control::QueryApplicationControl,
-        session_control::StatementActionReady,
-    };
+    use crate::cancellation::deadlines::StatementContext;
+    use crate::cancellation::deadlines::StatementService;
+    #[cfg(test)]
+    use crate::protocol_delivery::QuerySessionOutput as StatementResult;
+    use crate::session_control::GovernedQueryStatementOwner;
+    #[cfg(test)]
+    use crate::session_control::StatementActionReady;
+    use crate::{api::ReservedExecutionIdentity, query_control::QueryApplicationControl};
     use novarocks_query_admission::AdmissionConfig;
     use novarocks_query_results::QueryResults;
+    #[cfg(test)]
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct NoLaunch;
@@ -1219,7 +793,7 @@ mod tests {
         fn resolve_statement_observation(
             &self,
             _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-        ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
+        ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
             panic!("this fixture cannot resolve a Statement execution observation")
         }
 
@@ -1228,47 +802,47 @@ mod tests {
         }
         fn start_read_in(
             &self,
-            _: &mut Option<crate::query_execution::completion::PreparedLogicalRead>,
-            _: &mut Option<novarocks_query::cancellation::deadlines::StatementContext>,
+            _: &mut Option<crate::completion::PreparedLogicalRead>,
+            _: &mut Option<crate::cancellation::deadlines::StatementContext>,
             _: &QueryResultCapacityBinding,
-            _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
+            _: &Arc<crate::service::read_action::io_source::ReadMetadataIoSource>,
             _: &mut OriginalComputationStart,
             #[cfg(novarocks_dev_controls)] _: Option<
-                novarocks_query::preparation_diagnostics::StatementObservationHandle,
+                crate::preparation_diagnostics::StatementObservationHandle,
             >,
         ) -> Result<(), QueryExecutionError> {
             panic!("EXPLAIN fixture cannot start ordinary Read")
         }
         fn start_computation_in(
             &self,
-            _: &mut Option<crate::query_execution::logical_execution::PreparedLogicalComputation>,
+            _: &mut Option<crate::logical_execution::PreparedLogicalComputation>,
             _: &mut Option<StatementContext>,
             _: &QueryResultCapacityBinding,
-            _: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
+            _: &Arc<crate::io_admission::MetadataIoAdmission>,
             _: &mut OriginalComputationStart,
             #[cfg(novarocks_dev_controls)] _: Option<
-                novarocks_query::preparation_diagnostics::StatementObservationHandle,
+                crate::preparation_diagnostics::StatementObservationHandle,
             >,
         ) -> Result<(), QueryExecutionError> {
             panic!("Local EXPLAIN cannot start backend work")
         }
     }
-    type Statement = (
+    pub type Statement = (
         StatementService,
         QueryResults,
         GovernedQueryStatementOwner,
-        novarocks_query::session_control::QuerySessionLease,
+        crate::session_control::QuerySessionLease,
     );
-    async fn statement() -> Statement {
+    pub async fn statement() -> Statement {
         statement_until(None).await
     }
-    async fn statement_until(deadline: Option<tokio::time::Instant>) -> Statement {
+    pub async fn statement_until(deadline: Option<tokio::time::Instant>) -> Statement {
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control);
         let session = service
             .register_session(SessionIdentity::client_statement(
                 service.mint_client_query_id(),
-                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
         let workload =
@@ -1290,7 +864,7 @@ mod tests {
         (workload, capacity, owner, session)
     }
     fn action(
-        dispatcher: &novarocks_query::cpu::DispatchExecutorOwner,
+        dispatcher: &crate::cpu::DispatchExecutorOwner,
         preparation: PreparationFuture,
     ) -> ExplainStatementAction {
         ExplainStatementAction {
@@ -1303,8 +877,7 @@ mod tests {
                     number: false,
                 },
             ),
-            connector_source:
-                crate::query_execution::completion_facts::CoordinatorCompletionCustody::new(),
+            connector_source: crate::completion_custody::CoordinatorCompletionCustody::new(),
             planning_cpu: CoordinatorPlanningCpuSource::new(dispatcher.executor()),
             preparation_health: None,
             prefix: None,
@@ -1335,7 +908,7 @@ mod tests {
     async fn prepared_explain_wait_leaves_backend_runtime_free_to_poll_first_send() {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let (send, receive) = futures::channel::oneshot::channel();
-        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let dispatcher = crate::cpu::DispatchExecutorOwner::new();
         let mut action = action(
             &dispatcher,
             Box::pin(async move {
@@ -1370,7 +943,7 @@ mod tests {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let polls = Arc::new(AtomicUsize::new(0));
         let inside = Arc::clone(&polls);
-        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let dispatcher = crate::cpu::DispatchExecutorOwner::new();
         let mut action = action(
             &dispatcher,
             Box::pin(futures::future::poll_fn(move |_| {
@@ -1401,7 +974,7 @@ mod tests {
                 .execution_failure()
                 .expect("original cancellation fact")
                 .site(),
-            novarocks_query::execution_error::ExecutionFailureSite::Coordinator
+            crate::execution_error::ExecutionFailureSite::Coordinator
         );
         assert_eq!(polls.load(Ordering::SeqCst), 0);
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
@@ -1416,7 +989,7 @@ mod tests {
         let token = owner.token();
         let mut source = Some(StatementActionReady::new(
             Ok(StatementActionValue::Ok(
-                novarocks_query::session_control::StatementCommandCompletion::new(0),
+                crate::session_control::StatementCommandCompletion::new(0),
             )),
             owner,
         ));
@@ -1434,9 +1007,71 @@ mod tests {
         assert_eq!(completion.count(), Some(0));
         assert_eq!(
             protocol.complete(),
-            novarocks_query::session_control::GovernedStatementFinishOutcome::Completed
+            crate::session_control::GovernedStatementFinishOutcome::Completed
         );
     }
 
-    mod snapshot_wait;
+    /// The original read tail of an execution that has not exited.
+    fn launched_tail(
+        owner: &mut GovernedQueryStatementOwner,
+        case: &mut Option<crate::coordination::LogicalExecutionExitObserver>,
+    ) -> Box<ReadTail> {
+        let scope = owner.scope().clone();
+        let profile = explain_preparation_profile(&[], 1).unwrap();
+        let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
+        io.configure_read_source(&profile).unwrap();
+        // A read is launched only after its metadata I/O has started.
+        let started = io.poll_progress(
+            owner.execution_owner_slot().as_ref().unwrap(),
+            &mut Context::from_waker(std::task::Waker::noop()),
+        );
+        assert!(started.unwrap());
+        let mut tail = Box::new(ReadTail {
+            services: ReadServices::new(io),
+            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
+            health: None,
+        });
+        tail.read_stage.observe_start_in(case, &mut tail.health);
+        tail
+    }
+
+    pub fn waiting(
+        dispatcher: &crate::cpu::DispatchExecutorOwner,
+        owner: &mut GovernedQueryStatementOwner,
+        case: &mut Option<crate::coordination::LogicalExecutionExitObserver>,
+        snapshot: impl Future<Output = RenderProfile> + Send + 'static,
+    ) -> ExplainStatementAction {
+        let mut action = action(dispatcher, Box::pin(futures::future::pending()));
+        action.preparation = None;
+        action.preparation_started = true;
+        action.tail = Some(launched_tail(owner, case));
+        action.diagnostics = Some(SnapshotWait::new(owner.query_cancellation(), snapshot));
+        action
+    }
+
+    impl ExplainStatementAction {
+        pub fn has_rendered_result(&self) -> bool {
+            self.raw_result.is_some()
+        }
+    }
+    pub fn computing(
+        dispatcher: &crate::cpu::DispatchExecutorOwner,
+        owner: &mut GovernedQueryStatementOwner,
+        exit: &mut Option<crate::coordination::LogicalExecutionExitObserver>,
+        ready: Option<crate::api::QueryExecutionFuture>,
+    ) -> ExplainStatementAction {
+        let mut action = action(dispatcher, Box::pin(futures::future::pending()));
+        action.preparation = None;
+        action.preparation_started = true;
+        action.tail = Some(launched_tail(owner, exit));
+        action.original.ready = ready;
+        action
+    }
+}
+
+/// An optional planning source retained across cancellation and preparation unwind.
+#[async_trait::async_trait]
+pub trait ExplainPrefix: Send + Sync {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure>;
+    async fn close(&self) -> Result<(), StatementBackendHealthFailure>;
 }

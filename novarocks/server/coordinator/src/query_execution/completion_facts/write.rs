@@ -113,6 +113,9 @@ impl WriteFacts for InstalledWriteFacts {
             )
             .await
     }
+}
+#[async_trait::async_trait]
+impl novarocks_query::service::explain_action::ExplainPrefix for InstalledWriteFacts {
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.custody.local_health_failure()
     }
@@ -124,6 +127,7 @@ impl WriteFacts for InstalledWriteFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_query::service::explain_action::ExplainPrefix;
     use novarocks_query::{cancellation::QueryCancellationSource, cpu::DispatchExecutorOwner};
     use novarocks_table_write::execution::planning_cpu::tests::controlled;
     use std::{

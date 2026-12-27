@@ -16,11 +16,11 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
+use crate::api::ReservedExecutionIdentity;
+use crate::blocking_io::tests::{finish, fixture};
+use crate::cancellation::deadlines::StatementContext;
+use crate::test_support::AdmittedQuery;
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_query::api::ReservedExecutionIdentity;
-use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query_results::ResultWindowClass;
 use std::{task::Waker, time::Duration};
 struct NoLaunch;
@@ -29,7 +29,7 @@ impl LogicalExecutionLauncher for NoLaunch {
     fn resolve_statement_observation(
         &self,
         _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
+    ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
         panic!("this fixture cannot resolve a Statement execution observation")
     }
 
@@ -38,26 +38,26 @@ impl LogicalExecutionLauncher for NoLaunch {
     }
     fn start_read_in(
         &self,
-        _: &mut Option<crate::query_execution::completion::PreparedLogicalRead>,
-        _: &mut Option<novarocks_query::cancellation::deadlines::StatementContext>,
+        _: &mut Option<crate::completion::PreparedLogicalRead>,
+        _: &mut Option<crate::cancellation::deadlines::StatementContext>,
         _: &QueryResultCapacityBinding,
-        _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
+        _: &Arc<crate::service::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] _: Option<
-            novarocks_query::preparation_diagnostics::StatementObservationHandle,
+            crate::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         panic!("Failed Read fixture cannot start ordinary Read")
     }
     fn start_computation_in(
         &self,
-        _: &mut Option<crate::query_execution::logical_execution::PreparedLogicalComputation>,
+        _: &mut Option<crate::logical_execution::PreparedLogicalComputation>,
         _: &mut Option<StatementContext>,
         _: &QueryResultCapacityBinding,
-        _: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
+        _: &Arc<crate::io_admission::MetadataIoAdmission>,
         _: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] _: Option<
-            novarocks_query::preparation_diagnostics::StatementObservationHandle,
+            crate::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<(), QueryExecutionError> {
         panic!("Failed Read cannot start Work")
@@ -112,7 +112,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
         [1, 0, 0, 0],
         "only the original Stage now retains the Client position"
     );
-    let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+    let dispatcher = crate::cpu::DispatchExecutorOwner::new();
     let planning_cpu = CoordinatorPlanningCpuSource::new(dispatcher.executor());
     let mut action = ReadStatementAction {
         planning_cpu: planning_cpu.clone(),

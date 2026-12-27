@@ -28,9 +28,8 @@ pub(crate) use planning_cpu::{
     CoordinatorPlanningCpuSource, TableChangesPreparationInput, TableChangesPreparationTarget,
 };
 
-pub(crate) use novarocks_query::completion_custody::{CoordinatorCompletionCustody, ShowInput};
+pub(crate) use novarocks_query::completion_custody::CoordinatorCompletionCustody;
 
-pub(crate) use novarocks_query::service::compiler::CoordinatorCompletionPorts;
 #[cfg(test)]
 use std::sync::Arc;
 pub(crate) mod write;

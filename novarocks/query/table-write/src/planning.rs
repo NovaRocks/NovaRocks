@@ -21,7 +21,6 @@ use novarocks_catalog::query_materializer::QueryLocalTableOverlay;
 use novarocks_connector_api::connector::{ConnectorRequestContext, read_stack::ConnectorSession};
 use novarocks_query::{
     admitted_query_context::{QueryResultCapacityBinding, ViewOwners},
-    api::StatementBackendHealthFailure,
     cancellation::{QueryCancellationView, deadlines::StatementContext},
     preparation::{
         CompilationAccess, ConnectorCreatorMode, ReadAccessSink,
@@ -96,7 +95,7 @@ pub type WriteEncoding =
     Result<crate::compiler::PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError>;
 pub type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 #[async_trait::async_trait]
-pub trait WriteFacts: Send + Sync {
+pub trait WriteFacts: novarocks_query::service::explain_action::ExplainPrefix {
     fn install_rewrite(
         &self,
         access: CompilationAccess<WriteBindings>,
@@ -131,8 +130,6 @@ pub trait WriteFacts: Send + Sync {
         dispatcher: novarocks_query::cpu::DispatchExecutor,
         work: EncodeWrite,
     ) -> WriteEncoding;
-    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure>;
-    async fn close(&self) -> Result<(), StatementBackendHealthFailure>;
 }
 pub type WriteSource = dyn WriteFacts;
 impl dyn WriteFacts {

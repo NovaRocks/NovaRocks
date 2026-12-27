@@ -1411,7 +1411,7 @@ impl CoordinatorQuerySession {
                         query_options: input.options,
                         detail: input.explain_detail,
                         timing: Some(statement.client_query_timing()),
-                        environment: QueryActionEnvironment::new(&self.service),
+                        environment: self.service.query_environment(),
                         family,
                         #[cfg(novarocks_dev_controls)]
                         observation: input.observation,

@@ -44,3 +44,5 @@ mod test_functions;
 pub mod rewrite;
 
 pub mod table_procedure;
+
+pub mod explain_delete;

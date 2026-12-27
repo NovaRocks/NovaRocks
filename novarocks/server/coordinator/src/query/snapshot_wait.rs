@@ -17,33 +17,19 @@
 
 //! A cancelled EXPLAIN answers at once while its real execution still retires.
 
-use super::*;
+use novarocks_query::{
+    service::explain_action::{
+        ExplainStatementAction, RenderProfile,
+        tests::{computing, statement, statement_until, waiting},
+    },
+    session_control::{GovernedQueryStatementOwner, GovernedStatementAction},
+    session_error::{QueryServiceError, QueryServiceErrorKind},
+};
+
 use crate::coordination::supervision::tests::{Case, Retired, Rig};
 use novarocks_query_admission::CancellationReason;
 use std::time::Duration;
 use tokio::sync::oneshot;
-
-/// The original read tail of an execution that has not exited.
-fn launched_tail(owner: &mut GovernedQueryStatementOwner, case: &mut Case) -> Box<ReadTail> {
-    let scope = owner.scope().clone();
-    let profile = explain_preparation_profile(&[], 1).unwrap();
-    let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
-    io.configure_read_source(&profile).unwrap();
-    // A read is launched only after its metadata I/O has started.
-    let started = io.poll_progress(
-        owner.execution_owner_slot().as_ref().unwrap(),
-        &mut Context::from_waker(std::task::Waker::noop()),
-    );
-    assert!(started.unwrap());
-    let mut tail = Box::new(ReadTail {
-        services: ReadServices::new(io),
-        read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
-        health: None,
-    });
-    tail.read_stage
-        .observe_start_in(&mut case.logical.exit, &mut tail.health);
-    tail
-}
 
 async fn act(
     action: &mut ExplainStatementAction,
@@ -90,20 +76,6 @@ async fn retire(mut action: ExplainStatementAction, mut rig: Rig, case: Case) {
     rig.drain(false).await;
 }
 
-fn waiting(
-    dispatcher: &novarocks_query::cpu::DispatchExecutorOwner,
-    owner: &mut GovernedQueryStatementOwner,
-    case: &mut Case,
-    snapshot: impl Future<Output = RenderProfile> + Send + 'static,
-) -> ExplainStatementAction {
-    let mut action = action(dispatcher, Box::pin(futures::future::pending()));
-    action.preparation = None;
-    action.preparation_started = true;
-    action.tail = Some(launched_tail(owner, case));
-    action.diagnostics = Some(SnapshotWait::new(owner.query_cancellation(), snapshot));
-    action
-}
-
 fn unrendered() -> RenderProfile {
     Box::new(|| panic!("a cancelled EXPLAIN must not render its snapshot"))
 }
@@ -115,9 +87,12 @@ async fn cancellation_while_waiting_returns_before_the_execution_exits() {
     let (_workload, _capacity, mut owner, _session) = statement().await;
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let (publisher, snapshot) = oneshot::channel::<RenderProfile>();
-    let mut action = waiting(&dispatcher, &mut owner, &mut case, async move {
-        snapshot.await.unwrap()
-    });
+    let mut action = waiting(
+        &dispatcher,
+        &mut owner,
+        &mut case.logical.exit,
+        async move { snapshot.await.unwrap() },
+    );
     let canceller = owner.execution_owner_slot().as_ref().unwrap().clone();
     let (error, ()) = tokio::join!(act(&mut action, &mut owner), async {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -138,9 +113,12 @@ async fn statement_timeout_while_waiting_returns_before_the_execution_exits() {
     let (_workload, _capacity, mut owner, _session) = statement_until(Some(deadline)).await;
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let (publisher, snapshot) = oneshot::channel::<RenderProfile>();
-    let mut action = waiting(&dispatcher, &mut owner, &mut case, async move {
-        snapshot.await.unwrap()
-    });
+    let mut action = waiting(
+        &dispatcher,
+        &mut owner,
+        &mut case.logical.exit,
+        async move { snapshot.await.unwrap() },
+    );
     let error = act(&mut action, &mut owner).await;
     assert_eq!(error.kind(), QueryServiceErrorKind::Timeout);
     assert!(tokio::time::Instant::now() >= deadline);
@@ -157,13 +135,18 @@ async fn cancellation_after_the_snapshot_skips_the_text() {
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let canceller = owner.execution_owner_slot().as_ref().unwrap().clone();
     // The snapshot arrives in the same poll that observes the cancellation.
-    let mut action = waiting(&dispatcher, &mut owner, &mut case, async move {
-        canceller.cancel(CancellationReason::Requested);
-        unrendered()
-    });
+    let mut action = waiting(
+        &dispatcher,
+        &mut owner,
+        &mut case.logical.exit,
+        async move {
+            canceller.cancel(CancellationReason::Requested);
+            unrendered()
+        },
+    );
     let error = act(&mut action, &mut owner).await;
     assert_eq!(error.kind(), QueryServiceErrorKind::Interrupted);
-    assert!(action.raw_result.is_none());
+    assert!(!action.has_rendered_result());
     retire(action, rig, case).await;
     owner.finish();
 }
@@ -174,11 +157,12 @@ async fn cancellation_during_the_computation_still_waits_for_the_exit() {
     let mut case = rig.start(None).await;
     let (_workload, _capacity, mut owner, _session) = statement().await;
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let mut action = action(&dispatcher, Box::pin(futures::future::pending()));
-    action.preparation = None;
-    action.preparation_started = true;
-    action.tail = Some(launched_tail(&mut owner, &mut case));
-    action.original.ready = case.logical.ready.take();
+    let mut action = computing(
+        &dispatcher,
+        &mut owner,
+        &mut case.logical.exit,
+        case.logical.ready.take(),
+    );
     owner
         .execution_owner_slot()
         .as_ref()

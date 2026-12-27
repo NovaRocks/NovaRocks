@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub(crate) use novarocks_table_write::target_facts::observe_delete_target_on_ref;
-
 #[cfg(test)]
 use integration::*;
 #[cfg(test)]
