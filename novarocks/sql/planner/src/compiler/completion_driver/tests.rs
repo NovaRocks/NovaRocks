@@ -21,6 +21,7 @@
 mod catalogue_retention;
 mod owned_plan_movement;
 mod package_semantics;
+mod statistics_demand;
 mod system_keys;
 mod view_completion;
 
@@ -139,7 +140,7 @@ fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode 
         stats: PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 0.0,
-            output_size_bytes: 0.0,
+            output_size_bytes: Some(0.0),
             rows_known: true,
             row_count_confidence: PlannerConfidence::Fallback,
             column_statistics: Default::default(),
@@ -1542,12 +1543,25 @@ fn answer_frozen_statistics(
     compilation: SqlCompilation,
     frozen: DmlStatisticsEvidence,
 ) -> SqlCompileProgress {
-    use novarocks_connector_types::{
-        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
-    };
     let needs = match compilation.needs() {
         SqlNeedBatch::Statistics(needs) => needs.to_vec(),
         other => panic!("expected statistics needs, got {other:?}"),
+    };
+    let facts = needs
+        .iter()
+        .map(|need| frozen_statistics_fact(need, frozen.clone()))
+        .collect::<Vec<_>>();
+    SqlCompiler::finish(
+        compilation,
+        SqlFactBatch::Statistics(facts.into_boxed_slice()),
+        &SqlCompileControl::unbounded(),
+    )
+    .expect("statistics round")
+}
+
+fn frozen_statistics_fact(need: &StatisticsNeed, frozen: DmlStatisticsEvidence) -> StatisticsFact {
+    use novarocks_connector_types::{
+        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
     };
     let DmlStatisticsEvidence::Available {
         binding,
@@ -1558,53 +1572,42 @@ fn answer_frozen_statistics(
     else {
         unreachable!()
     };
-    let facts = needs
+    assert_eq!(need.binding(), binding);
+    // Answer exactly the requested metrics; unavailable column metrics
+    // remain missing instead of borrowing defaults from another query.
+    let metrics = need
+        .metrics()
         .iter()
-        .map(|need| {
-            assert_eq!(need.binding(), binding);
-            // Answer exactly the requested metrics; unavailable column metrics
-            // remain missing instead of borrowing defaults from another query.
-            let metrics = need
-                .metrics()
-                .iter()
-                .map(|metric| {
-                    (
-                        metric.clone(),
-                        evidence.metrics().get(metric).cloned().unwrap_or_else(|| {
-                            StatisticsMetricState::Missing(StatisticsMissing {
-                                kind: StatisticsMissingKind::NotCollected,
-                                message: "not part of the frozen fixture".into(),
-                            })
-                        }),
-                    )
-                })
-                .collect();
-            let answer = novarocks_connector_types::StatisticsEvidence::try_new(
-                evidence.data_version().clone(),
-                evidence.evidence_revision().clone(),
-                evidence.row_coverage(),
-                metrics,
+        .map(|metric| {
+            (
+                metric.clone(),
+                evidence.metrics().get(metric).cloned().unwrap_or_else(|| {
+                    StatisticsMetricState::Missing(StatisticsMissing {
+                        kind: StatisticsMissingKind::NotCollected,
+                        message: "not part of the frozen fixture".into(),
+                    })
+                }),
             )
-            .expect("complete requested metrics");
-            StatisticsFact::try_new(
-                need,
-                need.metrics().to_vec(),
-                DmlStatisticsEvidence::Available {
-                    binding,
-                    label: label.clone(),
-                    columns: columns.clone(),
-                    evidence: answer,
-                },
-            )
-            .expect("statistics fact")
         })
-        .collect::<Vec<_>>();
-    SqlCompiler::finish(
-        compilation,
-        SqlFactBatch::Statistics(facts.into_boxed_slice()),
-        &SqlCompileControl::unbounded(),
+        .collect();
+    let answer = novarocks_connector_types::StatisticsEvidence::try_new(
+        evidence.data_version().clone(),
+        evidence.evidence_revision().clone(),
+        evidence.row_coverage(),
+        metrics,
     )
-    .expect("statistics round")
+    .expect("complete requested metrics");
+    StatisticsFact::try_new(
+        need,
+        need.metrics().to_vec(),
+        DmlStatisticsEvidence::Available {
+            binding,
+            label,
+            columns,
+            evidence: answer,
+        },
+    )
+    .expect("statistics fact")
 }
 
 pub(super) fn complete_with_exact_statistics(

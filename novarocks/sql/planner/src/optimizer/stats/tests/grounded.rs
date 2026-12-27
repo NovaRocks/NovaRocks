@@ -389,15 +389,37 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
         derive(alias.clone(), []).grounded_rows,
         GroundedRows::MissingBase
     );
-    let limited = LogicalPlanNode::new(
-        LogicalPlanKind::Limit(PlanLimitNode {
-            limit: Some(100),
-            offset: None,
-        }),
-        vec![alias],
-        None,
+    let limited = |input, limit, offset| {
+        LogicalPlanNode::new(
+            LogicalPlanKind::Limit(PlanLimitNode { limit, offset }),
+            vec![input],
+            None,
+        )
+    };
+    let filtered = project(
+        filter(scan("a", &["a"]), eq_expr(col("a"), int_lit(1))),
+        &[("k", col("a"))],
     );
-    check(derive(limited, []), 100., 9.);
+    for n in [100, 200_000] {
+        for input in [alias.clone(), filtered.clone()] {
+            let stats = derive(limited(input, Some(n), Some(7)), []);
+            assert_eq!(stats.output_row_count, n as f64);
+            assert_eq!(stats.grounded_rows, GroundedRows::UpperBound(n as f64));
+            assert_eq!(
+                crate::optimizer::cost::grounded_bytes(&stats),
+                Some(n as f64 * 9.)
+            );
+        }
+    }
+    let offset = derive(limited(alias.clone(), None, Some(7)), []);
+    assert!(!offset.rows_known());
+    assert_eq!(crate::optimizer::cost::grounded_bytes(&offset), None);
+    let small = derive(
+        limited(alias, Some(200_000), None),
+        [non_null_table("a", 7, &[])],
+    );
+    assert_eq!(small.output_row_count, 7.);
+    check(small, 7., 9.);
     let input = join(
         scan("a", &["l_key"]),
         scan("b", &["r_key"]),
@@ -412,6 +434,29 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
         .grounded_rows,
         GroundedRows::Unbounded
     );
+}
+
+#[test]
+fn a_row_bound_alone_cannot_supply_variable_bytes_or_distribution_facts() {
+    let input = project(scan("a", &["txt"]), &[("txt", col("txt"))]);
+    let stats = derive(
+        LogicalPlanNode::new(
+            LogicalPlanKind::Limit(PlanLimitNode {
+                limit: Some(200_000),
+                offset: None,
+            }),
+            vec![input],
+            None,
+        ),
+        [],
+    );
+    assert_eq!(rows(&stats), Some(200_000.));
+    assert_eq!(stats.output_row_count, 200_000.);
+    assert_eq!(crate::optimizer::cost::grounded_bytes(&stats), None);
+    let txt = &stats.column_statistics[&stats.row_layout[0]];
+    assert_eq!(txt.trusted_ndv_value(), None);
+    assert_eq!(txt.grounded.ndv, None);
+    assert_eq!(txt.reported_width_source, None);
 }
 
 #[test]
