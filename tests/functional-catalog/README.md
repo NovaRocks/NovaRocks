@@ -1119,6 +1119,7 @@ Incremental aggregate state, repair, and refresh continuation
 **System primary**
 
 - `system-scenario:mv/aggregate-reset-cold-continuation` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/l3_cold.rs)
+- `system-scenario:mv/aggregate-state-pause` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/bigint-avg` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/empty-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/floating-extrema-full` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)

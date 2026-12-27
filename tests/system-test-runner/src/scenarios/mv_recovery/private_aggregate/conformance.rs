@@ -28,6 +28,7 @@ enum ConformanceCase {
     Avg,
     Extrema,
     FloatingExtremaFull,
+    StatePause,
     Hll(hll_conformance::Overload),
 }
 
@@ -53,6 +54,10 @@ impl AggregateConformance {
 
     pub(in crate::scenarios::mv_recovery) fn present_scope() -> Self {
         Self::new(ConformanceCase::PresentScope)
+    }
+
+    pub(in crate::scenarios::mv_recovery) fn state_pause() -> Self {
+        Self::new(ConformanceCase::StatePause)
     }
 
     pub(in crate::scenarios::mv_recovery) fn avg() -> Self {
@@ -106,6 +111,7 @@ impl Scenario for AggregateConformance {
             ConformanceCase::FloatingExtremaFull => {
                 "mv/private-aggregate-conformance/floating-extrema-full"
             }
+            ConformanceCase::StatePause => "mv/aggregate-state-pause",
             ConformanceCase::Hll(overload) => overload.scenario(),
         }
     }
@@ -119,6 +125,7 @@ impl Scenario for AggregateConformance {
             ConformanceCase::Avg => "avg_conformance.rs",
             ConformanceCase::Extrema => "scoped_extrema.rs",
             ConformanceCase::FloatingExtremaFull => "floating_extrema_full.rs",
+            ConformanceCase::StatePause => "state_pause.rs",
             ConformanceCase::Hll(_) => "hll_conformance.rs",
         };
         let kind = if matches!(self.case, ConformanceCase::Hll(_)) {
@@ -210,6 +217,9 @@ impl Scenario for AggregateConformance {
             }
             ConformanceCase::FloatingExtremaFull => {
                 floating_extrema_full::verify(context, conn, rest, &proxy)
+            }
+            ConformanceCase::StatePause => {
+                state_pause::verify(context, conn, rest, &proxy, objects)
             }
             ConformanceCase::Hll(overload) => {
                 hll_conformance::verify(context, conn, rest, &proxy, objects, overload)

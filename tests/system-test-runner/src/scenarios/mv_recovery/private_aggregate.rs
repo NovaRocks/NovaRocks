@@ -29,6 +29,7 @@ mod join_empty_scope;
 mod l3_cold;
 pub(super) use l3_cold::AggregateResetColdRecovery;
 mod scoped_extrema;
+mod state_pause;
 
 use super::physical_table::Compaction;
 use super::*;
@@ -1604,6 +1605,10 @@ pub(super) fn data_requests<'a>(
 }
 
 pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, String)> {
+    owned_state_binding(storage, true)
+}
+
+fn owned_state_binding(storage: &Value, active: bool) -> Result<(String, String)> {
     let root = storage["properties"][ROOT]
         .as_str()
         .context("S has no binding root")?;
@@ -1615,8 +1620,8 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
     let body = version.bytes()?;
     ensure!(version.id == root && version.identity()? == root && version.format.version == 7);
     ensure!(
-        binding_view_anchor(&body)?.active_layout,
-        "B lacks an active T layout"
+        binding_view_anchor(&body)?.active_layout == active,
+        "B has an unexpected T layout status, expected active={active}"
     );
     let nested = proto_fields(&body)?
         .into_iter()

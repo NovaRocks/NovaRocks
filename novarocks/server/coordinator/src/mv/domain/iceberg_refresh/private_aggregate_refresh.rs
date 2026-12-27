@@ -376,22 +376,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
         let same_layout = observed_layout
             .as_ref()
             .is_ok_and(|(_, reference)| Some(*reference) == input.binding.layout);
-        let committed_transition = observed_layout.as_ref().is_ok_and(|(_, reference)| {
-            baseline.latest.as_ref().is_some_and(|latest| {
-                latest.layout == *reference
-                    && latest.update == AggregateStateUpdate::Complete
-                    && latest.view_version_id == candidate.public_view.version.version_id
-                    && latest.generation.reset_operation_id.is_some()
-                    && latest.generation.reset_operation_id
-                        != input
-                            .observed_current
-                            .versions
-                            .binding_document
-                            .view
-                            .as_ref()
-                            .and_then(|view| view.reset_operation_id)
-            })
-        });
         let physical_change = match (
             &observed_layout,
             input.binding.layout,
@@ -405,10 +389,12 @@ pub(crate) async fn plan_private_aggregate_refresh(
             (Err(_), _, _) => true,
             _ => false,
         };
-        replace_state_layout = !committed_transition
-            && (physical_change
-                || resuming
-                || reset && original_layout.is_some() && original_layout != planned_layout);
+        // Only the visible S binding establishes the generation. A completed
+        // T write from an interrupted resume still belongs to the failed reset.
+        // Keep its physical head for the conditional write, never its inputs.
+        replace_state_layout = physical_change
+            || resuming
+            || reset && original_layout.is_some() && original_layout != planned_layout;
         unchanged &= same_layout;
         if replace_state_layout && !reset {
             let operation = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
@@ -441,19 +427,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
             if same_layout {
                 authorize_state_layout(&input.binding, &baseline, reference)?;
             } else {
-                if committed_transition && (physical_change || resuming) {
-                    let author = baseline
-                        .latest
-                        .as_ref()
-                        .expect("proved complete transition");
-                    candidate
-                        .observed
-                        .document
-                        .view
-                        .as_mut()
-                        .ok_or_else(|| RefreshError::user("Missing aggregate view generation"))?
-                        .reset_operation_id = author.generation.reset_operation_id;
-                }
                 input.binding.layout = Some(reference);
                 candidate.observed.document.aggregate_state = Some(input.binding.clone());
                 candidate.versions =
