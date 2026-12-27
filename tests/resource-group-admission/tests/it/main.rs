@@ -16,4 +16,6 @@
 // under the License.
 
 #[cfg(debug_assertions)]
+mod quotas;
+#[cfg(debug_assertions)]
 mod weighted;

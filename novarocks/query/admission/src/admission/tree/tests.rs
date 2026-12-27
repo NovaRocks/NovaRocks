@@ -120,12 +120,12 @@ impl SelectedGroup for Binding {
         }))
     }
 
-    fn configure(&self) -> GroupSettings {
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
         let order = self.trace.configured.load(Relaxed);
         self.trace
             .configured
             .store(order * 10 + self.depth, Relaxed);
-        self.settings[self.depth - 1]
+        Ok(self.settings[self.depth - 1])
     }
 }
 

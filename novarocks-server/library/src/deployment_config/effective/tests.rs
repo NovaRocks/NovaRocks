@@ -54,8 +54,8 @@ fn an_error_inside_selected_content_does_not_suggest_removing_the_property() {
 
     let failure = unsupported(Some(ContentOrigin {
         file: Some(PathBuf::from("/etc/role/groups.json")),
-        path: Some("rootGroups[0].softCpuLimit".to_owned()),
-        reason: "CPU limits are not available".to_owned(),
+        path: Some("rootGroups[0].softMemoryLimit".to_owned()),
+        reason: "Memory limits are not available".to_owned(),
         ..ContentOrigin::default()
     }));
     assert!(!needs_key_removal(&failure));
@@ -65,15 +65,15 @@ fn an_error_inside_selected_content_does_not_suggest_removing_the_property() {
     assert_eq!(
         report["content"],
         json!({
-            "file": "groups.json", "path": "rootGroups[0].softCpuLimit",
-            "line": null, "column": null, "reason": "CPU limits are not available",
+            "file": "groups.json", "path": "rootGroups[0].softMemoryLimit",
+            "line": null, "column": null, "reason": "Memory limits are not available",
         })
     );
     assert!(
         report["recovery"]
             .as_str()
             .unwrap()
-            .contains("rootGroups[0].softCpuLimit")
+            .contains("rootGroups[0].softMemoryLimit")
     );
 }
 

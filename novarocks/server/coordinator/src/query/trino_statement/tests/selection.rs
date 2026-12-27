@@ -95,9 +95,9 @@ impl SelectedGroup for Selection {
         })
     }
 
-    fn configure(&self) -> GroupSettings {
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
         self.configured.lock().unwrap().push(self.depth);
-        GroupSettings {
+        Ok(GroupSettings {
             hard_concurrency_limit: 1,
             max_queued: Some(1),
             soft_concurrency_limit: None,
@@ -108,7 +108,7 @@ impl SelectedGroup for Selection {
             } else {
                 SchedulingPolicy::QueryPriority
             }),
-        }
+        })
     }
 }
 

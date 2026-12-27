@@ -217,7 +217,7 @@ impl Queue {
                     } else {
                         false
                     };
-                    let group = Group::new(prefix, requires_priority, context.configure())?;
+                    let group = Group::new(prefix, requires_priority, context.configure()?)?;
                     let id = GroupId(self.groups.len());
                     self.groups.push(group);
                     let index = match prefix {

@@ -869,7 +869,15 @@ fn file_admission_uses_the_prepared_manager_without_reopening_files() {
         "resource-groups.configuration-manager=file\nresource-groups.config-file=etc/groups.json\n",
     )
     .unwrap();
-    fs::write(&groups, r#"{"rootGroups":[{"name":"jobs","hardConcurrencyLimit":2}],"selectors":[{"group":"jobs"}]}"#).unwrap();
+    fs::write(&groups, r#"{
+        "cpuQuotaPeriod":"4s",
+        "physicalDataScanQuotaPeriod":"6s",
+        "rootGroups":[
+            {"name":"jobs","hardConcurrencyLimit":2,"softCpuLimit":"2s","hardCpuLimit":"4s","hardPhysicalDataScanLimit":"12MB"},
+            {"name":"bad","hardConcurrencyLimit":2,"hardCpuLimit":"1e20ms"}
+        ],
+        "selectors":[{"source":"invalid","group":"bad"},{"group":"jobs"}]
+    }"#).unwrap();
     let prepare = |public: &str| {
         write_config(dir, true, "127.0.0.1", (19081, 18041, 19082), public, "");
         single(ClusterRole::Coordinator, dir)
@@ -882,39 +890,48 @@ fn file_admission_uses_the_prepared_manager_without_reopening_files() {
     }
     let role = prepare("query.max-concurrent-queries=1\nquery.max-queued-queries=1\n").unwrap();
     fs::remove_file(properties).unwrap();
-    fs::remove_file(groups).unwrap();
+    let origin = groups.canonicalize().unwrap();
+    fs::remove_file(&groups).unwrap();
     let manager = role.config.prepared_resource_groups.unwrap();
     let admission = QueryAdmission::with_manager(manager, std::task::Waker::wake);
     admission.open();
-    let submit = || {
+    let submit = |source: Option<&str>| {
         let group = admission
             .select(SelectionCriteria {
                 user: "alice",
                 groups: &[],
                 original_user: "alice",
                 authenticated_user: None,
-                source: None,
+                source,
                 client_tags: &Default::default(),
                 estimates: Default::default(),
                 query_text: "SELECT 1",
                 query_type: None,
             })
             .unwrap();
-        admission
-            .statement()
-            .submit(
-                StatementScheduling {
-                    group,
-                    priority: QueryPriority::DEFAULT,
-                },
-                None,
-                std::sync::Arc::new(
-                    novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
-                ),
-            )
-            .unwrap()
+        admission.statement().submit(
+            StatementScheduling {
+                group,
+                priority: QueryPriority::DEFAULT,
+            },
+            None,
+            std::sync::Arc::new(
+                novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+            ),
+        )
     };
-    let claims = [submit(), submit()];
+    let err = submit(Some("invalid"))
+        .err()
+        .expect("duration out of range");
+    assert!(!err.is_rejection());
+    assert_eq!(
+        err,
+        novarocks_query_admission::AdmissionError::InvalidQuotaDuration {
+            file: Some(std::sync::Arc::from(origin)),
+            field: "rootGroups[1].hardCpuLimit".into(),
+        }
+    );
+    let claims = [submit(None).unwrap(), submit(None).unwrap()];
     assert_eq!(admission.snapshot().admitted_queries, 2);
     drop(claims);
     assert_eq!(admission.snapshot().admitted_queries, 0);

@@ -2789,6 +2789,16 @@ fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
             "Empty resource group segment",
         ),
         (
+            E::InvalidQuotaDuration {
+                file: Some(std::sync::Arc::from(std::path::Path::new(
+                    "/private-marker/groups.json",
+                ))),
+                field: "rootGroups[0].hardCpuLimit.private-marker".into(),
+            },
+            "GENERIC_INTERNAL_ERROR",
+            "Resource group quota duration exceeds the millisecond range",
+        ),
+        (
             E::InvalidGroupContext,
             "GENERIC_INTERNAL_ERROR",
             "Invalid resource group selection context",

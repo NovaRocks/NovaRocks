@@ -53,7 +53,7 @@ pub trait ConfigurationManager: Send + Sync {
 pub trait SelectedGroup: Send + Sync {
     fn path(&self) -> ResourceGroupPath;
     fn parent_context(&self) -> Option<Box<dyn SelectedGroup>>;
-    fn configure(&self) -> GroupSettings;
+    fn configure(&self) -> Result<GroupSettings, AdmissionError>;
 }
 
 pub struct DefaultGroup {
@@ -82,8 +82,8 @@ impl SelectedGroup for DefaultGroup {
     fn parent_context(&self) -> Option<Box<dyn SelectedGroup>> {
         None
     }
-    fn configure(&self) -> GroupSettings {
-        self.settings
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
+        Ok(self.settings)
     }
 }
 

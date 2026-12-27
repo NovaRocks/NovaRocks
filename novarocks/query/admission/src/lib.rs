@@ -59,6 +59,11 @@ impl AdmissionConfig {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AdmissionError {
     InvalidConfig(&'static str),
+    /// Protected configuration origin. Never include it in public detail.
+    InvalidQuotaDuration {
+        file: Option<std::sync::Arc<std::path::Path>>,
+        field: String,
+    },
     Closed,
     QueryQueueFull(QueueLimit),
     NoMatchingGroup,
@@ -90,6 +95,9 @@ impl std::fmt::Display for AdmissionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidConfig(key) => write!(f, "Invalid admission setting: {key}"),
+            Self::InvalidQuotaDuration { .. } => {
+                f.write_str("Resource group quota duration exceeds the millisecond range")
+            }
             Self::Closed => f.write_str("Server is shutting down"),
             Self::NonPositiveQueryPriority => f.write_str("Query priority must be positive"),
             Self::QueryQueueFull(QueueLimit::Default) => {
@@ -168,7 +176,7 @@ impl FailureProjection for AdmissionError {
             Self::NonPositiveQueryPriority => {
                 FailureFact::new(FailureClass::Data, NON_POSITIVE_QUERY_PRIORITY)
             }
-            Self::DeadlineOverflow | Self::InvalidConfig(_) => {
+            Self::DeadlineOverflow | Self::InvalidConfig(_) | Self::InvalidQuotaDuration { .. } => {
                 FailureFact::new(FailureClass::Invariant, reason(1))
             }
             Self::AlreadySubmitted => FailureFact::new(FailureClass::Invariant, reason(9)),

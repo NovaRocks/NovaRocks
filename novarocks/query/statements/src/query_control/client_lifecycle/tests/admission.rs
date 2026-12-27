@@ -50,7 +50,7 @@ impl SelectedGroup for Binding {
         })
     }
 
-    fn configure(&self) -> GroupSettings {
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
         let name = self.path[self.depth - 1].as_str();
         if name == "expired" {
             // Advance the paused clock inside configuration, before the scheduler
@@ -58,7 +58,7 @@ impl SelectedGroup for Binding {
             use futures::FutureExt;
             let _ = tokio::time::advance(Duration::from_secs(2)).now_or_never();
         }
-        GroupSettings {
+        Ok(GroupSettings {
             hard_concurrency_limit: 0,
             soft_concurrency_limit: None,
             max_queued: Some(u32::from(name != "global")),
@@ -68,7 +68,7 @@ impl SelectedGroup for Binding {
             },
             scheduling_weight: None,
             quotas: Default::default(),
-        }
+        })
     }
 }
 
