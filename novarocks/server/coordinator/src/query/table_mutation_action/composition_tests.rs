@@ -358,7 +358,7 @@ impl Fixture {
         };
         let output = tokio::time::timeout(
             Duration::from_secs(10),
-            source.trino_table_properties(input),
+            source.evaluate(move || input.run()),
         )
         .await
         .unwrap()
@@ -368,7 +368,7 @@ impl Fixture {
             (TrinoTablePropertyOutput::Mutation(prepared), None) => prepared,
             (TrinoTablePropertyOutput::Like(table), Some(columns)) => tokio::time::timeout(
                 Duration::from_secs(10),
-                source.finish_trino_table_like(table, columns),
+                source.evaluate(move || table.finish(columns)),
             )
             .await
             .unwrap()
@@ -463,7 +463,7 @@ impl Fixture {
         let source = self.planning.as_ref().unwrap();
         let output = tokio::time::timeout(
             Duration::from_secs(10),
-            source.trino_table_properties(input),
+            source.evaluate(move || input.run()),
         )
         .await
         .unwrap()

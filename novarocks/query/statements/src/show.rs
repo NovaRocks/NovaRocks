@@ -1,26 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! SHOW binding and statement-owned candidate rows.
-use super::*;
-use crate::query::compiler::CoordinatorQueryCompilerError;
+use crate::{
+    completion_custody::{PreparedShowQuery, ShowInput},
+    system_tables::{
+        ListingAccess, RowStage, StatementSystemTableSource, SystemTableError, SystemTableRequest,
+        SystemTableSnapshot,
+    },
+};
+use novarocks_connector_api::connector::{DiscoveredRelation, DiscoveryProjection};
+use std::sync::{Arc, Mutex};
+
+use crate::planning_cpu::CoordinatorQueryCompilerError;
+use crate::preparation::access_checks::wait_for_access;
+use crate::statement_error::StatementError;
 use crate::system_tables::SystemValueRef;
+use crate::{
+    sql::{
+        session::registry::{
+            CatalogPropertyMetadata, SessionCatalogPropertyAdmission, SessionPropertyInputs,
+            SessionPropertyValue,
+        },
+        trino_admission::{ShowAdmitError, TrinoShowAction},
+    },
+    system_tables::SystemTableLookup,
+};
 use arrow::datatypes::DataType;
 use novarocks_access_control::{CatalogAction, TableName};
 use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, DiscoveryColumnProjection, DiscoveryTableColumnsUnavailable,
-};
-use novarocks_query::statement_error::StatementError;
-use novarocks_query::{
-    sql::{
-        catalog::SessionCatalogService,
-        session::registry::{
-            CatalogPropertyMetadata, SessionCatalogPropertyAdmission, SessionPropertyInputs,
-            SessionPropertyRegistry, SessionPropertyValue,
-        },
-        trino_admission::{ShowAdmitError, TrinoShowAction},
-    },
-    system_tables::SystemTableLookup,
 };
 use novarocks_query_results::ResultPayloadBytes;
 use novarocks_scalar_types::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
@@ -29,24 +38,10 @@ use novarocks_sql::system_table::{
 };
 use novarocks_sql_parser::{Span, ast};
 
-pub(crate) struct ShowInput {
-    pub(crate) action: TrinoShowAction,
-    pub(crate) source: Arc<str>,
-    pub(crate) catalog: Option<String>,
-    pub(crate) schema: Option<String>,
-    pub(crate) properties: Arc<SessionPropertyRegistry>,
-    pub(crate) catalogs: SessionCatalogService,
-}
-
-pub(crate) struct PreparedShowQuery {
-    pub(crate) query: Box<ast::Query>,
-    pub(crate) private_relation: Option<(StatementSystemRelation, Arc<SystemTableDeclaration>)>,
-}
-
 #[derive(Default)]
-pub(super) struct ShowFacts {
-    pub(super) schema: Option<(String, String)>,
-    pub(super) relation: Option<DiscoveredRelation>,
+pub struct ShowFacts {
+    pub schema: Option<(String, String)>,
+    pub relation: Option<DiscoveredRelation>,
     rows: Option<ShowRows>,
 }
 
@@ -76,13 +71,14 @@ enum ShowCell {
     Int64(i64),
 }
 
-pub(super) struct ShowRows {
+struct ShowRows {
     kind: StatementSystemRelation,
     declaration: Arc<SystemTableDeclaration>,
     rows: Vec<[ShowCell; 6]>,
     _bytes: ResultPayloadBytes,
 }
 
+use crate::system_tables::{sql_error, work_error};
 fn show_connector_error(error: SystemTableError) -> CoordinatorQueryCompilerError {
     let error = match error {
         SystemTableError::Connector(error) => {
@@ -189,47 +185,23 @@ fn table_scope(
     ))
 }
 
-impl CoordinatorSystemTableFacts {
-    pub(super) async fn discover_show_columns(
-        &self,
-        catalog: &str,
-        schema: &str,
-        table: &str,
-    ) -> Result<Option<DiscoveredRelation>, CoordinatorQueryCompilerError> {
-        if novarocks_connector_api::connector::is_private_mv_table_name(table)
-            && self
-                .has_public_iceberg_views(catalog)
-                .map_err(show_connector_error)?
-        {
-            return Ok(None);
-        }
-        self.discover_relation(
-            catalog,
-            schema,
-            table,
-            None,
-            DiscoveryProjection {
-                columns: Some(DiscoveryColumnProjection {
-                    data_type: true,
-                    comment: true,
-                    default_expression: false,
-                }),
-                view_definition: false,
-            },
-        )
-        .await
-        .map_err(show_connector_error)
-    }
-
-    pub(in crate::query_execution::completion_facts) async fn prepare_show_query(
+pub struct StatementShow<'a> {
+    pub source: &'a dyn StatementSystemTableSource,
+    pub context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
+    pub capacity: &'a crate::admitted_query_context::QueryResultCapacityBinding,
+    pub system_relations: &'a crate::system_tables::SystemTableRegistry,
+    pub show: &'a Mutex<Option<ShowFacts>>,
+}
+impl StatementShow<'_> {
+    pub async fn prepare_show_query(
         &self,
         show: ShowInput,
         functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         inputs: &SessionPropertyInputs,
     ) -> Result<PreparedShowQuery, CoordinatorQueryCompilerError> {
-        let mut names = self.catalog_names().map_err(show_connector_error)?;
-        let access = self.access().map_err(show_connector_error)?;
-        let context = self.scope.access.connector_context();
+        let mut names = self.source.catalog_names().map_err(show_connector_error)?;
+        let access = self.source.access().map_err(show_connector_error)?;
+        let context = self.context;
         let mut facts = ShowFacts::default();
         let (query, private_relation) = match &show.action {
             TrinoShowAction::Schemas(node) => {
@@ -247,11 +219,13 @@ impl CoordinatorSystemTableFacts {
                 .map_err(CoordinatorQueryCompilerError::from_compile)?;
                 if catalog != SYSTEM_CATALOG
                     && !self
+                        .source
                         .supports_discovery(&catalog)
                         .map_err(show_connector_error)?
                 {
                     // The addressed catalog authors its own capability refusal.
-                    self.schema_names(&catalog, context)
+                    self.source
+                        .schema_names(&catalog, context)
                         .await
                         .map_err(show_connector_error)?;
                 }
@@ -310,7 +284,7 @@ impl CoordinatorSystemTableFacts {
                 .map_err(CoordinatorQueryCompilerError::from_compile)?;
                 self.require_show_schema(&show, node.span, &catalog, &schema)
                     .await?;
-                let registry = &self.owners.system_relations;
+                let registry = self.system_relations;
                 if catalog == SYSTEM_CATALOG || schema == INFORMATION_SCHEMA {
                     let binding = show_binding(&catalog);
                     if !matches!(
@@ -508,10 +482,41 @@ impl CoordinatorSystemTableFacts {
         })
     }
 
+    pub async fn discover_show_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<DiscoveredRelation>, CoordinatorQueryCompilerError> {
+        if novarocks_connector_api::connector::is_private_mv_table_name(table)
+            && self
+                .source
+                .has_public_iceberg_views(catalog)
+                .map_err(show_connector_error)?
+        {
+            return Ok(None);
+        }
+        self.source
+            .discover_relation(
+                catalog,
+                schema,
+                table,
+                None,
+                DiscoveryProjection {
+                    columns: Some(DiscoveryColumnProjection {
+                        data_type: true,
+                        comment: true,
+                        default_expression: false,
+                    }),
+                    view_definition: false,
+                },
+            )
+            .await
+            .map_err(show_connector_error)
+    }
+
     fn check_show_progress(&self) -> Result<(), CoordinatorQueryCompilerError> {
-        self.scope
-            .access
-            .connector_context()
+        self.context
             .original_operation_control()
             .check_active()
             .map_err(|error| show_connector_error(error.into()))
@@ -545,13 +550,13 @@ impl CoordinatorSystemTableFacts {
         let exists = if schema == INFORMATION_SCHEMA {
             true
         } else if catalog == SYSTEM_CATALOG {
-            self.owners
-                .system_relations
+            self.system_relations
                 .schemas(&show_binding(catalog))
                 .iter()
                 .any(|name| name == schema)
         } else {
-            self.schema_exists(catalog, schema, self.scope.access.connector_context())
+            self.source
+                .schema_exists(catalog, schema, self.context)
                 .await
                 .map_err(show_connector_error)?
         };
@@ -566,7 +571,7 @@ impl CoordinatorSystemTableFacts {
         Ok(())
     }
 
-    pub(super) async fn snapshot_show(
+    pub async fn snapshot_show(
         &self,
         kind: StatementSystemRelation,
         request: &SystemTableRequest<'_>,
@@ -585,7 +590,8 @@ impl CoordinatorSystemTableFacts {
                 "SHOW candidate declaration differs".into(),
             ));
         }
-        self.begin_snapshot(Arc::clone(&request.declaration), &request.required_columns)?;
+        self.source
+            .begin_snapshot(Arc::clone(&request.declaration), &request.required_columns)?;
         let columns = request.declaration.columns.len();
         let mut batch_rows = 0;
         if !request.key_constraint.is_none() {
@@ -600,9 +606,9 @@ impl CoordinatorSystemTableFacts {
                     ShowCell::Boolean(value) => SystemValueRef::Boolean(*value),
                     ShowCell::Int64(value) => SystemValueRef::Int64(*value),
                 });
-                if self.stage_row(&values[..columns])? == RowStage::FlushRequired {
-                    self.materialize_batch().await?;
-                    if self.stage_row(&values[..columns])? != RowStage::Staged {
+                if self.source.stage_row(&values[..columns])? == RowStage::FlushRequired {
+                    self.source.materialize_batch().await?;
+                    if self.source.stage_row(&values[..columns])? != RowStage::Staged {
                         return Err(SystemTableError::Internal(
                             "SHOW row does not fit its empty snapshot batch".into(),
                         ));
@@ -611,16 +617,16 @@ impl CoordinatorSystemTableFacts {
                 }
                 batch_rows += 1;
                 if batch_rows == request.batch_target_rows {
-                    self.materialize_batch().await?;
+                    self.source.materialize_batch().await?;
                     batch_rows = 0;
                 }
             }
         }
         drop(rows);
         if batch_rows != 0 {
-            self.materialize_batch().await?;
+            self.source.materialize_batch().await?;
         }
-        self.finish_snapshot().await
+        self.source.finish_snapshot().await
     }
 }
 
@@ -660,15 +666,13 @@ fn overflow() -> CoordinatorQueryCompilerError {
 
 impl ShowRowsBuilder {
     fn new(
-        source: &CoordinatorSystemTableFacts,
+        source: &StatementShow<'_>,
         kind: StatementSystemRelation,
         count: usize,
     ) -> Result<Self, CoordinatorQueryCompilerError> {
         let layout = std::alloc::Layout::array::<[ShowCell; 6]>(count).map_err(|_| overflow())?;
         let bytes = source
-            .scope
-            .access
-            .capacity()
+            .capacity
             .try_window_alias()
             .and_then(|window| {
                 window
@@ -1011,8 +1015,7 @@ mod tests {
 
     #[test]
     fn show_metadata_widths_count_unicode_and_keep_declaration_for_filtered_rows() {
-        let (_control, _root, capacity, _auth) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let (_control, _root, capacity, _auth) = crate::test_support::admitted_internal_fixture();
         let window = capacity.window_alias();
         let before = window.retained_payload_bytes();
         let mut builder = ShowRowsBuilder {

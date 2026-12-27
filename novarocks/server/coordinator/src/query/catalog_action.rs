@@ -52,7 +52,7 @@ type CatalogTail = PropertyActionTail<CatalogCreateCommand>;
 impl PropertyActionTail<CatalogCreateCommand> {
     fn start(&mut self, input: CatalogPropertyCpuInput) {
         let cpu = self.cpu.clone();
-        self.start_operation(async move { cpu.catalog_properties(input).await });
+        self.start_operation(async move { cpu.evaluate(move || input.run()).await });
     }
 }
 struct CatalogCreateAction {

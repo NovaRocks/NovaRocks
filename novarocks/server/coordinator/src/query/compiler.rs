@@ -29,91 +29,17 @@ use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::api::StatementBackendHealthFailure;
+pub(crate) use novarocks_query::planning_cpu::{
+    CoordinatorQueryCompilerError, CoordinatorQueryPurpose,
+};
 use novarocks_query::preparation::planning::sql_compile_control_from_execution;
 use novarocks_query::preparation::request::connector_request_context_for_execution;
-use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
-    ExplainLevel, SqlCompileError, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
+    ExplainLevel, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
 };
+#[cfg(test)]
+use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
 use novarocks_sql_parser::ast::Query;
-
-/// Application intent is supplied by the caller, never inferred from a
-/// physical plan's column count. Wire installation remains a separate cut.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CoordinatorQueryPurpose {
-    ClientRows,
-}
-
-/// Preserves SQL analyze-domain facts until the session still has the original
-/// SQL source required to render a user location.
-#[derive(Debug)]
-pub(crate) enum CoordinatorQueryCompilerError {
-    Application(novarocks_query::session_error::QueryServiceError),
-    Engine(String),
-    Analyze(AnalyzeError),
-    Source(novarocks_failure_types::SharedFailureCause),
-    Control(novarocks_scalar_types::CompileControlError),
-}
-
-impl CoordinatorQueryCompilerError {
-    pub(crate) fn from_compile(error: SqlCompileError) -> Self {
-        match error {
-            SqlCompileError::Analyze(error) => match error.control_error() {
-                Some(control) => Self::Control(control),
-                None => Self::Analyze(error),
-            },
-            SqlCompileError::Cancelled => {
-                Self::Control(novarocks_scalar_types::CompileControlError::Cancelled)
-            }
-            SqlCompileError::DeadlineExceeded => {
-                Self::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
-            }
-            SqlCompileError::ResourceExhausted => {
-                Self::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
-            }
-            SqlCompileError::CompilationSource(source) => Self::from_source(source),
-            error => Self::Engine(error.to_string()),
-        }
-    }
-    pub(crate) fn from_encode(error: novarocks_plan_codec::PhysicalEncodeError) -> Self {
-        match error {
-            novarocks_plan_codec::PhysicalEncodeError::Control(error) => Self::Control(error),
-            other => Self::Source(novarocks_failure_types::SharedFailureCause::new(other)),
-        }
-    }
-    pub(crate) fn from_completion(
-        error: &novarocks_query::preparation::FinalPlanCompletionError,
-    ) -> Self {
-        use novarocks_query::preparation::FinalPlanCompletionError as E;
-        match error {
-            E::Cancelled { .. } => {
-                Self::Control(novarocks_scalar_types::CompileControlError::Cancelled)
-            }
-            E::DeadlineExceeded => {
-                Self::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
-            }
-            E::ResourceExhausted => {
-                Self::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
-            }
-            E::Source { source } => Self::from_source(source.clone()),
-            E::Analyze { error } => match error.control_error() {
-                Some(control) => Self::Control(control),
-                None => Self::Analyze(error.clone()),
-            },
-            error => Self::Engine(error.to_string()),
-        }
-    }
-
-    fn from_source(source: novarocks_failure_types::SharedFailureCause) -> Self {
-        Self::Source(source)
-    }
-}
-
-impl From<String> for CoordinatorQueryCompilerError {
-    fn from(error: String) -> Self {
-        Self::Engine(error)
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorQueryCompiler {
@@ -883,7 +809,7 @@ mod compile_control_tests {
 impl novarocks_table_write::actions::ctas_action::trino::CtasPlanning for CoordinatorQueryCompiler {
     fn new_planning_cpu_source(
         &self,
-    ) -> Arc<dyn novarocks_table_write::actions::ctas_action::trino::CtasPlanningCpu> {
+    ) -> Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource> {
         self.new_planning_cpu_source()
     }
     fn property_cpu_context(

@@ -15,7 +15,7 @@ pub struct AnalyzeProperties {
     pub source: Arc<str>,
     pub syntax: TrinoAnalyze,
     pub context: PropertyCpuContext,
-    pub cpu: Arc<dyn AnalyzePlanningCpu>,
+    pub cpu: Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource>,
 }
 
 pub struct AnalyzePropertyCpuInput {
@@ -51,18 +51,4 @@ impl AnalyzePropertyCpuInput {
             Some(columns) => StatisticsColumnIntent::Explicit(columns),
         })
     }
-}
-
-use novarocks_query::api::StatementBackendHealthFailure;
-#[async_trait::async_trait]
-pub trait AnalyzePlanningCpu: Send + Sync {
-    async fn analyze_properties(
-        &self,
-        input: AnalyzePropertyCpuInput,
-    ) -> Result<Result<StatisticsColumnIntent, QueryServiceError>, StatementBackendHealthFailure>;
-    fn poll_closed(
-        &self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), StatementBackendHealthFailure>>;
-    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure>;
 }

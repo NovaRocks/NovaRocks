@@ -28,8 +28,10 @@
 //! revision and selection interpretation then consume those completed facts;
 //! the shared connector worker remains only for explicitly authored leaf work.
 
-mod connector_source;
-mod planning_cpu;
+#[cfg(test)]
+#[path = "completion_facts/planning_cpu.rs"]
+mod map64_planning_worker_tests;
+use novarocks_query::planning_cpu;
 mod system_source;
 mod table_changes;
 pub(crate) use novarocks_mv::view_storage;
@@ -37,11 +39,8 @@ pub(crate) use planning_cpu::{
     CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
 };
-pub(crate) use system_source::{PreparedShowQuery, ShowInput};
 
-pub(crate) use connector_source::CoordinatorCompletionCustody;
-#[cfg(novarocks_dev_controls)]
-pub(crate) use planning_cpu::ReadRewriteInput;
+pub(crate) use novarocks_query::completion_custody::{CoordinatorCompletionCustody, ShowInput};
 
 /// Borrow the original Connector and pure CPU sources for one completion.
 pub(crate) struct CoordinatorCompletionPorts<'a> {
@@ -77,7 +76,7 @@ use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_as
 use crate::query_execution::connector_read_facts::CoordinatorConnectorReadFacts;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_mv::rewrite_index::RewriteIndex;
-use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
+
 use novarocks_query::preparation::bindings::CatalogResolutionError;
 use novarocks_query::preparation::statistics::resolve_statistics_need_async;
 use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
@@ -212,7 +211,7 @@ pub(crate) struct StatementFactScope {
     statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     planning: Option<StatementPlanningInputs>,
     #[cfg(novarocks_dev_controls)]
-    rewrite_observation: Option<Arc<ReadRewriteInput>>,
+    rewrite_observation: Option<Arc<dyn planning_cpu::ReadRewriteInput>>,
     query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
 }
@@ -272,7 +271,7 @@ impl StatementFactScope {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_rewrite_observation(
         mut self,
-        observer: Option<Arc<ReadRewriteInput>>,
+        observer: Option<Arc<dyn planning_cpu::ReadRewriteInput>>,
     ) -> Self {
         self.rewrite_observation = observer;
         self
@@ -571,16 +570,7 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
                     novarocks_sql::compiler::MaterializedViewOutcome::Observed(definitions)
                     if !definitions.is_empty()
                 )
-                && let Err(error) = rewrite
-                    .controls
-                    .after_verified_rewrite_candidate(
-                        rewrite.catalog.as_deref(),
-                        &rewrite.database,
-                        &rewrite.query,
-                        rewrite.target.as_ref(),
-                        &rewrite.cancellation,
-                    )
-                    .await
+                && let Err(error) = rewrite.after_verified_candidate().await
             {
                 self.scope
                     .access

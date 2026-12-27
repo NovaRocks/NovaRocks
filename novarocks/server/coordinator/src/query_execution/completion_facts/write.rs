@@ -105,7 +105,13 @@ impl WriteFacts for InstalledWriteFacts {
         dispatcher: novarocks_query::cpu::DispatchExecutor,
         work: EncodeWrite,
     ) -> WriteEncoding {
-        self.custody.encode_write(dispatcher, work).await
+        self.custody
+            .encode_write(
+                dispatcher,
+                work,
+                crate::dml::error::DmlExecutionError::Compilation,
+            )
+            .await
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.custody.local_health_failure()

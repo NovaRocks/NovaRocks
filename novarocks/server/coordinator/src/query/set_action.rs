@@ -91,7 +91,7 @@ impl SetTail {
         );
         let cpu = Arc::clone(&self.planning_cpu);
         self.preparation = Some(Box::pin(async move {
-            let result = cpu.session_properties(input).await?;
+            let result = cpu.evaluate(move || input.run()).await?;
             if let Ok(prepared) = &result {
                 tokio::select! {
                     biased;

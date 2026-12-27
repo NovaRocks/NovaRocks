@@ -203,7 +203,7 @@ pub(super) fn prepare(
     // The existing CPU receiver distinguishes its business result from its
     // actual close. The prepared mutation does not leave it before both.
     let preparation: Preparation = Box::pin(async move {
-        let prepared = receiving.schema_properties(input).await?;
+        let prepared = receiving.evaluate(move || input.run()).await?;
         receiving.close().await?;
         Ok(prepared)
     });

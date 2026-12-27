@@ -534,17 +534,18 @@ async fn run_description(
             capacity.scope().clone(),
             capacity.window_alias().clone(),
         );
+        let input = QuerySessionPropertyCpuInput {
+            phase: super::super::session_property_computation::PropertyPhase::All,
+            source: source.clone(),
+            parameters: Some(job.parameters.clone()),
+            statement: super::super::query_session_action::QueryFamily::Read(Box::new(query)),
+            original: job.original,
+            registry: job.registry,
+            catalogs: job.session_catalogs,
+            context,
+        };
         let prepared = cpu
-            .query_session_properties(QuerySessionPropertyCpuInput {
-                phase: super::super::session_property_computation::PropertyPhase::All,
-                source: source.clone(),
-                parameters: Some(job.parameters.clone()),
-                statement: super::super::query_session_action::QueryFamily::Read(Box::new(query)),
-                original: job.original,
-                registry: job.registry,
-                catalogs: job.session_catalogs,
-                context,
-            })
+            .evaluate(move || input.run())
             .await
             .map_err(|failure| {
                 *health = Some(failure);
@@ -673,19 +674,20 @@ async fn run_description(
         capacity.window_alias().clone(),
         family,
     )?;
+    let input = DescriptionCpuInput {
+        source: job.source.clone(),
+        kind: job.description.kind,
+        parameters: job.parameters,
+        preparation,
+        session: sql_session,
+        functions: job.compiler.description_functions(),
+        policy: job.compiler.constant_policy(),
+        write,
+        family,
+        producer,
+    };
     let (result, relations) = cpu
-        .describe_prepared(DescriptionCpuInput {
-            source: job.source.clone(),
-            kind: job.description.kind,
-            parameters: job.parameters,
-            preparation,
-            session: sql_session,
-            functions: job.compiler.description_functions(),
-            policy: job.compiler.constant_policy(),
-            write,
-            family,
-            producer,
-        })
+        .evaluate(move || input.run())
         .await
         .map_err(|failure| {
             *health = Some(failure);

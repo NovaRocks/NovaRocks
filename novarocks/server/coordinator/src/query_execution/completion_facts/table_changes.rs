@@ -273,13 +273,14 @@ impl CoordinatorTableChangesFacts {
             .await
             .map_err(connector_failure)?
             .ok_or_else(missing)?;
+        let input = TableChangesDescriptionInput {
+            metadata,
+            preparation,
+            session: self.session.clone(),
+            context: context.clone(),
+        };
         let columns = cpu
-            .table_changes_description(TableChangesDescriptionInput {
-                metadata,
-                preparation,
-                session: self.session.clone(),
-                context: context.clone(),
-            })
+            .evaluate_with(move || input.describe(), SqlCompileError::CompilationSource)
             .await
             .map_err(|health| {
                 SqlCompileError::Compilation(format!(

@@ -21,6 +21,7 @@ use std::sync::Arc;
 use novarocks_execution_types::query_options::QueryOptions;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
+#[cfg(test)]
 pub use novarocks_table_write::compiler::*;
 
 use crate::catalog_application::query_catalog::{CatalogServiceSource, catalog_service_snapshot};

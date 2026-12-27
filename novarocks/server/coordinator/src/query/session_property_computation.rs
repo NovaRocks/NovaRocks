@@ -528,7 +528,7 @@ impl QuerySessionPreparation {
                 };
                 let access = self.access.clone();
                 Box::pin(async move {
-                    let result = source.query_session_properties(input).await?;
+                    let result = source.evaluate(move || input.run()).await?;
                     if let Ok(prepared) = &result {
                         let properties = prepared
                             .statement
@@ -554,7 +554,7 @@ impl QuerySessionPreparation {
                     prepared,
                     context,
                 };
-                Box::pin(async move { source.query_contexts(input).await })
+                Box::pin(async move { source.evaluate(move || input.run()).await })
             });
         }
     }

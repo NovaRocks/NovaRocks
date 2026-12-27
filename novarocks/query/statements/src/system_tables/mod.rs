@@ -27,7 +27,7 @@ mod registry;
 mod request;
 mod snapshot;
 
-pub use error::{SystemTableError, SystemTableRegistryError};
+pub use error::{SystemTableError, SystemTableRegistryError, sql_error, work_error};
 pub use metadata_declarations::QUERY_OBSERVATION_TIME;
 pub use provider::SystemTableProvider;
 pub use registry::{

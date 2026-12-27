@@ -18,8 +18,8 @@
 //! Statement-local snapshot custody. Borrowed waits only drive its original
 //! finite I/O operation; they never own an SDK future or inventory cursor.
 mod orphan_storage;
-mod show;
-pub(crate) use show::{PreparedShowQuery, ShowInput};
+use novarocks_query::completion_custody::{PreparedShowQuery, ShowInput, SystemPlanning};
+use novarocks_query::show;
 
 use super::*;
 use crate::catalog_application::query_catalog::relation::{
@@ -31,6 +31,7 @@ use novarocks_mv::inventory_dependencies::{
     InventoryDependencies, system_mv_document_error, unavailable_inventory_storage,
     unavailable_view_inventory_item,
 };
+use novarocks_query::system_tables::{sql_error, work_error};
 
 use crate::mv::domain::{
     lake_rebuild::current_from_storage_documents, staged_create::CurrentBindingMetadataCpu,
@@ -145,40 +146,6 @@ fn health_error(health: StatementBackendHealthFailure) -> SystemTableError {
     )
     .into()
 }
-fn work_error(error: novarocks_query::statement_error::StatementError) -> SystemTableError {
-    crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
-        novarocks_failure_types::SharedFailureCause::new(error),
-    ))
-}
-fn sql_error(error: SystemTableError) -> SqlCompileError {
-    match error {
-        SystemTableError::Access(error) => {
-            SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
-        }
-        SystemTableError::Connector(error) => {
-            use std::error::Error;
-            if let Some(cause) = error
-                .source()
-                .and_then(|e| e.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
-            {
-                if let Some(control) =
-                    cause.downcast_ref::<novarocks_scalar_types::CompileControlError>()
-                {
-                    SqlCompileError::from(control.clone())
-                } else {
-                    SqlCompileError::CompilationSource(cause.clone())
-                }
-            } else {
-                SqlCompileError::CompilationSource(
-                    novarocks_failure_types::SharedFailureCause::new(error),
-                )
-            }
-        }
-        SystemTableError::InvalidRequest(message) | SystemTableError::Internal(message) => {
-            SqlCompileError::Compilation(message)
-        }
-    }
-}
 /// The receiving header is data owned by CoordinatorCompletionCustody. It has no
 /// runtime, task identity, alternate resource window or background driver.
 pub(super) struct CoordinatorSystemTableFacts {
@@ -290,18 +257,6 @@ impl CoordinatorSystemTableFacts {
     }
     /// INSERT and CTAS can first pin an external catalog while materializing
     /// a system table. This is their final observation before writer lowering.
-    pub(super) async fn resolve_write_snapshots(
-        &self,
-        needs: &[SystemTableSnapshotNeed],
-    ) -> Result<Vec<SystemTableSnapshotFact>, SqlCompileError> {
-        let snapshots = self.resolve_system_tables(needs).await;
-        self.scope
-            .access
-            .bindings()
-            .seal_catalog_observations()
-            .await;
-        snapshots
-    }
     fn catalog_application(
         &self,
     ) -> Result<&dyn novarocks_catalog::CatalogApplicationPort, SystemTableError> {
@@ -484,71 +439,6 @@ impl CoordinatorSystemTableFacts {
             .response
             .take()
             .expect("same original system I/O response")
-    }
-    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
-        let (foreign, retained, ports) = {
-            let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
-            (
-                state.in_foreign,
-                state.health.clone(),
-                state.ports.values().cloned().collect::<Vec<_>>(),
-            )
-        };
-        retained
-            .or_else(|| foreign.then(|| self.unproven.clone()))
-            .or_else(|| {
-                ports.iter().find_map(|p| p.local_failure()).map(|cause| {
-                    StatementBackendHealthFailure::actual_exit_unproven(
-                        "system metadata CPU exit is unproven",
-                        cause,
-                    )
-                })
-            })
-    }
-    pub(super) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
-        self.io.lock().unwrap_or_else(|p| p.into_inner()).closing = true;
-        self.wait_progress().await;
-        let ports = self
-            .io
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .ports
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for port in ports {
-            if let Err(error) = std::future::poll_fn(|cx| port.poll_closed(cx)).await {
-                let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
-                state.health.get_or_insert_with(|| {
-                    StatementBackendHealthFailure::actual_exit_unproven(
-                        "system metadata CPU close failed",
-                        Arc::new(error),
-                    )
-                });
-            }
-        }
-        if let Some(health) = self.local_health_failure() {
-            return Err(health);
-        }
-        let retired = {
-            let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
-            if state.joined {
-                return Ok(());
-            }
-            state.in_foreign = true;
-            (
-                state.response.take(),
-                state.inventory.take(),
-                std::mem::take(&mut state.ports),
-                std::mem::take(&mut state.pins),
-            )
-        };
-        let show = self.show.lock().unwrap_or_else(|p| p.into_inner()).take();
-        drop((retired, show));
-        let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
-        state.in_foreign = false;
-        state.joined = true;
-        Ok(())
     }
     async fn next_inventory(&self) -> Result<Option<InventoryRow>, SystemTableError> {
         let inventory = self
@@ -1566,7 +1456,7 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
             )
             .map_err(sql_error)?;
             let snapshot = match need.statement_relation() {
-                Some(kind) => self.snapshot_show(kind, &request).await,
+                Some(kind) => self.statement_show().snapshot_show(kind, &request).await,
                 None => connector.snapshot(&request).await,
             }
             .map_err(sql_error)?;
@@ -1581,3 +1471,106 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
 
 #[cfg(test)]
 mod tests;
+
+impl CoordinatorSystemTableFacts {
+    fn statement_show(&self) -> show::StatementShow<'_> {
+        show::StatementShow {
+            source: self,
+            context: self.scope.access.connector_context(),
+            capacity: self.scope.access.capacity(),
+            system_relations: &self.owners.system_relations,
+            show: &self.show,
+        }
+    }
+}
+#[async_trait]
+impl SystemPlanning for CoordinatorSystemTableFacts {
+    async fn prepare_show_query(
+        &self,
+        show: ShowInput,
+        functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        inputs: &novarocks_query::sql::session::registry::SessionPropertyInputs,
+    ) -> Result<PreparedShowQuery, novarocks_query::planning_cpu::CoordinatorQueryCompilerError>
+    {
+        self.statement_show()
+            .prepare_show_query(show, functions, inputs)
+            .await
+    }
+    async fn resolve_write_snapshots(
+        &self,
+        needs: &[SystemTableSnapshotNeed],
+    ) -> Result<Vec<SystemTableSnapshotFact>, SqlCompileError> {
+        let snapshots = self.resolve_system_tables(needs).await;
+        self.scope
+            .access
+            .bindings()
+            .seal_catalog_observations()
+            .await;
+        snapshots
+    }
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+        let (foreign, retained, ports) = {
+            let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                state.in_foreign,
+                state.health.clone(),
+                state.ports.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        retained
+            .or_else(|| foreign.then(|| self.unproven.clone()))
+            .or_else(|| {
+                ports.iter().find_map(|p| p.local_failure()).map(|cause| {
+                    StatementBackendHealthFailure::actual_exit_unproven(
+                        "system metadata CPU exit is unproven",
+                        cause,
+                    )
+                })
+            })
+    }
+    async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
+        self.io.lock().unwrap_or_else(|p| p.into_inner()).closing = true;
+        self.wait_progress().await;
+        let ports = self
+            .io
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ports
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for port in ports {
+            if let Err(error) = std::future::poll_fn(|cx| port.poll_closed(cx)).await {
+                let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
+                state.health.get_or_insert_with(|| {
+                    StatementBackendHealthFailure::actual_exit_unproven(
+                        "system metadata CPU close failed",
+                        Arc::new(error),
+                    )
+                });
+            }
+        }
+        if let Some(health) = self.local_health_failure() {
+            return Err(health);
+        }
+        let retired = {
+            let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
+            if state.joined {
+                return Ok(());
+            }
+            state.in_foreign = true;
+            (
+                state.response.take(),
+                state.inventory.take(),
+                std::mem::take(&mut state.ports),
+                std::mem::take(&mut state.pins),
+            )
+        };
+        let show = self.show.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop((retired, show));
+        let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
+        state.in_foreign = false;
+        state.joined = true;
+        Ok(())
+    }
+}

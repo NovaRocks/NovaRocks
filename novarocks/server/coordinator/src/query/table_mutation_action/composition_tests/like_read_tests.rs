@@ -188,17 +188,15 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
         first_thread: Mutex::new(None),
     });
     let planning = fixture.planning.as_ref().unwrap();
-    let columns = tokio::time::timeout(
-        WAIT,
-        planning.like_columns(LikeColumnsCpuInput {
-            metadata,
-            control: SqlCompileControl::new(None, witness.clone()),
-        }),
-    )
-    .await
-    .expect("LIKE columns must exit their actual planning CPU task")
-    .unwrap()
-    .unwrap();
+    let input = LikeColumnsCpuInput {
+        metadata,
+        control: SqlCompileControl::new(None, witness.clone()),
+    };
+    let columns = tokio::time::timeout(WAIT, planning.evaluate(move || input.run()))
+        .await
+        .expect("LIKE columns must exit their actual planning CPU task")
+        .unwrap()
+        .unwrap();
     let expected = vec![
         TableColumnDef {
             name: "id".into(),
@@ -266,16 +264,17 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
     let original_io = Arc::downgrade(&io);
     assert!(read.take_completed_io().is_none());
     drop(read);
+    let input = LikeColumnsCpuInput {
+        metadata,
+        control: SqlCompileControl::unbounded(),
+    };
     let columns = tokio::time::timeout(
         WAIT,
         fixture
             .planning
             .as_ref()
             .unwrap()
-            .like_columns(LikeColumnsCpuInput {
-                metadata,
-                control: SqlCompileControl::unbounded(),
-            }),
+            .evaluate(move || input.run()),
     )
     .await
     .expect("the original planning CPU must actually exit")

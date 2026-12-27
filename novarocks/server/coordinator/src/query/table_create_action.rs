@@ -304,7 +304,7 @@ impl Action {
         let target = self.create_target.clone();
         let cancellation = self.cancellation.clone();
         tail.preparation = Some(Box::pin(async move {
-            let output = cpu.trino_table_properties(input).await?;
+            let output = cpu.evaluate(move || input.run()).await?;
             if let (Some(target), Ok(TrinoTablePropertyOutput::Mutation(_))) = (target, &output) {
                 let result = tokio::select! {
                     biased;
@@ -470,7 +470,9 @@ impl Action {
                         if let Err(error) = result {
                             return Ok(Err(error));
                         }
-                        cpu.like_columns(input).await.map(|r| r.map(Prepared::Like))
+                        cpu.evaluate(move || input.run())
+                            .await
+                            .map(|r| r.map(Prepared::Like))
                     }));
                     self.phase = Phase::LikeColumns;
                 }
@@ -487,7 +489,7 @@ impl Action {
                     let table = self.trino_like.take().expect("original typed LIKE input");
                     let cpu = tail.cpu.clone();
                     tail.preparation = Some(Box::pin(async move {
-                        cpu.finish_trino_table_like(table, columns)
+                        cpu.evaluate(move || table.finish(columns))
                             .await
                             .map(|r| r.map(Prepared::Table))
                     }));

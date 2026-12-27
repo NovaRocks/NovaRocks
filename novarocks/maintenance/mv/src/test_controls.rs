@@ -2036,3 +2036,37 @@ pub mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
+
+pub struct RewriteObservation {
+    pub controls: std::sync::Arc<MvTestControls>,
+    pub catalog: Option<String>,
+    pub database: String,
+    pub query: novarocks_sql_parser::ast::Query,
+    pub target: MvRewriteStatementTarget,
+    pub cancellation: novarocks_query::cancellation::QueryCancellationView,
+}
+
+#[async_trait::async_trait]
+impl novarocks_query::planning_cpu::ReadRewriteInput for RewriteObservation {
+    async fn after_verified_candidate(&self) -> Result<(), String> {
+        self.controls
+            .after_verified_rewrite_candidate(
+                self.catalog.as_deref(),
+                &self.database,
+                &self.query,
+                Some(&self.target),
+                &self.cancellation,
+            )
+            .await
+    }
+    fn selected(&self, selected: bool) -> Result<(), String> {
+        self.controls.rewrite(
+            self.catalog.as_deref(),
+            &self.database,
+            &self.query,
+            selected,
+            Some(&self.target),
+            &self.cancellation,
+        )
+    }
+}

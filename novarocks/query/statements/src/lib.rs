@@ -157,3 +157,11 @@ pub mod lifecycle_diagnostics;
 pub mod preparation_diagnostics;
 
 pub mod metadata_capture;
+
+pub mod planning_cpu;
+
+pub mod completion_custody;
+
+pub mod show;
+
+pub mod statement_launcher;

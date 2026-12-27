@@ -41,18 +41,18 @@ use novarocks_coordination_types::AttemptFailureClass;
 #[cfg(all(test, novarocks_dev_controls))]
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+
 use novarocks_query::api::{
     ActivatedAttempt, AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
     AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationRequest,
-    QueryExecutionClient, QueryExecutionError, QueryExecutionRequest,
+    QueryExecutionError,
 };
 pub(crate) use novarocks_query::attempt_preparation::CoordinatorLogicalExecutionBackendPort;
 use novarocks_query::attempt_preparation::{
     CoordinatorAttemptPreparationPort, CoordinatorDormantAttemptBehavior,
     CoordinatorDormantAttemptFactory, ProductionRootDelivery, attempt_failure,
 };
-use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
+use novarocks_query::cancellation::deadlines::CancellationView;
 
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
@@ -63,13 +63,12 @@ use novarocks_rpc_codec::TransportBudget;
 use crate::query_execution::attempt_initialization::{
     AttemptInitializing, AttemptReady, RoundCredentialLeaseSource,
 };
-use crate::query_execution::completion::PreparedLogicalRead;
+
 use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffProducer, AttemptHandoffReserveView, AttemptHandoffResources,
 };
 use crate::query_execution::logical_execution::{
-    ComputationDiagnostics, InitialComputationCredentials, LogicalExecutionLauncher,
-    PreparedLogicalComputation, validate_initial_computation_start,
+    ComputationDiagnostics, InitialComputationCredentials,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::task_execution::activation::{Activation, release::BackendOriginals};
@@ -137,41 +136,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         self.original_install_probe = Some(probe);
         self
     }
-    fn logical_composition(
-        &self,
-    ) -> Result<
-        (
-            Arc<crate::coordination::LogicalAttemptBindingCell>,
-            novarocks_query::api::LogicalRuntimeComposition,
-        ),
-        QueryExecutionError,
-    > {
-        let process = self.attempt_runtime.upgrade().ok_or_else(|| {
-            attempt_runtime_failure(
-                QueryFailureReason::PreparationProtocol,
-                "the original coordinator attempt runtime is closed",
-            )
-            .error()
-            .clone()
-        })?;
-        let binding =
-            crate::coordination::LogicalAttemptBindingCell::new(self.lifecycle_diagnostics.clone());
-        let installer = binding.writer_installer(&process);
-        #[cfg(novarocks_dev_controls)]
-        let installer = {
-            let mut installer = installer;
-            installer.memory_observer = self.statement_observation.clone();
-            installer.control = self.data_runtime.calls.control_rpc.clone();
-            installer
-        };
-        let composition = novarocks_query::api::LogicalRuntimeComposition::new(
-            Arc::new(installer),
-            binding.clone(),
-            Some(binding.clone()),
-        );
-        Ok((binding, composition))
-    }
-
     pub(crate) fn transport_budget(&self) -> TransportBudget {
         self.transport_budget
     }
@@ -237,335 +201,98 @@ impl CoordinatorBackendLogicalExecutionRuntime {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct CoordinatorBackendLogicalExecutionLauncher {
-    client: QueryExecutionClient,
-    runtime: CoordinatorBackendLogicalExecutionRuntime,
-}
-
 #[cfg(novarocks_dev_controls)]
 use novarocks_query::preparation_diagnostics::UsageObservation;
-
-impl CoordinatorBackendLogicalExecutionLauncher {
-    #[cfg(novarocks_dev_controls)]
-    fn observe_usage(
+use novarocks_query::statement_launcher::{
+    AttemptLaunch, AttemptRuntime, OriginalAttemptMetadataSource,
+};
+pub(crate) type CoordinatorBackendLogicalExecutionLauncher =
+    novarocks_query::statement_launcher::StatementLauncher<
+        CoordinatorBackendLogicalExecutionRuntime,
+    >;
+impl AttemptRuntime for CoordinatorBackendLogicalExecutionRuntime {
+    type Binding = Arc<crate::coordination::LogicalAttemptBindingCell>;
+    fn logical_composition(
         &self,
-        original: &super::logical_execution::OriginalComputationStart,
-    ) -> Option<UsageObservation> {
-        let decision = original.decision.as_ref()?;
-        let handle = self
-            .runtime
-            .statement_observation
-            .as_ref()?
-            .upgrade()?
-            .bound_statement(decision.token())?;
-        let bindings = self.runtime.observations.as_ref()?;
-        bindings
-            .observes_task_usage(&handle.nomination()?)
-            .then(|| UsageObservation::new(handle, decision))
-    }
-
-    pub(crate) const fn new(
-        client: QueryExecutionClient,
-        runtime: CoordinatorBackendLogicalExecutionRuntime,
-    ) -> Self {
-        Self { client, runtime }
-    }
-}
-
-impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
-    #[cfg(novarocks_dev_controls)]
-    fn resolve_statement_observation(
-        &self,
-        nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Option<novarocks_query::preparation_diagnostics::StatementObservationHandle> {
-        let owner = self
-            .runtime
-            .statement_observation
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)?;
-        owner.observation_for_nomination(nomination)
-    }
-
-    fn start_read_in(
-        &self,
-        read: &mut Option<PreparedLogicalRead>,
-        owner: &mut Option<StatementContext>,
-        capacity: &QueryResultCapacityBinding,
-        io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
-        original: &mut crate::query_execution::logical_execution::OriginalComputationStart,
-        #[cfg(novarocks_dev_controls)] observation: Option<
-            novarocks_query::preparation_diagnostics::StatementObservationHandle,
-        >,
-    ) -> Result<(), QueryExecutionError> {
-        let refused = |detail: &'static str| {
-            QueryExecutionError::from_execution(ExecutionFailureInput::new(
-                QueryFailureReason::PreparationProtocol.failure_fact(),
-                SafeDetail::truncating(detail),
-                ExecutionFailureSite::Coordinator,
-            ))
-        };
-        if original.ready.is_some() || original.exit.is_some() || original.reservation.is_some() {
-            return Err(refused("ordinary Read start target is occupied"));
-        }
-        let work = owner
-            .as_ref()
-            .ok_or_else(|| refused("ordinary Read stage owner is absent"))?;
-        if !capacity.window_alias().belongs_to(work.results()) {
-            return Err(refused("ordinary Read window has a foreign stage"));
-        }
-        if original.input.is_none() && original.request.is_none() {
-            let prepared = read
-                .as_ref()
-                .ok_or_else(|| refused("prepared Read is absent"))?;
-            prepared.validate_read_start().map_err(refused)?;
-            let carrier = prepared.row_carrier().map_err(|e| {
-                attempt_runtime_failure(QueryFailureReason::PreparationProtocol, e)
-                    .error()
-                    .clone()
-            })?;
-            drop(ProductionRootDelivery::bind(
-                carrier,
-                Some(capacity.window_alias()),
-            )?);
-            let (logical_binding, composition) = self.runtime.logical_composition()?;
-            let identity = original
-                .operation_identity
-                .clone()
-                .ok_or_else(|| refused("Missing Read statement identity"))?;
-            let (description, template, options) = read.take().unwrap().into_parts();
-            let factory = ProductionDormantAttemptFactory {
-                identity,
-                logical_binding,
-                statement: original.statement_execution(),
-                usage: original.statement_usage(),
-                #[cfg(novarocks_dev_controls)]
-                usage_observation: self.observe_usage(original),
-                metadata_io: OriginalAttemptMetadataSource::Read(Arc::downgrade(io)),
-                runtime: self.runtime.clone(),
-                options,
-                diagnostics: ComputationDiagnostics::None,
-                initial_credentials: None,
-                handoffs: None,
-                pending_projection: None,
-                pending_handoff: None,
-                #[cfg(novarocks_dev_controls)]
-                attempt_observation: observation.clone(),
-            };
-            let attempts = CoordinatorAttemptPreparationPort::new(
-                template,
-                Arc::clone(&self.runtime.topology),
-                factory,
-                #[cfg(novarocks_dev_controls)]
-                observation,
-                #[cfg(novarocks_dev_controls)]
-                self.runtime.test_controls.clone(),
-                #[cfg(novarocks_dev_controls)]
-                self.runtime.observations.clone(),
-            );
-            original.request = Some(
-                QueryExecutionRequest::bind(description, attempts)
-                    .with_memory_control(original.memory_control.clone())
-                    .with_statement_decision(original.decision.clone())
-                    .with_logical_runtime(composition)
-                    .with_result_capacity(capacity.clone())?,
-            );
-        }
-        if original.input.is_none() {
-            let request = original
-                .request
-                .take()
-                .ok_or_else(|| refused("ordinary Read request is absent"))?;
-            match self.client.prepare_observed_start(request, None) {
-                Ok(input) => original.input = Some(input),
-                Err((error, request, reserved)) => {
-                    original.request = Some(request);
-                    original.reservation = reserved;
-                    return Err(error);
-                }
-            }
-        }
-        self.client.start_observed_in(
-            &mut original.input,
-            owner,
-            &mut original.ready,
-            &mut original.exit,
-        )
-    }
-
-    fn start_computation_in(
-        &self,
-        computation: &mut Option<PreparedLogicalComputation>,
-        owner: &mut Option<StatementContext>,
-        capacity: &QueryResultCapacityBinding,
-        io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
-        original: &mut crate::query_execution::logical_execution::OriginalComputationStart,
-        #[cfg(novarocks_dev_controls)] observation: Option<
-            novarocks_query::preparation_diagnostics::StatementObservationHandle,
-        >,
-    ) -> Result<(), QueryExecutionError> {
-        let refused = |detail: &'static str| {
-            QueryExecutionError::from_execution(ExecutionFailureInput::new(
-                QueryFailureReason::PreparationProtocol.failure_fact(),
-                SafeDetail::truncating(detail),
-                ExecutionFailureSite::Coordinator,
-            ))
-        };
-        if original.ready.is_some() || original.exit.is_some() {
-            return Err(refused("computation start target is occupied"));
-        }
-        let work = owner
-            .as_ref()
-            .ok_or_else(|| refused("computation start owner is absent"))?;
-        if !capacity.window_alias().belongs_to(work.results()) {
-            return Err(refused(
-                "logical execution result window belongs to a foreign scope",
-            ));
-        }
-        let metadata = io.root_capacity().map_err(|error| {
-            QueryExecutionError::from_execution(ExecutionFailureInput::new(
-                error.failure_fact(),
-                SafeDetail::truncating_display(format_args!(
-                    "computation metadata source refused: {error}"
-                )),
-                ExecutionFailureSite::Coordinator,
-            ))
-        })?;
-        if !metadata
-            .window_alias()
-            .belongs_to(capacity.scope().results())
-        {
-            return Err(refused("computation metadata belongs to another statement"));
-        }
-        if original.input.is_none() && original.request.is_none() {
-            let prepared = computation
-                .as_ref()
-                .ok_or_else(|| refused("prepared computation is absent"))?;
-            if prepared.description.finish_boundary()
-                != novarocks_query::preparation::ExecutionFinishBoundary::ComputationReady
-            {
-                return Err(refused(
-                    "observed computation has a foreign finish boundary",
-                ));
-            }
-            // Validate both original inputs before moving caller-owned custody.
-            validate_initial_computation_start(
-                &prepared.description,
-                prepared.diagnostics,
-                prepared.initial_credentials.as_ref(),
-                original.reservation.as_ref(),
+    ) -> Result<
+        (
+            Self::Binding,
+            novarocks_query::api::LogicalRuntimeComposition,
+        ),
+        QueryExecutionError,
+    > {
+        let process = self.attempt_runtime.upgrade().ok_or_else(|| {
+            attempt_runtime_failure(
+                QueryFailureReason::PreparationProtocol,
+                "the original coordinator attempt runtime is closed",
             )
-            .map_err(refused)?;
-            if !prepared
-                .description
-                .matches_plan_seal(prepared.template.manifest_template().plan())
-            {
-                return Err(refused(
-                    "prepared logical execution Template has a foreign plan seal",
-                ));
-            }
-            let carrier = prepared.description.row_carrier().map_err(|error| {
-                attempt_runtime_failure(QueryFailureReason::PreparationProtocol, error)
-                    .error()
-                    .clone()
-            })?;
-            let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))?;
-            drop(delivery);
-            let (logical_binding, composition) = self.runtime.logical_composition()?;
-            let identity = original
-                .operation_identity
-                .clone()
-                .ok_or_else(|| refused("Missing computation statement identity"))?;
-            let PreparedLogicalComputation {
-                description,
-                template,
-                options,
-                consumer,
-                handoffs,
-                diagnostics,
-                initial_credentials,
-            } = computation.take().unwrap();
-            let factory = ProductionDormantAttemptFactory {
-                identity,
-                logical_binding,
-                statement: original.statement_execution(),
-                usage: original.statement_usage(),
-                #[cfg(novarocks_dev_controls)]
-                usage_observation: self.observe_usage(original),
-                metadata_io: OriginalAttemptMetadataSource::Computation(Arc::downgrade(io)),
-                runtime: self.runtime.clone(),
-                options,
-                diagnostics,
-                initial_credentials: initial_credentials.map(|c| Arc::downgrade(&c)),
-                handoffs: Some(handoffs.reserve_view()),
-                pending_projection: None,
-                pending_handoff: None,
-                #[cfg(novarocks_dev_controls)]
-                attempt_observation: observation.clone(),
-            };
-            let attempts = CoordinatorAttemptPreparationPort::new(
-                template,
-                Arc::clone(&self.runtime.topology),
-                factory,
-                #[cfg(novarocks_dev_controls)]
-                observation,
-                #[cfg(novarocks_dev_controls)]
-                self.runtime.test_controls.clone(),
-                #[cfg(novarocks_dev_controls)]
-                self.runtime.observations.clone(),
-            );
-            // All fallible carrier checks ran while the original computation
-            // and unique owner still occupied the caller's stable fields.
-            let request = QueryExecutionRequest::bind(description, attempts)
-                .with_memory_control(original.memory_control.clone())
-                .with_statement_decision(original.decision.clone())
-                .with_logical_runtime(composition)
-                .with_result_capacity(capacity.clone())?
-                .with_internal_consumer(consumer)?;
-            original.request = Some(request);
-        }
-        if original.input.is_none() {
-            let request = original
-                .request
-                .take()
-                .ok_or_else(|| refused("original computation request is absent"))?;
-            match self
-                .client
-                .prepare_observed_start(request, original.reservation.take())
-            {
-                Ok(input) => original.input = Some(input),
-                Err((error, request, reserved)) => {
-                    original.request = Some(request);
-                    original.reservation = reserved;
-                    return Err(error);
-                }
-            }
-        }
-        // The same fixed input, owner, response and exact-exit targets exist
-        // before the first foreign notification. The caller finishes outside
-        // every metadata lock; a callback panic cannot roll these moves back.
-        self.client.start_observed_in(
-            &mut original.input,
-            owner,
-            &mut original.ready,
-            &mut original.exit,
+            .error()
+            .clone()
+        })?;
+        let binding =
+            crate::coordination::LogicalAttemptBindingCell::new(self.lifecycle_diagnostics.clone());
+        let installer = binding.writer_installer(&process);
+        #[cfg(novarocks_dev_controls)]
+        let installer = {
+            let mut installer = installer;
+            installer.memory_observer = self.statement_observation.clone();
+            installer.control = self.data_runtime.calls.control_rpc.clone();
+            installer
+        };
+        let composition = novarocks_query::api::LogicalRuntimeComposition::new(
+            Arc::new(installer),
+            binding.clone(),
+            Some(binding.clone()),
+        );
+        Ok((binding, composition))
+    }
+
+    fn prepare(
+        &self,
+        launch: AttemptLaunch<Self::Binding>,
+    ) -> impl novarocks_query::api::AttemptPreparationPort {
+        let factory = ProductionDormantAttemptFactory {
+            identity: launch.identity,
+            logical_binding: launch.logical_binding,
+            statement: launch.statement,
+            usage: launch.usage,
+            #[cfg(novarocks_dev_controls)]
+            usage_observation: launch.usage_observation,
+            metadata_io: launch.metadata_io,
+            runtime: self.clone(),
+            options: launch.options,
+            diagnostics: launch.diagnostics,
+            initial_credentials: launch.initial_credentials,
+            handoffs: launch.handoffs,
+            pending_projection: None,
+            pending_handoff: None,
+            #[cfg(novarocks_dev_controls)]
+            attempt_observation: launch.observation.clone(),
+        };
+        CoordinatorAttemptPreparationPort::new(
+            launch.template,
+            Arc::clone(&self.topology),
+            factory,
+            #[cfg(novarocks_dev_controls)]
+            launch.observation,
+            #[cfg(novarocks_dev_controls)]
+            self.test_controls.clone(),
+            #[cfg(novarocks_dev_controls)]
+            self.observations.clone(),
         )
     }
-
-    fn reserve_identity(
+    #[cfg(novarocks_dev_controls)]
+    fn statement_observation(
         &self,
-    ) -> Result<novarocks_query::api::ReservedExecutionIdentity, QueryExecutionError> {
-        self.client.reserve_identity()
+    ) -> Option<&Weak<novarocks_query::preparation_diagnostics::StatementObservationOwner>> {
+        self.statement_observation.as_ref()
     }
-}
-
-/// Both arms borrow an already-owned original action Source. The Internal
-/// arm can project its existing positive Root for metadata CPU; the ordinary
-/// Read arm retains its original lazy preparation and progress author.
-#[derive(Clone)]
-enum OriginalAttemptMetadataSource {
-    Read(Weak<crate::query::read_action::io_source::ReadMetadataIoSource>),
-    Computation(Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>),
+    #[cfg(novarocks_dev_controls)]
+    fn observations(
+        &self,
+    ) -> Option<&Arc<novarocks_dev_controls::observation_binding::ObservationBindings>> {
+        self.observations.as_ref()
+    }
 }
 
 struct ProductionManifestAttemptProjection {

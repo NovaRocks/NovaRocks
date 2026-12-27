@@ -122,14 +122,15 @@ impl CoordinatorQueryCompiler {
             ReadCompilerInput::Query(query) => rewrite_statement
                 .zip(self.rewrite_controls.clone())
                 .map(|(target, controls)| {
-                    Arc::new(crate::query_execution::completion_facts::ReadRewriteInput {
+                    Arc::new(novarocks_mv::test_controls::RewriteObservation {
                         controls,
                         catalog: current_catalog.clone(),
                         database: current_database.clone(),
                         query: query.as_ref().clone(),
-                        target: Some(target),
+                        target,
                         cancellation: execution.cancellation().clone(),
                     })
+                        as Arc<dyn novarocks_query::planning_cpu::ReadRewriteInput>
                 }),
             ReadCompilerInput::Show(_) => None,
         };
@@ -234,10 +235,12 @@ impl CoordinatorQueryCompiler {
         );
         drop(query);
         let encoding_control = request.control().clone();
-        planning_cpu.install_catalog_qualification_source(
-            Arc::clone(&bindings),
-            self.query.catalog_application().cloned(),
-        );
+        if let Some(application) = self.query.catalog_application().cloned() {
+            let bindings = Arc::clone(&bindings);
+            planning_cpu.install_catalog_qualification_source(move |candidates| {
+                bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
+            });
+        }
         let Some(authorized) = connector_source
             .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?

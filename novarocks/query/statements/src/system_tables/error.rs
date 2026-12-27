@@ -111,3 +111,39 @@ mod tests {
         assert_eq!(wrapped, SystemTableError::Connector(original));
     }
 }
+
+use novarocks_sql::compiler::SqlCompileError;
+pub fn work_error(error: crate::statement_error::StatementError) -> SystemTableError {
+    crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
+        novarocks_failure_types::SharedFailureCause::new(error),
+    ))
+}
+pub fn sql_error(error: SystemTableError) -> SqlCompileError {
+    match error {
+        SystemTableError::Access(error) => {
+            SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
+        }
+        SystemTableError::Connector(error) => {
+            use std::error::Error;
+            if let Some(cause) = error
+                .source()
+                .and_then(|e| e.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
+            {
+                if let Some(control) =
+                    cause.downcast_ref::<novarocks_scalar_types::CompileControlError>()
+                {
+                    SqlCompileError::from(control.clone())
+                } else {
+                    SqlCompileError::CompilationSource(cause.clone())
+                }
+            } else {
+                SqlCompileError::CompilationSource(
+                    novarocks_failure_types::SharedFailureCause::new(error),
+                )
+            }
+        }
+        SystemTableError::InvalidRequest(message) | SystemTableError::Internal(message) => {
+            SqlCompileError::Compilation(message)
+        }
+    }
+}

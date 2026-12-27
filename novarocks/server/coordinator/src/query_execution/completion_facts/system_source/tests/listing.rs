@@ -544,6 +544,7 @@ async fn show_columns_restores_the_original_table_failure_before_sql_projection(
             .with_cleanup_context("private cleanup");
         connector.set_table_observation(Err(Unavailable::report(stage, original.clone())));
         let failure = source
+            .statement_show()
             .discover_show_columns("catalog", "a", "existing_table")
             .await
             .unwrap_err();

@@ -433,7 +433,7 @@ pub struct CtasDescriptionInput<'a> {
     pub compiler: Arc<dyn crate::actions::ctas_action::trino::CtasPlanning>,
     pub interpreter:
         Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
-    pub cpu: &'a dyn crate::actions::ctas_action::trino::CtasPlanningCpu,
+    pub cpu: &'a novarocks_query::planning_cpu::CoordinatorPlanningCpuSource,
 }
 
 pub struct PreparedCtasDescription {

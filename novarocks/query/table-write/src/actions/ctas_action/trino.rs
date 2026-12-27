@@ -149,7 +149,7 @@ pub async fn describe(
             } = properties;
             let staged = input.staged.clone();
             Ok(cpu
-                .ctas_properties(input)
+                .evaluate(move || input.run())
                 .await?
                 .map(|command| PreparedCtasDescription {
                     query: command.source,
@@ -395,7 +395,7 @@ struct Action {
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     preflight: Option<PreparedCtasTargetPreflight>,
-    cpu: Option<Arc<dyn CtasPlanningCpu>>,
+    cpu: Option<Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource>>,
     properties: PhaseSlot<PropertyResult>,
     health: Option<StatementBackendHealthFailure>,
     inner: Option<Box<dyn GovernedStatementAction>>,
@@ -466,7 +466,7 @@ impl Action {
         self.preflight = Some(preflight);
         self.cpu = Some(cpu);
         self.properties
-            .start(async move { receiving.ctas_properties(input).await });
+            .start(async move { receiving.evaluate(move || input.run()).await });
         Ok(None)
     }
 }
@@ -611,7 +611,9 @@ use novarocks_query::preparation::planning::sql_cancellation_observation;
 use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
 
 pub trait CtasPlanning: Send + Sync {
-    fn new_planning_cpu_source(&self) -> Arc<dyn CtasPlanningCpu>;
+    fn new_planning_cpu_source(
+        &self,
+    ) -> Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource>;
     fn property_cpu_context(
         &self,
         current_database: String,
@@ -623,19 +625,4 @@ pub trait CtasPlanning: Send + Sync {
         scope: novarocks_query::cancellation::deadlines::StatementContext,
         window: novarocks_query_results::ResultWindowAlias,
     ) -> PropertyCpuContext;
-}
-#[async_trait::async_trait]
-pub trait CtasPlanningCpu: Send + Sync {
-    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure>;
-    fn poll_closed(
-        &self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), StatementBackendHealthFailure>>;
-    async fn ctas_properties(
-        &self,
-        input: TrinoCtasPropertyInput,
-    ) -> Result<
-        Result<CtasCommand, novarocks_query::session_error::QueryServiceError>,
-        StatementBackendHealthFailure,
-    >;
 }

@@ -41,13 +41,7 @@ pub(crate) enum PreparedAsyncExplain {
     Profile(Box<PreparedAsyncProfile>),
 }
 
-pub(crate) struct PreparedAsyncProfile {
-    pub(crate) computation:
-        Option<crate::query_execution::logical_execution::PreparedLogicalComputation>,
-    pub(crate) output: crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
-    pub(crate) completion: crate::query_execution::completion::PreparedQueryCompletion,
-}
-
+pub(crate) use novarocks_query::planning_cpu::PreparedAsyncProfile;
 impl CoordinatorQueryCompiler {
     pub(in crate::query) async fn prepare_explain_async(
         &self,
@@ -102,10 +96,12 @@ impl CoordinatorQueryCompiler {
                 Ok(bindings) => Arc::new(bindings),
                 Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
             };
-            planning_cpu.install_catalog_qualification_source(
-                Arc::clone(&bindings),
-                self.query.catalog_application().cloned(),
-            );
+            if let Some(application) = self.query.catalog_application().cloned() {
+                let bindings = Arc::clone(&bindings);
+                planning_cpu.install_catalog_qualification_source(move |candidates| {
+                    bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
+                });
+            }
             let mut logical = match planning_cpu
                 .logical_catalog_for_input(
                     execution.sql_statement_input(Box::new(query), true),
@@ -352,10 +348,12 @@ impl CoordinatorQueryCompiler {
             Err(error) => return Ok(Err(error)),
         };
         let control = request.control().clone();
-        planning_cpu.install_catalog_qualification_source(
-            Arc::clone(&bindings),
-            self.query.catalog_application().cloned(),
-        );
+        if let Some(application) = self.query.catalog_application().cloned() {
+            let bindings = Arc::clone(&bindings);
+            planning_cpu.install_catalog_qualification_source(move |candidates| {
+                bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
+            });
+        }
         let Some(authorized) = connector_source
             .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?
@@ -487,10 +485,12 @@ impl CoordinatorQueryCompiler {
             Err(error) => return Ok(Err(error)),
         };
         let encoding_control = request.control().clone();
-        planning_cpu.install_catalog_qualification_source(
-            Arc::clone(&bindings),
-            self.query.catalog_application().cloned(),
-        );
+        if let Some(application) = self.query.catalog_application().cloned() {
+            let bindings = Arc::clone(&bindings);
+            planning_cpu.install_catalog_qualification_source(move |candidates| {
+                bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
+            });
+        }
         let Some(authorized) = connector_source
             .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?

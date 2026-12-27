@@ -19,8 +19,10 @@ pub(crate) use novarocks_table_write::target_facts::observe_delete_target_on_ref
 
 #[cfg(test)]
 use integration::*;
+#[cfg(test)]
+use novarocks_query::connector_read_facts::ConnectorReadError;
 pub(crate) use novarocks_query::connector_read_facts::{
-    ConnectorReadError, CoordinatorConnectorReadFacts, request_control_for,
+    CoordinatorConnectorReadFacts, request_control_for,
 };
 #[cfg(test)]
 mod integration {

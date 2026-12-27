@@ -189,7 +189,7 @@ impl GovernedStatementAction for MvPropertyAction {
                 Ok(input) => {
                     let tail = self.tail.as_mut().expect("original MV properties");
                     let cpu = tail.cpu.clone();
-                    tail.start_operation(async move { cpu.mv_properties(input).await });
+                    tail.start_operation(async move { cpu.evaluate(move || input.run()).await });
                 }
                 Err(error) => self.error = Some(error),
             }

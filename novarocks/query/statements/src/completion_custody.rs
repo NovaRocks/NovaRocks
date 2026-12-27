@@ -19,8 +19,57 @@
 //! every borrowed compiler and close future. These are fixed source slots,
 //! not execution authorities.
 
-use super::*;
-use novarocks_query::{
+use crate::{
+    connector_read_facts::CoordinatorConnectorReadFacts,
+    planning_cpu::{CoordinatorPlanningCpuSource, CoordinatorQueryCompilerError},
+    preparation::{
+        QueryCompletionFactSource,
+        attempt_access::FrozenConnectorReadAccess,
+        bindings::{BindingScope, CatalogBindings},
+    },
+    sql::{
+        catalog::SessionCatalogService,
+        session::registry::{SessionPropertyInputs, SessionPropertyRegistry},
+        trino_admission::TrinoShowAction,
+    },
+};
+use novarocks_sql::{
+    compiler::{SqlCompileError, SystemTableSnapshotFact, SystemTableSnapshotNeed},
+    system_table::{StatementSystemRelation, SystemTableDeclaration},
+};
+use novarocks_sql_parser::ast;
+use std::sync::Arc;
+pub struct ShowInput {
+    pub action: TrinoShowAction,
+    pub source: Arc<str>,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub properties: Arc<SessionPropertyRegistry>,
+    pub catalogs: SessionCatalogService,
+}
+
+pub struct PreparedShowQuery {
+    pub query: Box<ast::Query>,
+    pub private_relation: Option<(StatementSystemRelation, Arc<SystemTableDeclaration>)>,
+}
+
+#[async_trait::async_trait]
+pub trait SystemPlanning: Send + Sync {
+    async fn prepare_show_query(
+        &self,
+        show: ShowInput,
+        functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        inputs: &SessionPropertyInputs,
+    ) -> Result<PreparedShowQuery, CoordinatorQueryCompilerError>;
+    async fn resolve_write_snapshots(
+        &self,
+        needs: &[SystemTableSnapshotNeed],
+    ) -> Result<Vec<SystemTableSnapshotFact>, SqlCompileError>;
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure>;
+    async fn close(&self) -> Result<(), StatementBackendHealthFailure>;
+}
+
+use crate::{
     api::StatementBackendHealthFailure,
     preparation::{
         AuthorizedCompletion, CompletedPlanWithAccess, FinalPlanCompletionDriver,
@@ -29,7 +78,7 @@ use novarocks_query::{
 };
 use std::sync::Mutex;
 
-pub(super) type CompletionResult = Result<
+type CompletionResult = Result<
     CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     FinalPlanCompletionFailure<FrozenConnectorReadAccess>,
 >;
@@ -38,7 +87,7 @@ type RejectedCompletionSources = (
     Arc<Facts>,
     Arc<CoordinatorConnectorReadFacts>,
     Option<Arc<CoordinatorPlanningCpuSource>>,
-    Arc<super::system_source::CoordinatorSystemTableFacts>,
+    Arc<dyn SystemPlanning>,
 );
 
 #[derive(Default)]
@@ -46,7 +95,7 @@ struct ConnectorCompletionState {
     facts: Option<Arc<Facts>>,
     connector: Option<Arc<CoordinatorConnectorReadFacts>>,
     owned_catalog_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-    system: Option<Arc<super::system_source::CoordinatorSystemTableFacts>>,
+    system: Option<Arc<dyn SystemPlanning>>,
     write_encoding: Option<Arc<CoordinatorPlanningCpuSource>>,
     connector_close_outcome: Option<Result<(), StatementBackendHealthFailure>>,
     outcome: Option<CompletionResult>,
@@ -55,7 +104,7 @@ struct ConnectorCompletionState {
 }
 
 struct CompletionAccessBody {
-    taken: Option<novarocks_query::preparation::ReadAccessSink<FrozenConnectorReadAccess>>,
+    taken: Option<crate::preparation::ReadAccessSink<FrozenConnectorReadAccess>>,
 }
 struct CompletionAccessOriginal {
     body: Mutex<Option<CompletionAccessBody>>,
@@ -71,12 +120,12 @@ impl Drop for CompletionAccessLoan<'_> {
         *target = self.body.take();
     }
 }
-pub(crate) struct CoordinatorCompletionCustody {
+pub struct CoordinatorCompletionCustody {
     state: Mutex<ConnectorCompletionState>,
     access: CompletionAccessOriginal,
 }
 impl CoordinatorCompletionCustody {
-    pub(crate) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         let owner = Arc::new(Self {
             state: Mutex::new(ConnectorCompletionState::default()),
             access: CompletionAccessOriginal {
@@ -87,12 +136,12 @@ impl CoordinatorCompletionCustody {
         drop(owner.state.lock().unwrap_or_else(|p| p.into_inner()));
         owner
     }
-    pub(super) fn install(
+    pub fn install(
         &self,
         facts: Arc<Facts>,
         connector: Arc<CoordinatorConnectorReadFacts>,
         owned_catalog_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-        system: Arc<super::system_source::CoordinatorSystemTableFacts>,
+        system: Arc<dyn SystemPlanning>,
     ) -> Result<(), RejectedCompletionSources> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.facts.is_some()
@@ -109,13 +158,12 @@ impl CoordinatorCompletionCustody {
         state.system = Some(system);
         Ok(())
     }
-    pub(crate) async fn prepare_show(
+    pub async fn prepare_show(
         &self,
-        show: super::ShowInput,
+        show: ShowInput,
         functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-        inputs: &novarocks_query::sql::session::registry::SessionPropertyInputs,
-    ) -> Result<super::PreparedShowQuery, crate::query::compiler::CoordinatorQueryCompilerError>
-    {
+        inputs: &crate::sql::session::registry::SessionPropertyInputs,
+    ) -> Result<PreparedShowQuery, CoordinatorQueryCompilerError> {
         let system = self
             .state
             .lock()
@@ -123,7 +171,7 @@ impl CoordinatorCompletionCustody {
             .system
             .clone()
             .ok_or_else(|| {
-                crate::query::compiler::CoordinatorQueryCompilerError::Engine(
+                CoordinatorQueryCompilerError::Engine(
                     "SHOW requires the original system relation source".into(),
                 )
             })?;
@@ -131,7 +179,7 @@ impl CoordinatorCompletionCustody {
     }
 
     /// Borrow the already installed catalog port; no second fact source is created.
-    pub(crate) async fn resolve_catalog_relations(
+    pub async fn resolve_catalog_relations(
         &self,
         needs: &[novarocks_sql::compiler::CatalogRelationNeed],
     ) -> Result<
@@ -148,7 +196,7 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    pub(crate) async fn resolve_table_changes(
+    pub async fn resolve_table_changes(
         &self,
         needs: Box<[novarocks_sql::compiler::TableChangesNeed]>,
     ) -> Result<
@@ -167,7 +215,7 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    pub(crate) async fn check_relation_access(
+    pub async fn check_relation_access(
         &self,
         relations: &[novarocks_sql::compiler::AccessRecord],
     ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
@@ -176,12 +224,12 @@ impl CoordinatorCompletionCustody {
             .await
     }
 
-    pub(super) async fn resolve_analysis_facts(
+    pub async fn resolve_analysis_facts(
         &self,
         batch: novarocks_sql::compiler::SqlNeedBatch,
     ) -> Result<novarocks_sql::compiler::SqlFactBatch, novarocks_sql::compiler::SqlCompileError>
     {
-        use novarocks_query::preparation::{ReadAccessSink, SqlCompletionFactSource};
+        use crate::preparation::{ReadAccessSink, SqlCompletionFactSource};
         self.analysis_facts()?
             .resolve(&batch, &ReadAccessSink::new())
             .await
@@ -203,38 +251,36 @@ impl CoordinatorCompletionCustody {
 
     /// The original statement retains this Connector across the borrowed wait.
     /// A failed or cancelled compiler borrow must still be closed by that owner.
-    pub(crate) async fn resolve_connector_reads(
+    pub async fn resolve_connector_reads(
         &self,
         needs: &[novarocks_sql::compiler::ConnectorReadNeed],
-        taken: &novarocks_query::preparation::ReadAccessSink<FrozenConnectorReadAccess>,
+        taken: &crate::preparation::ReadAccessSink<FrozenConnectorReadAccess>,
     ) -> Result<Vec<novarocks_sql::compiler::ConnectorReadFact>, String> {
         self.resolve_connector_reads_typed(needs, taken)
             .await
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) async fn resolve_connector_reads_typed(
+    pub async fn resolve_connector_reads_typed(
         &self,
         needs: &[novarocks_sql::compiler::ConnectorReadNeed],
-        taken: &novarocks_query::preparation::ReadAccessSink<FrozenConnectorReadAccess>,
+        taken: &crate::preparation::ReadAccessSink<FrozenConnectorReadAccess>,
     ) -> Result<
         Vec<novarocks_sql::compiler::ConnectorReadFact>,
-        crate::query_execution::connector_read_facts::ConnectorReadError,
+        crate::connector_read_facts::ConnectorReadError,
     > {
         let connector = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(health) = &state.health {
-                return Err(
-                    crate::query_execution::connector_read_facts::ConnectorReadError::ActualExit(
-                        health.clone(),
-                    ),
-                );
+                return Err(crate::connector_read_facts::ConnectorReadError::ActualExit(
+                    health.clone(),
+                ));
             }
             if state.joined {
                 return Err("completion Connector source is closed or unhealthy".into());
             }
             state.connector.clone().ok_or_else(|| {
-                crate::query_execution::connector_read_facts::ConnectorReadError::Contract(
+                crate::connector_read_facts::ConnectorReadError::Contract(
                     "completion Connector source is not installed".to_owned(),
                 )
             })?
@@ -242,7 +288,7 @@ impl CoordinatorCompletionCustody {
         connector.resolve_connector_reads_typed(needs, taken).await
     }
 
-    pub(crate) async fn resolve_write_snapshots(
+    pub async fn resolve_write_snapshots(
         &self,
         needs: &[novarocks_sql::compiler::SystemTableSnapshotNeed],
     ) -> Result<
@@ -265,7 +311,7 @@ impl CoordinatorCompletionCustody {
         source.resolve_write_snapshots(needs).await
     }
 
-    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+    pub fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         let (owned_catalog_cpu, system) = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(health) = &state.health {
@@ -288,18 +334,18 @@ impl CoordinatorCompletionCustody {
     /// Bind the statement and check its access. Planning continues from the
     /// returned value. A business failure is settled here, closes the original
     /// sources and is read through `completed_error`.
-    pub(crate) async fn bind_in(
+    pub async fn bind_in(
         &self,
         request: novarocks_sql::compiler::SqlFinalPlanCompileRequest,
-        scope: &novarocks_query::cancellation::deadlines::StatementContext,
-        cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
-        bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        cpu: &dyn crate::preparation::SqlCompletionCpuPort,
+        bindings: &BindingScope<impl CatalogBindings, impl Default>,
     ) -> Result<Option<AuthorizedCompletion>, StatementBackendHealthFailure> {
         let driver = FinalPlanCompletionDriver::new(self.installed_facts());
         let mut loan = self.borrow_access();
         let body = loan.body.as_mut().expect("original completion access body");
         assert!(body.taken.is_none(), "one original completion invocation");
-        body.taken = Some(novarocks_query::preparation::ReadAccessSink::new());
+        body.taken = Some(crate::preparation::ReadAccessSink::new());
         let taken = body.taken.as_ref().unwrap();
         match driver.bind(request, scope, taken, cpu).await {
             Ok(Ok(authorized)) => Ok(Some(authorized)),
@@ -315,13 +361,13 @@ impl CoordinatorCompletionCustody {
     /// Plan the authorized statement for `workers`, then close its original
     /// sources.
     /// No caller cancellation can detach the borrowed close from its holder.
-    pub(crate) async fn plan_in(
+    pub async fn plan_in(
         &self,
         authorized: AuthorizedCompletion,
         workers: novarocks_sql::compiler::OptimizerWorkerCount,
-        scope: &novarocks_query::cancellation::deadlines::StatementContext,
-        cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
-        bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        cpu: &dyn crate::preparation::SqlCompletionCpuPort,
+        bindings: &BindingScope<impl CatalogBindings, impl Default>,
     ) -> Result<(), StatementBackendHealthFailure> {
         let driver = FinalPlanCompletionDriver::new(self.installed_facts());
         let loan = self.borrow_access();
@@ -369,10 +415,10 @@ impl CoordinatorCompletionCustody {
         &self,
         mut loan: CompletionAccessLoan<'_>,
         candidate: Result<
-            novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-            novarocks_query::preparation::FinalPlanCompletionError,
+            crate::preparation::CompletedPhysicalPlanCandidate,
+            crate::preparation::FinalPlanCompletionError,
         >,
-        bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+        bindings: &BindingScope<impl CatalogBindings, impl Default>,
     ) -> Result<(), StatementBackendHealthFailure> {
         bindings.seal_catalog_observations().await;
         let taken = loan
@@ -391,9 +437,7 @@ impl CoordinatorCompletionCustody {
         self.close().await
     }
     /// Observe the original verdict without moving its unpaired capabilities.
-    pub(crate) fn completed_error(
-        &self,
-    ) -> Option<novarocks_query::preparation::FinalPlanCompletionError> {
+    pub fn completed_error(&self) -> Option<crate::preparation::FinalPlanCompletionError> {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         match state
             .outcome
@@ -404,10 +448,10 @@ impl CoordinatorCompletionCustody {
             Err(failure) => Some(failure.error().clone()),
         }
     }
-    pub(crate) fn handoff_completed_in(
+    pub fn handoff_completed_in(
         &self,
-        destination: &super::planning_cpu::CoordinatorPlanningCpuSource,
-        input: &mut Option<super::planning_cpu::CompletedReadCpuInput>,
+        destination: &crate::planning_cpu::CoordinatorPlanningCpuSource,
+        input: &mut Option<crate::planning_cpu::CompletedReadCpuInput>,
     ) -> Result<(), &'static str> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if !state.joined || state.health.is_some() {
@@ -417,17 +461,18 @@ impl CoordinatorCompletionCustody {
     }
     /// The same Action retains this source across the handoff, including
     /// when the borrower of the final encoding turn is dropped.
-    pub(crate) async fn encode_write(
+    pub async fn encode_write<T: Send + 'static, E: Send + From<String> + 'static>(
         &self,
-        dispatcher: novarocks_query::cpu::DispatchExecutor,
-        work: super::planning_cpu::EncodeWrite,
-    ) -> super::planning_cpu::WriteEncoding {
+        dispatcher: crate::cpu::DispatchExecutor,
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+        refusal: fn(novarocks_failure_types::SharedFailureCause) -> E,
+    ) -> Result<T, E> {
         let cpu = CoordinatorPlanningCpuSource::new(dispatcher);
         self.state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .write_encoding = Some(Arc::clone(&cpu));
-        match cpu.encode_write(work).await {
+        match cpu.evaluate_with(work, refusal).await {
             Ok(result) => result,
             Err(health) => {
                 self.retain_health(health.clone());
@@ -436,7 +481,7 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    pub(crate) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
+    pub async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
         let encoding = self
             .state
             .lock()
@@ -520,8 +565,8 @@ impl CoordinatorCompletionCustody {
         }
         Ok(())
     }
-    #[cfg(test)]
-    pub(crate) fn install_connector_for_test(&self, connector: Arc<CoordinatorConnectorReadFacts>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn install_connector_for_test(&self, connector: Arc<CoordinatorConnectorReadFacts>) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         assert!(state.connector.is_none() && !state.joined);
         state.connector = Some(connector);
@@ -531,7 +576,7 @@ impl CoordinatorCompletionCustody {
 #[cfg(test)]
 mod owned_catalog_cpu_tests {
     use super::*;
-    use novarocks_query::system_tables::{SystemTableLookup, SystemTableRegistry};
+    use crate::system_tables::{SystemTableLookup, SystemTableRegistry};
     use novarocks_sql::{
         compiler::{SqlCancellationObservation, SqlCompileControl, SqlSessionContext},
         system_table::SystemTableBinding,
@@ -578,6 +623,39 @@ mod owned_catalog_cpu_tests {
         novarocks_sql_parser::parser::parse_query(sql).unwrap()
     }
     #[tokio::test]
+    async fn a_dropped_product_borrow_preserves_the_typed_result_until_source_release() {
+        let (mut owners, supervisor) =
+            crate::blocking_io::tests::original_executors(tokio::runtime::Handle::current());
+        let cpu = CoordinatorPlanningCpuSource::new(owners.dispatcher());
+        let gate = Arc::new(CatalogGate::default());
+        let _release = ReleaseOnDrop(gate.clone());
+        gate.armed.store(true, Ordering::Release);
+        let work_gate = gate.clone();
+        let output = Arc::new(String::from("original property value"));
+        let observed = Arc::downgrade(&output);
+        let mut borrowed = Box::pin(cpu.evaluate(move || {
+            assert!(!work_gate.is_cancelled());
+            Ok(output)
+        }));
+        assert!(futures::poll!(borrowed.as_mut()).is_pending());
+        gate.entered.notified().await;
+        drop(borrowed);
+        let mut close = Box::pin(cpu.close());
+        assert!(futures::poll!(close.as_mut()).is_pending());
+        gate.release();
+        close.await.expect("original property CPU close");
+        assert!(gate.returned.load(Ordering::Acquire));
+        assert_eq!(
+            observed.upgrade().unwrap().as_str(),
+            "original property value"
+        );
+        drop(cpu);
+        drop(supervisor);
+        owners.shutdown().await;
+        assert!(observed.upgrade().is_none());
+    }
+
+    #[tokio::test]
     async fn dropped_catalog_cpu_borrow_remains_owned_until_real_close_without_a_connector() {
         assert_owned_catalog_cpu_close(None).await;
     }
@@ -591,11 +669,9 @@ mod owned_catalog_cpu_tests {
     }
     async fn assert_owned_catalog_cpu_close(health: Option<StatementBackendHealthFailure>) {
         let (mut owners, supervisor) =
-            crate::task_execution::blocking_io::tests::original_executors(
-                tokio::runtime::Handle::current(),
-            );
+            crate::blocking_io::tests::original_executors(tokio::runtime::Handle::current());
         let (_control, _root, capacity, _capacity_owner) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let cpu = CoordinatorPlanningCpuSource::new(owners.dispatcher());
         let custody = CoordinatorCompletionCustody::new();
         custody.state.lock().unwrap().owned_catalog_cpu = Some(Arc::clone(&cpu));
@@ -701,9 +777,7 @@ mod owned_catalog_cpu_tests {
     #[tokio::test]
     async fn empty_completion_custody_does_not_close_a_borrowed_planning_cpu() {
         let (mut owners, supervisor) =
-            crate::task_execution::blocking_io::tests::original_executors(
-                tokio::runtime::Handle::current(),
-            );
+            crate::blocking_io::tests::original_executors(tokio::runtime::Handle::current());
         let cpu = CoordinatorPlanningCpuSource::new(owners.dispatcher());
         let custody = CoordinatorCompletionCustody::new();
         custody.close().await.expect("unused custody close");

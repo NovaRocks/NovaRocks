@@ -27,7 +27,6 @@ use novarocks_query::session_control::{
 };
 use novarocks_query_results::ResultWindowClass;
 
-use crate::analyze_property_computation::AnalyzePlanningCpu;
 use crate::analyze_property_computation::{AnalyzeProperties, AnalyzePropertyCpuInput};
 
 pub enum AnalyzeColumns {
@@ -47,7 +46,7 @@ type PropertyFuture = Pin<
 >;
 
 struct ColumnProperties {
-    source: Arc<dyn AnalyzePlanningCpu>,
+    source: Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource>,
     pending: Option<Box<AnalyzeProperties>>,
     future: Option<PropertyFuture>,
     result: Option<Result<StatisticsColumnIntent, QueryServiceError>>,
@@ -76,11 +75,14 @@ impl ColumnProperties {
                     context,
                     ..
                 } = *properties;
-                cpu.analyze_properties(AnalyzePropertyCpuInput {
-                    source,
-                    syntax,
-                    context,
-                    statistics,
+                cpu.evaluate(move || {
+                    AnalyzePropertyCpuInput {
+                        source,
+                        syntax,
+                        context,
+                        statistics,
+                    }
+                    .run()
                 })
                 .await
             }));

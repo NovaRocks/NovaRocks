@@ -23,7 +23,7 @@ pub(crate) use novarocks_mv::system_tables::{
 pub(crate) use novarocks_query::system_tables::{
     CoordinatorRuntimeMetadata, CoordinatorSystemTableProvider, DiscoveryStorage, ListingAccess,
     MetadataNames, PinnedCatalogListing, RowStage, RuntimeMetadataObservation,
-    StatementSystemTableSource, SystemTableCpuStaging, SystemValueRef, control_error,
+    StatementSystemTableSource, SystemValueRef, control_error,
     materialized_view_states_registration,
 };
 #[cfg(test)]
