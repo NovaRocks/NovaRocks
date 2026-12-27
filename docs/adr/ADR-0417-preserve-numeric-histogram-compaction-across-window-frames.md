@@ -1,5 +1,5 @@
 ---
-id: ADR-0408
+id: ADR-0417
 title: "Preserve numeric histogram compaction across window frames"
 domain: [sql-compiler, pipeline-execution]
 status: active
@@ -8,7 +8,7 @@ superseded-by: null
 related: [ADR-0403]
 date: 2026-12-26
 provenance:
-  - "TRC-11-23, Trino 484 NumericHistogram and AggregateWindowFunction"
+  - "Trino 484 NumericHistogram and AggregateWindowFunction"
 code-anchors:
   - "novarocks/scalar/aggregate-functions/src/numeric_histogram/buckets.rs (Histogram)"
   - "novarocks/scalar/aggregate-functions/src/numeric_histogram/window.rs (FrameFold)"
@@ -27,7 +27,8 @@ code-anchors:
 
 ## 考虑过的选项
 
-按选择行重新累积会漏掉中间帧的压缩。保存最终 MAP 回填状态会遗失重键，REAL 舍入还会改变后续计算。
+- **设计否决**。只为选中的行重新累积可以少存快照，但会漏掉中间帧的压缩。
+- **设计否决**。用最终 MAP 回填状态可以复用输出，但会遗失重键，REAL 舍入还会改变后续计算。
 
 ## 裁决
 
