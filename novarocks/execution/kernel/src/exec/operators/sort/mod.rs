@@ -37,6 +37,7 @@ use arrow::{
 };
 use std::sync::Arc;
 
+pub(super) mod candidates;
 pub(super) mod creation;
 pub(super) mod keys;
 pub(super) mod segment;
