@@ -90,7 +90,7 @@ class Client:
         check(rc == status, f"{self.engine} POST got {rc} expected {status}")
         return page, changes
 
-    def finish(self, first, error=None):
+    def finish(self, first, error=None, *, observe_error=None):
         page, changes = first
         initial = page["id"]
         rows, columns, pages = [], [], 0
@@ -122,6 +122,8 @@ class Client:
         actual = (page.get("error") or {}).get("errorName")
         self.probe.log(engine=self.engine, user=self.user, terminal=initial, error=actual,
                        pages=pages, count=len(rows), columns=columns, effects=sorted(changes))
+        if actual and observe_error is not None and observe_error(page["error"]):
+            error = actual
         if actual and actual != error:
             failure = page["error"].get("failureInfo") or {}
             message = page["error"].get("message", "")
