@@ -26,9 +26,7 @@ use std::sync::Arc;
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_connector_api::connector::ConnectorControlRegistry;
-use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
-use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
@@ -42,49 +40,22 @@ pub(crate) use novarocks_table_maintenance::kernel::{
 /// only the leaf ports it uses rather than a reference back to this kernel.
 #[derive(Clone)]
 pub struct QueryPreparationKernel {
-    functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_functions::ConstantValidation,
     static_plan_carrier: CompiledPackageCarrier,
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    unified_statistics: Arc<UnifiedStatisticsResolver>,
-    worker_topology: WorkerTopologyService,
 }
 
 impl QueryPreparationKernel {
     pub fn new(
-        functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        unified_statistics: Arc<UnifiedStatisticsResolver>,
-        worker_topology: WorkerTopologyService,
-        constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
-            functions,
-            sealed_functions,
-            constant_policy,
             static_plan_carrier,
             catalog_service,
             catalog_application,
-            unified_statistics,
-            worker_topology,
         }
-    }
-
-    pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy
-    }
-
-    pub(crate) fn function_catalog(&self) -> &Arc<novarocks_functions::EngineFunctionCatalog> {
-        &self.functions
-    }
-
-    pub(crate) fn sealed_functions(&self) -> &Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        &self.sealed_functions
     }
 
     /// The static carrier this kernel freezes completed plans into.
@@ -92,27 +63,12 @@ impl QueryPreparationKernel {
         &self.static_plan_carrier
     }
 
-    /// The connector controls this statement may resolve, frozen with
-    /// the composition root's one registry.
-
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
         &self.catalog_service
     }
 
     pub fn catalog_application(&self) -> Option<&Arc<dyn CatalogApplicationPort>> {
         self.catalog_application.as_ref()
-    }
-
-    pub(crate) fn unified_statistics(&self) -> &Arc<UnifiedStatisticsResolver> {
-        &self.unified_statistics
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for query-preparation callers that require the admitted topology service."
-    )]
-    pub(crate) fn worker_topology(&self) -> &WorkerTopologyService {
-        &self.worker_topology
     }
 }
 

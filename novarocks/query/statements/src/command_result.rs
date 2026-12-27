@@ -227,3 +227,27 @@ pub fn selected_execution_or_worker_fallback(
         _ => fallback,
     }
 }
+
+pub fn routed_distributed_query_failure(
+    error: crate::preparation::contract::DistributedQueryError,
+) -> RoutedExecutionError {
+    let compile_control = error.compile_control_error();
+    RoutedExecutionError::Execution {
+        input: Box::new(error.into_execution_failure_input()),
+        terminal: None,
+        compile_control,
+        external_effect_disposition: None,
+    }
+}
+
+use novarocks_sql::compiler::ExplainLevel;
+pub fn explain_detail_mode(detail: crate::sql::session::ExplainDetail) -> (ExplainLevel, bool) {
+    use crate::sql::session::ExplainDetail;
+    match detail {
+        ExplainDetail::Normal => (ExplainLevel::Normal, false),
+        ExplainDetail::Verbose => (ExplainLevel::Verbose, false),
+        ExplainDetail::Contract => (ExplainLevel::Contract, false),
+        ExplainDetail::Logical => (ExplainLevel::Normal, true),
+        ExplainDetail::LogicalVerbose => (ExplainLevel::Verbose, true),
+    }
+}

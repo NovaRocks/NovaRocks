@@ -15,12 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::query_catalog::relation::StatementRelationObservations;
-use crate::mv::bindings::MvBindings;
-pub use novarocks_catalog::query_bindings::*;
-use novarocks_query::preparation::bindings::{BindingScope, ExternalViews};
-pub type QueryTableBindingStore = BindingScope<StatementCatalog, MvBindings>;
-pub(crate) type FrozenStatementViews = novarocks_query::preparation::bindings::FrozenStatementViews<
-    <StatementRelationObservations as ExternalViews>::Snapshot,
-    <MvBindings as novarocks_query::preparation::bindings::StorageViews>::Snapshot,
->;
+#[cfg(test)]
+pub use novarocks_catalog::query_bindings::register_row_mutation_current;
+pub use novarocks_mv::bindings::QueryTableBindingStore;

@@ -117,6 +117,7 @@ fn signed_fact(value: u64, fact: &str) -> Result<i64, SystemTableError> {
     })
 }
 
+// Design: ADR-0419 (docs/adr/ADR-0419-resolve-upstream-materialized-views-from-state-bindings.md)
 pub async fn project_rows(
     source: &dyn MaterializedViewSource,
     request: &SystemTableRequest<'_>,

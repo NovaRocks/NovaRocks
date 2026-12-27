@@ -20,7 +20,7 @@ use novarocks_query::preparation::contract::ResolvedQueryOptions;
 use novarocks_query::preparation::frozen::FragmentArtifact;
 
 pub fn mv_write_options_for_test(limit: Option<i64>) -> novarocks_proto::novarocks::QueryOptions {
-    let frozen = crate::query::mv_write_query_options(limit);
+    let frozen = novarocks_mv::actions::mv_write_query_options(limit);
     let prepared = ResolvedQueryOptions::from_upstream(Some(frozen));
     encode_query_options(prepared.runtime_options())
 }

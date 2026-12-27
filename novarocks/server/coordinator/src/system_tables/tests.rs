@@ -1301,7 +1301,7 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
 }
 #[tokio::test]
 async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
-    use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
+    use arrow::array::{Int64Array, TimestampMillisecondArray};
     use novarocks_mv::management::MvListedManageability as R;
     let mut source = Source::new();
     source.mvs = vec![state_mv(R::Manageable, true).await];
@@ -1347,7 +1347,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     let bases = b
         .column(7)
         .as_any()
-        .downcast_ref::<ListArray>()
+        .downcast_ref::<arrow::array::ListArray>()
         .unwrap()
         .value(0);
     let bases = bases.as_any().downcast_ref::<StringViewArray>().unwrap();
@@ -1355,7 +1355,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     let upstream = b
         .column(8)
         .as_any()
-        .downcast_ref::<ListArray>()
+        .downcast_ref::<arrow::array::ListArray>()
         .unwrap()
         .value(0);
     assert_eq!(
@@ -1459,46 +1459,90 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
     }
 }
 #[tokio::test]
-async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
+async fn state_dependencies_use_the_binding_even_before_publication_in_every_management_state() {
     use novarocks_mv::management::MvListedManageability as R;
     let original = ConnectorError::new(
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",
     );
-    for unavailable in [false, true] {
-        let mut source = Source::new();
-        let facts = if unavailable {
-            let mut facts = mv(false);
-            facts.unavailable = true;
-            facts.manageability = Some(R::Unavailable("incompatible public definition".into()));
-            facts
-        } else {
-            state_mv(R::Manageable, false).await
-        };
-        source.mvs = vec![facts];
-        source.upstream = Err(original.clone());
-        let source = Arc::new(source);
-        let result = snapshot(
-            source.clone(),
-            SystemTableBinding::System,
-            "runtime",
-            "materialized_view_states",
-            vec![8],
-            SystemTableKeyConstraint::default(),
-            2,
-        )
-        .await;
-        if !unavailable {
-            assert_eq!(
-                result.unwrap_err(),
-                SystemTableError::Connector(original.clone())
-            );
+    for readiness in [
+        R::Manageable,
+        R::ReadOnly("foreign owner".into()),
+        R::Unavailable("catalog read failed".into()),
+    ] {
+        for upstream in [
+            Ok(vec!["ice.db.upstream".to_owned()]),
+            Ok(vec![]),
+            Err(original.clone()),
+        ] {
+            let mut source = Source::new();
+            source.mvs = vec![state_mv(readiness.clone(), false).await];
+            source.upstream = upstream.clone();
+            let source = Arc::new(source);
+            let result = snapshot(
+                source.clone(),
+                SystemTableBinding::System,
+                "runtime",
+                "materialized_view_states",
+                vec![8],
+                SystemTableKeyConstraint::default(),
+                2,
+            )
+            .await;
             assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
-        } else {
-            assert!(result.unwrap().batches[0].column(0).is_null(0));
-            assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+            match upstream {
+                Err(error) => assert_eq!(result.unwrap_err(), SystemTableError::Connector(error)),
+                Ok(names) => {
+                    let result = result.unwrap();
+                    let list = result.batches[0]
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<arrow::array::ListArray>()
+                        .unwrap();
+                    assert_eq!(list.len(), 1);
+                    assert!(!list.is_null(0));
+                    let row = list.value(0);
+                    let actual = row.as_any().downcast_ref::<StringViewArray>().unwrap();
+                    assert_eq!(
+                        actual.iter().collect::<Vec<_>>(),
+                        names.iter().map(|n| Some(n.as_str())).collect::<Vec<_>>()
+                    );
+                }
+            }
         }
     }
+}
+
+#[tokio::test]
+async fn state_without_binding_retains_the_public_row_with_null_dependencies() {
+    let mut facts = mv(false);
+    facts.unavailable = true;
+    facts.manageability = Some(
+        novarocks_mv::management::MvListedManageability::Unavailable(
+            "incompatible public definition".into(),
+        ),
+    );
+    let mut source = Source::new();
+    source.mvs = vec![facts];
+    source.upstream = Err(ConnectorError::new(
+        ConnectorErrorKind::Unavailable,
+        "unrequested dependencies",
+    ));
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "runtime",
+        "materialized_view_states",
+        vec![8],
+        SystemTableKeyConstraint::default(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.batches[0].num_rows(), 1);
+    assert!(result.batches[0].column(0).is_null(0));
+    assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
 }
 
 #[tokio::test]

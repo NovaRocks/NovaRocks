@@ -62,7 +62,7 @@ async fn fixture(connector: &CurrentCaptureFixture, class: ResultWindowClass) ->
 #[tokio::test]
 async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {
-        let connector = CurrentCaptureFixture::new();
+        let connector = CurrentCaptureFixture::with_current_target();
         let original = ConnectorError::new(
             ConnectorErrorKind::CorruptData,
             "original Current capture refusal",
@@ -102,7 +102,7 @@ async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
 #[tokio::test]
 async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window_retirement() {
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {
-        let connector = CurrentCaptureFixture::new();
+        let connector = CurrentCaptureFixture::with_current_target();
         let (tail, entered) = connector.hold_cpu_tail();
         let fixture = fixture(&connector, class).await;
         let source = fixture.source();
@@ -366,6 +366,7 @@ async fn inventory_shares_mapping_and_history_and_rewrite_rechecks_the_source() 
             )]);
         assert!(
             catalog
+                .storage()
                 .qualify_indexed_view_storage(&hit, &physical)
                 .await
                 .unwrap()
@@ -516,4 +517,33 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
     assert_eq!(row.qualified_freshness, Some("FRESH"));
     drop(source);
     fixture.finish().await;
+}
+
+#[tokio::test]
+async fn inventory_dependencies_match_both_identities_across_pages() {
+    use novarocks_mv::system_tables::MaterializedViewSource;
+    use std::sync::atomic::Ordering;
+    let failure = ConnectorError::new(ConnectorErrorKind::Unavailable, "second view page failed");
+    for (matches, error) in [(true, None), (false, None), (true, Some(failure.clone()))] {
+        let (connector, binding) = SourceFixture::dependency_inventory(matches, error.clone());
+        let fixture = inventory_fixture(&connector).await;
+        let source = fixture.source();
+        let result = source
+            .upstream_materialized_views(&binding, source.scope.access.connector_context())
+            .await;
+        assert_eq!(connector.pages.load(Ordering::SeqCst), 2);
+        let reads = connector.storage_reads.load(Ordering::SeqCst);
+        if let Some(error) = error {
+            assert_eq!(result.unwrap_err(), SystemTableError::Connector(error));
+            assert_eq!(reads, 1);
+        } else if matches {
+            assert_eq!(result.unwrap(), ["ice.sales.v_alpha", "ice.sales.v_zeta"]);
+            assert_eq!(reads, 3);
+        } else {
+            assert!(result.unwrap().is_empty());
+            assert_eq!(reads, 1);
+        }
+        drop(source);
+        fixture.finish().await;
+    }
 }

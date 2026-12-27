@@ -44,7 +44,7 @@ pub(crate) mod connector;
 pub(crate) mod coordination;
 use novarocks_table_write::dml;
 pub(crate) mod metrics;
-mod mv;
+use novarocks_mv as mv;
 mod rpc;
 
 pub(crate) mod query;

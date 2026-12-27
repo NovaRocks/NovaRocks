@@ -16,12 +16,8 @@
 // under the License.
 
 pub use novarocks_catalog::query_materializer::*;
-pub type CatalogServiceMaterializer<'a> =
-    novarocks_catalog::query_materializer::CatalogServiceMaterializer<
-        'a,
-        crate::mv::bindings::MvBindings,
-    >;
-
+#[cfg(test)]
+pub use novarocks_mv::bindings::CatalogServiceMaterializer;
 #[cfg(test)]
 mod system_tests;
 #[cfg(test)]

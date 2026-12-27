@@ -40,12 +40,12 @@ mod lifecycle_plan;
 pub(crate) mod like_source_read;
 
 pub(crate) mod logical_execution;
+pub use novarocks_mv::execution as mv_assembly;
+pub use novarocks_mv::execution::write as mv_write;
+pub(crate) use novarocks_query::metadata_capture;
 #[cfg(test)]
 pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
 pub use novarocks_table_maintenance::execution as maintenance;
-pub(crate) mod metadata_capture;
-pub mod mv_assembly;
-pub mod mv_write;
 pub(crate) mod outcome;
 #[cfg(test)]
 pub(crate) mod package_freeze;
@@ -72,6 +72,7 @@ pub(crate) use novarocks_catalog::table_exists_source;
 pub use novarocks_statistics::collection as statistics;
 #[cfg(test)]
 pub(crate) use novarocks_table_write::write_result;
+#[cfg(test)]
 pub(crate) use novarocks_table_write::write_session;
 
 pub mod compiler;

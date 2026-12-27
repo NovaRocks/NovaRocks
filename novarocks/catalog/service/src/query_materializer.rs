@@ -311,6 +311,52 @@ impl QueryLocalTableOverlay {
     }
 }
 
+/// Borrow the original statement scope for one round of relation observations.
+/// The caller keeps its serialization guard across all recursive view reads.
+pub struct RelationInputs<'a, M> {
+    pub access:
+        &'a novarocks_query::preparation::CompilationAccess<BindingScope<StatementCatalog, M>>,
+    pub control: &'a crate::ConnectorControlHost,
+    pub service: &'a crate::query_catalog::QueryCatalogService,
+    pub overlays: &'a [QueryLocalTableOverlay],
+    pub application: Option<&'a dyn crate::CatalogApplicationPort>,
+    pub views: &'a Result<
+        novarocks_query::view::LocalViewSnapshot,
+        novarocks_sql::compiler::SqlCompileError,
+    >,
+    pub system: &'a Arc<novarocks_query::system_tables::SystemTableRegistry>,
+}
+impl<'a, M: Default + Send + Sync> RelationInputs<'a, M> {
+    pub fn materializer(
+        &self,
+    ) -> Result<CatalogServiceMaterializer<'a, M>, novarocks_sql::compiler::SqlCompileError> {
+        let loader =
+            iceberg_table_binding_loader(self.control, self.access.connector_context().clone());
+        Ok(CatalogServiceMaterializer::new_with_query_local_overlays(
+            self.access.current_catalog(),
+            self.service,
+            self.access.bindings().clone(),
+            loader,
+            self.overlays.to_vec(),
+        )
+        .with_catalog_application(self.application)
+        .with_local_views(self.views.clone()?)
+        .with_system_relations(self.system.clone()))
+    }
+    pub async fn complete_view_owners(
+        &self,
+        facts: &mut [novarocks_sql::compiler::CatalogRelationFact],
+    ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
+        novarocks_query::preparation::access_checks::complete_view_owners(
+            facts,
+            self.access.view_owners(),
+            self.control.user_groups().as_ref(),
+            self.access.connector_context().stop(),
+        )
+        .await
+    }
+}
+
 impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
     pub fn bindings(&self) -> &Arc<BindingScope<StatementCatalog, M>> {
         &self.bindings

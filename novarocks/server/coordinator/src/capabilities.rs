@@ -35,7 +35,7 @@ use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::maintenance::command as maintenance_command;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_connector_api::connector::MvStorageObservationPort;
-use novarocks_coordination::WorkerTopologyService;
+
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
 use novarocks_query::system_tables::SystemTableRegistry;
@@ -64,7 +64,6 @@ pub(crate) struct QueryCompilerPorts {
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
-    worker_topology: WorkerTopologyService,
     view_service: Arc<dyn ViewService>,
     system_relations: Arc<SystemTableRegistry>,
     mv_rewrite: Arc<MvRewritePorts>,
@@ -85,7 +84,6 @@ impl QueryCompilerPorts {
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
-        worker_topology: WorkerTopologyService,
         view_service: Arc<dyn ViewService>,
         system_relations: Arc<SystemTableRegistry>,
         mv_rewrite: Arc<MvRewritePorts>,
@@ -106,7 +104,6 @@ impl QueryCompilerPorts {
             catalog_application,
             connector_control_host,
             unified_statistics,
-            worker_topology,
             view_service,
             system_relations,
             mv_rewrite,
@@ -120,14 +117,9 @@ impl QueryCompilerPorts {
 /// Build the closed query-preparation capability from query-domain leaf ports.
 pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompiler {
     let query = domain::QueryPreparationKernel::new(
-        Arc::clone(&ports.functions),
         Arc::clone(&ports.catalog_service),
         ports.catalog_application.clone(),
-        Arc::clone(&ports.unified_statistics),
-        ports.worker_topology.clone(),
-        ports.constant_policy,
         ports.static_plan_carrier,
-        Arc::clone(&ports.sealed_functions),
     );
     let owners = crate::query_execution::completion_facts::CompletionFactOwners::new(
         ports.apply_operations_bytes,
@@ -620,7 +612,6 @@ pub(crate) struct MvRefreshConnectorActivationPorts {
     connector_control: Arc<dyn ConnectorControlRegistry>,
     connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
-    worker_topology: WorkerTopologyService,
     mv_rewrite: Arc<crate::mv::service::MvRewritePorts>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 }
@@ -637,7 +628,6 @@ impl MvRefreshConnectorActivationPorts {
         connector_control: Arc<dyn ConnectorControlRegistry>,
         connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
-        worker_topology: WorkerTopologyService,
         mv_rewrite: Arc<crate::mv::service::MvRewritePorts>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -658,7 +648,6 @@ impl MvRefreshConnectorActivationPorts {
             connector_control,
             connector_control_host,
             unified_statistics,
-            worker_topology,
             mv_rewrite,
             mv_storage_observation,
         }
@@ -671,16 +660,13 @@ impl MvRefreshConnectorActivationPorts {
 pub(crate) fn mv_refresh_connector_activation(
     ports: MvRefreshConnectorActivationPorts,
 ) -> Arc<dyn crate::query_execution::mv_write::MvRefreshConnectorActivation> {
-    let query_kernel = domain::QueryPreparationKernel::new(
-        Arc::clone(&ports.functions),
-        Arc::clone(&ports.catalog_service),
-        Some(Arc::clone(&ports.catalog_application)),
-        ports.unified_statistics,
-        ports.worker_topology,
-        ports.constant_policy,
-        ports.static_plan_carrier,
-        Arc::clone(&ports.sealed_functions),
-    );
+    let query_kernel = crate::query_execution::mv_assembly::MvWritePlanning {
+        functions: ports.functions.clone(),
+        sealed_functions: ports.sealed_functions.clone(),
+        statistics: ports.unified_statistics,
+        constant_policy: ports.constant_policy,
+        carrier: ports.static_plan_carrier,
+    };
     let mv_ports = crate::mv::domain::iceberg_refresh::IcebergMvCorePorts::new(
         ports.functions,
         ports.catalog_service,

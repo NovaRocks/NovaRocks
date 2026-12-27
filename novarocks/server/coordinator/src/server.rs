@@ -322,7 +322,6 @@ async fn build_coordinator_role_products(
             Arc::clone(&connector_control),
             Arc::clone(&connector_control_host),
             Arc::clone(&unified_statistics),
-            topology.clone(),
             Arc::clone(&mv_rewrite),
             Arc::clone(&mv_storage_observation),
             host.constant_policy(),
@@ -410,29 +409,27 @@ async fn build_coordinator_role_products(
     // at the tail means an earlier failure still reaches Host's exact reverse
     // cleanup path, while a serving role owns the catalog lifecycle and its
     // MV product.
-    let reconciliation = crate::mv::reconciliation::Reconciler::new(host, mv_rewrite_index.clone())
-        .map_err(CoordinatorApplicationError::server)?;
+    let reconciliation = crate::mv::reconciliation::Reconciler::new(
+        host.catalog_runtime_projection(),
+        host.catalog_service_for_discovery(),
+        host.catalog_application_port(),
+        host.connector_control_host(),
+        #[cfg(novarocks_dev_controls)]
+        host.test_session
+            .as_ref()
+            .and_then(|s| s.mv.as_ref())
+            .and_then(|m| m.index.clone()),
+        mv_rewrite_index.clone(),
+    )
+    .map_err(CoordinatorApplicationError::server)?;
     let catalog_runtime = host.take_catalog_role_runtime()?;
     let mv_execution_services = crate::query::mv_action::MvExecutionServices {
         query_memory_budget_bytes: host.optimizer_query_mem_limit_bytes(),
         launcher: logical_execution_launcher.clone(),
-        completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
-            apply_operations_bytes,
-            catalog_service.clone(),
-            Some(catalog_application.clone()),
-            connector_control_host.clone(),
-            unified_statistics.clone(),
-            mv_rewrite_index.clone(),
-            mv_storage_observation.clone(),
-            host.dispatch_executor(),
-            host.connector_blocking_io_supervisor(),
-            view_service.clone(),
-            system_relations.clone(),
-            host.required_constant_interpreter(),
-        ),
+        apply_operations_bytes,
         connector_control: connector_control_host.clone(),
         blocking: host.connector_blocking_io_supervisor(),
-        data: host.write_data_runtime(),
+        data: host.write_data_runtime().handle().clone(),
         #[cfg(novarocks_dev_controls)]
         controls: mv_rewrite.controls.clone(),
     };
@@ -498,7 +495,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control_host),
             Arc::clone(&unified_statistics),
-            topology.clone(),
             view_service.clone(),
             products.system_relations.clone(),
             Arc::clone(&mv_rewrite),
@@ -1163,7 +1159,7 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
-        let metrics = reconciliation.install(&management_server.metrics_registry)
+        let metrics = management_server.metrics_registry.install_mv_reconciliation(reconciliation.count_entries())
             .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_query_history(query_control)
             .map_err(CoordinatorApplicationError::server)?;
@@ -1200,7 +1196,7 @@ async fn run_client_listeners_with_supervision(
             return Ok(());
         }
         emit_coordinator_trino_ready(management_server);
-        shutdown.before_stop(||reconciliation.start(host,interval,metrics));
+        shutdown.before_stop(||reconciliation.start(host.write_data_runtime().handle(),interval,metrics));
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref()
             && novarocks_node_management::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {

@@ -422,19 +422,7 @@ fn query_options_for_explain_analyze(query_options: Option<QueryOptions>) -> Que
     }
 }
 
-pub(crate) fn explain_detail_mode(
-    detail: novarocks_query::sql::session::ExplainDetail,
-) -> (ExplainLevel, bool) {
-    use novarocks_query::sql::session::ExplainDetail;
-    match detail {
-        ExplainDetail::Normal => (ExplainLevel::Normal, false),
-        ExplainDetail::Verbose => (ExplainLevel::Verbose, false),
-        ExplainDetail::Contract => (ExplainLevel::Contract, false),
-        ExplainDetail::Logical => (ExplainLevel::Normal, true),
-        ExplainDetail::LogicalVerbose => (ExplainLevel::Verbose, true),
-    }
-}
-
+pub(crate) use novarocks_query::command_result::explain_detail_mode;
 pub(super) struct ExplainInput {
     pub(super) query: Box<Query>,
     mode: ExplainInputMode,

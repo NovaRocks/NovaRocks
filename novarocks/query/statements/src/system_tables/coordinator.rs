@@ -31,6 +31,7 @@ use crate::system_tables::{
 use novarocks_sql::system_table::SystemTableBinding;
 use std::sync::Arc;
 
+// Design: ADR-0419 (docs/adr/ADR-0419-resolve-upstream-materialized-views-from-state-bindings.md)
 pub fn materialized_view_states_registration() -> crate::system_tables::SystemTableRegistration {
     use crate::system_tables::{SystemTableRegistration, SystemTableScope};
     use arrow::datatypes::{DataType, Field, TimeUnit};

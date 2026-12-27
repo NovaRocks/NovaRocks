@@ -32,7 +32,7 @@ mod connector_source;
 mod planning_cpu;
 mod system_source;
 mod table_changes;
-pub(crate) mod view_storage;
+pub(crate) use novarocks_mv::view_storage;
 pub(crate) use planning_cpu::{
     CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
@@ -72,9 +72,7 @@ use novarocks_sql::compiler::{
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::QueryCatalogService;
-use crate::catalog_application::query_materializer::{
-    CatalogServiceMaterializer, iceberg_table_binding_loader,
-};
+
 use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
 use crate::query_execution::connector_read_facts::CoordinatorConnectorReadFacts;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
@@ -370,39 +368,25 @@ impl CoordinatorCatalogFacts {
         }
     }
 
-    async fn complete_view_owners(
-        &self,
-        facts: &mut [CatalogRelationFact],
-    ) -> Result<(), SqlCompileError> {
-        complete_view_owners(
-            facts,
-            self.scope.access.view_owners(),
-            self.owners.connector_control.user_groups().as_ref(),
-            self.scope.access.connector_context().stop(),
-        )
-        .await
-    }
-
-    fn materializer(
-        &self,
-    ) -> Result<
-        crate::catalog_application::query_materializer::CatalogServiceMaterializer<'_>,
-        SqlCompileError,
-    > {
-        let loader = iceberg_table_binding_loader(
-            self.owners.connector_control.as_ref(),
-            self.scope.access.connector_context().clone(),
-        );
-        Ok(CatalogServiceMaterializer::new_with_query_local_overlays(
-            self.scope.access.current_catalog(),
-            self.owners.catalog_service.as_ref(),
-            Arc::clone(self.scope.access.bindings()),
-            loader,
-            self.scope.query_local_overlays.clone(),
-        )
-        .with_catalog_application(self.owners.catalog_application.as_deref())
-        .with_local_views(self.local_views.clone()?)
-        .with_system_relations(self.owners.system_relations().clone()))
+    pub(crate) fn storage(&self) -> view_storage::StorageReader<'_> {
+        view_storage::StorageReader {
+            relations: novarocks_catalog::query_materializer::RelationInputs {
+                access: &self.scope.access,
+                control: &self.owners.connector_control,
+                service: &self.owners.catalog_service,
+                overlays: &self.scope.query_local_overlays,
+                application: self.owners.catalog_application.as_deref(),
+                views: &self.local_views,
+                system: self.owners.system_relations(),
+            },
+            resolving: &self.resolving,
+            functions: self.owners.view_read_functions.as_ref(),
+            observation: self.owners.mv_storage_observation.as_ref(),
+            required_constants: &self.owners.required_constants,
+            materialized_views: &self.owners.materialized_views,
+            planning: self.scope.planning.as_ref().map(|input| &input.control),
+            statement_start: self.scope.statement_start,
+        }
     }
 
     pub(crate) async fn resolve_table_changes(
@@ -431,24 +415,9 @@ fn statement_access(
     )
 }
 
-pub(crate) fn caller_access(
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
-) -> Result<novarocks_access_control::StatementAccess, SqlCompileError> {
-    let novarocks_connector_types::OperationIdentity::Statement(subject) = context.identity()
-    else {
-        return Err(SqlCompileError::InvalidRequest(
-            "Statement relation access requires an authenticated caller".into(),
-        ));
-    };
-    Ok(novarocks_access_control::StatementAccess {
-        subject: subject.clone(),
-        policy,
-    })
-}
-
+pub(crate) use novarocks_query::preparation::access_checks::caller_access;
 pub(crate) use novarocks_query::preparation::access_checks::{
-    check_access_record, complete_view_owners, wait_for_access,
+    check_access_record, wait_for_access,
 };
 #[async_trait]
 impl CatalogFactPort for CoordinatorCatalogFacts {
@@ -500,7 +469,8 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
             ));
         }
 
-        let materializer = self.materializer()?;
+        let storage = self.storage();
+        let materializer = storage.relations.materializer()?;
         let mut visiting = std::collections::HashSet::new();
         let historical_names: std::collections::HashSet<_> = needs
             .iter()
@@ -515,17 +485,18 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 continue;
             }
             facts.push(
-                self.resolve_view_storage(
-                    &materializer,
-                    need,
-                    historical_names.contains(need.relation()),
-                    need.allows_fresh_mv_storage(),
-                    &mut visiting,
-                )
-                .await?,
+                storage
+                    .resolve_view_storage(
+                        &materializer,
+                        need,
+                        historical_names.contains(need.relation()),
+                        need.allows_fresh_mv_storage(),
+                        &mut visiting,
+                    )
+                    .await?,
             );
         }
-        self.complete_view_owners(&mut facts).await?;
+        storage.relations.complete_view_owners(&mut facts).await?;
         Ok(facts)
     }
 }
@@ -589,7 +560,7 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
                 &self.owners.materialized_views,
                 self.owners.catalog_application.as_deref(),
                 self.scope.access.bindings(),
-                self.catalog.as_ref(),
+                &self.catalog.storage(),
                 self.scope.access.connector_context(),
             )
             .await?;

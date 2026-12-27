@@ -149,3 +149,5 @@ pub mod filter;
 pub mod lifecycle_diagnostics;
 #[cfg(novarocks_dev_controls)]
 pub mod preparation_diagnostics;
+
+pub mod metadata_capture;

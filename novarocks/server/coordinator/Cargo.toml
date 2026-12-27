@@ -111,7 +111,7 @@ novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-attempt = { workspace = true, features = ["test-support"] }
 novarocks-plan-codec = { workspace = true }
-novarocks-mv = { workspace = true }
+novarocks-mv = { workspace = true,features=["test-support"] }
 novarocks-catalog = { workspace = true, features = ["test-support"] }
 novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-secret.workspace = true

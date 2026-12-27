@@ -799,6 +799,70 @@ fn verify_maintenance(
     Ok(conn)
 }
 
+pub(super) const DRAIN_STOP: (&str, &str) = ("drain-after-state", "aggregate-state-committed");
+
+pub(super) fn verify_graceful_drain(
+    context: &mut ScenarioContext,
+    rest: &str,
+    proxy: &FixtureControl,
+    objects: &S3WriteFault,
+) -> Result<()> {
+    use crate::scenarios::coordinator_lifecycle::{
+        assert_new_statement_is_rejected_during_drain, wait_for_drain_observation,
+    };
+
+    context.handle().kill_fe()?;
+    restart_coordinator(
+        context,
+        "start the separately authorized aggregate drain coordinator",
+    )?;
+    let mut conn = connect(context)?;
+    seed_source(context, &mut conn, rest, objects, "west")?;
+    let (state, uuid) = create_result(context, &mut conn, rest)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+    let source = window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
+    let before_t = load_metadata(context, rest, "ns", &state)?;
+    let before_s = load_metadata(context, rest, "ns", &storage)?;
+    let t_count = proxy.mutation_counts("ns", &state);
+    let s_count = proxy.mutation_counts("ns", &storage);
+
+    let (token, phase) = DRAIN_STOP;
+    let (trigger, held) = hold_original_refresh(context, token, phase)?;
+    let mut observed = None;
+    let during = (|| -> Result<()> {
+        let ahead = load_metadata(context, rest, "ns", &state)?;
+        let t = window_snapshot(&ahead)?;
+        ensure!(
+            ahead["table-uuid"].as_str() == Some(uuid.as_str())
+                && ahead["current-snapshot-id"] != before_t["current-snapshot-id"]
+                && state_update(&ahead, t)? == [2]
+        );
+        require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
+        ensure!(before_s == load_metadata(context, rest, "ns", &storage)?);
+        require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 0)?;
+        observed = Some(t);
+        context.handle().begin_fe_drain()?;
+        wait_for_drain_observation(context)?;
+        assert_new_statement_is_rejected_during_drain(&mut conn)
+    })();
+    finish_source_hold(context, trigger, held, during)??;
+    let t = observed.context("missing the state snapshot observed before drain")?;
+    let deadline = context.deadline();
+    context.handle().wait_fe_exit_until(deadline)?;
+    let current_t = load_metadata(context, rest, "ns", &state)?;
+    let current_s = load_metadata(context, rest, "ns", &storage)?;
+    ensure!(window_snapshot(&current_t)? == t);
+    ensure!(publication_points(summary(&current_s, window_snapshot(&current_s)?)?)? == (t, source));
+    require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
+    require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 1)?;
+    context.action(
+        "original aggregate refresh published the held state and source once during graceful drain",
+    );
+    restart_coordinator(context, "clean up the completed refresh on its successor")?;
+    let mut successor = connect(context)?;
+    drop_case(context, &mut successor, rest, &state)
+}
+
 fn hold_original_refresh(
     context: &mut ScenarioContext,
     token: &str,
@@ -816,7 +880,7 @@ fn hold_original_refresh(
         RESULT,
         context.deadline(),
     );
-    wait_for_fe_marker(
+    let hit = wait_for_fe_marker(
         context,
         &original,
         &format!(
@@ -824,7 +888,11 @@ fn hold_original_refresh(
             novarocks_observation_markers::MV_RECOVERY_PHASE
         ),
         "hold the original aggregate refresh",
-    )?;
+    );
+    if let Err(error) = hit {
+        finish_source_hold(context, trigger, original, Err(error))??;
+        bail!("missing original aggregate refresh marker");
+    }
     Ok((trigger, original))
 }
 

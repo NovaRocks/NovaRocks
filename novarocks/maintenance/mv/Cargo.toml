@@ -8,8 +8,50 @@ license.workspace = true
 workspace = true
 
 [features]
+test-support = [
+ "novarocks-catalog/test-support",
+ "novarocks-query/test-support",
+ "novarocks-table-write/test-support",
+ "dep:novarocks-query-admission",
+ "dep:novarocks-value-functions",
+ "dep:novarocks-collection-functions",
+ "dep:novarocks-aggregate-functions",
+ "dep:novarocks-numeric-functions",
+ "dep:novarocks-access-control-rules",
+ "dep:novarocks-access-control-testkit",
+]
 
 [dependencies]
+tokio = { workspace = true, features=["sync","time","rt","macros"] }
+parquet = {workspace = true, features=["arrow"]}
+novarocks-dev-controls = {workspace = true,features=["typed"]}
+novarocks-query-admission = {workspace = true,optional=true}
+novarocks-value-functions = {workspace = true,optional=true}
+novarocks-collection-functions = {workspace = true,optional=true}
+novarocks-aggregate-functions = {workspace = true,optional=true}
+novarocks-numeric-functions = {workspace = true,optional=true}
+novarocks-access-control-rules = {workspace = true,optional=true}
+novarocks-access-control-testkit = {workspace = true,optional=true}
+recursive.workspace = true
+novarocks-access-control.workspace = true
+novarocks-catalog.workspace = true
+novarocks-coordination.workspace = true
+novarocks-coordination-types.workspace = true
+novarocks-execution.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-observation-markers.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-query-results.workspace = true
+novarocks-resource-api.workspace = true
+novarocks-result-types.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-table-write.workspace = true
+novarocks-table-maintenance.workspace = true
+arrow.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
 async-trait.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
@@ -27,11 +69,21 @@ sha2.workspace = true
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
-novarocks-resource-api.workspace = true
+novarocks-query = { workspace = true,features=["test-support"] }
+novarocks-table-write = { workspace = true,features=["test-support"] }
+novarocks-iceberg = {workspace = true,features=["rest-test-catalog"]}
+tempfile.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-value-functions.workspace = true
+novarocks-collection-functions.workspace = true
 novarocks-aggregate-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-access-control-rules.workspace = true
+novarocks-access-control-testkit.workspace = true
 novarocks-sql-testkit.workspace = true
 arrow-schema.workspace = true
-novarocks-catalog = { workspace = true }
+novarocks-catalog = {workspace = true,features=["test-support"]}
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [build-dependencies]

@@ -39,7 +39,7 @@ use crate::query_execution::dml::insert::InsertEngine;
 use crate::query_execution::dml::mutation::MutationEngine;
 use crate::query_execution::dml::truncate::TruncateEngine;
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
-use crate::query_execution::maintenance::command::MaintenanceCommandExecutor;
+
 use crate::statistics::command::StatisticsCommandExecutor;
 use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
@@ -107,10 +107,13 @@ mod command_task;
 
 pub(crate) mod table_operation;
 
-pub(crate) mod mv_action;
-mod mv_maintenance_action;
+pub(crate) use novarocks_mv::actions::mv_action;
+#[cfg(all(test, novarocks_dev_controls))]
+mod mv_integration_tests;
+use novarocks_mv::actions::mv_maintenance_action;
 pub(crate) mod mv_property_action;
-pub(crate) mod mv_read_action;
+#[cfg(test)]
+pub(crate) use novarocks_mv::actions::mv_read_action;
 mod property_action_tail;
 use novarocks_query::preparation::property_cpu_context;
 mod query_session_action;
@@ -120,7 +123,7 @@ pub(crate) mod session_property_computation;
 mod set_action;
 mod statement_action;
 pub(crate) mod statement_computation;
-pub(crate) use novarocks_table_write::statement_publication;
+
 mod table_create_action;
 pub(crate) mod table_mutation_action;
 pub(crate) mod table_property_computation;
@@ -605,18 +608,8 @@ fn routed_compiler_failure(
 
 /// The distributed coordinator owns domain, root-read and selected-input
 /// projection. Keep its rich compile-control sidecar on this routed handoff.
-fn routed_distributed_query_failure(
-    error: novarocks_query::preparation::contract::DistributedQueryError,
-) -> RoutedExecutionError {
-    let compile_control = error.compile_control_error();
-    RoutedExecutionError::Execution {
-        input: Box::new(error.into_execution_failure_input()),
-        terminal: None,
-        compile_control,
-        external_effect_disposition: None,
-    }
-}
-
+#[cfg(test)]
+use novarocks_query::command_result::routed_distributed_query_failure;
 use novarocks_query::command_result::selected_execution_or_worker_fallback;
 use novarocks_table_write::actions::dml_result;
 /// Execute one synchronous command stage with the original statement owner.
@@ -1555,15 +1548,6 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     }
 }
 
-pub(crate) fn mv_write_query_options(
-    query_memory_limit_per_node_bytes: Option<i64>,
-) -> QueryOptions {
-    QueryOptions {
-        query_memory_limit_per_node_bytes,
-        ..Default::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1761,7 +1745,7 @@ mod tests {
         use novarocks_query::preparation::contract::ResolvedQueryOptions;
 
         for expected in [None, Some(7), Some(0), Some(i64::MAX)] {
-            let frozen = mv_write_query_options(expected);
+            let frozen = novarocks_mv::actions::mv_write_query_options(expected);
             let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
             assert_eq!(frozen.query_memory_limit_per_node_bytes, expected);
             for _ in 0..2 {

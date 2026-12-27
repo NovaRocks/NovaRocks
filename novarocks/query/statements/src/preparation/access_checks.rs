@@ -121,3 +121,19 @@ pub async fn check_access_record(
     })
     .await
 }
+
+pub fn caller_access(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    policy: std::sync::Arc<dyn novarocks_access_control::SystemAccessControl>,
+) -> Result<novarocks_access_control::StatementAccess, SqlCompileError> {
+    let novarocks_connector_types::OperationIdentity::Statement(subject) = context.identity()
+    else {
+        return Err(SqlCompileError::InvalidRequest(
+            "Statement relation access requires an authenticated caller".into(),
+        ));
+    };
+    Ok(novarocks_access_control::StatementAccess {
+        subject: subject.clone(),
+        policy,
+    })
+}

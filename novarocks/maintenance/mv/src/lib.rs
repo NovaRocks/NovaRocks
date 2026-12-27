@@ -57,3 +57,24 @@ mod test_admission;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
+
+pub mod actions;
+pub mod bindings;
+pub mod command;
+pub mod domain;
+pub mod execution;
+pub mod reconciliation;
+mod refresh;
+pub(crate) use refresh::bind_publication_documents;
+pub use service::CoordinatorMvProductAdapter;
+pub mod inventory_dependencies;
+#[cfg(novarocks_dev_controls)]
+pub mod test_controls;
+pub mod view_storage;
+
+#[cfg(test)]
+mod test_events;
+#[cfg(any(test, feature = "test-support"))]
+mod test_functions;
+
+pub mod storage;

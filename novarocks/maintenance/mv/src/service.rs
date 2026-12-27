@@ -255,3 +255,6 @@ fn validate_published_refresh(
 
 #[cfg(test)]
 mod tests;
+
+mod adapter;
+pub use adapter::{CoordinatorMvProductAdapter, MvRewritePorts};

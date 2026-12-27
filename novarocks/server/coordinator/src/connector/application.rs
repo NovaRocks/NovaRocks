@@ -213,7 +213,7 @@ mod source_value_type_tests {
                 .unwrap_err()
                 .contains("no current write authority")
         );
-        assert!(super::require_current_write_authority(&current).is_ok());
+        assert!(novarocks_catalog::connector::require_current_write_authority(&current).is_ok());
         let mut current_metadata = metadata;
         current_metadata.planning_facts = current;
         assert_eq!(
