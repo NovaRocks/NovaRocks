@@ -23,6 +23,8 @@ under the License.
 
 本机试用可以在一个进程里启动两个角色。搭建分布式集群时，协调节点（FE）和计算节点（BE）各自运行。两种方式都使用独立的角色配置目录。
 
+[核对手册与程序版本](overview/README.md#这份手册适用于哪个版本)
+
 ## 第一次运行
 
 从[第一次运行](getting-started/README.md)开始，用 Trino CLI 对三笔销售额做分组。不需要 Docker 或存储凭据。已有运行中的 FE 时，直接查看 [CLI、JDBC 和 HTTP](clients/README.md)。

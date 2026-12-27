@@ -68,6 +68,8 @@ under the License.
 
 生成器直接调用 `table_property_declarations()`，跳过隐藏声明，另外读取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。修改名称、可见性或名单后运行 `tools/ci/docs-reference.sh write` 并查看[差异](../../user-guide/connectors/iceberg/table-property-index.md)。出现未知条目时先查声明归属。不要给隐藏键加公开标记，也不要只编辑生成文件。
 
+[从公开变化追到受影响的手册与示例](README.md#功能变化时同步手册)。对照声明时保留作用域、重载、状态和对应版本。部署矩阵中的声明角色不能说明哪个角色允许显式设置，见[每节点内存限制](../../user-guide/configuration/lookup.md#声明角色和允许设置的角色)。
+
 ## 从四份声明找到五个产物
 
 定位时先分对象，再在对象内查名字。`tools/ci/docs-reference.sh` 调同一检出的服务命令和 [documentation 示例](../../../../../novarocks-server/library/examples/documentation.rs)产生四份原始 Markdown。[合成器](../../../../../tools/ci/docs-links/reference.js)读取手写条目，为每行找正文，并额外产出一份按部署键查阅的导航。

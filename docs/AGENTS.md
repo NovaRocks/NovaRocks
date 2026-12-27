@@ -48,6 +48,10 @@ under the License.
 | [Variant](guides/zh/user-guide/connectors/iceberg/variant.md) | Iceberg 的统计读取错误可能附带此页的排查提示。 |
 | [部署配置矩阵](guides/zh/user-guide/configuration/config-support.md) | `novarocks --config-support` 生成。Server 测试逐字节比对，Cargo 清单登记运行输入。 |
 
+## 随公开功能更新
+
+功能作者按[受影响的操作](guides/zh/developer-guide/contributing/README.md#功能变化时同步手册)在同一 PR 更新参考、全景、迁移建议和原例。默认行为变化即使没有声明差异也要选例复验。历史结论保留适用版本，内部重构未影响读者时无需改手册。
+
 ## 提交前检查
 
 从仓库根目录运行，使用 Node.js 22 和 npm。依赖锁定在工具目录。只有首次使用或锁文件变化时才需要安装依赖。
