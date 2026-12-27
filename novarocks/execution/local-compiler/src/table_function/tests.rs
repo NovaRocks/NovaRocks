@@ -36,6 +36,40 @@ fn rand_catalog() -> PureEngineFunctionCatalog {
 }
 
 #[test]
+fn ordinality_is_a_host_output_outside_the_complete_kernel_relation() {
+    use novarocks_local_program::{ProgramNodeKind, TableFunctionOutputSlot};
+    let catalog = unnest_catalog();
+    let fixture = fixture(
+        &Shape {
+            lists: 2,
+            ..Shape::inner(vec![Out::Result(0), Out::Result(1), Out::Ordinality])
+        },
+        &catalog,
+    );
+    let program = try_compile(fixture.package, &catalog).unwrap();
+    let node = &program.graph().nodes()[program.graph().root().index()];
+    let ProgramNodeKind::TableFunction {
+        param_slots,
+        fn_result_slots,
+        output_slot_sources,
+        ..
+    } = node.kind()
+    else {
+        panic!("expected table expansion")
+    };
+    assert_eq!(param_slots.len(), 2);
+    assert_eq!(fn_result_slots.len(), 2);
+    assert!(matches!(
+        output_slot_sources.as_slice(),
+        [
+            TableFunctionOutputSlot::Result { index: 0 },
+            TableFunctionOutputSlot::Result { index: 1 },
+            TableFunctionOutputSlot::Ordinality
+        ]
+    ));
+}
+
+#[test]
 fn table_function_unknown_identity_is_not_a_capability_refusal() {
     let fixture = fixture(
         &Shape::inner(vec![Out::Key, Out::Result(0)]),

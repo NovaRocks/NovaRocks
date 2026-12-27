@@ -231,6 +231,20 @@ fn ints(column: &ArrayRef) -> Vec<Option<i32>> {
 }
 
 #[test]
+fn unnest_projected_sources_cover_each_argument_in_order_and_skip_padding() {
+    let args = [
+        lists(vec![0, 1], vec![None], None),
+        lists(vec![0, 2], vec![Some(1), Some(2)], None),
+    ];
+    let kernel = Fixture::new(&[ty(&args[0], true), ty(&args[1], true)]).kernel();
+    assert_eq!(kernel.contract().result_types().len(), 2);
+    assert!(kernel.expansion_source(&args, 0, 0, 0).unwrap().is_some());
+    assert!(kernel.expansion_source(&args, 0, 0, 1).unwrap().is_none());
+    let (values, offset) = kernel.expansion_source(&args, 1, 0, 1).unwrap().unwrap();
+    assert_eq!(ints(values)[offset], Some(2));
+}
+
+#[test]
 fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_effects() {
     let child = Arc::new(Field::new("inner", DataType::Int32, true).with_metadata(
         std::collections::HashMap::<String, String>::from([(

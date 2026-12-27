@@ -914,6 +914,7 @@ message TableFunctionOutput {
   oneof kind {
     uint32 passthrough_value_id = 1;
     TableFunctionResult function_result = 2;
+    uint32 ordinality_value_id = 3;
   }
 }
 message TableFunctionResult {

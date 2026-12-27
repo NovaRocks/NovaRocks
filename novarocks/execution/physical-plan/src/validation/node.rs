@@ -1807,6 +1807,19 @@ pub(crate) fn validate_node_semantics(
                             ));
                         }
                     }
+                    crate::TableFunctionOutput::Ordinality(value) => {
+                        if output_ordinal + 1 != outputs.len()
+                            || !fragment.values().get(&value).is_some_and(|definition| {
+                                super::value_binding_is_primitive(&definition.ty, &arrow_schema::DataType::Int64, true)
+                                    && matches!(definition.origin,
+                                        ValueOrigin::NodeOutput { node: owner, output_ordinal: origin }
+                                        if owner == node.id && origin as usize == output_ordinal)
+                            })
+                        {
+                            errors.push(ValidationError::new(path,
+                                "table function ordinality must own the final nullable BIGINT output"));
+                        }
+                    }
                     crate::TableFunctionOutput::FunctionResult {
                         result_ordinal,
                         value,

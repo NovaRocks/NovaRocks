@@ -94,7 +94,10 @@ fn output_value(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<u32, Error> {
     let result = match output.kind.as_ref() {
-        Some(wire::table_function_output::Kind::PassthroughValueId(value)) => Ok(*value),
+        Some(
+            wire::table_function_output::Kind::PassthroughValueId(value)
+            | wire::table_function_output::Kind::OrdinalityValueId(value),
+        ) => Ok(*value),
         Some(wire::table_function_output::Kind::FunctionResult(value)) => {
             required(value.value_id, work)
         }
@@ -724,6 +727,9 @@ fn emit_encode(
             p::TableFunctionOutput::PassThrough(value) => {
                 wire::table_function_output::Kind::PassthroughValueId(value.get())
             }
+            p::TableFunctionOutput::Ordinality(value) => {
+                wire::table_function_output::Kind::OrdinalityValueId(value.get())
+            }
             p::TableFunctionOutput::FunctionResult {
                 result_ordinal,
                 value,
@@ -775,6 +781,9 @@ fn emit_decode(
         let output = match value.kind.as_ref() {
             Some(wire::table_function_output::Kind::PassthroughValueId(value)) => {
                 p::TableFunctionOutput::PassThrough(p::ValueId::new(*value))
+            }
+            Some(wire::table_function_output::Kind::OrdinalityValueId(value)) => {
+                p::TableFunctionOutput::Ordinality(p::ValueId::new(*value))
             }
             Some(wire::table_function_output::Kind::FunctionResult(value)) => {
                 p::TableFunctionOutput::FunctionResult {

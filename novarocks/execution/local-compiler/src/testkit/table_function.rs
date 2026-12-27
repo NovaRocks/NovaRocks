@@ -77,6 +77,7 @@ type Row = (i64, [Option<Vec<Option<i64>>>; 2]);
 /// One output occurrence of the table function.
 #[derive(Clone, Copy)]
 pub enum Out {
+    Ordinality,
     Key,
     Result(u32),
 }
@@ -262,6 +263,18 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
     for (ordinal, out) in shape.outputs.iter().enumerate() {
         let output = match out {
             Out::Key => TableFunctionOutput::PassThrough(key.expect("pass-through needs an input")),
+            Out::Ordinality => {
+                let value = builder
+                    .add_value(
+                        int64(true),
+                        ValueOrigin::NodeOutput {
+                            node: TABLE,
+                            output_ordinal: u32::try_from(ordinal).unwrap(),
+                        },
+                    )
+                    .unwrap();
+                TableFunctionOutput::Ordinality(value)
+            }
             Out::Result(result) => {
                 let mut ty = results[*result as usize].clone();
                 ty = ty.with_nullable(ty.nullable() || shape.left_outer).unwrap();

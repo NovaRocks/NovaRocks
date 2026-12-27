@@ -8919,20 +8919,19 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "binding does not carry a relation result schema".to_string(),
             });
         };
-        if result_types.len() != table_function.output_columns.len() {
+        let width = result_types.len() + usize::from(table_function.ordinality.is_some());
+        if width != table_function.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
                 context: "TableFunction relation result",
-                expected: result_types.len(),
+                expected: width,
                 actual: table_function.output_columns.len(),
             });
         }
-        let expected_plan_outputs = child
-            .output
-            .len()
-            .checked_add(result_types.len())
-            .ok_or_else(|| ContractLoweringError::InvalidTableFunction {
+        let expected_plan_outputs = child.output.len().checked_add(width).ok_or_else(|| {
+            ContractLoweringError::InvalidTableFunction {
                 detail: "output arity overflowed".to_string(),
-            })?;
+            }
+        })?;
         if plan.output_columns.len() != expected_plan_outputs {
             return Err(ContractLoweringError::ArityMismatch {
                 context: "TableFunction output",
@@ -8997,7 +8996,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "canonical table owner selected a scalar result".into(),
             });
         };
-        if selected.aggregate.is_some() || result_types.len() != table_function.output_columns.len()
+        if selected.aggregate.is_some()
+            || result_types.len() + usize::from(table_function.ordinality.is_some()) != width
         {
             return Err(ContractLoweringError::InvalidTableFunction {
                 detail: "canonical table selection has inconsistent relation metadata".into(),
@@ -9091,6 +9091,33 @@ impl<'a> ContractLoweringVisitor<'a> {
                 result_ordinal: checked_ordinal("TableFunction result", result_ordinal)?,
                 value,
             });
+            output.push(value);
+        }
+        if let Some(id) = table_function.ordinality {
+            let ordinal = output.len();
+            let column = &table_function.output_columns[result_types.len()];
+            let plan_column = &plan.output_columns[ordinal];
+            let ty = ValueType::new(DataType::Int64, true);
+            if column.column_id != id
+                || plan_column.column_id != id
+                || value_type(column) != ty
+                || value_type(plan_column) != ty
+            {
+                return Err(ContractLoweringError::OutputColumnMismatch {
+                    node: "TableFunction",
+                    ordinal,
+                    detail: "ordinality must retain its own nullable BIGINT column".into(),
+                });
+            }
+            let value = self.fragment_mut().add_value(
+                ty,
+                ValueOrigin::NodeOutput {
+                    node,
+                    output_ordinal: checked_ordinal("TableFunction ordinality", ordinal)?,
+                },
+            )?;
+            insert_output_column("TableFunction", ordinal, plan_column, value, &mut columns)?;
+            outputs.push(TableFunctionOutput::Ordinality(value));
             output.push(value);
         }
         let distribution = match &child.properties.distribution {

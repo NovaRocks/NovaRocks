@@ -1201,6 +1201,11 @@ impl ContractLoweringVisitor<'_> {
                                     &self.construction_value(fragment, *input)?.ty,
                                 );
                             }
+                            TableFunctionOutput::Ordinality(output) => {
+                                if *output != value.id {
+                                    return Err(invalid("ordinality changes value identity"));
+                                }
+                            }
                             TableFunctionOutput::FunctionResult {
                                 result_ordinal,
                                 value: output,

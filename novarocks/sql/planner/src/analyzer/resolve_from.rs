@@ -1056,16 +1056,10 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         array_exprs: &[ast::Expr],
         alias: Option<RelationAlias<'_>>,
-        with_offset: bool,
+        with_ordinality: bool,
         span: novarocks_sql_parser::Span,
         outer_scope: Option<&AnalyzerScope>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        if with_offset {
-            return Err(AnalyzeError::unsupported_query_shape(
-                "UNNEST WITH OFFSET/ORDINALITY is not yet supported",
-                span,
-            ));
-        }
         if array_exprs.is_empty() {
             return Err(AnalyzeError::invalid_query_shape(
                 "UNNEST requires at least one ARRAY expression",
@@ -1079,30 +1073,7 @@ impl<'a> super::AnalyzerContext<'a> {
             ));
         };
 
-        let alias_columns = alias
-            .map(|a| {
-                a.columns
-                    .iter()
-                    .map(|c| c.value.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if !alias_columns.is_empty() && alias_columns.len() != array_exprs.len() {
-            return Err(AnalyzeError::mismatched_column_aliases(
-                format!(
-                    "UNNEST alias has {} columns but produces {} columns",
-                    alias_columns.len(),
-                    array_exprs.len()
-                ),
-                alias.map(|alias| alias.span).unwrap_or(span),
-            ));
-        }
-
-        let alias_name = alias.map(|a| a.name.value.clone());
-        let qualifier = alias_name.as_deref().unwrap_or("unnest");
         let mut args = Vec::with_capacity(array_exprs.len());
-        let mut names = Vec::with_capacity(array_exprs.len());
-        let mut scope = self.new_scope();
         for (idx, expr) in array_exprs.iter().enumerate() {
             self.check_control()?;
             let typed = self.analyze_expr(expr, outer_scope)?;
@@ -1116,13 +1087,6 @@ impl<'a> super::AnalyzerContext<'a> {
                     expr.span(),
                 ));
             }
-            names.push(alias_columns.get(idx).cloned().unwrap_or_else(|| {
-                if array_exprs.len() == 1 {
-                    "unnest".to_string()
-                } else {
-                    format!("unnest_{}", idx + 1)
-                }
-            }));
             args.push(typed);
         }
         let function_arguments = args
@@ -1155,28 +1119,52 @@ impl<'a> super::AnalyzerContext<'a> {
                 span,
             ));
         };
-        if result_columns.len() != names.len() {
-            return Err(AnalyzeError::invalid_argument(
-                "UNNEST binding result count differs from analyzed arguments",
-                span,
+        let width = result_columns.len() + usize::from(with_ordinality);
+        let aliases = alias.map(|a| a.columns).unwrap_or_default();
+        if !aliases.is_empty() && aliases.len() != width {
+            return Err(AnalyzeError::mismatched_column_aliases(
+                format!(
+                    "UNNEST alias has {} columns but produces {width} columns",
+                    aliases.len()
+                ),
+                alias.map(|alias| alias.span).unwrap_or(span),
             ));
         }
-        let mut output_columns = Vec::with_capacity(names.len());
-        for (idx, (name, value_type)) in names.into_iter().zip(result_columns.iter()).enumerate() {
+        let alias_name = alias.map(|a| a.name.value.clone());
+        let qualifier = alias_name.as_deref().unwrap_or("unnest");
+        let mut scope = self.new_scope();
+        let mut output_columns = Vec::with_capacity(width);
+        let mut ordinality = None;
+        let position = with_ordinality
+            .then(|| novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true));
+        for (idx, value_type) in result_columns.iter().chain(position.iter()).enumerate() {
             self.check_control()?;
             super::helpers::validate_value_type(value_type, self.control)?;
+            let field_name = aliases.get(idx).map(|alias| alias.value.clone());
+            let name = field_name.clone().unwrap_or_else(|| {
+                if idx == result_columns.len() {
+                    "ordinality".to_string()
+                } else if result_columns.len() == 1 {
+                    "unnest".to_string()
+                } else {
+                    format!("unnest_{}", idx + 1)
+                }
+            });
             let column_id =
                 self.alloc_column_id(Some(qualifier.to_owned()), name.clone(), value_type.clone());
+            if idx == result_columns.len() {
+                ordinality = Some(column_id);
+            }
             scope.add_analyzed_field_with_id(
                 Some(qualifier),
                 &name,
-                alias_columns.get(idx).map(String::as_str),
+                field_name.as_deref(),
                 column_id,
                 value_type.clone(),
             );
             output_columns.push(OutputColumn {
                 aliased: false,
-                field_name: alias_columns.get(idx).cloned(),
+                field_name,
                 column_id,
                 name,
                 value_type: value_type.clone(),
@@ -1185,6 +1173,7 @@ impl<'a> super::AnalyzerContext<'a> {
         }
         Ok((
             Relation::Unnest(UnnestRelation {
+                ordinality,
                 args,
                 binding: self.binding_finalizer().finish(binding, "UNNEST", span)?,
                 output_columns,

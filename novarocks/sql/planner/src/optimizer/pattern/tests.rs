@@ -140,6 +140,7 @@ fn op_kind_covers_rbo_logical_variants() {
                 ),
                 output_columns: vec![],
                 alias: None,
+                ordinality: None,
                 is_left_join: false,
             }),
             OpKind::TableFunction,

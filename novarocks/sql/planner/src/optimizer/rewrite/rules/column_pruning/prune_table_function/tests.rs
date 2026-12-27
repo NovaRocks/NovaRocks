@@ -57,6 +57,7 @@ fn prune_table_function_is_always_unchanged() {
                 is_internal: false,
             }],
             alias: None,
+            ordinality: None,
             is_left_join: false,
         }),
         vec![OptExpr::leaf(Operator::LogicalValues(ValuesOp {

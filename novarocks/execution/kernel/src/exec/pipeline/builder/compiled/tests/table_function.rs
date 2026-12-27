@@ -100,6 +100,7 @@ enum Arg {
 /// One output occurrence of the table function.
 #[derive(Clone, Copy)]
 enum Out {
+    Ordinality,
     Key,
     List(usize),
     Result(u32),
@@ -306,6 +307,18 @@ fn add_table_function(
         let output = match out {
             Out::Key => TableFunctionOutput::PassThrough(key),
             Out::List(list) => TableFunctionOutput::PassThrough(lists[*list]),
+            Out::Ordinality => {
+                let value = builder
+                    .add_value(
+                        int64(true),
+                        ValueOrigin::NodeOutput {
+                            node,
+                            output_ordinal: u32::try_from(ordinal).unwrap(),
+                        },
+                    )
+                    .unwrap();
+                TableFunctionOutput::Ordinality(value)
+            }
             Out::Result(result) => {
                 let mut ty = results[*result as usize].clone();
                 ty = ty
@@ -834,6 +847,7 @@ fn oracle(rows: &[Row], spec: &Spec) -> Vec<Vec<Option<i64>>> {
                 spec.outputs
                     .iter()
                     .map(|out| match out {
+                        Out::Ordinality => position.map(|p| i64::try_from(p + 1).unwrap()),
                         Out::Key => Some(*k),
                         Out::List(_) => panic!("integer oracle cannot inspect list columns"),
                         Out::Result(result) => position.and_then(|position| {
@@ -972,9 +986,63 @@ fn unnest_pages_cross_empty_and_partial_parents_in_input_order() {
 }
 
 #[test]
+fn ordinality_tracks_real_zip_positions_across_pages_and_restarts_per_parent() {
+    let rows = [
+        (
+            1,
+            vec![
+                Some(vec![Some(7)]),
+                Some(vec![None, Some(2), None, Some(4)]),
+            ],
+        ),
+        (1, vec![None, Some(vec![])]),
+        (1, vec![Some(vec![None]), None]),
+        (2, vec![None, None]),
+    ];
+    for left_outer in [false, true] {
+        let spec = Spec {
+            lists: 2,
+            args: vec![Arg::List(0), Arg::List(1)],
+            outputs: vec![Out::Key, Out::Result(0), Out::Result(1), Out::Ordinality],
+            left_outer,
+        };
+        for cap in [1, 2, 3, 5, 100] {
+            let chunks = run_single(&rows, &spec, false, cap);
+            assert_eq!(int64_rows(&chunks), oracle(&rows, &spec));
+        }
+    }
+}
+
+#[test]
+fn ordinality_budget_scales_with_page_width_independently_of_parent_length() {
+    for count in [19, 4097] {
+        let rows = [(7, vec![Some(vec![None; count])])];
+        for ordinal in [false, true] {
+            let mut spec = Spec::unnest(false);
+            if ordinal {
+                spec.outputs.push(Out::Ordinality);
+            }
+            let program = single_program(&rows, &spec, false).unwrap();
+            let chunks = try_run_policy(
+                &program,
+                ScanOutputPolicy {
+                    max_rows: std::num::NonZeroU32::new(128).unwrap(),
+                    soft_target_new_column_bytes: 170,
+                },
+            )
+            .unwrap();
+            let limit = if ordinal { 6 } else { 10 };
+            assert_eq!(chunks[0].len(), limit);
+            assert!(chunks.iter().all(|chunk| chunk.len() <= limit));
+            assert_eq!(int64_rows(&chunks), oracle(&rows, &spec));
+        }
+    }
+}
+
+#[test]
 fn unnest_limits_repeated_wide_outer_lists_before_gathering() {
     use arrow::array::Int64Array;
-    // Repeating this list costs 4 bytes of offsets and 128 Int64 values.
+    // Each row repeats the wide list and emits a nullable Int64 result.
     let wide: Vec<_> = (0..128).map(Some).collect();
     let rows = [(
         0,
@@ -989,7 +1057,7 @@ fn unnest_limits_repeated_wide_outer_lists_before_gathering() {
     let program = single_program(&rows, &spec, false).unwrap();
     let policy = ScanOutputPolicy {
         max_rows: std::num::NonZeroU32::new(13).unwrap(),
-        soft_target_new_column_bytes: 3 * (4 + 128 * 8),
+        soft_target_new_column_bytes: 3 * (4 + 128 * 8 + 9),
     };
     let chunks = try_run_policy(&program, policy).unwrap();
     assert_eq!(
@@ -1329,7 +1397,9 @@ fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
         driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
         operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
     };
-    let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
+    let mut spec = Spec::unnest(false);
+    spec.outputs.push(Out::Ordinality);
+    let program = single_program(&rows(), &spec, false).unwrap();
     let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let factory = TableFunctionOperatorFactory::try_new(
         program.clone(),
@@ -1371,7 +1441,11 @@ fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
     let first = calls.drive().unwrap().output.unwrap();
     assert_eq!(
         int64_rows(&[first]),
-        [10, 20, 21, 22].map(|child| vec![Some(7), Some(child)])
+        [(10, 1), (20, 1), (21, 2), (22, 3)].map(|(child, pos)| vec![
+            Some(7),
+            Some(child),
+            Some(pos)
+        ])
     );
     assert!(source.upgrade().is_some());
     drop(calls);

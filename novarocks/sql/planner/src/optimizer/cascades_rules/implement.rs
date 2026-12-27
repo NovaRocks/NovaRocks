@@ -1556,6 +1556,7 @@ impl Rule for TableFunctionToPhysical {
                 binding: op.binding.clone(),
                 output_columns: op.output_columns.clone(),
                 alias: op.alias.clone(),
+                ordinality: op.ordinality,
                 is_left_join: op.is_left_join,
             }),
             children: expr.children.clone(),

@@ -908,6 +908,17 @@ impl ChannelValidation<'_> {
                     for (ordinal, output) in output_slot_sources.iter().enumerate() {
                         work.step()?;
                         let expected = match output {
+                            TableFunctionOutputSlot::Ordinality => {
+                                let ty = self.output(node_id, ordinal)?;
+                                if ordinal + 1 != output_slot_sources.len()
+                                    || !ty.nullable()
+                                    || !novarocks_scalar_types::is_integer_value_type(ty)
+                                    || ty.data_type() != &arrow_schema::DataType::Int64
+                                {
+                                    return Err(ProgramChannelTypeError::TypeMismatch);
+                                }
+                                continue;
+                            }
                             TableFunctionOutputSlot::Outer { slot } => {
                                 self.actual_slot(*input, Role::NodeOutput, *slot)?
                             }

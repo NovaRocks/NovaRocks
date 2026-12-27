@@ -33,20 +33,17 @@ pub(super) fn prepare(
     contract: Arc<TableCallContract>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<dyn PreparedTableKernel>, KernelFailure> {
-    let channels = contract.argument_types().len();
-    let valid = channels > 0 && channels == contract.result_types().len();
-    work.step().map_err(compile_failure)?;
-    if !valid {
-        return Err(invalid(
-            "UNNEST requires one result for every List argument",
-        ));
-    }
-    for value in contract.argument_types() {
-        let list = matches!(value.data_type(), arrow_schema::DataType::List(_));
+    let mut width = 0usize;
+    for argument in contract.argument_types() {
         work.step().map_err(compile_failure)?;
-        if !list {
-            return Err(invalid("UNNEST requires canonical List channels"));
-        }
+        let fields = super::table_unnest_owner::element_columns(argument)
+            .map_err(|_| invalid("UNNEST requires canonical List channels"))?;
+        width = width
+            .checked_add(fields.len())
+            .ok_or(KernelFailure::ResourceExhausted)?;
+    }
+    if width == 0 || width != contract.result_types().len() {
+        return Err(invalid("UNNEST requires its complete projected relation"));
     }
     work.flush().map_err(compile_failure)?;
     let result: Arc<dyn PreparedTableKernel> = Arc::new(Prepared { contract });
@@ -84,6 +81,21 @@ impl PreparedTableKernel for Prepared {
         finish(work, result)
     }
 
+    fn expansion_source<'a>(
+        &self,
+        arguments: &'a [ArrayRef],
+        result: usize,
+        parent: usize,
+        position: usize,
+    ) -> Result<Option<(&'a ArrayRef, usize)>, KernelFailure> {
+        let list = as_list(
+            arguments
+                .get(result)
+                .ok_or_else(|| invalid("unknown UNNEST field"))?,
+        )?;
+        let (start, len) = list_range(list, parent)?;
+        Ok((position < len).then(|| (list.values(), start + position)))
+    }
     fn expand(
         &self,
         arguments: &[ArrayRef],

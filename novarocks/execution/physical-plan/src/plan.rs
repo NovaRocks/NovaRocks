@@ -588,12 +588,16 @@ pub enum TableFunctionOutput {
     PassThrough(ValueId),
     /// A value produced by one column of the bound relation result.
     FunctionResult { result_ordinal: u32, value: ValueId },
+    /// Parent-relative position supplied by the expansion host.
+    Ordinality(ValueId),
 }
 
 impl TableFunctionOutput {
     pub const fn value(self) -> ValueId {
         match self {
-            Self::PassThrough(value) | Self::FunctionResult { value, .. } => value,
+            Self::PassThrough(value)
+            | Self::FunctionResult { value, .. }
+            | Self::Ordinality(value) => value,
         }
     }
 }
