@@ -128,6 +128,8 @@ pub struct CatalogRequestObservation {
     pub unix_nanos: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<CatalogWireRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry: Option<Box<ExpiryCommitObservation>>,
     #[serde(flatten)]
     pub event: CatalogRequestEvent,
 }
@@ -2292,6 +2294,11 @@ fn record_catalog_request(
     recording.append(&CatalogRequestObservation {
         request_id,
         unix_nanos: entered_unix_nanos,
+        expiry: if action == Some(PublicationAction::TableCommit) {
+            observe_expiry_commit(body).map(Box::new)
+        } else {
+            None
+        },
         wire,
         event: CatalogRequestEvent::Received {
             method: parts.method.as_str().to_owned(),
@@ -2316,9 +2323,48 @@ fn record_catalog_event(state: &AppState, request_id: Option<u64>, event: Catalo
                 request_id,
                 unix_nanos: observed_unix_nanos(),
                 wire: None,
+                expiry: None,
                 event,
             });
     }
+}
+
+/// Evidence from a single marked expiry POST. Keep payloads and marker contents private.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ExpiryCommitObservation {
+    pub table_uuid: String,
+    pub main: i64,
+    pub removed_snapshots: BTreeSet<i64>,
+    pub marker_sha256: String,
+}
+
+fn observe_expiry_commit(body: &[u8]) -> Option<ExpiryCommitObservation> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    let mut removed_snapshots = BTreeSet::new();
+    let mut marker = None;
+    for update in request["updates"].as_array()? {
+        match update["action"].as_str()? {
+            "set-properties" => {
+                marker = update["updates"]["novarocks.connector.maintenance.v2"].as_str()
+            }
+            "remove-snapshots" => {
+                for id in update["snapshot-ids"].as_array()? {
+                    removed_snapshots.insert(id.as_i64()?);
+                }
+            }
+            "add-snapshot" => return None,
+            _ => {}
+        }
+    }
+    if removed_snapshots.is_empty() {
+        return None;
+    }
+    Some(ExpiryCommitObservation {
+        table_uuid: expected_table_uuid(&request)?.into(),
+        main: expected_main_requirement(&request)?.as_i64()?,
+        removed_snapshots,
+        marker_sha256: format!("{:x}", Sha256::digest(marker?)),
+    })
 }
 
 fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
@@ -2745,6 +2791,30 @@ fn forbidden_not_dispatched(message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expiry_requires_exact_main_uuid_removals_and_marker_without_exposing_its_value() {
+        let mut request = json!({"requirements":[
+            {"type":"assert-table-uuid","uuid":"t"},
+            {"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":7}
+        ],"updates":[
+            {"action":"remove-snapshots","snapshot-ids":[2,3]},
+            {"action":"set-properties","updates":{"novarocks.connector.maintenance.v2":"private-marker"}}
+        ]});
+        let observe =
+            |value: &Value| super::observe_expiry_commit(&serde_json::to_vec(value).unwrap());
+        let expiry = observe(&request).unwrap();
+        assert_eq!(expiry.table_uuid, "t");
+        assert_eq!(expiry.main, 7);
+        assert_eq!(expiry.removed_snapshots, [2, 3].into());
+        assert!(
+            !serde_json::to_string(&expiry)
+                .unwrap()
+                .contains("private-marker")
+        );
+        request["updates"][1]["updates"] = json!({});
+        assert!(observe(&request).is_none());
+    }
+
     #[test]
     fn capture_only_a_single_append_manifest_without_request_secrets() {
         let update = json!({"action":"add-snapshot","snapshot":{

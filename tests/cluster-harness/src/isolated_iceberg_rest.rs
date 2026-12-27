@@ -147,6 +147,77 @@ impl FixtureObjectStore {
         location: &str,
         body: Vec<u8>,
     ) -> Result<Option<reqwest::blocking::Response>> {
+        self.request(method, location, body, "")
+    }
+
+    /// List the direct metadata JSON children of a single private table.
+    /// Request URL-encoded keys so XML escaping cannot change their identity.
+    pub fn metadata_files(
+        &self,
+        table_location: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let location = table_location.trim_end_matches('/');
+        let (bucket, table) = location
+            .strip_prefix("s3://")
+            .and_then(|s| s.split_once('/'))
+            .context("expected a private S3 table location")?;
+        ensure!(
+            !table.is_empty()
+                && table
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | ".."))
+                && self.warehouses.iter().any(|warehouse| location
+                    .starts_with(&format!("{}/", warehouse.trim_end_matches('/')))),
+            "metadata listing requires a table within the private warehouse"
+        );
+        let prefix = format!("{table}/metadata/");
+        let bucket_uri = format!("s3://{bucket}/");
+        let mut files = std::collections::BTreeSet::new();
+        let mut continuation = String::new();
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let query = format!(
+                "{continuation}encoding-type=url&list-type=2&prefix={}",
+                encode_query_value(&prefix)
+            );
+            let xml = self
+                .request(reqwest::Method::GET, &bucket_uri, Vec::new(), &query)?
+                .context("private bucket not found")?
+                .text()?;
+            for item in xml.split("<Contents>").skip(1) {
+                let key = sts_xml_value(
+                    item.split_once("</Contents>")
+                        .context("missing end of Contents")?
+                        .0,
+                    "Key",
+                )?;
+                let key = percent_encoding::percent_decode_str(&key).decode_utf8()?;
+                if key
+                    .strip_prefix(&prefix)
+                    .is_some_and(|name| !name.contains('/') && name.ends_with(".metadata.json"))
+                {
+                    files.insert(format!("{bucket_uri}{key}"));
+                }
+            }
+            if !sts_xml_value(&xml, "IsTruncated")?.parse::<bool>()? {
+                return Ok(files);
+            }
+            let token = sts_xml_value(&xml, "NextContinuationToken")?;
+            ensure!(
+                !token.is_empty() && seen.insert(token.clone()),
+                "metadata listing did not advance"
+            );
+            continuation = format!("continuation-token={}&", encode_query_value(&token));
+        }
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        location: &str,
+        body: Vec<u8>,
+        query: &str,
+    ) -> Result<Option<reqwest::blocking::Response>> {
         let path = location
             .strip_prefix("s3://")
             .context("fixture object oracle requires s3 URI")?;
@@ -164,6 +235,9 @@ impl FixtureObjectStore {
         );
         let mut endpoint: reqwest::Url = self.endpoint.parse()?;
         endpoint.set_path(&format!("/{}", encode_object_path(path)));
+        if !query.is_empty() {
+            endpoint.set_query(Some(query));
+        }
         ensure!(
             endpoint.path().starts_with(&format!("/{bucket}/")),
             "fixture object URI escapes its owned bucket"
@@ -181,7 +255,7 @@ impl FixtureObjectStore {
             format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
         let signed = "host;x-amz-content-sha256;x-amz-date";
         let canonical = format!(
-            "{method}\n{}\n\n{headers}\n{signed}\n{payload_hash}",
+            "{method}\n{}\n{query}\n{headers}\n{signed}\n{payload_hash}",
             endpoint.path()
         );
         let scope = format!("{date}/us-east-1/s3/aws4_request");
@@ -2304,6 +2378,10 @@ fn mint_minio_sts_identity_until(
 /// The path of an object request as its signature must spell it. Callers pass
 /// either an Iceberg location (`k=1`) or the path a relay observed (`k%3D1`),
 /// so an existing escape stays as it is.
+fn encode_query_value(value: &str) -> String {
+    encode_object_path(&value.replace('%', "%25")).replace('/', "%2F")
+}
+
 fn encode_object_path(path: &str) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::with_capacity(path.len());
@@ -3105,6 +3183,77 @@ mod tests {
         for path in ["warehouse/k=a b/f.parquet", "warehouse/k%3Da%20b/f.parquet"] {
             assert_eq!(encode_object_path(path), "warehouse/k%3Da%20b/f.parquet");
         }
+    }
+
+    #[test]
+    fn private_metadata_listing_paginates_empty_pages_and_fails_closed_on_access_errors() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let store = FixtureObjectStore {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            warehouses: ["s3://owned/root".into(), "s3://other".into()],
+            identity: IsolatedS3Identity {
+                access_key_id: "test".into(),
+                secret_access_key: "secret".into(),
+            },
+            work_limit: Some(Instant::now() + Duration::from_secs(10)),
+        };
+        let server = thread::spawn(move || {
+            for (token, status, page) in [
+                (
+                    "",
+                    "200 OK",
+                    "<Contents><Key>root%2Ft%2Fmetadata%2Fa.metadata.json</Key></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>a+/=</NextContinuationToken>",
+                ),
+                (
+                    "continuation-token=a%2B%2F%3D&",
+                    "200 OK",
+                    "<IsTruncated>true</IsTruncated><NextContinuationToken>b</NextContinuationToken>",
+                ),
+                (
+                    "continuation-token=b&",
+                    "200 OK",
+                    "<Contents><Key>root/tt/metadata/x.metadata.json</Key></Contents><Contents><Key>root/t/metadata/sub/y.metadata.json</Key></Contents><Contents><Key>root/t/metadata/b.metadata.json</Key></Contents><IsTruncated>false</IsTruncated>",
+                ),
+                ("", "200 OK", "<IsTruncated>false</IsTruncated>"),
+                ("", "403 Forbidden", ""),
+            ] {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                assert_eq!(
+                    line,
+                    format!(
+                        "GET /owned/?{token}encoding-type=url&list-type=2&prefix=root%2Ft%2Fmetadata%2F HTTP/1.1\r\n"
+                    )
+                );
+                loop {
+                    line.clear();
+                    assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+                .unwrap();
+            }
+        });
+        assert!(store.metadata_files("s3://owned/root").is_err());
+        let table = "s3://owned/root/t";
+        assert_eq!(
+            store.metadata_files(table).unwrap(),
+            BTreeSet::from([
+                format!("{table}/metadata/a.metadata.json"),
+                format!("{table}/metadata/b.metadata.json")
+            ])
+        );
+        assert!(store.metadata_files(table).unwrap().is_empty());
+        assert!(store.metadata_files(table).is_err());
+        server.join().unwrap();
     }
 
     #[test]
