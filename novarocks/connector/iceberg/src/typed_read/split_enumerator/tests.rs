@@ -1514,20 +1514,35 @@ fn surviving_files_keep_shared_views_on_both_sides_until_encoding() {
     .unwrap();
     let plan = read_window(plan).unwrap();
     assert_eq!(plan.len(), 16);
+    let IcebergChangeSplit::VisibilityDifference(first) = &plan[0] else {
+        panic!("surviving file")
+    };
     for split in &plan {
         let IcebergChangeSplit::VisibilityDifference(rows) = split else {
             panic!("surviving file")
         };
         assert!(std::ptr::eq(rows.data().deletes(), rows.to_deletes()));
-        for (side, original, count) in
-            [(rows.from_deletes(), &from, 4), (rows.to_deletes(), &to, 8)]
-        {
+        for (side, shared, original, count) in [
+            (rows.from_deletes(), first.from_deletes(), &from, 4),
+            (rows.to_deletes(), first.to_deletes(), &to, 8),
+        ] {
             let IcebergSplitDeletes::Planned(view) = side else {
                 panic!("eager endpoint expansion")
             };
             assert_eq!(view.member_count(), count);
-            for (member, shared) in view.members().zip(original[0].read_file.deletes.members()) {
+            let IcebergSplitDeletes::Planned(first_view) = shared else {
+                panic!("shared endpoint was expanded")
+            };
+            // All projected views share one compact copy, without keeping
+            // the original manifest metrics alive through that copy.
+            for ((member, shared), raw) in view
+                .members()
+                .zip(first_view.members())
+                .zip(original[0].read_file.deletes.members())
+            {
                 assert!(std::sync::Arc::ptr_eq(member, shared));
+                assert_eq!(member.application(), raw.application());
+                assert!(!std::sync::Arc::ptr_eq(member, raw));
             }
         }
     }

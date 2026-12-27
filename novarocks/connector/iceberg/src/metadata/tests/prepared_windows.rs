@@ -129,69 +129,171 @@ fn original_async_change_window_reads_both_manifest_endpoints_across_a_rename() 
         ),
         "{outcome:?}"
     );
-    executor.block_on(async {
-                    connector.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
-                    let loaded = connector.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
-                    let file = written(&loaded.table, "b");
-                    let to = crate::commit::run::append_snapshot_for_test(connector.clone(), loaded.table, vec![file], "main".into(), std::collections::BTreeMap::new()).await.unwrap();
-                    connector.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
-                    let physical = connector.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
-                    let from_schema = physical.table.metadata().snapshot_by_id(from).unwrap().schema(physical.table.metadata()).unwrap();
-                    let to_schema = physical.table.metadata().snapshot_by_id(to).unwrap().schema(physical.table.metadata()).unwrap();
-                    assert_eq!(from_schema.field_by_id(1).unwrap().name, "id");
-                    assert_eq!(to_schema.field_by_id(1).unwrap().name, "renamed");
-                    assert_ne!(from_schema.schema_id(), to_schema.schema_id());
-                    let active = Arc::new(AtomicBool::new(false));
-                    let io = Arc::new(IoFixture { in_cpu: active.clone(), owned_reads: AtomicUsize::new(0), retained: Default::default(), reads: Default::default() });
-                    let phase = Arc::new(PhasePort { in_cpu: active, descriptor: connector.descriptor.clone(), incarnation: connector.incarnation, calls: AtomicUsize::new(0) });
-                    let cpu: Arc<dyn ConnectorMetadataCpuPort> = phase.clone();
-                    let request_context = context().with_io_admission(io.clone());
-                    let original = ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(request_context.deadline())));
-                    let table = prepared_source_fixture_metadata(&connector, "endpoint_window", &request_context).await;
+    let prepare = async {
+        connector
+            .runtime()
+            .control_state()
+            .invalidate_table_cache("endpoint_window", "t");
+        let loaded = connector
+            .runtime()
+            .load_table_for_request_async("endpoint_window", "t", &context())
+            .await
+            .unwrap();
+        let file = written(&loaded.table, "b");
+        let to = crate::commit::run::append_snapshot_for_test(
+            connector.clone(),
+            loaded.table,
+            vec![file],
+            "main".into(),
+            std::collections::BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+        connector
+            .runtime()
+            .control_state()
+            .invalidate_table_cache("endpoint_window", "t");
+        let physical = connector
+            .runtime()
+            .load_table_for_request_async("endpoint_window", "t", &context())
+            .await
+            .unwrap();
+        let from_schema = physical
+            .table
+            .metadata()
+            .snapshot_by_id(from)
+            .unwrap()
+            .schema(physical.table.metadata())
+            .unwrap();
+        let to_schema = physical
+            .table
+            .metadata()
+            .snapshot_by_id(to)
+            .unwrap()
+            .schema(physical.table.metadata())
+            .unwrap();
+        assert_eq!(from_schema.field_by_id(1).unwrap().name, "id");
+        assert_eq!(to_schema.field_by_id(1).unwrap().name, "renamed");
+        assert_ne!(from_schema.schema_id(), to_schema.schema_id());
+        let active = Arc::new(AtomicBool::new(false));
+        let io = Arc::new(IoFixture {
+            in_cpu: active.clone(),
+            owned_reads: AtomicUsize::new(0),
+            retained: Default::default(),
+            reads: Default::default(),
+        });
+        let phase = Arc::new(PhasePort {
+            in_cpu: active,
+            descriptor: connector.descriptor.clone(),
+            incarnation: connector.incarnation,
+            calls: AtomicUsize::new(0),
+        });
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = phase.clone();
+        let request_context = context().with_io_admission(io.clone());
+        let original = ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(
+            request_context.deadline(),
+        )));
+        let table =
+            prepared_source_fixture_metadata(&connector, "endpoint_window", &request_context).await;
 
-                    let request = prepared_source_fixture_window(&connector, &table, "endpoint_window", from, to);
-                    let read = prepared_source_fixture_control(&connector, &request_context);
-                    let metadata = read.metadata();
-                    let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
-                        "q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH,
-                    ).unwrap();
-                    // An unpolled typed borrower dispatches no work and installs
-                    // no opaque Source. The caller's original gate owns its inputs;
-                    // first poll installs Source custody before any worker/foreign poll.
-                    let mut unpolled_owner = None;
-                    let borrower = metadata.prepare_source_read(&session, &request, &cpu, &original, &mut unpolled_owner);
-                    drop(borrower);
-                    assert!(unpolled_owner.is_none());
-                    assert_eq!(phase.calls.load(Ordering::SeqCst), 0);
-                    drop(unpolled_owner);
-                    let mut owner = None;
-                    let scan = io.reads.observe(metadata.prepare_source_read(&session, &request, &cpu, &original, &mut owner)).await.unwrap();
-                    assert_eq!(scan.to_metadata().schema().field(0).name(), "renamed");
-                    owner.as_ref().unwrap().validate_owner(&LocalConnectorBindingKey { catalog_name: connector.descriptor.catalog_name.clone(), incarnation: connector.incarnation }).unwrap();
-                    assert_eq!(scan.window_facts(), Some(&ConnectorChangeWindowFacts::Difference {
-                        negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
-                        partition_impact: ConnectorChangeWindowPartitionImpact::Unpartitioned,
-                        volume: ConnectorChangeWindowVolume { source_event_rows_upper_bound: 3, source_data_file_bytes: 128 },
-                    }));
-                    let paths = io.reads.events();
-                    for id in [from,to] {
-                        let list = physical.table.metadata().snapshot_by_id(id).unwrap().manifest_list();
-                        assert_eq!(paths.iter().filter(|(event,path)| *event == "list" && path == list).count(), 1);
-                    }
-                    assert!(paths.iter().any(|(event,_)| *event == "data"));
-                    assert!(io.retained.load(Ordering::SeqCst)>0);
-                    let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(connector.descriptor.catalog_name.as_str()).unwrap());
-                    assert!(weak.upgrade().is_some());
-                    let receipt = io.reads.receipt();
-                    assert_eq!(receipt.changes.len(), 1);
-                    assert!(receipt.changes[0].ends_with("/b.parquet"));
-                    assert_eq!(receipt.endpoints, [(from, "renamed".to_string()),(to,"renamed".to_string())]);
-                    std::future::poll_fn(|cx| cpu.poll_closed(cx)).await.unwrap();
-                    drop(owner);
-                    assert!(weak.upgrade().is_none(), "the received value does not hide a runtime Source alias");
-                    assert!(io.retained.load(Ordering::SeqCst)>0);
-                    drop(scan);
-                    drop(read);
-                    assert_eq!(io.retained.load(Ordering::SeqCst), 0);
-                });
+        let request =
+            prepared_source_fixture_window(&connector, &table, "endpoint_window", from, to);
+        let read = prepared_source_fixture_control(&connector, &request_context);
+        let metadata = read.metadata();
+        let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
+            "q",
+            "u",
+            "UTC",
+            "en_US",
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
+        // An unpolled typed borrower dispatches no work and installs
+        // no opaque Source. The caller's original gate owns its inputs;
+        // first poll installs Source custody before any worker/foreign poll.
+        let mut unpolled_owner = None;
+        let borrower =
+            metadata.prepare_source_read(&session, &request, &cpu, &original, &mut unpolled_owner);
+        drop(borrower);
+        assert!(unpolled_owner.is_none());
+        assert_eq!(phase.calls.load(Ordering::SeqCst), 0);
+        drop(unpolled_owner);
+        let mut owner = None;
+        let scan = io
+            .reads
+            .observe(metadata.prepare_source_read(&session, &request, &cpu, &original, &mut owner))
+            .await
+            .unwrap();
+        assert_eq!(scan.to_metadata().schema().field(0).name(), "renamed");
+        owner
+            .as_ref()
+            .unwrap()
+            .validate_owner(&LocalConnectorBindingKey {
+                catalog_name: connector.descriptor.catalog_name.clone(),
+                incarnation: connector.incarnation,
+            })
+            .unwrap();
+        assert_eq!(
+            scan.window_facts(),
+            Some(&ConnectorChangeWindowFacts::Difference {
+                negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
+                partition_impact: ConnectorChangeWindowPartitionImpact::Unpartitioned,
+                volume: ConnectorChangeWindowVolume {
+                    source_event_rows_upper_bound: 3,
+                    source_data_file_bytes: 128
+                },
+            })
+        );
+        let paths = io.reads.events();
+        for id in [from, to] {
+            let list = physical
+                .table
+                .metadata()
+                .snapshot_by_id(id)
+                .unwrap()
+                .manifest_list();
+            assert_eq!(
+                paths
+                    .iter()
+                    .filter(|(event, path)| *event == "list" && path == list)
+                    .count(),
+                1
+            );
+        }
+        let bodies = paths
+            .iter()
+            .filter(|(event, _)| *event == "data")
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>();
+        assert_eq!(bodies.len(), 1);
+        let decoded = paths
+            .iter()
+            .filter(|(event, _)| *event == "decoded")
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>();
+        assert_eq!(bodies, decoded);
+        assert!(io.retained.load(Ordering::SeqCst) > 0);
+        let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(connector.descriptor.catalog_name.as_str()).unwrap());
+        assert!(weak.upgrade().is_some());
+        let receipt = io.reads.receipt();
+        assert_eq!(receipt.changes.len(), 1);
+        assert!(receipt.changes[0].ends_with("/b.parquet"));
+        assert_eq!(
+            receipt.endpoints,
+            [(from, "renamed".to_string()), (to, "renamed".to_string())]
+        );
+        std::future::poll_fn(|cx| cpu.poll_closed(cx))
+            .await
+            .unwrap();
+        drop(owner);
+        assert!(
+            weak.upgrade().is_none(),
+            "the received value does not hide a runtime Source alias"
+        );
+        assert!(io.retained.load(Ordering::SeqCst) > 0);
+        drop(scan);
+        drop(read);
+        assert_eq!(io.retained.load(Ordering::SeqCst), 0);
+    };
+    executor.block_on(prepare);
 }
