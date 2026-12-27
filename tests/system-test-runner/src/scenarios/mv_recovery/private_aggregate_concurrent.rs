@@ -180,7 +180,7 @@ impl Race {
         for sql in [
             format!("INSERT INTO {source_sql} VALUES ('east', 10), ('east', 20)"),
             format!(
-                "CREATE MATERIALIZED VIEW {target_sql} AS SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM {source_sql} GROUP BY region"
+                "CREATE MATERIALIZED VIEW {target_sql} GRACE PERIOD INTERVAL '0' SECOND AS SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM {source_sql} GROUP BY region"
             ),
             format!("REFRESH MATERIALIZED VIEW {target_sql}"),
         ] {
