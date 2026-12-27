@@ -215,12 +215,13 @@ fn try_rewrite_candidate(
         };
     }
 
-    if query.joins.is_some() || cand.mv.joins.is_some() {
-        return Ok(None);
-    }
-
-    // 1. Same physical base table (compare Iceberg identity, not names).
-    if !same_iceberg_table(&query.table, &cand.mv.table) {
+    if query.joins.is_some()
+        || !accepts_shape(
+            &query.table,
+            matches!(shape, MatchedShape::Spjg { .. }),
+            &cand.mv,
+        )
+    {
         return Ok(None);
     }
     let q_names = query.base_name_of();
@@ -766,23 +767,42 @@ fn try_rewrite_candidate(
     })
 }
 
+/// Necessary before either collecting candidate statistics or matching a
+/// Memo expression. A detail scan cannot recover rows from a grouped target.
+pub(crate) fn accepts_shape(
+    table: &crate::planner::table::TableDef,
+    may_aggregate: bool,
+    mv: &SpjgDescriptor,
+) -> bool {
+    mv.joins.is_none()
+        && (may_aggregate || mv.aggregate.is_none())
+        && same_iceberg_table(table, &mv.table)
+}
+
+pub(crate) fn accepts_selection(
+    source: &crate::planner::table::SqlScanSource,
+    selection: &crate::compiler::SqlMvRewriteSelectionFacts,
+) -> bool {
+    use crate::planner::table::SqlMvReadSelection;
+    let [input] = selection.publication_inputs() else {
+        return false;
+    };
+    source.mv_read_selection() == SqlMvReadSelection::Current
+        && input.matches_original_binding(source.binding)
+        && input.relation().table_fqn()
+            == format!(
+                "{}.{}.{}",
+                source.table.catalog, source.table.namespace, source.table.table
+            )
+}
+
 fn selected_candidate_marker(
     mv_name: &str,
     query: &SpjgDescriptor,
     selection: &crate::compiler::SqlMvRewriteSelectionFacts,
 ) -> Option<MvRewriteSelection> {
-    use crate::planner::table::{ScanSource, SqlMvReadSelection};
-
-    let ScanSource::Sql(source) = &query.table.source;
-    let query_fqn = format!(
-        "{}.{}.{}",
-        source.table.catalog, source.table.namespace, source.table.table
-    );
-    if source.mv_read_selection() != SqlMvReadSelection::Current
-        || selection.publication_inputs().len() != 1
-        || selection.publication_inputs()[0].relation().table_fqn() != query_fqn
-        || !selection.publication_inputs()[0].matches_original_binding(source.binding)
-    {
+    let crate::planner::table::ScanSource::Sql(source) = &query.table.source;
+    if !accepts_selection(source, selection) {
         return None;
     }
     let occurrence =

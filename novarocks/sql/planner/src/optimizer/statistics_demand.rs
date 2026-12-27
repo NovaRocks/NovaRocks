@@ -1,0 +1,190 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Necessary conditions for cost and placement choices before scalar lowering.
+//! A possible choice survives until its owner can evaluate the actual keys,
+//! effects and costs. A single implementation's cost is not a consumer.
+
+use std::collections::BTreeSet;
+
+use crate::common::JoinKind;
+use crate::planner::logical::{LogicalPlanKind as Kind, LogicalPlanNode};
+use crate::planner::physical::runtime_filter_placement::RuntimeFilterPlacementConfig;
+
+use super::cascades_rules::{
+    implement, join_commutativity, mv_rewrite, push_topn_through_join, push_topn_to_preagg,
+    sort_limit_to_top_n, split_aggregate, split_distinct_agg, split_top_n, topn_compactness,
+};
+use super::options::{
+    JoinReorderingStrategy, OptimizerOptions, OptimizerWorkerCount, SessionOptimizerSettings,
+};
+use super::rewrite::rule::LogicalRewriteRule;
+use super::rewrite::rules::{aggregate_pushdown, subquery};
+use super::rule::Rule;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reason {
+    Statement,
+    JoinOrder,
+    Distribution,
+    RuntimeFilter,
+    Apply,
+    AggregatePushdown,
+    AggregateStages,
+    Distinct,
+    TopN,
+    SharedProducer,
+    MaterializedView,
+}
+
+pub(crate) struct Choices {
+    options: OptimizerOptions,
+    filters: RuntimeFilterPlacementConfig,
+    pub(crate) mv_rewrite: bool,
+}
+
+impl Choices {
+    pub(crate) fn new(settings: &SessionOptimizerSettings, workers: OptimizerWorkerCount) -> Self {
+        let options = OptimizerOptions::from_session(settings, workers);
+        Self {
+            mv_rewrite: settings.mv_rewrite_enabled() && options.is_enabled(mv_rewrite::RULE_NAME),
+            options,
+            filters: RuntimeFilterPlacementConfig::from_session(settings),
+        }
+    }
+
+    pub(crate) fn inputs(&self, node: &LogicalPlanNode) -> BTreeSet<Reason> {
+        let mut reasons = BTreeSet::new();
+        let enabled = |name| self.options.is_enabled(name);
+        match &node.kind {
+            Kind::Join(join) => {
+                let kind = join.join_type;
+                if (enabled(join_commutativity::JoinCommutativity.name())
+                    && join_commutativity::can_commute(kind))
+                    || (self.options.join_reordering_strategy == JoinReorderingStrategy::Automatic
+                        && matches!(kind, JoinKind::Inner | JoinKind::Cross)
+                        && node.children.iter().any(may_expose_join))
+                {
+                    reasons.insert(Reason::JoinOrder);
+                }
+                if enabled(implement::JoinToHashJoin.name()) {
+                    if super::search::may_choose_distribution(
+                        kind,
+                        self.options.cost_options.join_distribution_type,
+                    ) {
+                        reasons.insert(Reason::Distribution);
+                    }
+                    if self.filters.may_place_for_join(kind) {
+                        reasons.insert(Reason::RuntimeFilter);
+                    }
+                }
+            }
+            // The final join type and keys depend on decorrelation, nullability
+            // and the expressions that survive subquery normalization.
+            Kind::Apply(apply) if enabled(subquery::join_rule(&apply.kind)) => {
+                reasons.insert(Reason::Apply);
+            }
+            Kind::Aggregate(agg) => {
+                if enabled(aggregate_pushdown::AggregatePushdownRule.name())
+                    && aggregate_pushdown::collector::may_push(agg)
+                    && node.children.iter().any(may_expose_join)
+                {
+                    reasons.insert(Reason::AggregatePushdown);
+                }
+                // The Memo suppresses the single implementation of pure
+                // deduplication whenever a staged implementation is present.
+                if !super::pure_group_dedup(agg.group_by.len(), agg.aggregates.len())
+                    && enabled(implement::AggToHashAgg.name())
+                {
+                    if enabled(split_aggregate::SplitAggregateRule.name())
+                        && !agg.aggregates.is_empty()
+                        && agg
+                            .aggregates
+                            .iter()
+                            .all(crate::agg_mergeability::may_merge)
+                    {
+                        reasons.insert(Reason::AggregateStages);
+                    }
+                    if enabled(split_distinct_agg::SplitDistinctAgg.name())
+                        && split_distinct_agg::may_split(&agg.aggregates)
+                    {
+                        reasons.insert(Reason::Distinct);
+                    }
+                }
+            }
+            Kind::Limit(limit)
+                if enabled(sort_limit_to_top_n::SortLimitToTopN.name())
+                    && enabled(implement::TopNToPhysical.name()) =>
+            {
+                if let [child] = node.children.as_slice()
+                    && let Kind::Sort(sort) = &child.kind
+                    && sort_limit_to_top_n::can_form_topn(limit.limit, sort.partition_limit)
+                    && let [input] = child.children.as_slice()
+                    && self.topn_alternative(input, limit.limit, limit.offset)
+                {
+                    reasons.insert(Reason::TopN);
+                }
+            }
+            Kind::ContentApply(_) => {
+                reasons.insert(Reason::Statement);
+            }
+            _ => {}
+        }
+        reasons
+    }
+
+    fn topn_alternative(
+        &self,
+        input: &LogicalPlanNode,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bool {
+        let enabled = |name| self.options.is_enabled(name);
+        if enabled(split_top_n::SplitTopN.name())
+            && split_top_n::split_window(limit, offset).is_some()
+        {
+            return true;
+        }
+        // An ordered LIMIT itself has no separate PhysicalLimit alternative.
+        match &input.kind {
+            Kind::Project(_) => enabled(topn_compactness::PushTopNThroughProject.name()),
+            Kind::Union(union) => {
+                union.all && enabled(topn_compactness::PushTopNThroughSetOp.name())
+            }
+            Kind::Aggregate(_) => {
+                enabled(push_topn_to_preagg::PushDownTopNToPreAgg.name())
+                    && enabled(split_aggregate::SplitAggregateRule.name())
+            }
+            Kind::Join(_) => enabled(push_topn_through_join::PushTopNThroughJoin.name()),
+            Kind::Limit(_) => enabled(topn_compactness::MergeConsecutiveTopN.name()),
+            Kind::Sort(_) => enabled(topn_compactness::RemoveRedundantSortUnderTopN.name()),
+            Kind::CTEConsume(_) => enabled(topn_compactness::PushTopNThroughProject.name()),
+            _ => false,
+        }
+    }
+}
+
+// Predicates and aliases can disappear before the structural rewrites.
+fn may_expose_join(mut input: &LogicalPlanNode) -> bool {
+    loop {
+        match &input.kind {
+            Kind::Filter(_) | Kind::Project(_) => input = input.unary_input(),
+            Kind::Apply(_) | Kind::Join(_) => return true,
+            _ => return false,
+        }
+    }
+}

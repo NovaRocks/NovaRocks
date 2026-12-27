@@ -174,10 +174,10 @@ impl CoordinatorQueryCompiler {
         if let Err(error) = install {
             return Ok(Err(error));
         }
-        let (query, statement) = match query {
+        let (query, statement, is_show) = match query {
             ReadCompilerInput::Query(query) => {
                 let statement = execution.sql_statement_input(query.clone(), true);
-                (query, statement)
+                (query, statement, false)
             }
             ReadCompilerInput::Show(show) => {
                 let prepared = connector_source
@@ -206,7 +206,7 @@ impl CoordinatorQueryCompiler {
                     }
                     None => SqlStatementInput::query_with_admitted_session(prepared.query.clone()),
                 };
-                (prepared.query, statement)
+                (prepared.query, statement, true)
             }
         };
         let pipeline_dop = match Self::pipeline_dop_domain(query_options.as_ref()) {
@@ -232,6 +232,7 @@ impl CoordinatorQueryCompiler {
             pipeline_dop,
             novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
         );
+        let request = if is_show { request.for_show() } else { request };
         drop(query);
         let encoding_control = request.control().clone();
         planning_cpu.install_catalog_qualification_source(

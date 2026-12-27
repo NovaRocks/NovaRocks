@@ -366,6 +366,16 @@ pub struct Statistics {
 impl Statistics {
     const MAX_FINITE_SIZE: f64 = 1.0e300;
 
+    /// A cost placeholder cannot tighten a semantic upper bound.
+    pub(crate) fn apply_row_bound(&mut self, bound: f64) {
+        self.output_row_count = if self.rows_known() {
+            self.output_row_count.min(bound).max(0.)
+        } else {
+            bound
+        };
+        self.grounded_rows = self.grounded_rows.limited(bound);
+    }
+
     /// False when the row count stands in for a base table count nobody reported.
     pub(crate) fn rows_known(&self) -> bool {
         self.grounded_rows != GroundedRows::MissingBase

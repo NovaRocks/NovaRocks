@@ -52,6 +52,16 @@ pub(crate) struct RuntimeFilterPlacementConfig {
 }
 
 impl RuntimeFilterPlacementConfig {
+    pub(crate) fn may_place_for_join(&self, kind: JoinKind) -> bool {
+        self.enabled
+            && [
+                PhysicalHashJoinBuildSide::Left,
+                PhysicalHashJoinBuildSide::Right,
+            ]
+            .into_iter()
+            .any(|side| rf_sides_for_join(kind, side).is_some())
+    }
+
     pub(crate) fn from_session(s: &SessionOptimizerSettings) -> Self {
         Self {
             enabled: s.global_runtime_filter_enabled()

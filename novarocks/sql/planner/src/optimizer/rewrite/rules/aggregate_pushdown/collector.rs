@@ -25,6 +25,27 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 
 use super::context::{AggregatePushDownContext, ColumnRefIdentity, PushPlan, Side};
 
+fn permits_pushdown<A, O>(
+    source: &crate::binding::AggregateArgumentSource<A, O>,
+    distinct: bool,
+) -> bool {
+    use novarocks_functions::AggregateSemantics::*;
+    let semantics = source.binding().aggregate_semantics();
+    !distinct
+        && !source.has_projected_inputs()
+        && source.order_by().is_empty()
+        && matches!(semantics, Some(Sum | Min | Max | Count))
+        && !(semantics == Some(Count) && source.arguments().is_empty())
+}
+
+pub(crate) fn may_push(aggregate: &crate::planner::logical::LogicalAggregateNode) -> bool {
+    !aggregate.group_by.is_empty()
+        && aggregate
+            .aggregates
+            .iter()
+            .all(|call| permits_pushdown(&call.source, call.distinct))
+}
+
 /// Examine the LogicalAggregateOp for entry-level rejections.
 /// Returns Some(ctx) when the aggregate is a candidate to push;
 /// returns None when an entry-level filter rejects it.
@@ -42,22 +63,7 @@ pub(crate) fn entry_safety_check(
     }
     // Per-call filters.
     for spec in &aggregate.aggregates {
-        // Distinct is SplitDistinctAgg's domain.
-        if spec.distinct || spec.source.has_projected_inputs() {
-            return None;
-        }
-        // Order-sensitive aggregate.
-        if !spec.source.order_by().is_empty() {
-            return None;
-        }
-        // These exact overloads have the corresponding pushdown/merge rewrite.
-        let binding = spec.source.binding();
-        use novarocks_functions::AggregateSemantics::*;
-        if !matches!(binding.aggregate_semantics(), Some(Sum | Min | Max | Count)) {
-            return None;
-        }
-        // COUNT(*) has no args.
-        if binding.aggregate_semantics() == Some(Count) && spec.source.arguments().is_empty() {
+        if !permits_pushdown(&spec.source, spec.distinct) {
             return None;
         }
         // Args must be bare ColumnRefs.

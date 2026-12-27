@@ -24,7 +24,6 @@
 //! functions stay `SinglePhaseOnly`. Distinct goes through `SplitDistinctAgg`.
 
 use crate::optimizer::operator::ScalarAggregateSpec;
-#[cfg(test)]
 use crate::planner::payload::AggregateCall;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +73,22 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
     )
 }
 
-#[cfg(test)]
+/// Explicit accuracy is folded in the scalar arena after completion.
+pub(crate) fn may_merge(call: &AggregateCall) -> bool {
+    aggregate_mergeability(call) == AggMergeability::TwoPhase
+        || (!call.distinct
+            && call.source.order_by().is_empty()
+            && matches!(
+                call.source.binding().aggregate_semantics(),
+                Some(
+                    novarocks_functions::AggregateSemantics::ApproximateDistinct {
+                        explicit: true,
+                        ..
+                    }
+                )
+            ))
+}
+
 pub(crate) fn aggregate_mergeability(call: &AggregateCall) -> AggMergeability {
     aggregate_mergeability_from_parts(
         call.source.binding(),

@@ -53,6 +53,7 @@ pub(crate) enum StatsSource {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StatsMissingReason {
+    NotRequested,
     NoCurrentSnapshot,
     NoDataFiles,
     ManifestMissingRowCount,

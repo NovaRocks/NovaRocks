@@ -23,6 +23,7 @@
 //! (PhysicalDistribution, PhysicalSort) when needed.
 
 mod distribution;
+pub(super) use distribution::may_choose_distribution;
 use std::collections::{HashMap, HashSet};
 
 use super::cost::{CostInput, CostOptions, compute_cost_estimate};

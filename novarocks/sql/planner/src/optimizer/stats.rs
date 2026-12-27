@@ -401,8 +401,7 @@ impl Statistics {
 fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
     child.filter = None;
     if let Some(n) = bound {
-        child.output_row_count = child.output_row_count.min(n).max(0.);
-        child.grounded_rows = child.grounded_rows.limited(n.max(0.));
+        child.apply_row_bound(n.max(0.));
     }
     child.row_count_confidence = Confidence::Estimated;
     child

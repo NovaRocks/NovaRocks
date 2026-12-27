@@ -103,6 +103,28 @@ impl DmlStatisticsSnapshot {
         Ok(self)
     }
 
+    /// A scan still owns its statistics reference when no consumer needed a
+    /// catalog observation. Keep this distinct from a failed observation.
+    pub(crate) fn from_completion(
+        entries: impl IntoIterator<Item = DmlStatisticsEvidence>,
+        unrequested: Vec<(crate::binding::SqlTableBindingId, String)>,
+    ) -> Self {
+        use crate::optimizer::stats_input::{
+            BaseTableStatistics, SqlTableStatisticsEvidence, StatsMissingReason,
+        };
+        let mut snapshot = Self::from_evidence(entries);
+        for (binding, label) in unrequested {
+            snapshot.0.insert(
+                binding,
+                SqlTableStatisticsEvidence {
+                    label,
+                    statistics: BaseTableStatistics::missing(StatsMissingReason::NotRequested),
+                },
+            );
+        }
+        snapshot
+    }
+
     pub fn from_evidence(entries: impl IntoIterator<Item = DmlStatisticsEvidence>) -> Self {
         use crate::optimizer::stats_input::{
             BaseTableStatistics, SqlTableStatisticsEvidence, StatsMissingReason,
