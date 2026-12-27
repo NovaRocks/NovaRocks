@@ -1231,12 +1231,13 @@ fn exact_set_identity_survives_hash_collisions_and_separates_applications() {
     let b = index(vec![equality("b", 1, 0, None)])
         .for_data(&data)
         .unwrap();
-    assert!(a.same_addresses_with_hasher(
-        &same_address,
-        BuildHasherDefault::<CollisionHasher>::default()
-    ));
-    assert!(!a.same_addresses_with_hasher(&b, BuildHasherDefault::<CollisionHasher>::default()));
-    assert!(!a.same_applications(&same_address));
+    let collision = BuildHasherDefault::<CollisionHasher>::default;
+    assert_eq!(
+        a.members().next().unwrap().address(),
+        same_address.members().next().unwrap().address()
+    );
+    assert!(!a.same_applications_with_hasher(&same_address, collision()));
+    assert!(!a.same_applications_with_hasher(&b, collision()));
 }
 
 #[test]

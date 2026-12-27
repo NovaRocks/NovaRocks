@@ -167,13 +167,13 @@ impl DeleteSet {
         positions && views_equal(&self.equality, &other.equality)
     }
 
-    /// Exact address-set identity, deliberately ignoring application facts.
-    /// This alone is insufficient to skip a From/To visibility difference.
-    pub fn same_addresses(&self, other: &Self) -> bool {
-        self.same_addresses_with_hasher(other, RandomState::new())
+    /// Compare addresses together with their execution interpretations.
+    /// Snapshot IDs, metrics and provenance do not change a delete application.
+    pub fn same_applications(&self, other: &Self) -> bool {
+        self.same_applications_with_hasher(other, RandomState::new())
     }
 
-    pub(crate) fn same_addresses_with_hasher<S: BuildHasher + Clone>(
+    pub(crate) fn same_applications_with_hasher<S: BuildHasher + Clone>(
         &self,
         other: &Self,
         hasher: S,
@@ -183,26 +183,8 @@ impl DeleteSet {
         }
         let mut left = HashSet::with_hasher(hasher.clone());
         let mut right = HashSet::with_hasher(hasher);
-        left.extend(self.members().map(|fact| fact.address()));
-        right.extend(other.members().map(|fact| fact.address()));
-        left == right
-    }
-
-    /// Endpoint comparison: equal addresses AND equal execution interpretations.
-    /// Domain IDs are intentionally not compared: different snapshots can have
-    /// an unchanged logical effect. Metrics/provenance cannot manufacture events.
-    pub fn same_applications(&self, other: &Self) -> bool {
-        if self.same_representation(other) {
-            return true;
-        }
-        let left = self
-            .members()
-            .map(|fact| fact.application())
-            .collect::<HashSet<_>>();
-        let right = other
-            .members()
-            .map(|fact| fact.application())
-            .collect::<HashSet<_>>();
+        left.extend(self.members().map(|fact| fact.application()));
+        right.extend(other.members().map(|fact| fact.application()));
         left == right
     }
 
