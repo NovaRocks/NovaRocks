@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0415
+  - id: ADR-0422
     scope: "Rule 6 only. Allow exact sums to update across actual frame exclusions."
-    link: "ADR-0415-advance-windows-by-row-and-frame-readiness.md"
+    link: "ADR-0422-advance-windows-by-row-and-frame-readiness.md"
 partially-supersedes:
   - id: ADR-0364
     scope: "Rule 3 and the cost of moving frames. Preserve the original call and direction. Exact window sums can retract."

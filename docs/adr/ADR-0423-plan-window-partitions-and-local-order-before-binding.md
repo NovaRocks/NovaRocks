@@ -1,5 +1,5 @@
 ---
-id: ADR-0421
+id: ADR-0423
 title: "Plan window partitions and local order before binding"
 domain: [sql-compiler, pipeline-execution]
 status: active
@@ -11,7 +11,7 @@ partially-supersedes:
     link: "ADR-0236-installed-optimization-domains-and-partition-rank-retention.md"
 date: 2026-12-27
 provenance:
-  - "discussion: 2026-12-27 ORD-3 partitioned lane execution"
+  - "discussion: 2026-12-27 partitioned lane execution"
 code-anchors:
   - "novarocks/sql/planner/src/optimizer/derive/window.rs (partition_distribution)"
   - "novarocks/sql/planner/src/planner/physical/local_window.rs (plan_local_windows)"
@@ -38,7 +38,7 @@ code-anchors:
 2. 完整分区键 P 用于分区判等。去掉常量、UNKNOWN 和相同引用的重复项得到有效分布键 E，原表达式仍按既有规则求值。多路执行沿用非空且包含于 E 的本地哈希键 H，缺失时优先选择连续窗口组共享的键。E 为空时汇到单路。单生产者按队列保序，多生产者混合后清除顺序。各队列分别通知读者，共用写入水位，终止唤醒所有相关等待者。
 3. 普通窗口可以继承 P 的实际排列、方向和 NULL 位置。完整 P 连续之后必须按组内键 O 的真实顺序读取。同伴只比较原 O。已有前缀完整则直读，部分匹配时只补排等前缀段，缺失时完整排序。可以用较长的 O 服务短组。增量排序跨段合页，有限需求下可先交付闭合段。完整排序和精确排名读尽输入，截断向上的早交提示。外层全局排序仍要求实例单流。
 4. 仅调整 [ADR-0236](ADR-0236-installed-optimization-domains-and-partition-rank-retention.md) 第 2 条。裁剪后只剩一个无序 row_number 且 E 非空时，按完整 P 保存各自的 BIGINT 计数。允许在安全的相邻过滤条件下保留正上限 K，仍执行原过滤。不能越过另一个窗口、必需错误或易变求值。带顺序的排名仍遵守第 3 条的精确签名和 [增量候选规则](ADR-0420-merge-stable-segments-and-gather-ordered-pages.md)。
-5. 每条 lane 独立推进帧、同伴和待发页。沿用[流式窗口](ADR-0415-advance-windows-by-row-and-frame-readiness.md)的错误、撤回和交付顺序。已经锁存的本地失败沿原路径报告。普通 EXPLAIN 列计划事实，ANALYZE 按原 Task、节点及算子合并真实输入行数。空实例计零，缺失与截断不能当零。均值和总体相对标准差取全体实例，零均值不报告百分比。
+5. 每条 lane 独立推进帧、同伴和待发页。沿用[流式窗口](ADR-0422-advance-windows-by-row-and-frame-readiness.md)的错误、撤回和交付顺序。已经锁存的本地失败沿原路径报告。普通 EXPLAIN 列计划事实，ANALYZE 按原 Task、节点及算子合并真实输入行数。空实例计零，缺失与截断不能当零。均值和总体相对标准差取全体实例，零均值不报告百分比。
 
 ## 接受的妥协（诚实记录）
 

@@ -1,5 +1,5 @@
 ---
-id: ADR-0415
+id: ADR-0422
 title: "Advance windows by row and frame readiness"
 domain: [sql-compiler, pipeline-execution]
 status: active
