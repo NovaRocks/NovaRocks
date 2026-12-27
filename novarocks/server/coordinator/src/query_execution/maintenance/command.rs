@@ -125,7 +125,7 @@ impl MaintenanceCommandExecutor {
 fn maintenance_target_error(
     error: crate::catalog_application::resolver::TargetResolutionError,
 ) -> CommandError {
-    crate::query::maintenance_command_error(TerminalError::from(error))
+    crate::query::maintenance_command_error(crate::table_maintenance::target_failure(error))
 }
 
 type MaintenanceStatementFuture = std::pin::Pin<

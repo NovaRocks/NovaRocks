@@ -120,6 +120,46 @@ impl Source {
     }
 }
 #[async_trait]
+impl novarocks_mv::system_tables::MaterializedViewSource for Source {
+    async fn materialized_views(
+        &self,
+        fresh: bool,
+        _definition: bool,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        _context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        self.call("inventory");
+        let mut rows = self.mvs.clone();
+        for row in &mut rows {
+            if fresh
+                && !row.unavailable
+                && keys.allows(0, &row.catalog)
+                && keys.allows(1, &row.schema)
+                && keys.allows(2, &row.name)
+            {
+                self.call("observe");
+                row.qualified_freshness = self.observed.clone()?;
+            }
+        }
+        Ok(Box::new(Inventory(rows.into_iter())))
+    }
+    async fn materialized_view_states(
+        &self,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        self.materialized_views(false, false, keys, context).await
+    }
+    async fn upstream_materialized_views(
+        &self,
+        _: &BindingDocument,
+        _: &ConnectorRequestContext,
+    ) -> Result<Vec<String>, SystemTableError> {
+        self.call("dependencies");
+        self.upstream.clone().map_err(Into::into)
+    }
+}
+#[async_trait]
 impl StatementSystemTableSource for Source {
     fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError> {
         let novarocks_connector_types::OperationIdentity::Statement(subject) =
@@ -311,42 +351,12 @@ impl StatementSystemTableSource for Source {
     fn local_view_snapshot(&self) -> &LocalViewSnapshot {
         &self.local
     }
-    async fn materialized_views(
+    async fn project_product_rows(
         &self,
-        fresh: bool,
-        _definition: bool,
-        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
-        _context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        self.call("inventory");
-        let mut rows = self.mvs.clone();
-        for row in &mut rows {
-            if fresh
-                && !row.unavailable
-                && keys.allows(0, &row.catalog)
-                && keys.allows(1, &row.schema)
-                && keys.allows(2, &row.name)
-            {
-                self.call("observe");
-                row.qualified_freshness = self.observed.clone()?;
-            }
-        }
-        Ok(Box::new(Inventory(rows.into_iter())))
-    }
-    async fn materialized_view_states(
-        &self,
-        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
-        context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        self.materialized_views(false, false, keys, context).await
-    }
-    async fn upstream_materialized_views(
-        &self,
-        _: &BindingDocument,
-        _: &ConnectorRequestContext,
-    ) -> Result<Vec<String>, SystemTableError> {
-        self.call("dependencies");
-        self.upstream.clone().map_err(Into::into)
+        request: &novarocks_query::system_tables::SystemTableRequest<'_>,
+        batches: &mut novarocks_query::system_tables::Batches<'_>,
+    ) -> Result<(), novarocks_query::system_tables::SystemTableError> {
+        novarocks_mv::system_tables::project_rows(self, request, batches).await
     }
     fn begin_snapshot(
         &self,
@@ -371,7 +381,9 @@ impl StatementSystemTableSource for Source {
             input
                 .columns
                 .iter()
-                .map(|ordinal| super::construction::copy_value(values[*ordinal]).unwrap())
+                .map(|ordinal| {
+                    novarocks_query::system_tables::copy_value(values[*ordinal]).unwrap()
+                })
                 .collect(),
         );
         Ok(RowStage::Staged)
@@ -1250,7 +1262,7 @@ async fn state_mv(
     let projection = fixture.build().unwrap();
     facts.name = projection.public_view().identity.view.to_string();
     facts.storage_schema = Some(projection.source_revision().target.namespace.to_string());
-    facts.state = Some(super::source::MaterializedViewStateFacts {
+    facts.state = Some(novarocks_mv::system_tables::MaterializedViewStateFacts {
         projection,
         manageability,
     });
@@ -1657,7 +1669,7 @@ async fn optimizer_rule_stats_lists_every_rule_before_its_first_execution() {
                 field.data_type().clone(),
                 field.is_nullable(),
             );
-            let name = super::metadata_type::MetadataTypeName(value.value_type());
+            let name = novarocks_query::system_tables::MetadataTypeName(value.value_type());
             (field.name().clone(), name.to_string())
         })
         .collect();

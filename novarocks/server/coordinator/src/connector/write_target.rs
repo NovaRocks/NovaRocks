@@ -122,7 +122,7 @@ impl ConnectorWriteTargetBinding {
                 ) {
                     return None;
                 }
-                Some(crate::connector::application::connector_write_column(
+                Some(novarocks_catalog::connector::connector_write_column(
                     &self.metadata,
                     ordinal,
                     None,

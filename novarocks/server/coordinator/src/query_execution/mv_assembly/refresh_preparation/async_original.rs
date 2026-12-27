@@ -394,8 +394,8 @@ pub(super) async fn capture_catalog_with_source_history(
         input.ports.catalog_application(),
     )
     .with_local_views(local_views)
-    .with_system_relations(input.ports.system_relations().clone())
-    .with_mv_storage_for_definition(input.ports.storage_observation_port());
+    .with_system_relations(input.ports.system_relations().clone());
+    let storage = input.ports.storage_observation_port();
     while !preparation.needs().is_empty() {
         let mut facts = Vec::with_capacity(preparation.needs().len());
         for need in preparation.needs() {
@@ -403,22 +403,23 @@ pub(super) async fn capture_catalog_with_source_history(
                 need.target(),
                 novarocks_sql::compiler::CatalogLookupTarget::Table { .. }
             ) {
-                materializer
-                    .resolve_original_relation_fact(
-                        need,
-                        input.ports.connector_control(),
-                        input.context.clone(),
-                        io,
-                        complete_sources
-                            || preparation.needs().iter().any(|candidate| {
-                                candidate.version().is_some()
-                                    && candidate.relation() == need.relation()
-                            }),
-                    )
-                    .await?
+                super::catalog_reader::resolve_original_relation_fact(
+                    &materializer,
+                    Some(storage.as_ref()),
+                    need,
+                    input.ports.connector_control(),
+                    input.context.clone(),
+                    io,
+                    complete_sources
+                        || preparation.needs().iter().any(|candidate| {
+                            candidate.version().is_some() && candidate.relation() == need.relation()
+                        }),
+                )
+                .await?
             } else {
                 match materializer
-                    .begin_original_metadata_lookup(need, input.ports.connector_control())?
+                    .begin_original_metadata_lookup(need, input.ports.connector_control())
+                    .map_err(super::catalog_reader::catalog_error)?
                 {
                     OriginalCatalogLookup::Fact(fact) => fact,
                     OriginalCatalogLookup::Metadata(lookup) => {
@@ -431,7 +432,9 @@ pub(super) async fn capture_catalog_with_source_history(
                                 lookup.resolution,
                             )
                             .await;
-                        materializer.finish_original_metadata_lookup(lookup, observed)?
+                        materializer
+                            .finish_original_metadata_lookup(lookup, observed)
+                            .map_err(super::catalog_reader::catalog_error)?
                     }
                 }
             };

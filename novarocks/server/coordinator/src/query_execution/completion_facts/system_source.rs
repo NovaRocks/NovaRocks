@@ -1231,6 +1231,84 @@ fn validate_current_mv_storage_properties(
 }
 
 #[async_trait]
+impl novarocks_mv::system_tables::MaterializedViewSource for CoordinatorSystemTableFacts {
+    async fn materialized_views(
+        &self,
+        freshness: bool,
+        definition: bool,
+        keys: &SystemTableKeyConstraint,
+        _: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        Ok(Box::new(
+            self.open_mv_inventory(
+                InventoryKind::Public {
+                    freshness,
+                    definition,
+                    states: false,
+                },
+                keys,
+            )
+            .await?,
+        ))
+    }
+
+    async fn materialized_view_states(
+        &self,
+        keys: &SystemTableKeyConstraint,
+        _: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        Ok(Box::new(
+            self.open_mv_inventory(
+                InventoryKind::Public {
+                    freshness: false,
+                    definition: false,
+                    states: true,
+                },
+                keys,
+            )
+            .await?,
+        ))
+    }
+
+    async fn mv_storage_orphans(
+        &self,
+        keys: &SystemTableKeyConstraint,
+        _: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MvStorageOrphanInventory>, SystemTableError> {
+        Ok(Box::new(
+            self.open_mv_inventory(InventoryKind::OrphanStorage, keys)
+                .await?,
+        ))
+    }
+
+    async fn upstream_materialized_views(
+        &self,
+        binding: &BindingDocument,
+        _: &ConnectorRequestContext,
+    ) -> Result<Vec<String>, SystemTableError> {
+        let source = self.self_ref.clone();
+        let namespaces = upstream_view_storage(binding)?;
+        self.install(Box::pin(async move {
+            let result = async {
+                let source = source.upgrade().ok_or_else(lake_inventory_closed)?;
+                let mut names = BTreeSet::new();
+                for ((catalog, schema), expected) in namespaces {
+                    source
+                        .upstream_names_in_namespace(&catalog, &schema, expected, &mut names)
+                        .await?;
+                }
+                Ok(names.into_iter().collect())
+            }
+            .await;
+            Response::Names(result)
+        }))?;
+        let Response::Names(result) = self.receive().await else {
+            panic!("original MV dependency response");
+        };
+        result
+    }
+}
+#[async_trait]
 impl StatementSystemTableSource for CoordinatorSystemTableFacts {
     fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError> {
         statement_access(&self.owners, &self.scope)
@@ -1565,80 +1643,12 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
     fn local_view_snapshot(&self) -> &novarocks_query::view::LocalViewSnapshot {
         &self.local_views
     }
-    async fn materialized_views(
+    async fn project_product_rows(
         &self,
-        freshness: bool,
-        definition: bool,
-        keys: &SystemTableKeyConstraint,
-        _: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        Ok(Box::new(
-            self.open_mv_inventory(
-                InventoryKind::Public {
-                    freshness,
-                    definition,
-                    states: false,
-                },
-                keys,
-            )
-            .await?,
-        ))
-    }
-
-    async fn materialized_view_states(
-        &self,
-        keys: &SystemTableKeyConstraint,
-        _: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        Ok(Box::new(
-            self.open_mv_inventory(
-                InventoryKind::Public {
-                    freshness: false,
-                    definition: false,
-                    states: true,
-                },
-                keys,
-            )
-            .await?,
-        ))
-    }
-
-    async fn mv_storage_orphans(
-        &self,
-        keys: &SystemTableKeyConstraint,
-        _: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MvStorageOrphanInventory>, SystemTableError> {
-        Ok(Box::new(
-            self.open_mv_inventory(InventoryKind::OrphanStorage, keys)
-                .await?,
-        ))
-    }
-
-    async fn upstream_materialized_views(
-        &self,
-        binding: &BindingDocument,
-        _: &ConnectorRequestContext,
-    ) -> Result<Vec<String>, SystemTableError> {
-        let source = self.self_ref.clone();
-        let namespaces = upstream_view_storage(binding)?;
-        self.install(Box::pin(async move {
-            let result = async {
-                let source = source.upgrade().ok_or_else(lake_inventory_closed)?;
-                let mut names = BTreeSet::new();
-                for ((catalog, schema), expected) in namespaces {
-                    source
-                        .upstream_names_in_namespace(&catalog, &schema, expected, &mut names)
-                        .await?;
-                }
-                Ok(names.into_iter().collect())
-            }
-            .await;
-            Response::Names(result)
-        }))?;
-        let Response::Names(result) = self.receive().await else {
-            panic!("original MV dependency response");
-        };
-        result
+        request: &novarocks_query::system_tables::SystemTableRequest<'_>,
+        batches: &mut novarocks_query::system_tables::Batches<'_>,
+    ) -> Result<(), novarocks_query::system_tables::SystemTableError> {
+        novarocks_mv::system_tables::project_rows(self, request, batches).await
     }
     fn begin_snapshot(
         &self,

@@ -66,7 +66,6 @@ pub(crate) mod table_maintenance;
 pub(crate) mod task_execution;
 pub(crate) mod topology;
 
-mod view;
 mod wake;
 mod worker_announce;
 pub(crate) mod workload_lifecycle;

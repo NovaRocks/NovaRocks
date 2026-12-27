@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub(crate) fn test_constant_policy() -> novarocks_sql::compiler::ConstantValidation {
+pub fn test_constant_policy() -> novarocks_sql::compiler::ConstantValidation {
     novarocks_constant_types::ConstantValidation::bounded(
         novarocks_constant_types::ConstantPolicy {
             max_rows: 1 << 20,

@@ -11,6 +11,7 @@ workspace = true
 test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+novarocks-value-arrays.workspace = true
 hex.workspace = true
 novarocks-attempt.workspace = true
 novarocks-expression.workspace = true

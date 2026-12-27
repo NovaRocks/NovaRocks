@@ -44,7 +44,7 @@ use novarocks_query::view::ViewService;
 use crate::mv::{CoordinatorMvProductAdapter, command as mv_command};
 use crate::statistics::application::StatisticsApplicationPort;
 use crate::statistics::command::StatisticsCommandExecutor;
-use crate::view::command::ViewCommandExecutor;
+use novarocks_query::view::command::ViewCommandExecutor;
 
 use crate::query::compiler::CoordinatorQueryCompiler;
 use novarocks_query::cpu::DispatchExecutor;
@@ -541,13 +541,15 @@ impl ViewCommandPorts {
 }
 
 pub(crate) fn view_command_executor(ports: ViewCommandPorts) -> ViewCommandExecutor {
-    ViewCommandExecutor::new(domain::ViewExecutionKernel::new(
-        ports.functions,
-        ports.connector_control,
+    ViewCommandExecutor::new(
         ports.view_service,
-        ports.constant_policy,
-        ports.sealed_functions,
-    ))
+        Arc::new(novarocks_catalog::view::CatalogViewEngine::new(
+            ports.functions,
+            ports.connector_control,
+            ports.constant_policy,
+            ports.sealed_functions,
+        )),
+    )
 }
 
 /// Leaf ports for session catalog admission.

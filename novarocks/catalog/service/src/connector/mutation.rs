@@ -75,7 +75,7 @@ pub enum MutationSendState {
 
 /// Cleanup failure accompanies the definite publication failure; it never
 /// changes the verdict or makes the mutation eligible for a replay.
-pub(crate) fn known_uncommitted_message(
+pub fn known_uncommitted_message(
     failure: impl std::fmt::Display,
     cleanup: &ExternalMutationFinalization,
 ) -> String {
@@ -108,7 +108,7 @@ pub fn execute_catalog_mutation(
 /// CREATE's command boundary retains the original Connector fact and the
 /// independent publication verdict. Legacy String callers keep their existing
 /// presentation entry below; they cannot recover a typed fact from that text.
-pub(crate) fn execute_catalog_mutation_for_command(
+pub fn execute_catalog_mutation_for_command(
     resolver: &dyn ConnectorCatalogMutationResolver,
     catalog_name: &CatalogName,
     operation: ConnectorCatalogMutationOperation,
@@ -124,7 +124,7 @@ pub(crate) fn execute_catalog_mutation_for_command(
 
 /// Executes and presents a mutation through the exact lease retained during
 /// admission and metadata guards, including its one permitted reconciliation.
-pub(crate) fn execute_catalog_mutation_with_lease(
+pub fn execute_catalog_mutation_with_lease(
     lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
@@ -167,9 +167,7 @@ fn present_catalog_mutation_result(
 }
 
 /// Keep the actual producer cause; a message never selects a command class.
-pub(crate) fn command_error_from_connector(
-    error: ConnectorError,
-) -> novarocks_query::api::CommandError {
+pub fn command_error_from_connector(error: ConnectorError) -> novarocks_query::api::CommandError {
     let cause = connector_failure_cause(error);
     let control = cause
         .downcast_ref::<novarocks_scalar_types::CompileControlError>()
@@ -286,8 +284,8 @@ impl FailureProjection for CatalogMutationCommandFailure {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn original_catalog_command_outcome(error: &CommandError) -> &ResolvedCatalogMutation {
+#[cfg(any(test, feature = "test-support"))]
+pub fn original_catalog_command_outcome(error: &CommandError) -> &ResolvedCatalogMutation {
     &error
         .failure_cause()
         .expect("catalog command failure")
@@ -298,9 +296,7 @@ pub(crate) fn original_catalog_command_outcome(error: &CommandError) -> &Resolve
 
 /// A schema admission code can only be projected from the exact original
 /// uncommitted namespace verdict, never a source or effect-unknown error.
-pub(crate) fn namespace_already_exists(
-    error: &novarocks_query::session_error::QueryServiceError,
-) -> bool {
+pub fn namespace_already_exists(error: &novarocks_query::session_error::QueryServiceError) -> bool {
     let Some(original) = error
         .failure_cause()
         .and_then(|cause| cause.downcast_ref::<CatalogMutationCommandFailure>())
@@ -316,19 +312,19 @@ pub(crate) fn namespace_already_exists(
 
 /// Project the original mutation verdict before any legacy String adapter.
 /// NoOp is an actual effect fact, not an Applied publication.
-pub(crate) fn present_catalog_mutation_command_result(
+pub fn present_catalog_mutation_command_result(
     result: ResolvedCatalogMutation,
 ) -> Result<CompletedCatalogMutation, CommandError> {
     present_command_result(result, None)
 }
 
-pub(crate) fn schema_not_empty_message(namespace: &str) -> String {
+pub fn schema_not_empty_message(namespace: &str) -> String {
     format!("Cannot drop non-empty schema '{namespace}'")
 }
 
 /// Project a definitive DROP SCHEMA rejection while retaining its original
 /// Connector diagnosis and cleanup as independent facts.
-pub(crate) fn present_drop_namespace_result(
+pub fn present_drop_namespace_result(
     namespace: &str,
     result: ResolvedCatalogMutation,
 ) -> Result<CompletedCatalogMutation, CommandError> {
@@ -505,7 +501,7 @@ pub async fn invoke_catalog_mutation_once_with_lease_async_in(
 
 /// Project the first validated outcome from the receiving retained by the
 /// caller. The caller separately verifies the Connector's actual exit.
-pub(crate) fn observed_catalog_mutation_result(
+pub fn observed_catalog_mutation_result(
     receiving: &ConnectorCatalogMutationReceiving,
     call: Result<(), ConnectorError>,
 ) -> ResolvedCatalogMutation {
@@ -532,7 +528,7 @@ pub(crate) fn observed_catalog_mutation_result(
 
 /// Run the one authoritative asynchronous observation of a validated Unknown.
 /// The original verdict survives failed, negative and unresolved observations.
-pub(crate) async fn reconcile_catalog_mutation_once_async_in(
+pub async fn reconcile_catalog_mutation_once_async_in(
     lease: &ConnectorCatalogMutationSession,
     original: &ConnectorCatalogMutationRequest,
     result: ResolvedCatalogMutation,
@@ -1261,7 +1257,7 @@ mod tests {
                 .to_string()
                 .contains("artifact cleanup failed: Internal: original cleanup failure")
         );
-        let service = crate::query::product_command_service_error(command);
+        let service = novarocks_query::command_result::product_command_service_error(command);
         assert_eq!(service.failure_cause(), Some(&cause));
         assert_eq!(
             service.execution_failure().unwrap().fact(),
@@ -1307,7 +1303,7 @@ mod tests {
                 cleanup: ExternalMutationFinalization::Complete,
             })
             .unwrap_err();
-        let service = crate::query::product_command_service_error(command);
+        let service = novarocks_query::command_result::product_command_service_error(command);
 
         let diagnostic = service.execution_failure().unwrap();
         assert_eq!(diagnostic.detail().as_str(), DETAIL);
@@ -1352,7 +1348,7 @@ mod tests {
             unknown.external_effect_disposition(),
             Some(StatementExternalEffectDisposition::CommitUnknown)
         );
-        let service = crate::query::product_command_service_error(unknown);
+        let service = novarocks_query::command_result::product_command_service_error(unknown);
         assert_eq!(
             service.external_effect_disposition(),
             Some(StatementExternalEffectDisposition::CommitUnknown)
@@ -1384,7 +1380,7 @@ mod tests {
             committed.external_effect_disposition(),
             Some(StatementExternalEffectDisposition::KnownCommitted)
         );
-        let service = crate::query::product_command_service_error(committed);
+        let service = novarocks_query::command_result::product_command_service_error(committed);
         assert_eq!(
             service.external_effect_disposition(),
             Some(StatementExternalEffectDisposition::KnownCommitted)
@@ -1522,7 +1518,7 @@ mod tests {
         ));
     }
     fn assert_original_command_reaches_product_route(error: &novarocks_query::api::CommandError) {
-        let service = crate::query::product_command_service_error(error.clone());
+        let service = novarocks_query::command_result::product_command_service_error(error.clone());
         assert_eq!(service.failure_cause(), error.failure_cause());
         assert_eq!(
             service.external_effect_disposition(),
@@ -1579,7 +1575,8 @@ mod tests {
             );
             assert_original_command_reaches_product_route(&error);
             if effect == ExternalMutationEffect::NoOp {
-                let service = crate::query::product_command_service_error(error.clone());
+                let service =
+                    novarocks_query::command_result::product_command_service_error(error.clone());
                 assert_eq!(service.external_effect_disposition(), None);
                 assert!(service.message().contains(&failure.to_string()));
                 assert!(!service.message().contains("KnownCommitted"));
@@ -1752,10 +1749,11 @@ mod tests {
             Some(StatementExternalEffectDisposition::KnownUncommitted)
         );
         // Late accumulated effects remain independent of the property descriptor.
-        let service =
-            crate::query::product_command_service_error(command.with_external_effect_disposition(
-                Some(StatementExternalEffectDisposition::KnownCommitted),
-            ));
+        let service = novarocks_query::command_result::product_command_service_error(
+            command.with_external_effect_disposition(Some(
+                StatementExternalEffectDisposition::KnownCommitted,
+            )),
+        );
         assert_eq!(service.failure_cause(), Some(&cause));
         assert_eq!(
             service.user_error().unwrap().code().as_str(),
@@ -1800,7 +1798,7 @@ mod tests {
             .unwrap_err();
             assert!(InvalidTableProperty::from_connector_error(&original).is_none());
             assert!(command.user_error().is_none());
-            let service = crate::query::product_command_service_error(command);
+            let service = novarocks_query::command_result::product_command_service_error(command);
             assert_eq!(
                 service.execution_failure().unwrap().fact(),
                 original.failure_fact()

@@ -21,7 +21,7 @@ use novarocks_scalar_types::{CharacterKind, TemporalType, ValueKind, ValueTypeRe
 use std::fmt::{self, Display, Write};
 
 /// Uses the full recursive declaration, including names and semantic children.
-pub(super) struct MetadataTypeName<'a>(pub(super) &'a ValueTypeRef);
+pub struct MetadataTypeName<'a>(pub &'a ValueTypeRef);
 
 impl Display for MetadataTypeName<'_> {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {

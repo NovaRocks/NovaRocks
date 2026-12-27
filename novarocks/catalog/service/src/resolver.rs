@@ -21,7 +21,7 @@
 //! context into the backend name and normalized catalog/namespace/table
 //! identifiers used by connector traits.
 
-use novarocks_catalog::CatalogApplicationPort;
+use crate::CatalogApplicationPort;
 use novarocks_catalog_types::naming::{resolve_catalog_namespace_name, resolve_catalog_table_name};
 use novarocks_connector_types::ConnectorName;
 use novarocks_sql::semantic::ObjectName;
@@ -55,7 +55,7 @@ impl std::error::Error for TargetResolutionError {
     }
 }
 impl TargetResolutionError {
-    pub(crate) fn into_service(self) -> novarocks_query::session_error::QueryServiceError {
+    pub fn into_service(self) -> novarocks_query::session_error::QueryServiceError {
         use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         match self {
             Self::Message(message) => {
@@ -77,15 +77,7 @@ impl From<TargetResolutionError> for novarocks_query::api::CommandError {
         }
     }
 }
-impl From<TargetResolutionError> for novarocks_table_maintenance::runtime::TerminalError {
-    fn from(error: TargetResolutionError) -> Self {
-        match error {
-            TargetResolutionError::Message(message) => Self::pre_effect_failed(message),
-            TargetResolutionError::Unsupported(error) => Self::from_original_cause(error),
-        }
-    }
-}
-pub(crate) fn require_external_target(
+pub fn require_external_target(
     catalog: &str,
     namespace: &str,
 ) -> Result<(), TargetResolutionError> {
@@ -209,13 +201,13 @@ pub fn resolve_existing_table_target(
 }
 
 #[derive(Debug)]
-pub(crate) struct NamespaceTarget {
-    pub(crate) connector_name: ConnectorName,
-    pub(crate) catalog: String,
-    pub(crate) namespace: String,
+pub struct NamespaceTarget {
+    pub connector_name: ConnectorName,
+    pub catalog: String,
+    pub namespace: String,
 }
 
-pub(crate) fn resolve_namespace_target(
+pub fn resolve_namespace_target(
     admission: &impl CatalogAdmission,
     name: &ObjectName,
     current_catalog: Option<&str>,
@@ -262,7 +254,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use novarocks_catalog::{CatalogAdmission, CatalogApplicationPort, CatalogRuntimeObservation};
+    use crate::{CatalogAdmission, CatalogApplicationPort, CatalogRuntimeObservation};
 
     struct AbsentCatalogApplication;
 

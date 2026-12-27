@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::statement_error::StatementError;
 use novarocks_connector_api::connector::DiscoveryAllocation;
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_query::statement_error::StatementError;
 use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::{
     CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime,
@@ -14,12 +14,12 @@ use std::{
 };
 
 /// Actual schema construction backing charged to this original statement.
-pub(crate) struct DiscoveryStorage {
+pub struct DiscoveryStorage {
     bytes: Mutex<ResultPayloadBytes>,
 }
 
 impl DiscoveryStorage {
-    pub(crate) fn try_new(window: &ResultWindowAlias) -> Result<Arc<Self>, StatementError> {
+    pub fn try_new(window: &ResultWindowAlias) -> Result<Arc<Self>, StatementError> {
         let layout =
             arc_layout(Layout::new::<Self>()).map_err(|_| StatementError::ArithmeticOverflow)?;
         let header =
@@ -53,7 +53,7 @@ impl DiscoveryAllocation for DiscoveryStorage {
             })
             .map_err(|error| {
                 CompileControlError::Source(SharedFailureCause::new(
-                    novarocks_query::statement_error::StatementError::from(error),
+                    crate::statement_error::StatementError::from(error),
                 ))
             })
     }
@@ -70,8 +70,7 @@ mod tests {
 
     #[test]
     fn metadata_discovery_reuses_the_original_window_through_storage_aliases() {
-        let (_control, _root, capacity, _auth) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let (_control, _root, capacity, _auth) = crate::test_support::admitted_internal_fixture();
         let window = capacity.window_alias();
         let before = window.retained_payload_bytes();
         let allocation = DiscoveryStorage::try_new(&window).unwrap();

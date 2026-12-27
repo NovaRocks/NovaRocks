@@ -15,46 +15,47 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coordinator-owned command executor for external-view statements.
+//! Execute ordinary view commands on the original statement.
 
-use crate::query_execution::kernels::ViewExecutionKernel;
+use super::{ViewEngine, ViewService};
+use crate::protocol_delivery::QuerySessionOutput as StatementResult;
+use crate::view::{ViewCommand, ViewRequestContext, ViewStatementResult};
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
-use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewStatementResult};
+use std::sync::Arc;
 
-pub(crate) enum ViewExecution {
+pub enum ViewExecution {
     Complete(Box<StatementResult>),
     /// The definition still needs its catalog facts and analysis.
-    Create(Box<novarocks_query::view::PendingViewCreation>),
-    Transfer(Box<novarocks_query::view::PreparedViewTransfer>),
+    Create(Box<crate::view::PendingViewCreation>),
+    Transfer(Box<crate::view::PreparedViewTransfer>),
 }
 
 #[derive(Clone)]
-pub(crate) struct ViewCommandExecutor {
-    kernel: ViewExecutionKernel,
+pub struct ViewCommandExecutor {
+    service: Arc<dyn ViewService>,
+    engine: Arc<dyn ViewEngine>,
 }
 
 impl ViewCommandExecutor {
-    pub(crate) fn new(kernel: ViewExecutionKernel) -> Self {
-        Self { kernel }
+    pub fn new(service: Arc<dyn ViewService>, engine: Arc<dyn ViewEngine>) -> Self {
+        Self { service, engine }
     }
 
-    pub(crate) fn execute_command(
+    pub fn execute_command(
         &self,
         command: ViewCommand<'_>,
         current_catalog: Option<&str>,
         current_database: &str,
         connector_context: &ConnectorRequestContext,
-        request: &novarocks_query::admitted_query_context::RequestContext,
-    ) -> Result<ViewExecution, novarocks_query::api::CommandError> {
+        request: &crate::admitted_query_context::RequestContext,
+    ) -> Result<ViewExecution, crate::api::CommandError> {
         let producer = matches!(&command, ViewCommand::ShowCreate { .. })
-            .then(|| crate::query::local_command_producer(request))
+            .then(|| crate::command_result::local_command_producer(request))
             .transpose()
-            .map_err(crate::query::procedure_command_error)?;
-        self.kernel
-            .view_service()
+            .map_err(crate::command_result::procedure_command_error)?;
+        self.service
             .execute_command(
-                &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
+                self.engine.as_ref(),
                 command,
                 ViewRequestContext {
                     current_catalog,
@@ -76,58 +77,49 @@ impl ViewCommandExecutor {
                     .map(|result| {
                         ViewExecution::Complete(Box::new(StatementResult::Local(result, None)))
                     })
-                    .map_err(crate::query::procedure_command_error),
+                    .map_err(crate::command_result::procedure_command_error),
             })
     }
 
-    pub(crate) fn publish_transfer(
+    pub fn publish_transfer(
         &self,
-        prepared: novarocks_query::view::PreparedViewTransfer,
+        prepared: crate::view::PreparedViewTransfer,
         source: &str,
         context: &ConnectorRequestContext,
-    ) -> Result<StatementResult, novarocks_query::api::CommandError> {
-        self.kernel.view_service().publish_transfer(
-            &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
-            prepared,
-            source,
-            context,
-        )?;
+    ) -> Result<StatementResult, crate::api::CommandError> {
+        self.service
+            .publish_transfer(self.engine.as_ref(), prepared, source, context)?;
         Ok(StatementResult::Ok)
     }
 
     /// Analyze a definition whose catalog facts the coordinator has resolved.
-    pub(crate) fn analyze_create(
+    pub fn analyze_create(
         &self,
-        pending: novarocks_query::view::PendingViewCreation,
+        pending: crate::view::PendingViewCreation,
         preparation: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
         statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
-    ) -> Result<novarocks_query::view::PreparedViewCreation, novarocks_query::api::CommandError>
-    {
-        self.kernel.view_service().analyze_create(
-            &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
+    ) -> Result<crate::view::PreparedViewCreation, crate::api::CommandError> {
+        self.service.analyze_create(
+            self.engine.as_ref(),
             pending,
             preparation,
             statement_session,
         )
     }
 
-    pub(crate) fn publish_create(
+    pub fn publish_create(
         &self,
-        prepared: novarocks_query::view::PreparedViewCreation,
+        prepared: crate::view::PreparedViewCreation,
         source: &str,
         context: &ConnectorRequestContext,
-    ) -> Result<StatementResult, novarocks_query::api::CommandError> {
-        self.kernel.view_service().publish_create(
-            &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
-            prepared,
-            source,
-            context,
-        )?;
+    ) -> Result<StatementResult, crate::api::CommandError> {
+        self.service
+            .publish_create(self.engine.as_ref(), prepared, source, context)?;
         Ok(StatementResult::Ok)
     }
 
     /// Removes view metadata when typed catalog admission drops a database.
-    pub(crate) fn drop_database(&self, catalog: &str, database: &str) -> Result<(), String> {
-        self.kernel.view_service().drop_database(catalog, database)
+    pub fn drop_database(&self, catalog: &str, database: &str) -> Result<(), String> {
+        self.service.drop_database(catalog, database)
     }
 }

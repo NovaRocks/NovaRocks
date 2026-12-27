@@ -26,6 +26,8 @@ pub mod attempt_runtime_filter_facts;
 pub mod bindings;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod completion_fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub use completion_fixture::test_constant_policy;
 pub mod connector_io;
 pub mod contract;
 pub mod credentials;

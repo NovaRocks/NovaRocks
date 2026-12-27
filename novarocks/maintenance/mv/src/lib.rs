@@ -47,6 +47,7 @@ pub mod refresh_failure;
 pub mod rewrite_index;
 pub mod service;
 pub mod session_properties;
+pub mod system_tables;
 #[cfg(test)]
 mod test_admission;
 

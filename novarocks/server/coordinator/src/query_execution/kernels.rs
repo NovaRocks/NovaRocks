@@ -330,53 +330,6 @@ impl DmlExecutionKernel {
     }
 }
 
-/// View command dependencies.
-#[derive(Clone)]
-pub struct ViewExecutionKernel {
-    constant_policy: novarocks_functions::ConstantValidation,
-    functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    connector_control: Arc<dyn ConnectorControlRegistry>,
-    view_service: Arc<dyn ViewService>,
-}
-
-impl ViewExecutionKernel {
-    pub fn new(
-        functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        connector_control: Arc<dyn ConnectorControlRegistry>,
-        view_service: Arc<dyn ViewService>,
-        constant_policy: novarocks_functions::ConstantValidation,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    ) -> Self {
-        Self {
-            constant_policy,
-            functions,
-            sealed_functions,
-            connector_control,
-            view_service,
-        }
-    }
-
-    pub(crate) fn function_catalog(&self) -> &Arc<novarocks_functions::EngineFunctionCatalog> {
-        &self.functions
-    }
-
-    pub(crate) fn sealed_functions(&self) -> &Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        &self.sealed_functions
-    }
-
-    pub(crate) fn connector_control(&self) -> &Arc<dyn ConnectorControlRegistry> {
-        &self.connector_control
-    }
-
-    pub fn view_service(&self) -> &Arc<dyn ViewService> {
-        &self.view_service
-    }
-    pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy
-    }
-}
-
 /// Table-maintenance command dependencies.
 #[derive(Clone)]
 pub struct MaintenanceExecutionKernel {

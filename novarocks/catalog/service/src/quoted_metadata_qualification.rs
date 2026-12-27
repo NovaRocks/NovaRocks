@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_catalog::{
+use crate::{
     CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogRuntimeObservation,
 };

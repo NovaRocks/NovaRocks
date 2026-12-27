@@ -16,18 +16,19 @@
 // under the License.
 
 //! Statement projections of the coordinator topology and query-control owners.
-use crate::topology::CoordinatorNodeIdentity;
+pub trait CoordinatorIdentity: Send + Sync {
+    fn node_id(&self) -> &str;
+    fn http_uri(&self) -> Option<&str>;
+}
+use crate::admitted_query_context::QueryResultCapacityBinding;
+use crate::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
+use crate::serving_admission::CoordinatorServingAdmission;
+use crate::session_control::QueryControlService;
+use crate::statement_error::StatementError;
+use crate::system_tables::{QUERY_OBSERVATION_TIME, SystemTableError, SystemTableRequest};
 use novarocks_cluster_types::NodeVersion;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_coordination::topology::CoordinatorNodeManager;
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
-use novarocks_query::serving_admission::CoordinatorServingAdmission;
-use novarocks_query::session_control::QueryControlService;
-use novarocks_query::statement_error::StatementError;
-use novarocks_query::system_tables::{
-    QUERY_OBSERVATION_TIME, SystemTableError, SystemTableRequest,
-};
 use novarocks_query_results::ResultPayloadBytes;
 use novarocks_scalar_types::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
@@ -39,11 +40,11 @@ use std::{
 };
 
 use super::construction::{array_layout, control_error};
-use super::provider::Batches;
+use super::coordinator::Batches;
 use super::source::SystemValueRef as V;
 
-pub(crate) struct CoordinatorRuntimeMetadata {
-    coordinator: Arc<CoordinatorNodeIdentity>,
+pub struct CoordinatorRuntimeMetadata {
+    coordinator: Arc<dyn CoordinatorIdentity>,
     version: NodeVersion,
     serving: CoordinatorServingAdmission,
     workers: Arc<CoordinatorNodeManager>,
@@ -51,8 +52,8 @@ pub(crate) struct CoordinatorRuntimeMetadata {
 }
 
 impl CoordinatorRuntimeMetadata {
-    pub(crate) fn new(
-        coordinator: Arc<CoordinatorNodeIdentity>,
+    pub fn new(
+        coordinator: Arc<impl CoordinatorIdentity + 'static>,
         version: NodeVersion,
         serving: CoordinatorServingAdmission,
         workers: Arc<CoordinatorNodeManager>,

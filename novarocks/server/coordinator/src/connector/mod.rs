@@ -18,20 +18,24 @@
 pub mod backend;
 pub mod data_mutation;
 pub mod metadata_maintenance;
-pub mod mutation;
+pub use novarocks_catalog::connector::mutation;
 
 pub mod write_target;
 
+#[cfg(test)]
 mod application;
+#[cfg(test)]
 pub(crate) mod schema_creation;
+#[cfg(not(test))]
+pub(crate) use novarocks_catalog::connector::schema_creation;
 
 #[cfg(test)]
 pub mod fixture;
 #[cfg(test)]
 pub mod scan_model;
 
-pub use application::{acquire_metadata_planning_pin, connector_write_default_at};
-pub(crate) use application::{
+pub use novarocks_catalog::connector::{acquire_metadata_planning_pin, connector_write_default_at};
+pub(crate) use novarocks_catalog::connector::{
     connector_write_column, connector_write_input, metadata_binding_typed,
     metadata_load_connector_table_with_planning_pin_typed, metadata_namespace_exists_async,
     metadata_read_reference_facts_with_planning_pin_async, require_current_write_authority,

@@ -16,20 +16,18 @@
 // under the License.
 
 //! Statement-owned capabilities; the registry contains none of these ports.
+use crate::statement_error::StatementError;
+use crate::system_tables::{SystemTableError, SystemTableSnapshot};
+use crate::view::LocalViewSnapshot;
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
     DiscoveryRelationKind,
 };
-use novarocks_mv::management::MvListedManageability;
-use novarocks_mv::persistence::codec::BindingDocument;
-use novarocks_query::statement_error::StatementError;
-use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
-use novarocks_query::view::LocalViewSnapshot;
 use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
-use novarocks_sql::system_table::{SystemTableDeclaration, SystemTableKeyConstraint};
+use novarocks_sql::system_table::SystemTableDeclaration;
 use std::sync::Arc;
 
 use super::construction::{array_layout, work_error};
@@ -37,7 +35,7 @@ use super::construction::{array_layout, work_error};
 /// A single batch of requested scalar facts, transferred to the original CPU
 /// creator. It is never a complete, separately materialized system-table copy.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum SystemValue {
+pub enum SystemValue {
     Null,
     Utf8(String),
     Int64(i64),
@@ -50,7 +48,7 @@ pub(crate) enum SystemValue {
     Float64Map(Vec<(f64, f64)>),
 }
 #[derive(Clone, Copy)]
-pub(crate) enum SystemValueRef<'a> {
+pub enum SystemValueRef<'a> {
     Null,
     Utf8(&'a str),
     FormattedText(&'a (dyn std::fmt::Display + Sync)),
@@ -68,10 +66,10 @@ impl<'a> From<Option<&'a str>> for SystemValueRef<'a> {
     }
 }
 impl SystemValue {
-    pub(crate) fn is_null(&self) -> bool {
+    pub fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
-    pub(crate) fn as_ref(&self) -> SystemValueRef<'_> {
+    pub fn as_ref(&self) -> SystemValueRef<'_> {
         match self {
             Self::Null => SystemValueRef::Null,
             Self::Utf8(value) => SystemValueRef::Utf8(value),
@@ -85,68 +83,26 @@ impl SystemValue {
         }
     }
 }
-pub(crate) type SystemTableRow = Vec<SystemValue>;
-pub(crate) struct MaterializedSystemTableBatch {
+pub type SystemTableRow = Vec<SystemValue>;
+pub struct MaterializedSystemTableBatch {
     pub batch: RecordBatch,
     pub storage: ValueTypeStorageLifetime,
 }
 
-#[derive(Clone)]
-pub(crate) struct MaterializedViewFacts {
-    pub catalog: String,
-    pub schema: String,
-    pub name: String,
-    pub definition: Option<String>,
-    pub target_uuid: Option<String>,
-    pub storage_catalog: Option<String>,
-    pub storage_schema: Option<String>,
-    pub storage_table: Option<String>,
-    pub comment: Option<String>,
-    pub unavailable: bool,
-    pub manageability: Option<MvListedManageability>,
-    pub qualified_freshness: Option<&'static str>,
-    pub state: Option<MaterializedViewStateFacts>,
-}
-#[derive(Clone)]
-pub(crate) struct MaterializedViewStateFacts {
-    pub projection: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
-    pub manageability: MvListedManageability,
-}
-#[async_trait]
-pub(crate) trait MaterializedViewInventory: Send {
-    async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError>;
-}
-
-pub(crate) struct MvStorageOrphanFacts {
-    pub catalog: Arc<str>,
-    pub schema: Arc<str>,
-    pub table: Arc<str>,
-    pub storage_kind: &'static str,
-    pub object_uuid: String,
-    pub owner_storage_uuid: Option<String>,
-    pub owner_storage_table: Option<Arc<str>>,
-    pub reason: &'static str,
-}
-
-#[async_trait]
-pub(crate) trait MvStorageOrphanInventory: Send {
-    async fn next(&mut self) -> Result<Option<MvStorageOrphanFacts>, SystemTableError>;
-}
-
 #[derive(Debug)]
-pub(crate) struct MetadataNames {
+pub struct MetadataNames {
     names: Vec<String>,
     _retained: Option<ResultPayloadBytes>,
 }
 
 impl MetadataNames {
-    pub(crate) fn retain_visible(&mut self, visible: &novarocks_access_control::Names) {
+    pub fn retain_visible(&mut self, visible: &novarocks_access_control::Names) {
         self.names.retain(|name| visible.contains(name));
     }
 
     /// Keep the FE copies charged while any caller borrows the listing.
     /// The provider still owns the original listing, pagination, and I/O.
-    pub(crate) fn copy<'a, I: Iterator<Item = &'a str>>(
+    pub fn copy<'a, I: Iterator<Item = &'a str>>(
         window: &ResultWindowAlias,
         context: &ConnectorRequestContext,
         candidates: impl Fn() -> I,
@@ -200,8 +156,8 @@ impl MetadataNames {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn fixture(mut names: Vec<String>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture(mut names: Vec<String>) -> Self {
         names.sort_unstable();
         names.dedup();
         Self {
@@ -228,16 +184,16 @@ impl<'a> IntoIterator for &'a MetadataNames {
     }
 }
 
-pub(crate) struct RuntimeMetadataObservation<'a> {
-    pub(crate) metadata: &'a super::runtime::CoordinatorRuntimeMetadata,
-    pub(crate) capacity: &'a novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+pub struct RuntimeMetadataObservation<'a> {
+    pub metadata: &'a super::runtime::CoordinatorRuntimeMetadata,
+    pub capacity: &'a crate::admitted_query_context::QueryResultCapacityBinding,
 }
 
 /// Implementations retain the original statement pins, I/O owner and CPU
 /// sources in their stable Source until actual close. Borrowing
 /// or cancelling a provider future does not retire those original resources.
 #[async_trait]
-pub(crate) trait StatementSystemTableSource: Send + Sync {
+pub trait StatementSystemTableSource: Send + Sync {
     fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError>;
 
     fn query_id(&self) -> Option<&str> {
@@ -294,32 +250,12 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         context: &ConnectorRequestContext,
     ) -> Result<MetadataNames, SystemTableError>;
     fn local_view_snapshot(&self) -> &LocalViewSnapshot;
-    async fn materialized_views(
+    /// The product contributes rows to this exact statement snapshot.
+    async fn project_product_rows(
         &self,
-        include_freshness: bool,
-        include_definition: bool,
-        keys: &SystemTableKeyConstraint,
-        context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError>;
-    async fn materialized_view_states(
-        &self,
-        keys: &SystemTableKeyConstraint,
-        context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError>;
-    async fn mv_storage_orphans(
-        &self,
-        _keys: &SystemTableKeyConstraint,
-        _context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MvStorageOrphanInventory>, SystemTableError> {
-        Err(SystemTableError::InvalidRequest(
-            "catalog storage inventory is unavailable".into(),
-        ))
-    }
-    async fn upstream_materialized_views(
-        &self,
-        binding: &BindingDocument,
-        context: &ConnectorRequestContext,
-    ) -> Result<Vec<String>, SystemTableError>;
+        request: &super::SystemTableRequest<'_>,
+        batches: &mut super::Batches<'_>,
+    ) -> Result<(), SystemTableError>;
     /// Begin one snapshot in the original stable CPU body; no payload is copied here.
     fn begin_snapshot(
         &self,

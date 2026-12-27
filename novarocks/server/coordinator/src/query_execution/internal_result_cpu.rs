@@ -1789,28 +1789,7 @@ async fn make_forwarder<I, O, F>(
 }
 
 #[cfg(test)]
-pub(crate) fn admitted_internal_fixture() -> (
-    novarocks_query::cancellation::deadlines::StatementService,
-    novarocks_query::test_support::AdmittedQuery,
-    novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    novarocks_query_results::QueryResults,
-) {
-    use novarocks_query::cancellation::deadlines::StatementService;
-    use novarocks_query_admission::AdmissionConfig;
-    let control =
-        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
-    let capacity = control.results.clone();
-    control.admission.open();
-    let (root, window) = control.test_window(ResultWindowClass::Internal);
-    let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-        &root.statement.clone(),
-        window.retain_alias(),
-    )
-    .unwrap();
-    drop(window);
-    (control, root, binding, capacity)
-}
-
+pub(crate) use novarocks_query::test_support::admitted_internal_fixture;
 #[cfg(test)]
 mod tests {
     // Preserve the existing synthetic payload amount within this test fixture.

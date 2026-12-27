@@ -273,3 +273,26 @@ pub fn retire_current(
 ) -> Result<(), ConnectorError> {
     host.retire_current(name).map(drop)
 }
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+pub(crate) struct ObservedCatalogAdmission {
+    pub(crate) answers: Vec<crate::CatalogAdmission>,
+    pub(crate) calls: AtomicUsize,
+}
+pub fn catalog_admissions(
+    answers: Vec<crate::CatalogAdmission>,
+) -> impl crate::CatalogApplicationPort {
+    ObservedCatalogAdmission {
+        answers,
+        calls: AtomicUsize::new(0),
+    }
+}
+impl crate::CatalogApplicationPort for ObservedCatalogAdmission {
+    fn admit_catalog(&self, _: &novarocks_connector_types::CatalogName) -> crate::CatalogAdmission {
+        let index = self.calls.fetch_add(1, Ordering::Relaxed);
+        self.answers
+            .get(index)
+            .cloned()
+            .expect("one original admission per observation phase")
+    }
+}

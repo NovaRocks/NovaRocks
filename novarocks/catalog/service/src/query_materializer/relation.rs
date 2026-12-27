@@ -1,0 +1,645 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Ordinary relation facts and their original statement memo. Connector I/O
+//! runs only on the caller's existing serialized capture path.
+
+use super::*;
+use crate::query_bindings::MemoizedQueryRelation;
+use crate::query_catalog::relation::ConnectorQueryRelationMaterialization;
+use novarocks_query::preparation::bindings::CatalogBindings;
+use novarocks_query::preparation::bindings::QueryRelationRequestKey;
+use novarocks_sql::compiler::{
+    CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, SqlCompileError,
+};
+
+fn fact_error(error: impl std::fmt::Display) -> SqlCompileError {
+    SqlCompileError::Compilation(format!("build captured relation fact: {error}"))
+}
+
+impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
+    /// The original MV reader may suspend only at its named I/O gate. The
+    /// gate prepares neutral facts; selection, schema creation, and binding
+    /// publication resume on that same reader's original CPU source.
+    pub async fn capture_original_relation(
+        &self,
+        need: &CatalogRelationNeed,
+        controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
+        io: &dyn crate::query_catalog::relation::RelationIo,
+        complete_first: bool,
+    ) -> Result<CapturedRelation, OriginalCatalogError> {
+        use crate::query_catalog::relation as projection;
+
+        if let Some(fact) = self.system_relation_fact(need) {
+            return fact
+                .map(CapturedRelation::Completed)
+                .map_err(OriginalCatalogError::Compile);
+        }
+        if !matches!(need.target(), CatalogLookupTarget::Table { .. }) {
+            return Err(contract_error(
+                "ordinary original relation capture cannot answer a metadata alias",
+            ));
+        }
+        if let Some(fact) = self.local_view_fact(need) {
+            return fact
+                .map(CapturedRelation::Completed)
+                .map_err(OriginalCatalogError::Compile);
+        }
+        if let Some(fact) = self.local_relation_fact(need) {
+            return fact
+                .map(CapturedRelation::Completed)
+                .map_err(OriginalCatalogError::Compile);
+        }
+        let relation = need.relation();
+        self.original_catalog_admission(&relation.catalog)?;
+        let key =
+            QueryRelationRequestKey::from_need(need).map_err(OriginalCatalogError::Compile)?;
+        let result = if let Some(memo) = self.cached_relation(&key) {
+            self.relation_answer_typed(need, memo)
+        } else if let Some(fact) = self.completed_numeric_snapshot(need) {
+            fact.map_err(CatalogResolutionError::from)
+        } else if let Some(fact) = self.completed_current_table(need) {
+            fact.map_err(CatalogResolutionError::from)
+        } else {
+            // The shared observation owner can project a retained view even
+            // after capture is sealed. It checks the seal before starting I/O
+            // for a missing name.
+            let observed = projection::load_statement_relation(
+                &self.bindings,
+                controls,
+                context.clone(),
+                need,
+                complete_first,
+                projection::StatementCatalogIo::Governed(io),
+            )
+            .await;
+            self.retain_relation_observation(need, key, observed)
+        };
+        let admission = self.original_catalog_admission(&relation.catalog);
+        let fact = result.map_err(OriginalCatalogError::Relation)?;
+        admission?;
+        Ok(CapturedRelation::Observed(fact))
+    }
+
+    pub fn bind_captured_storage(
+        &self,
+        storage: &novarocks_connector_types::ConnectorTableIdentity,
+    ) -> CatalogResolutionResult<Option<SqlTableBindingId>> {
+        let Some(overlay) = self.query_overlay(
+            Some(storage.catalog_name.as_str()),
+            &storage.namespace,
+            &storage.table,
+        ) else {
+            return Ok(None);
+        };
+        self.bind_for_sql(overlay.key.clone(), |id| {
+            (overlay.materialize)(id).map_err(CatalogResolutionError::failed)
+        })
+        .map(Some)
+    }
+
+    fn relation_table_for_need(
+        &self,
+        need: &CatalogRelationNeed,
+        binding: SqlTableBindingId,
+        snapshot: Option<i64>,
+    ) -> Result<ResolvedAnalyzerTable, SqlCompileError> {
+        use novarocks_sql::planning::catalog;
+        let table = self
+            .bindings
+            .binding(binding)
+            .map_err(SqlCompileError::Compilation)?
+            .resolved
+            .clone();
+        let actual = catalog::materialization_identity_facts(&table);
+        let requested = need.relation();
+        if !actual.matches(&requested.catalog, &requested.namespace, &requested.table) {
+            return Err(SqlCompileError::Compilation(
+                "captured table cannot answer another SQL identity".into(),
+            ));
+        }
+        match snapshot {
+            Some(snapshot) => catalog::project_frozen_snapshot_sql_name(table, requested, snapshot)
+                .map_err(SqlCompileError::Compilation),
+            None => Ok(table),
+        }
+    }
+
+    fn view_fact(
+        &self,
+        need: &CatalogRelationNeed,
+        definition: Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        self.complete_view_fact(CatalogRelationFact::view(need, definition).map_err(fact_error)?)
+    }
+
+    /// A published MV can answer a relation without opening its definition.
+    /// Only prepare quoted metadata names when the compiler needs the view.
+    pub fn complete_view_fact(
+        &self,
+        fact: CatalogRelationFact,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        let novarocks_sql::compiler::CatalogRelationOutcome::View(definition) = fact.outcome()
+        else {
+            return Ok(fact);
+        };
+        let Some((_, context)) = self.loader.connector_read_context() else {
+            return Ok(fact);
+        };
+        let control =
+            novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                context,
+            );
+        let candidates =
+            novarocks_sql::compiler::quoted_metadata_catalogs_for_view(definition, &control)?;
+        if candidates.is_empty() {
+            return Ok(fact);
+        }
+        let facts = self
+            .bindings
+            .observe_catalog_qualifications(&candidates, self.catalog_application)?;
+        fact.with_view_qualifications(facts).map_err(fact_error)
+    }
+
+    fn memoized_relation_fact(
+        &self,
+        need: &CatalogRelationNeed,
+        memo: MemoizedQueryRelation,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        match memo {
+            MemoizedQueryRelation::Table { binding, selection } => {
+                let table = self.relation_table_for_need(
+                    need,
+                    binding,
+                    selection.as_ref().map(|binding| binding.snapshot_id()),
+                )?;
+                match selection {
+                    Some(selection) => {
+                        CatalogRelationFact::resolved_selected(need, table, &selection)
+                    }
+                    None => CatalogRelationFact::resolved(need, table),
+                }
+                .map_err(fact_error)
+            }
+            MemoizedQueryRelation::View(view) => {
+                if view
+                    .planning_pin
+                    .binding()
+                    .descriptor()
+                    .catalog_name
+                    .as_str()
+                    != view.definition.identity.catalog
+                {
+                    return Err(SqlCompileError::Compilation(
+                        "view memo and its retained generation name another catalog".into(),
+                    ));
+                }
+                CatalogRelationFact::view(need, view.definition).map_err(fact_error)
+            }
+            MemoizedQueryRelation::SelectionRefused(fact) => {
+                fact.selection_refusal_for(need).map_err(fact_error)
+            }
+        }
+    }
+
+    fn relation_answer_typed(
+        &self,
+        need: &CatalogRelationNeed,
+        memo: CatalogResolutionResult<MemoizedQueryRelation>,
+    ) -> CatalogResolutionResult<CatalogRelationFact> {
+        match memo {
+            Ok(memo) => self.memoized_relation_fact(need, memo).map_err(Into::into),
+            Err(CatalogResolutionError::Missing { kind, reason }) => {
+                CatalogRelationFact::missing_with_kind(need, kind, reason)
+                    .map_err(fact_error)
+                    .map_err(Into::into)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn relation_answer(
+        &self,
+        need: &CatalogRelationNeed,
+        memo: CatalogResolutionResult<MemoizedQueryRelation>,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        self.relation_answer_typed(need, memo)
+            .map_err(CatalogResolutionError::into_compile)
+    }
+
+    pub async fn retained_indexed_view(
+        &self,
+        identity: &novarocks_connector_types::ConnectorViewIdentity,
+    ) -> Result<
+        Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
+        SqlCompileError,
+    > {
+        let catalog = identity.catalog_name.as_str();
+        // An index hit is only a candidate. Respect an existing binding
+        // without fixing this name for the statement on a speculative read.
+        let observation = self
+            .catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)
+            .map_err(CatalogResolutionError::into_compile)?;
+        if let Some(current) = &observation
+            && self
+                .bindings
+                .bound_catalog(&identity.catalog_name)
+                .is_some()
+        {
+            self.bindings
+                .bind_catalog(current)
+                .map_err(|error| SqlCompileError::Compilation(error.into()))?;
+        }
+        let (controls, context) = self.loader.connector_read_context().ok_or_else(|| {
+            SqlCompileError::Compilation("no connector context for MV verification".into())
+        })?;
+        let planning = crate::connector::metadata_binding_typed(controls, catalog)
+            .map_err(|error| CatalogResolutionError::from_connector(error).into_compile())?;
+        let observed = super::super::query_catalog::relation::load_statement_public_view(
+            &self.bindings,
+            &planning,
+            identity,
+            context.clone(),
+        )
+        .await
+        .map_err(CatalogResolutionError::into_compile)?;
+        self.verify_catalog_admission(catalog, observation.as_ref())
+            .map_err(CatalogResolutionError::into_compile)?;
+        Ok(observed)
+    }
+
+    pub fn retained_view(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Result<
+        Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
+        SqlCompileError,
+    > {
+        let key = QueryRelationRequestKey::from_need(need)?;
+        Ok(match self.cached_relation(&key) {
+            Some(Ok(MemoizedQueryRelation::View(view))) => Some(view),
+            _ => None,
+        })
+    }
+
+    fn cached_relation(
+        &self,
+        key: &QueryRelationRequestKey,
+    ) -> Option<CatalogResolutionResult<MemoizedQueryRelation>> {
+        self.bindings.catalog.lookup(key)
+    }
+
+    fn retain_relation_observation(
+        &self,
+        need: &CatalogRelationNeed,
+        key: QueryRelationRequestKey,
+        observed: CatalogResolutionResult<ConnectorQueryRelationMaterialization>,
+    ) -> CatalogResolutionResult<CatalogRelationFact> {
+        let memo = observed.and_then(|observed| match observed {
+            ConnectorQueryRelationMaterialization::Table {
+                materialization,
+                selection,
+            } => {
+                let relation = need.relation();
+                let key = selection.as_ref().map_or_else(
+                    || {
+                        QueryTableBindingKey::strict_base(
+                            &relation.catalog,
+                            &relation.namespace,
+                            &relation.table,
+                        )
+                    },
+                    |selection| {
+                        QueryTableBindingKey::snapshot(
+                            &relation.catalog,
+                            &relation.namespace,
+                            &relation.table,
+                            selection.snapshot_id(),
+                        )
+                    },
+                );
+                let binding = self.bind_for_sql(key, |binding| {
+                    PreparedQueryTableBinding {
+                        materialization: *materialization,
+                        catalog: relation.catalog.clone(),
+                        namespace: relation.namespace.clone(),
+                        table: relation.table.clone(),
+                        metadata_kind: None,
+                    }
+                    .create(binding)
+                })?;
+                Ok(MemoizedQueryRelation::Table { binding, selection })
+            }
+            ConnectorQueryRelationMaterialization::View(view) => {
+                Ok(MemoizedQueryRelation::View(view))
+            }
+            ConnectorQueryRelationMaterialization::SelectionRefused(fact) => {
+                Ok(MemoizedQueryRelation::SelectionRefused(Arc::from(fact)))
+            }
+        });
+        if memo
+            .as_ref()
+            .err()
+            .is_none_or(CatalogResolutionError::is_object_outcome)
+        {
+            self.bindings.catalog.remember(key, memo.clone())?;
+        }
+        self.relation_answer_typed(need, memo)
+    }
+
+    fn completed_current_table(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Option<Result<CatalogRelationFact, SqlCompileError>> {
+        if need.version().is_some() {
+            return None;
+        }
+        let relation = need.relation();
+        let key = QueryTableBindingKey::strict_base(
+            &relation.catalog,
+            &relation.namespace,
+            &relation.table,
+        );
+        let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
+            return None;
+        };
+        Some(self.memoized_relation_fact(
+            need,
+            MemoizedQueryRelation::Table {
+                binding,
+                selection: None,
+            },
+        ))
+    }
+
+    fn completed_numeric_snapshot(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Option<Result<CatalogRelationFact, SqlCompileError>> {
+        use novarocks_sql::planning::catalog::{
+            SqlTimeTravelSelection, parse_time_travel_selection,
+        };
+        let version = need.version()?;
+        let selection = match parse_time_travel_selection(version, &need.relation().fqn()) {
+            Ok(selection) => selection,
+            Err(error) => return Some(Err(error.into())),
+        };
+        let SqlTimeTravelSelection::SnapshotId(snapshot) = selection else {
+            return None;
+        };
+        let relation = need.relation();
+        let key = QueryTableBindingKey::snapshot(
+            &relation.catalog,
+            &relation.namespace,
+            &relation.table,
+            snapshot,
+        );
+        let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
+            return None;
+        };
+        Some(
+            self.relation_table_for_need(need, binding, Some(snapshot))
+                .and_then(|table| {
+                    CatalogRelationFact::resolved_captured_snapshot(need, table).map_err(fact_error)
+                }),
+        )
+    }
+
+    pub fn local_view_fact(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Option<Result<CatalogRelationFact, SqlCompileError>> {
+        let relation = need.relation();
+        if need.version().is_some()
+            || self
+                .query_overlay(
+                    Some(&relation.catalog),
+                    &relation.namespace,
+                    &relation.table,
+                )
+                .is_some()
+            || !(need.allows_local_view_shadow() || relation.catalog == "default_catalog")
+        {
+            return None;
+        }
+        let Some(snapshot) = self.local_views.as_ref() else {
+            return Some(Err(SqlCompileError::Compilation(
+                "local view snapshot is not installed for this catalog capture".into(),
+            )));
+        };
+        let local = novarocks_catalog_types::naming::TableIdentity::new(
+            "default_catalog",
+            &relation.namespace,
+            &relation.table,
+        );
+        snapshot
+            .get(&local)
+            .map(|view| self.view_fact(need, view.clone()))
+    }
+
+    fn local_relation_fact(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Option<Result<CatalogRelationFact, SqlCompileError>> {
+        let relation = need.relation();
+        let overlay = self.query_overlay(
+            Some(&relation.catalog),
+            &relation.namespace,
+            &relation.table,
+        );
+        if relation.catalog != "default_catalog" && overlay.is_none() {
+            return None;
+        }
+        if let Some(version) = need.version() {
+            let selection = match novarocks_sql::planning::catalog::parse_time_travel_selection(
+                version,
+                &relation.fqn(),
+            ) {
+                Ok(selection) => selection,
+                Err(error) => return Some(Err(error.into())),
+            };
+            // A captured source already owns this exact numeric snapshot.
+            // Keep its original binding and validate the actual selector;
+            // an overlay cannot resolve another snapshot or a named ref.
+            if let novarocks_sql::planning::catalog::SqlTimeTravelSelection::SnapshotId(snapshot) =
+                selection
+                && overlay.as_ref().is_some_and(|overlay| {
+                    overlay.key
+                        == QueryTableBindingKey::snapshot(
+                            &relation.catalog,
+                            &relation.namespace,
+                            &relation.table,
+                            snapshot,
+                        )
+                })
+            {
+                return Some(
+                    self.resolve_table_for_analysis_once(
+                        Some(&relation.catalog),
+                        &relation.namespace,
+                        &relation.table,
+                    )
+                    .map_err(CatalogResolutionError::into_compile)
+                    .and_then(|table| {
+                        CatalogRelationFact::resolved_captured_snapshot(need, table)
+                            .map_err(fact_error)
+                    }),
+                );
+            }
+            return Some(Err(
+                novarocks_sql::analyze_error::AnalyzeError::unsupported_query_shape(
+                    "historical selection is not supplied by a local or generated relation",
+                    version.span,
+                )
+                .into(),
+            ));
+        }
+        Some(catalog_fact_from(
+            need,
+            self.resolve_table_for_analysis_once(
+                Some(&relation.catalog),
+                &relation.namespace,
+                &relation.table,
+            ),
+        ))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn resolve_relation_fact(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        futures::executor::block_on(self.resolve_relation_fact_async(need))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn resolve_relation_fact_async(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        self.resolve_relation_fact_with_coverage(need, need.version().is_some(), false)
+            .await
+    }
+
+    pub async fn resolve_relation_fact_with_coverage(
+        &self,
+        need: &CatalogRelationNeed,
+        complete_first: bool,
+        defer_view: bool,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
+        let relation = need.relation();
+        if let CatalogLookupTarget::IcebergMetadata { kind } = need.target() {
+            return catalog_fact_from(
+                need,
+                self.resolve_metadata_table_async(
+                    Some(&relation.catalog),
+                    &relation.namespace,
+                    &relation.table,
+                    kind,
+                    need.quoted_metadata_binding(),
+                )
+                .await,
+            );
+        }
+        if let Some(fact) = self.local_view_fact(need) {
+            return fact;
+        }
+        if let Some(fact) = self.system_relation_fact(need) {
+            return fact;
+        }
+        if let Some(fact) = self.local_relation_fact(need) {
+            return fact;
+        }
+        let observation = match self.require_catalog_admission(&relation.catalog) {
+            Ok(observation) => observation,
+            Err(CatalogResolutionError::Missing { kind, reason }) => {
+                return CatalogRelationFact::missing_with_kind(need, kind, reason)
+                    .map_err(fact_error);
+            }
+            Err(error) => return Err(error.into_compile()),
+        };
+        let key = QueryRelationRequestKey::from_need(need)?;
+        let result = if let Some(memo) = self.cached_relation(&key) {
+            self.relation_answer(need, memo)
+        } else if let Some(fact) = self.completed_numeric_snapshot(need) {
+            fact
+        } else if let Some(fact) = self.completed_current_table(need) {
+            fact
+        } else {
+            self.bindings
+                .require_catalog_observation_allowed()
+                .map_err(SqlCompileError::Compilation)?;
+            let observed = match self.loader.connector_read_context() {
+                Some((controls, context)) => {
+                    super::super::query_catalog::relation::load_statement_relation(
+                        &self.bindings,
+                        controls,
+                        context.clone(),
+                        need,
+                        complete_first,
+                        super::super::query_catalog::relation::StatementCatalogIo::Async,
+                    )
+                    .await
+                }
+                _ => self.loader.prepare_relation_async(need).await,
+            };
+            self.retain_relation_observation(need, key, observed)
+                .map_err(CatalogResolutionError::into_compile)
+        };
+        let admission = self
+            .verify_catalog_admission(&relation.catalog, observation.as_ref())
+            .map_err(CatalogResolutionError::into_compile);
+        let fact = result?;
+        admission?;
+        if defer_view {
+            Ok(fact)
+        } else {
+            self.complete_view_fact(fact)
+        }
+    }
+}
+
+/// One relation, resolved and turned back into the answer to its own question.
+///
+/// Absence and failure are different answers, and only absence is the
+/// compiler's to interpret: a relation that is not there is a fact about the
+/// query, while a catalog that could not say is a fact about this process. The
+/// second must not be flattened into the first, or a query over a healthy table
+/// would report that the table does not exist whenever the catalog is down.
+pub fn catalog_fact_from(
+    need: &CatalogRelationNeed,
+    resolved: CatalogResolutionResult<novarocks_sql::planning::catalog::ResolvedAnalyzerTable>,
+) -> Result<CatalogRelationFact, novarocks_sql::compiler::SqlCompileError> {
+    match resolved {
+        Ok(table) => CatalogRelationFact::resolved(need, table),
+        Err(CatalogResolutionError::Missing { kind, reason }) => {
+            CatalogRelationFact::missing_with_kind(need, kind, reason)
+        }
+        Err(error @ CatalogResolutionError::Failed { .. }) => {
+            return Err(error.into_compile());
+        }
+    }
+    .map_err(|error| {
+        novarocks_sql::compiler::SqlCompileError::Compilation(format!(
+            "build catalog completion fact: {error}"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests;

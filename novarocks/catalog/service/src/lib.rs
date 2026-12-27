@@ -18,9 +18,21 @@
 //! Long-lived coordinator Catalog application state.
 //!
 //! This crate owns process-local Catalog generations and their retirement.
-//! Query-local compiler mappings and Connector execution instances belong to
-//! their respective application domains and are intentionally absent.
+//! Statement-local qualification and relation observations retain the selected
+//! generation. The query owns the scope, its lifetime and the binding identities.
 
+pub mod connector;
+pub mod query_bindings;
+pub mod query_catalog;
+pub mod query_materializer;
+mod quoted_metadata_qualification;
+
+pub mod create_table_ddl;
+mod projection;
+pub mod prune;
+pub mod resolver;
+pub mod view;
+pub use projection::{CatalogAdmissionObserver, CatalogRuntimeProjection};
 mod application;
 mod control_host;
 pub mod desired_state;

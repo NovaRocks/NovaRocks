@@ -35,3 +35,34 @@ pub use registry::{
 };
 pub use request::SystemTableRequest;
 pub use snapshot::SystemTableSnapshot;
+
+mod batch;
+mod construction;
+mod coordinator;
+mod discovery_storage;
+mod listing_access;
+mod metadata_type;
+mod pinned_catalog;
+mod runtime;
+mod source;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use batch::build_system_table_batch;
+#[cfg(any(test, feature = "test-support"))]
+pub use construction::copy_value;
+pub use construction::{RowStage, SystemTableCpuStaging, control_error};
+pub use coordinator::{
+    Batches, CoordinatorSystemTableProvider, materialized_view_states_registration,
+};
+pub use discovery_storage::DiscoveryStorage;
+pub use listing_access::ListingAccess;
+pub use pinned_catalog::PinnedCatalogListing;
+pub use runtime::{CoordinatorIdentity, CoordinatorRuntimeMetadata};
+#[cfg(any(test, feature = "test-support"))]
+pub use source::{MaterializedSystemTableBatch, SystemTableRow, SystemValue};
+pub use source::{
+    MetadataNames, RuntimeMetadataObservation, StatementSystemTableSource, SystemValueRef,
+};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use metadata_type::MetadataTypeName;

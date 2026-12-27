@@ -61,6 +61,15 @@ impl CoordinatorNodeIdentity {
     }
 }
 
+impl novarocks_query::system_tables::CoordinatorIdentity for CoordinatorNodeIdentity {
+    fn node_id(&self) -> &str {
+        self.node_id()
+    }
+    fn http_uri(&self) -> Option<&str> {
+        self.http_uri()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WorkerManagementSnapshot {
     pub(crate) workers: Vec<WorkerTopologyRow>,

@@ -462,10 +462,7 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
             .access
             .bindings()
             .catalog
-            .relations
-            .lock()
-            .unwrap()
-            .insert(key.clone(), Err(error.into()));
+            .set_test_failure(key.clone(), Some(error.into()));
     };
     for failure in [
         SqlCompileError::Analyze(AnalyzeError::permission_denied(
@@ -512,10 +509,7 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
         .access
         .bindings()
         .catalog
-        .relations
-        .lock()
-        .unwrap()
-        .remove(&key);
+        .set_test_failure(key, None);
     let row = inventory_row(&source, connector.view_name(), true, false)
         .await
         .unwrap();

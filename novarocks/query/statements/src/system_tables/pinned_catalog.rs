@@ -17,6 +17,7 @@
 
 //! Typed catalog listings fenced by one statement-selected generation.
 use super::MetadataNames;
+use crate::system_tables::SystemTableError;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
     ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorMetadataCpuPort,
@@ -28,24 +29,22 @@ use novarocks_connector_types::ConnectorViewIdentity;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorNamespaceIdentity, ConnectorTableIdentity,
 };
-use novarocks_query::system_tables::SystemTableError;
 use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
-pub(crate) struct PinnedCatalogListing {
+pub struct PinnedCatalogListing {
     pin: ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
 }
 impl PinnedCatalogListing {
-    pub(crate) fn new(
+    pub fn new(
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
-        let context =
-            novarocks_query::preparation::request::context_for_planning_pin_typed(&pin, context)?;
+        let context = crate::preparation::request::context_for_planning_pin_typed(&pin, context)?;
         Ok(Self { pin, context })
     }
-    pub(crate) fn pin(&self) -> &ConnectorControlPlanningPin {
+    pub fn pin(&self) -> &ConnectorControlPlanningPin {
         &self.pin
     }
     fn namespace(&self, name: &str) -> ConnectorNamespaceIdentity {
@@ -54,7 +53,7 @@ impl PinnedCatalogListing {
             namespace: name.into(),
         }
     }
-    pub(crate) async fn schema_names(
+    pub async fn schema_names(
         &self,
         window: &ResultWindowAlias,
     ) -> Result<MetadataNames, SystemTableError> {
@@ -85,7 +84,7 @@ impl PinnedCatalogListing {
                 .map(|namespace| namespace.namespace.as_ref())
         })
     }
-    pub(crate) async fn schema_exists(&self, schema: &str) -> Result<bool, ConnectorError> {
+    pub async fn schema_exists(&self, schema: &str) -> Result<bool, ConnectorError> {
         self.pin
             .binding()
             .metadata()
@@ -95,7 +94,7 @@ impl PinnedCatalogListing {
             })
             .await
     }
-    pub(crate) async fn table_names(
+    pub async fn table_names(
         &self,
         schema: &str,
         window: &ResultWindowAlias,
@@ -124,18 +123,18 @@ impl PinnedCatalogListing {
             tables.iter().map(|table| table.table.as_ref())
         })
     }
-    pub(crate) fn supports_discovery(&self) -> bool {
+    pub fn supports_discovery(&self) -> bool {
         self.pin.binding().metadata().supports_table_discovery()
     }
 
-    pub(crate) fn can_probe_discovery_name(&self, name: &str) -> bool {
+    pub fn can_probe_discovery_name(&self, name: &str) -> bool {
         let metadata = self.pin.binding().metadata();
         !metadata.supports_table_discovery() || metadata.can_probe_discovery_name(name)
     }
 
     /// Observe a requested object under the same pin used for discovery.
     /// A previously listed object stays in that domain if it disappears.
-    pub(crate) async fn discover_relation(
+    pub async fn discover_relation(
         &self,
         schema: &str,
         name: &str,
@@ -222,7 +221,7 @@ impl PinnedCatalogListing {
         Ok(Some(observed))
     }
 
-    pub(crate) async fn view_names(
+    pub async fn view_names(
         &self,
         schema: &str,
         cpu: Arc<dyn ConnectorMetadataCpuPort>,

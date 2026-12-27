@@ -1857,3 +1857,49 @@ mod source_receiving_transition_tests {
         assert!(retired.lock().unwrap().as_ref().unwrap().is_empty());
     }
 }
+
+#[async_trait::async_trait]
+impl novarocks_catalog::query_catalog::relation::RelationIo for MvRefreshPreparationIo {
+    async fn metadata(
+        &self,
+        planning_pin: &ConnectorControlPlanningPin,
+        context: ConnectorRequestContext,
+        namespace: &str,
+        table: &str,
+        resolution: ConnectorTableResolution,
+    ) -> Result<ConnectorTableMetadata, ConnectorError> {
+        Self::metadata(self, planning_pin, context, namespace, table, resolution).await
+    }
+    async fn source_table_metadata(
+        &self,
+        planning_pin: &ConnectorControlPlanningPin,
+        context: ConnectorRequestContext,
+        namespace: &str,
+        table: &str,
+    ) -> Result<ConnectorTableMetadata, ConnectorError> {
+        Self::source_table_metadata(self, planning_pin, context, namespace, table).await
+    }
+    async fn current_view(
+        &self,
+        planning_pin: &ConnectorControlPlanningPin,
+        request: novarocks_connector_api::connector::ConnectorViewRequest,
+    ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, ConnectorError> {
+        Self::current_view(self, planning_pin, request).await
+    }
+    async fn view_metadata(
+        &self,
+        planning_pin: &ConnectorControlPlanningPin,
+        identity: ConnectorTableIdentity,
+        context: ConnectorRequestContext,
+    ) -> Result<novarocks_connector_types::ConnectorViewMetadataValue, ConnectorError> {
+        Self::view_metadata(self, planning_pin, identity, context).await
+    }
+    async fn complete_table_observation(
+        &self,
+        planning_pin: &ConnectorControlPlanningPin,
+        original: &ConnectorTableMetadata,
+        context: ConnectorRequestContext,
+    ) -> Result<ConnectorTablePreparation, ConnectorError> {
+        Self::complete_table_observation(self, planning_pin, original, context).await
+    }
+}

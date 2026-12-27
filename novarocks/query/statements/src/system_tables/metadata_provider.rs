@@ -18,6 +18,7 @@
 use super::{Batches, CoordinatorSystemTableProvider, SystemTableBinding};
 use crate::system_tables::metadata_type::{JdbcColumnType, MetadataTypeName};
 use crate::system_tables::source::SystemValueRef as V;
+use crate::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_access_control::{Columns, TableName};
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_connector_api::connector::{
@@ -25,7 +26,6 @@ use novarocks_connector_api::connector::{
     DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsUnavailable,
     DiscoveryViewDomainUnavailable,
 };
-use novarocks_query::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_sql::system_table::SystemTableKeyValues;
 
 #[derive(Clone, Copy, Eq, PartialEq)]

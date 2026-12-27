@@ -19,6 +19,7 @@
 //! and retained Arrow node is funded before allocation, including List children.
 use super::construction::{array_layout, control_error, layout_error, validate_value};
 use super::source::{SystemTableRow, SystemValue};
+use crate::system_tables::SystemTableError;
 use arrow::array::{
     ArrayRef, BooleanArray, FixedSizeBinaryArray, Float64Array, Int64Array, ListArray, MapArray,
     StringArray, StringViewArray, StructArray, TimestampMillisecondArray, TimestampNanosecondArray,
@@ -30,7 +31,6 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_functions::selected_copy::{
     CopyConstructionError, preflight_arrow_node_structure_construction,
 };
-use novarocks_query::system_tables::SystemTableError;
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
@@ -231,7 +231,7 @@ fn view_strings<'a>(
         .map_err(failure)
 }
 
-pub(crate) fn build_system_table_batch(
+pub fn build_system_table_batch(
     declaration: &SystemTableDeclaration,
     required_columns: &[usize],
     rows: &[SystemTableRow],
@@ -370,7 +370,7 @@ pub(crate) fn build_system_table_batch(
             }
             DataType::FixedSizeBinary(14)
                 if declared.value_type.value_type().temporal()
-                    == Some(novarocks_query::system_tables::QUERY_OBSERVATION_TIME) =>
+                    == Some(crate::system_tables::QUERY_OBSERVATION_TIME) =>
             {
                 let payload_len = rows.len().checked_mul(14).ok_or_else(exhausted)?;
                 request(creation, array_layout::<u8>(payload_len)?)?;

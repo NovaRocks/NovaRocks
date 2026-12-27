@@ -10,6 +10,7 @@ workspace = true
 [features]
 
 [dependencies]
+async-trait.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-functions.workspace = true

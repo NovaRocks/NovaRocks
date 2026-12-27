@@ -22,6 +22,7 @@ use novarocks_query::view::{QueryViewService, ViewService};
 use novarocks_sql::compiler::{
     CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl,
 };
+use novarocks_sql::system_table::SystemTableLookupError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 struct NoTableLoader;
 impl QueryTableBindingLoader for NoTableLoader {

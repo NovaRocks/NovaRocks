@@ -1544,8 +1544,10 @@ impl CoordinatorQuerySession {
                 .await
                 .map_err(|error| product_command_error(error.into_command_error()))?;
                 let pending = match result {
-                    crate::view::command::ViewExecution::Complete(output) => return Ok(*output),
-                    crate::view::command::ViewExecution::Transfer(prepared) => {
+                    novarocks_query::view::command::ViewExecution::Complete(output) => {
+                        return Ok(*output);
+                    }
+                    novarocks_query::view::command::ViewExecution::Transfer(prepared) => {
                         use novarocks_access_control::{CatalogAction, TableName};
                         let target = &prepared.target;
                         crate::query_execution::completion_facts::wait_for_access(
@@ -1580,7 +1582,7 @@ impl CoordinatorQuerySession {
                         .await
                         .map_err(product_command_error);
                     }
-                    crate::view::command::ViewExecution::Create(pending) => pending,
+                    novarocks_query::view::command::ViewExecution::Create(pending) => pending,
                 };
                 // Catalog lookups wait on the statement's own runtime, so a
                 // blocking worker is held only for the analysis itself.

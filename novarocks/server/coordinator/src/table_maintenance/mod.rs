@@ -19,6 +19,15 @@
 //!
 //! Statement-owned table maintenance and its shared target gate.
 
+pub(crate) fn target_failure(
+    error: novarocks_catalog::resolver::TargetResolutionError,
+) -> TerminalError {
+    use novarocks_catalog::resolver::TargetResolutionError;
+    match error {
+        TargetResolutionError::Message(message) => TerminalError::pre_effect_failed(message),
+        TargetResolutionError::Unsupported(error) => TerminalError::from_original_cause(error),
+    }
+}
 use novarocks_table_maintenance::product::TableMaintenanceProduct;
 use novarocks_table_maintenance::runtime::TerminalError;
 use novarocks_table_maintenance::{
@@ -87,7 +96,9 @@ impl TableMaintenanceService for CoordinatorTableMaintenanceService {
         context: MaintenanceRequestContext<'_>,
     ) -> Result<MaintenanceStatementResult, TerminalError> {
         let ParsedMaintenanceStatement { name_parts, action } = statement;
-        let target = engine.resolve_target(&name_parts, context)?;
+        let target = engine
+            .resolve_target(&name_parts, context)
+            .map_err(target_failure)?;
         let request = action.into_request(target);
         let outcome = self
             .product

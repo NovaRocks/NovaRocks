@@ -24,7 +24,7 @@ use novarocks_sql::compiler::{
 };
 use novarocks_sql::system_table::{SystemTableBinding, SystemTableLookupError};
 
-impl CatalogServiceMaterializer<'_> {
+impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
     pub(super) fn system_relation_fact(
         &self,
         need: &CatalogRelationNeed,
@@ -75,6 +75,3 @@ impl CatalogServiceMaterializer<'_> {
         })())
     }
 }
-
-#[cfg(test)]
-mod tests;

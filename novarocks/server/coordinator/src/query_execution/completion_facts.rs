@@ -80,7 +80,7 @@ use crate::query_execution::connector_read_facts::CoordinatorConnectorReadFacts;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_mv::rewrite_index::RewriteIndex;
 use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
-use novarocks_query::preparation::bindings::{CatalogResolutionError, CatalogResolutionResult};
+use novarocks_query::preparation::bindings::CatalogResolutionError;
 use novarocks_query::preparation::statistics::resolve_statistics_need_async;
 use novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver;
 
@@ -637,32 +637,8 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
     }
 }
 
-/// One relation, resolved and turned back into the answer to its own question.
-///
-/// Absence and failure are different answers, and only absence is the
-/// compiler's to interpret: a relation that is not there is a fact about the
-/// query, while a catalog that could not say is a fact about this process. The
-/// second must not be flattened into the first, or a query over a healthy table
-/// would report that the table does not exist whenever the catalog is down.
-pub(crate) fn catalog_fact_from(
-    need: &CatalogRelationNeed,
-    resolved: CatalogResolutionResult<novarocks_sql::planning::catalog::ResolvedAnalyzerTable>,
-) -> Result<CatalogRelationFact, novarocks_sql::compiler::SqlCompileError> {
-    match resolved {
-        Ok(table) => CatalogRelationFact::resolved(need, table),
-        Err(CatalogResolutionError::Missing { kind, reason }) => {
-            CatalogRelationFact::missing_with_kind(need, kind, reason)
-        }
-        Err(error @ CatalogResolutionError::Failed { .. }) => {
-            return Err(error.into_compile());
-        }
-    }
-    .map_err(|error| {
-        novarocks_sql::compiler::SqlCompileError::Compilation(format!(
-            "build catalog completion fact: {error}"
-        ))
-    })
-}
+#[cfg(test)]
+use novarocks_catalog::query_materializer::catalog_fact_from;
 
 /// Answers statistics questions from the one unified resolver.
 pub(crate) struct CoordinatorStatisticsFacts {

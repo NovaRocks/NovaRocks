@@ -18,18 +18,18 @@
 //! Snapshot data inside the original planning CPU body. This is retained input,
 //! not a task owner: the existing CPU source owns execution, close and health.
 use super::source::{MaterializedSystemTableBatch, SystemTableRow, SystemValue, SystemValueRef};
+use crate::cancellation::deadlines::StatementContext;
+use crate::statement_error::StatementError;
+use crate::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_query::statement_error::StatementError;
-use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use novarocks_sql::{compiler::SqlCompileControl, system_table::SystemTableDeclaration};
 use std::{alloc::Layout, fmt, sync::Arc};
 
-pub(crate) fn control_error(cause: CompileControlError) -> SystemTableError {
+pub fn control_error(cause: CompileControlError) -> SystemTableError {
     let kind = match cause.failure_fact().class() {
         FailureClass::Resource => ConnectorErrorKind::ResourceExhausted,
         FailureClass::Control => ConnectorErrorKind::Interrupted,
@@ -48,10 +48,10 @@ pub(super) fn work_error(error: StatementError) -> SystemTableError {
 fn overflow() -> SystemTableError {
     work_error(StatementError::ArithmeticOverflow)
 }
-pub(crate) fn array_layout<T>(count: usize) -> Result<Layout, SystemTableError> {
+pub fn array_layout<T>(count: usize) -> Result<Layout, SystemTableError> {
     Layout::array::<T>(count).map_err(|_| overflow())
 }
-pub(crate) fn layout_error(error: LayoutResourceError) -> SystemTableError {
+pub fn layout_error(error: LayoutResourceError) -> SystemTableError {
     control_error(CompileControlError::from_domain(error))
 }
 fn reserve(bytes: &mut ResultPayloadBytes, additional: usize) -> Result<(), SystemTableError> {
@@ -69,7 +69,7 @@ fn extent_add(a: usize, b: usize) -> Result<usize, SystemTableError> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RowStage {
+pub enum RowStage {
     Staged,
     FlushRequired,
 }
@@ -193,7 +193,7 @@ fn copy_text(value: &str) -> Result<String, SystemTableError> {
     owned.push_str(value);
     Ok(owned)
 }
-pub(super) fn copy_value(value: SystemValueRef<'_>) -> Result<SystemValue, SystemTableError> {
+pub fn copy_value(value: SystemValueRef<'_>) -> Result<SystemValue, SystemTableError> {
     Ok(match value {
         SystemValueRef::Null => SystemValue::Null,
         SystemValueRef::Utf8(value) => SystemValue::Utf8(copy_text(value)?),
@@ -223,7 +223,7 @@ pub(super) fn copy_value(value: SystemValueRef<'_>) -> Result<SystemValue, Syste
         }
     })
 }
-pub(crate) struct SystemTableCpuStaging {
+pub struct SystemTableCpuStaging {
     // Destruction order matters: real containers die before the input receipt.
     rows: Vec<SystemTableRow>,
     batches: Vec<MaterializedSystemTableBatch>,
@@ -237,7 +237,7 @@ pub(crate) struct SystemTableCpuStaging {
     control: SqlCompileControl,
 }
 impl SystemTableCpuStaging {
-    pub(crate) fn new(
+    pub fn new(
         declaration: Arc<SystemTableDeclaration>,
         required: &[usize],
         root: StatementContext,
@@ -295,7 +295,7 @@ impl SystemTableCpuStaging {
             control,
         })
     }
-    pub(crate) fn stage_row(
+    pub fn stage_row(
         &mut self,
         values: &[SystemValueRef<'_>],
     ) -> Result<RowStage, SystemTableError> {
@@ -389,7 +389,7 @@ impl SystemTableCpuStaging {
         self.rows.push(row);
         Ok(RowStage::Staged)
     }
-    pub(crate) fn flush(&mut self) -> Result<(), SystemTableError> {
+    pub fn flush(&mut self) -> Result<(), SystemTableError> {
         if self.rows.is_empty() {
             return Ok(());
         }
@@ -408,7 +408,7 @@ impl SystemTableCpuStaging {
                 array_layout::<MaterializedSystemTableBatch>(old_capacity)?.size(),
             );
         }
-        let batch = novarocks_query::preparation::required_constant_eval::with_root_value_creation(
+        let batch = crate::preparation::required_constant_eval::with_root_value_creation(
             &self.root,
             &self.window,
             &self.control,
@@ -459,15 +459,15 @@ impl SystemTableCpuStaging {
     ) -> Result<RowStage, SystemTableError> {
         self.stage_row(&values.map(SystemValueRef::from))
     }
-    #[cfg(test)]
-    pub(crate) fn first_field_for_test(&self) -> Option<std::sync::Weak<arrow::datatypes::Field>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn first_field_for_test(&self) -> Option<std::sync::Weak<arrow::datatypes::Field>> {
         self.batches
             .first()
             .and_then(|batch| batch.batch.schema().fields().first().map(Arc::downgrade))
     }
-    pub(crate) fn finish(mut self) -> Result<SystemTableSnapshot, SystemTableError> {
+    pub fn finish(mut self) -> Result<SystemTableSnapshot, SystemTableError> {
         self.flush()?;
-        novarocks_query::preparation::required_constant_eval::with_root_value_creation(
+        crate::preparation::required_constant_eval::with_root_value_creation(
             &self.root,
             &self.window,
             &self.control,
@@ -525,7 +525,7 @@ impl From<LayoutResourceError> for StorageRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_query::system_tables::{SystemTableLookup, SystemTableRegistry};
+    use crate::system_tables::{SystemTableLookup, SystemTableRegistry};
     use novarocks_sql::system_table::SystemTableBinding;
     fn declaration() -> Arc<SystemTableDeclaration> {
         let registry = SystemTableRegistry::try_new([]).unwrap();
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn original_window_funds_projected_batches_and_is_retained_by_snapshot_aliases() {
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         assert_eq!(window.retained_payload_bytes(), 0);
         let mut staging = SystemTableCpuStaging::new(
@@ -594,7 +594,7 @@ mod tests {
         use novarocks_scalar_types::FunctionValueType;
 
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut explicit = (*declaration()).clone();
         let declarations = Arc::make_mut(&mut explicit.columns);
@@ -668,7 +668,7 @@ mod tests {
             panic!("table declaration");
         };
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             declaration.clone(),
@@ -750,7 +750,7 @@ mod tests {
     #[test]
     fn empty_projection_keeps_cardinality_and_original_backing_lifetime() {
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             declaration(),
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn snapshot_preserves_full_staged_data_across_batch_release() {
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             declaration(),
@@ -812,17 +812,15 @@ mod tests {
         assert_eq!(window.retained_payload_bytes(), 0);
     }
     fn state_declaration() -> Arc<SystemTableDeclaration> {
-        let registry = novarocks_query::system_tables::SystemTableRegistry::try_new([
+        let registry = crate::system_tables::SystemTableRegistry::try_new([
             crate::system_tables::materialized_view_states_registration(),
         ])
         .unwrap();
-        let novarocks_query::system_tables::SystemTableLookup::Declared(declaration) = registry
-            .declare(
-                &novarocks_sql::system_table::SystemTableBinding::System,
-                "runtime",
-                "materialized_view_states",
-            )
-        else {
+        let crate::system_tables::SystemTableLookup::Declared(declaration) = registry.declare(
+            &novarocks_sql::system_table::SystemTableBinding::System,
+            "runtime",
+            "materialized_view_states",
+        ) else {
             panic!("state table declaration")
         };
         declaration
@@ -833,7 +831,7 @@ mod tests {
             Array, Int64Array, ListArray, StringViewArray, TimestampMillisecondArray,
         };
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             state_declaration(),
@@ -914,7 +912,7 @@ mod tests {
     #[test]
     fn typed_input_rejects_wrong_types_and_nullability_before_copy_and_flushes_list_geometry() {
         let (_control, root, capacity, _positions) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            crate::test_support::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             state_declaration(),

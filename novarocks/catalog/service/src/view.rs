@@ -15,16 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! View application ports and core engine adapter.
-//!
-//! The public traits and DTOs are the dependency-inversion boundary used by
-//! the Coordinator role application: core exposes only the engine capabilities required by
-//! view DDL and declarations, without leaking the retired Core application facade, connector
-//! backends, or parser-internal column definitions.
+//! Ordinary external view access on the selected catalog generation.
 
 use std::sync::Arc;
 
-use crate::query_execution::kernels::ViewExecutionKernel;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorRequestContext, ConnectorViewRequest,
 };
@@ -101,21 +96,29 @@ impl ViewService for EmptyViewService {
     }
 }
 
-/// Coordinator's connector/Catalog implementation of the query-application
-/// external-view port. It is deliberately a narrow adapter, not a view
-/// service or a Coordinator application aggregate.
-#[derive(Clone)]
-pub(crate) struct CoordinatorViewEngine {
-    kernel: ViewExecutionKernel,
+pub struct CatalogViewEngine {
+    functions: Arc<novarocks_functions::EngineFunctionCatalog>,
+    connector_control: Arc<dyn ConnectorControlRegistry>,
+    constant_policy: novarocks_functions::ConstantValidation,
+    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 }
-
-impl CoordinatorViewEngine {
-    pub(crate) fn new(kernel: ViewExecutionKernel) -> Self {
-        Self { kernel }
+impl CatalogViewEngine {
+    pub fn new(
+        functions: Arc<novarocks_functions::EngineFunctionCatalog>,
+        connector_control: Arc<dyn ConnectorControlRegistry>,
+        constant_policy: novarocks_functions::ConstantValidation,
+        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    ) -> Self {
+        Self {
+            functions,
+            connector_control,
+            constant_policy,
+            sealed_functions,
+        }
     }
 }
 
-impl ViewEngine for CoordinatorViewEngine {
+impl ViewEngine for CatalogViewEngine {
     fn observe_view(
         &self,
         target: &ViewTarget,
@@ -128,7 +131,7 @@ impl ViewEngine for CoordinatorViewEngine {
         use novarocks_query::view::{ViewObject, ViewObservation};
 
         let pin = crate::connector::metadata_binding_typed(
-            self.kernel.connector_control().as_ref(),
+            self.connector_control.as_ref(),
             &target.catalog,
         )
         .map_err(command_error)?;
@@ -201,7 +204,7 @@ impl ViewEngine for CoordinatorViewEngine {
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
-            self.kernel.connector_control().as_ref(),
+            self.connector_control.as_ref(),
             &catalog_name,
             ConnectorCatalogMutationOperation::SetViewOwner {
                 view: ConnectorViewIdentity {
@@ -237,7 +240,7 @@ impl ViewEngine for CoordinatorViewEngine {
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
-            self.kernel.connector_control().as_ref(),
+            self.connector_control.as_ref(),
             &catalog_name,
             ConnectorCatalogMutationOperation::CreateView {
                 execution_mode: request.execution_mode,
@@ -284,7 +287,7 @@ impl ViewEngine for CoordinatorViewEngine {
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
-            self.kernel.connector_control().as_ref(),
+            self.connector_control.as_ref(),
             &catalog_name,
             ConnectorCatalogMutationOperation::DropView {
                 view: ConnectorViewIdentity {
@@ -305,7 +308,7 @@ impl ViewEngine for CoordinatorViewEngine {
         context: &ConnectorRequestContext,
     ) -> Result<Option<ResolvedExternalView>, novarocks_query::api::CommandError> {
         let planning_pin = crate::connector::metadata_binding_typed(
-            self.kernel.connector_control().as_ref(),
+            self.connector_control.as_ref(),
             &target.catalog,
         )
         .map_err(crate::connector::mutation::command_error_from_connector)?;
@@ -350,9 +353,9 @@ impl ViewEngine for CoordinatorViewEngine {
     ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         preparation
             .analyze_view_definition_with_access(
-                self.kernel.function_catalog().as_ref(),
-                Arc::clone(self.kernel.sealed_functions()),
-                self.kernel.constant_policy(),
+                self.functions.as_ref(),
+                Arc::clone(&self.sealed_functions),
+                self.constant_policy,
                 statement_session,
             )
             .map(|(columns, reads)| (columns.into_vec(), reads))

@@ -41,7 +41,6 @@ use crate::query_execution::dml::truncate::TruncateEngine;
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 use crate::query_execution::maintenance::command::MaintenanceCommandExecutor;
 use crate::statistics::command::StatisticsCommandExecutor;
-use crate::view::command::ViewCommandExecutor;
 use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_cluster_types::ClusterRole;
@@ -55,6 +54,12 @@ use novarocks_query::api::{
 use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationView};
+use novarocks_query::command_result::{
+    RoutedExecutionError, product_command_error, routed_execution_service_error,
+};
+pub(crate) use novarocks_query::command_result::{
+    internal_error, local_command_producer, procedure_command_error, product_command_service_error,
+};
 use novarocks_query::cpu::{DispatchExecutor, ElasticPublishRefusal};
 use novarocks_query::protocol_delivery::{
     GovernedCompletionStatementResult, GovernedErrorStatementResult,
@@ -83,11 +88,11 @@ use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
 use novarocks_query::statement_workers::StatementWorkers;
+use novarocks_query::view::command::ViewCommandExecutor;
 use novarocks_query_admission::{ResourceGroup, StatementScheduling};
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
-use novarocks_user_error::UserError;
 
 pub(crate) mod analyze_property_computation;
 mod catalog_action;
@@ -446,25 +451,6 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
     }
 }
 
-pub(crate) fn local_command_producer(
-    request: &RequestContext,
-) -> Result<novarocks_query::api::LocalResultProducer, QueryServiceError> {
-    let family = request
-        .session()
-        .presentation()
-        .copied()
-        .ok_or_else(|| internal_error("Local command has no client presentation"))?;
-    let capacity = request
-        .execution()
-        .result_capacity()
-        .ok_or_else(|| internal_error("Local command has no admitted result window"))?;
-    novarocks_query::api::LocalResultProducer::try_new_with_error(
-        capacity.scope(),
-        capacity.window_alias().clone(),
-        family,
-    )
-}
-
 #[derive(Clone)]
 struct CoordinatorStatisticsCommandConsumer {
     statistics: StatisticsCommandExecutor,
@@ -616,30 +602,6 @@ impl TypedCommandRoute {
     }
 }
 
-enum RoutedExecutionError {
-    Application(QueryServiceError),
-    Execution {
-        input: Box<novarocks_query::execution_error::ExecutionFailureInput>,
-        terminal: Option<novarocks_connector_types::LakePublicationTerminal>,
-        compile_control: Option<novarocks_scalar_types::CompileControlError>,
-        external_effect_disposition:
-            Option<novarocks_query::api::StatementExternalEffectDisposition>,
-    },
-    ExternalEffect {
-        message: String,
-        disposition: novarocks_query::api::StatementExternalEffectDisposition,
-        compile_control: Option<novarocks_scalar_types::CompileControlError>,
-    },
-    Engine(String),
-    Control(novarocks_scalar_types::CompileControlError),
-    User(UserError),
-    Publication {
-        message: String,
-        terminal: novarocks_connector_types::LakePublicationTerminal,
-        compile_control: Option<novarocks_scalar_types::CompileControlError>,
-    },
-}
-
 fn routed_compiler_failure(
     error: CoordinatorQueryCompilerError,
     sql: &str,
@@ -681,25 +643,6 @@ fn routed_distributed_query_failure(
         compile_control,
         external_effect_disposition: None,
     }
-}
-
-pub(crate) fn procedure_command_error(error: QueryServiceError) -> CommandError {
-    let control = error.compile_control_error();
-    let command = match (error.user_error(), error.failure_cause()) {
-        (Some(user), Some(cause)) => {
-            CommandError::from_user_error_with_cause(user.clone(), cause.clone())
-        }
-        (Some(user), None) => CommandError::from_user_error(user.clone()),
-        (None, Some(cause)) => CommandError::from_failure_cause(cause.clone()),
-        (None, None) => match control.clone() {
-            Some(control) => CommandError::from_compile_control(control),
-            None if error.kind() == QueryServiceErrorKind::Unsupported => {
-                CommandError::new(CommandErrorKind::Unsupported, error.message())
-            }
-            None => CommandError::from(error.message().to_owned()),
-        },
-    };
-    command.with_compile_control(control)
 }
 
 fn dml_result<T>(result: Result<T, crate::dml::DmlError>) -> Result<T, RoutedExecutionError> {
@@ -747,50 +690,6 @@ fn dml_result<T>(result: Result<T, crate::dml::DmlError>) -> Result<T, RoutedExe
             }
         }
     })
-}
-
-fn routed_execution_service_error(error: RoutedExecutionError) -> QueryServiceError {
-    match error {
-        RoutedExecutionError::Application(error) => error,
-        RoutedExecutionError::Execution {
-            input,
-            terminal,
-            compile_control,
-            external_effect_disposition,
-        } => {
-            let mut service = QueryServiceError::from_execution_failure(*input)
-                .with_compile_control(compile_control);
-            if let Some(disposition) = external_effect_disposition {
-                service = service.attach_external_effect_disposition(disposition);
-            }
-            if let Some(terminal) = terminal {
-                service = service.attach_publication_terminal(terminal);
-            }
-            service
-        }
-        RoutedExecutionError::ExternalEffect {
-            message,
-            disposition,
-            compile_control,
-        } => {
-            let service = match compile_control.clone() {
-                Some(control) => QueryServiceError::from_compile_control(control),
-                None => internal_error(message),
-            };
-            service
-                .with_compile_control(compile_control)
-                .attach_external_effect_disposition(disposition)
-        }
-        RoutedExecutionError::Control(error) => QueryServiceError::from_compile_control(error),
-        RoutedExecutionError::Engine(error) => internal_error(error),
-        RoutedExecutionError::User(error) => QueryServiceError::from_user_error(error),
-        RoutedExecutionError::Publication {
-            message,
-            terminal,
-            compile_control,
-        } => QueryServiceError::with_publication_terminal(message, terminal)
-            .with_compile_control(compile_control),
-    }
 }
 
 /// The worker may have selected an execution failure before cleanup outlived
@@ -1016,69 +915,6 @@ async fn execute_product_statement(
         .await
         .map_err(product_command_error);
     Ok((result, execution_owner))
-}
-
-pub(crate) fn product_command_service_error(error: CommandError) -> QueryServiceError {
-    routed_execution_service_error(product_command_error(error))
-}
-
-fn product_command_error(error: CommandError) -> RoutedExecutionError {
-    let disposition = error.external_effect_disposition();
-    if let Some(cause) = error.failure_cause() {
-        // A selected cause and compiler control are independent facts. Keep
-        // both in the complete service error across routing and late fallback.
-        let service = match error.user_error() {
-            Some(user) => {
-                QueryServiceError::from_user_error_with_cause(user.clone(), cause.clone())
-            }
-            None => QueryServiceError::from_failure_cause(cause.clone()),
-        };
-        let mut service = service.with_compile_control(error.compile_control_error());
-        if let Some(disposition) = disposition {
-            service = service.attach_external_effect_disposition(disposition);
-        }
-        return RoutedExecutionError::Application(service);
-    }
-    let control = error.compile_control_error();
-    if let Some(original) = error.user_error() {
-        let mut service =
-            QueryServiceError::from_user_error(original.clone()).with_compile_control(control);
-        if let Some(disposition) = disposition {
-            service = service.attach_external_effect_disposition(disposition);
-        }
-        return RoutedExecutionError::Application(service);
-    }
-    let input = error.execution_failure().cloned().or_else(|| {
-        // An original Source is already owner-selected, unlike a local caller
-        // control fallback. Keep that existing projector and its same fact.
-        match (&disposition, &control) {
-            (Some(_), Some(control @ novarocks_scalar_types::CompileControlError::Source(_))) => {
-                QueryServiceError::from_compile_control(control.clone())
-                    .execution_failure()
-                    .cloned()
-            }
-            _ => None,
-        }
-    });
-    if let Some(input) = input {
-        return RoutedExecutionError::Execution {
-            input: Box::new(input),
-            terminal: None,
-            compile_control: control,
-            external_effect_disposition: disposition,
-        };
-    }
-    if let Some(disposition) = disposition {
-        return RoutedExecutionError::ExternalEffect {
-            message: error.to_string(),
-            disposition,
-            compile_control: control,
-        };
-    }
-    match control {
-        Some(control) => RoutedExecutionError::Control(control),
-        None => RoutedExecutionError::Engine(error.to_string()),
-    }
 }
 
 /// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
@@ -1812,10 +1648,6 @@ fn poisoned_state<T>(_error: std::sync::PoisonError<T>) -> QueryServiceError {
     )
 }
 
-fn internal_error(message: impl Into<String>) -> QueryServiceError {
-    QueryServiceError::new(QueryServiceErrorKind::Internal, message)
-}
-
 /// Capture the effective session settings before physical submission.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
     QueryOptions {
@@ -2428,7 +2260,6 @@ mod tests {
 
     #[tokio::test]
     async fn drop_view_runs_the_original_synchronous_ddl_on_the_dispatcher() {
-        use crate::query_execution::kernels::ViewExecutionKernel;
         use novarocks_query::cpu::DispatchExecutorOwner;
         use novarocks_query::session_control::ClientSessionKey;
         use novarocks_query::view::{QueryViewService, ViewCommand};
@@ -2457,13 +2288,15 @@ mod tests {
             "dispatcher-ddl-test",
         );
         let sealed = crate::fixtures::functions::identity_only();
-        let view = ViewCommandExecutor::new(ViewExecutionKernel::new(
-            Arc::new(sealed.metadata().clone()),
-            Arc::new(novarocks_catalog::ConnectorControlHost::new()),
+        let view = ViewCommandExecutor::new(
             Arc::new(QueryViewService::new()),
-            crate::application::test_constant_policy(),
-            sealed,
-        ));
+            Arc::new(novarocks_catalog::view::CatalogViewEngine::new(
+                Arc::new(sealed.metadata().clone()),
+                Arc::new(novarocks_catalog::ConnectorControlHost::new()),
+                crate::application::test_constant_policy(),
+                sealed,
+            )),
+        );
         let source = "DROP VIEW IF EXISTS dispatch_test";
         let ast::TrinoStatement::DropView(node) =
             novarocks_query::sql::parse_single_statement(source).unwrap()
@@ -2492,7 +2325,7 @@ mod tests {
                     request,
                 )
                 .map(|result| match result {
-                    crate::view::command::ViewExecution::Complete(output) => *output,
+                    novarocks_query::view::command::ViewExecution::Complete(output) => *output,
                     _ => panic!("DROP VIEW cannot create a declaration"),
                 })
             },

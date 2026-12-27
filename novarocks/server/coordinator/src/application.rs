@@ -55,7 +55,6 @@ use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 
-use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
 use crate::coordination::install::Process as ExecutionProcess;
 use crate::query_execution::backend_execution_adapter::{
     CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
@@ -70,6 +69,7 @@ use crate::workload_lifecycle::{
     CoordinatorServingWorkloadSnapshotReader,
 };
 use novarocks_catalog::ConnectorControlHost;
+use novarocks_catalog::prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
 use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
@@ -1383,7 +1383,7 @@ impl CoordinatorApplicationHost {
         let catalog_prune = CoordinatorCatalogPruneService::new(
             Arc::clone(&host.catalog_role_runtime().application),
             host.worker_topology_port(),
-            host.data_runtime.clone(),
+            Arc::new(host.data_runtime.clone()),
             catalog_prune.clone(),
         );
         if let Err(error) = catalog_prune.start() {
