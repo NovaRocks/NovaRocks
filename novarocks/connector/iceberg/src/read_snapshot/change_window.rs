@@ -395,6 +395,7 @@ impl WindowRead<'_> {
         })
     }
 
+    // Design: ADR-0419 (docs/adr/ADR-0419-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md)
     pub(crate) async fn observe(
         &self,
         [from, to]: [Arc<ReadDomain>; 2],

@@ -301,6 +301,11 @@ SQL client
   见 [ADR-0407](docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)。
   存储结果可用时的查询只检查读者，见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
+- `novarocks/sql/planner/src/compiler/completion_driver/statistics_demand.rs` 在优化前按绑定合并统计需求。
+  `optimizer/statistics_demand.rs` 用规则的必要条件识别选择，沿输入及 CTE 引用追溯。
+  无其他选择的普通投影可直接优化，未请求的指标和内部成本占位不得显示为已知统计。
+  显式估算和写入按各自用途取证，见 [ADR-0417](docs/adr/ADR-0417-request-planning-statistics-by-bound-input.md)。
+
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for
@@ -399,6 +404,11 @@ SQL client
   ADR-0315、ADR-0328、ADR-0350 和 [ADR-0383](docs/adr/ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
+
+- `novarocks/server/coordinator/src/query_execution/mv_assembly/refresh_preparation/io_gate/cost_evidence.rs`
+  只在一次刷新成本比较内复用匹配的历史 From 准备结果和覆盖所需指标的统计。
+  `refresh_cost.rs` 按各候选自己的绑定和版本登记体量，差集与精确切片使用各自范围。
+  见 [ADR-0420](docs/adr/ADR-0420-share-cost-evidence-within-one-refresh-comparison.md)。
 
 - `novarocks/server/coordinator/src/query/mv_maintenance_action.rs` 在原语句内按结果表、状态表顺序执行
   ALTER MATERIALIZED VIEW EXECUTE，汇总同名指标。`mv/domain/maintenance.rs` 确认当前归属并在每表操作前复核，
@@ -656,7 +666,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/operators/data_stream_sink/output_groups.rs` 与
   `novarocks/execution/kernel/src/exec/chunk/output_batch.rs`
-  分别拥有准确流的发送组和收发共用的批构建器。LocalCompiler 冻结的顺序要求选择共享组或 driver 私有组。
+  分别拥有准确流的发送组和收发共用的批构建器。`novarocks/execution/local-compiler/src/stream_sink.rs`
+  在 Singleton 和广播降为同一路由表示前确定合批策略。普通无序关系 Gather 由各 driver 独立封出非空输入，
+  组仍协调发送、撤回与结束，见 [ADR-0418](docs/adr/ADR-0418-seal-unordered-gather-inputs-per-driver.md)。
   Task 行、字节政策与 BE 的 `driver.max-page-partitioning-buffer-size` 决定目的批。
   原边允许且发送留存可开始时在组锁外编码，广播沿各流信用共用一份编码。
   见 [ADR-0319](docs/adr/ADR-0319-share-partitioned-output-batches.md)。
@@ -877,6 +889,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/connector/iceberg/**`
   Iceberg control/execution contracts, catalog integrations, and storage facts.
+
+  `src/read_snapshot/change_window.rs` 依次处理两端清单列表、删除索引和候选数据清单。
+  `src/change_planning.rs` 逐文件比较可见性，`src/catalog_control/statistics/scoped_prepared_split.rs`
+  按本次权限复核冻结端点。已准备的 Delta 共用差异描述，每次打开独立切分范围，
+  见 [ADR-0419](docs/adr/ADR-0419-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md)。
 
   Iceberg 写出类型边界见 [ADR-0178](docs/adr/ADR-0178-iceberg-write-type-boundary-and-variant-layering.md)：
   `commit/write_stack/` 冻结完整目标 schema，`commit/frozen_write.rs` 投影 SDK writer schema，
@@ -1168,7 +1185,7 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   同一 catalog 代次的语句共用，0 表示逐份读取。作业在 `novarocks/connector/iceberg/src/read_snapshot/manifest_jobs.rs`，
   见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
   普通扫描由 `novarocks/connector/iceberg/src/typed_read/manifest_split_source.rs` 在取批时读清单，读完删除清单后边读边交，
-  见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新输入和指定文件集合仍在打开时读完。
+  见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新整端读取和指定文件集合仍在打开时完成发现。已准备的 Delta 见 ADR-0419。
 
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。
