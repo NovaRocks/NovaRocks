@@ -228,6 +228,11 @@ pub(super) fn interrupted(
             |context, _, conn, proxy, _| {
                 let append = phase == "mapping-a";
                 if append {
+                    let lines = mv_text_lines(&conn.execute(format!("EXPLAIN {REFRESH}"))?)?;
+                    ensure!(
+                        lines.iter().any(|(line,)| line == "MV refresh: NoChange"),
+                        "state written under mapping B cannot supersede fresh A: {lines:?}"
+                    );
                     targets.unchanged(context, conn, proxy)?;
                     ensure!(ahead == load_metadata(context, rest, "ns", &targets.state)?);
                     conn.execute(

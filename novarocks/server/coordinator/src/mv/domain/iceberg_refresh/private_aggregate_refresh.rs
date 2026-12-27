@@ -474,7 +474,13 @@ pub(crate) async fn plan_private_aggregate_refresh(
             unchanged,
         )
         .map_err(document_error)?;
-    if publication_at_head
+    // A visible publication can still reference this physical head after
+    // losing its binding. Only the verified T record can then supply From.
+    let leading = !baseline.aligned() && baseline.from.is_some() && !rebuild_state;
+    // An interrupted write under a different binding can leave a newer
+    // physical head without any eligible state to publish. In that case
+    // the visible result can still satisfy the original request.
+    if !leading
         && !rebuild_state
         && super::fresh_result(
             &input.observed_current,
@@ -604,9 +610,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
     use novarocks_mv::refresh_strategy::{
         Equivalence, RefreshAction, RefreshFacts, RefreshReason, StateProgress,
     };
-    // A visible publication can still reference this physical head after
-    // losing its binding. Only the verified T record can then supply From.
-    let leading = !baseline.aligned() && baseline.from.is_some() && !rebuild_state;
     let state = if rebuild_state {
         StateProgress::Rebuild
     } else if leading && same_source_endpoints {
