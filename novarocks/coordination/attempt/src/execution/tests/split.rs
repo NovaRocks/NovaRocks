@@ -162,8 +162,9 @@ fn original_preparing_split_observes_canceling_two_then_canceled_three_without_n
     assert_eq!(admission, UpdateAdmission::DiscardedNoLongerNeeded);
     assert!(execution.next_intents(task).unwrap().is_empty());
 }
+
 #[test]
-fn a_new_split_during_termination_waits_without_sending_and_settles_once() {
+fn a_new_split_during_termination_respects_the_first_verdict_without_sending() {
     use crate::split_delivery::SplitDeliverySettlement;
 
     let node = PlanNodeId::new(7).unwrap();
@@ -205,8 +206,14 @@ fn a_new_split_during_termination_waits_without_sending_and_settles_once() {
             execution.submit_split(update).unwrap();
             assert!(execution.next_intents(task).unwrap().is_empty());
             assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
-            assert!(execution.next_split_outcome().is_none());
-            assert!(!execution.splits_settled());
+            if cause.is_success_compatible() {
+                assert!(execution.next_split_outcome().is_none());
+                assert!(!execution.splits_settled());
+            } else {
+                // Aborting already carries the failure and stops admission.
+                assert_eq!(execution.failure_cause(), Some(&cause));
+                assert!(execution.splits_settled());
+            }
             if stop_first {
                 execution.begin_terminal_cleanup();
                 execution.stop_split_deliveries();
