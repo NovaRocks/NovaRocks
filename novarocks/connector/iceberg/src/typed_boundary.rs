@@ -1017,7 +1017,7 @@ impl IcebergTypedBoundary {
                 &mut integer_domains,
             )
             .await?;
-        let plan = plan_change_window_splits(
+        plan_change_window_splits(
             handle,
             IcebergChangeWindowEndpoints {
                 from_visible: &from_visible,
@@ -1025,8 +1025,7 @@ impl IcebergTypedBoundary {
             },
             &partition_types,
             self.split_enumerator_options,
-        )?;
-        Ok(IcebergChangeWindowSplitEnumerator::new(plan))
+        )
     }
 }
 
@@ -3021,18 +3020,17 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
                 Some(novarocks_connector_api::connector::ConnectorChangeWindowFacts::NetZero(_))
             )
         {
-            let crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) =
+            let crate::typed_read::IcebergRuntimeRelation::ChangeWindow(_) =
                 request.table.as_ref()
             else {
                 return Err(invalid("net-zero Delta lost its exact typed window"));
             };
-            let plan =
-                crate::typed_read::IcebergChangeWindowPlan::try_plan(handle.clone(), Vec::new())?;
+            let plan = IcebergChangeWindowSplitEnumerator::empty();
             // Exact original receipt is the proof of zero contribution. No
             // fresh loader, CPU job, Source owner or retention guard is created.
             return Ok(Box::pin(async move {
                 Ok(Box::new(IcebergRuntimeSplitSource::new(
-                    IcebergChangeWindowSplitEnumerator::new(plan),
+                    plan,
                 ))
                     as Box<dyn TypedConnectorSplitSource<Self>>)
             }));
@@ -3222,7 +3220,7 @@ integer_domains: &ScalarIntegerDomains,
                     self.split_enumerator_options,
                 )?;
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergChangeWindowSplitEnumerator::new(plan))
+                    IcebergRuntimeSplitSource::new(plan)
                         .with_source_retention([Some(from_retention), Some(retention)]),
                 ))
             }
@@ -6932,9 +6930,8 @@ mod prepared_source_relation_tests {
                 IcebergChangeWindowHandle::from_proto(&delta.to_proto()).unwrap(),
                 delta
             );
-            let plan =
-                crate::typed_read::IcebergChangeWindowPlan::try_plan(delta, Vec::new()).unwrap();
-            assert!(plan.into_splits().is_empty());
+            let empty = IcebergChangeWindowSplitEnumerator::empty();
+            assert!(novarocks_connector_api::connector::read_stack::ConnectorSplitEnumerator::is_finished(&empty));
         }
         assert!(
             frozen_prepared_source_relations(

@@ -1026,10 +1026,10 @@ fn endpoint_file(path: &str, deletes: Vec<IcebergReadDeleteFile>) -> IcebergPlan
     planned(read)
 }
 
-fn window_plan(
+fn window_source(
     mut from_visible: Vec<IcebergPlannedDataFile>,
     mut to_visible: Vec<IcebergPlannedDataFile>,
-) -> Result<IcebergChangeWindowPlan, ConnectorError> {
+) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
     use crate::delete_semantics::*;
     let handle = change_window_handle();
     for (files, domain) in [
@@ -1060,9 +1060,26 @@ fn window_plan(
     )
 }
 
-fn emitted(plan: &IcebergChangeWindowPlan) -> BTreeSet<(String, i8)> {
-    plan.splits()
-        .iter()
+fn read_window(
+    mut source: IcebergChangeWindowSplitEnumerator,
+) -> Result<Vec<IcebergChangeSplit>, ConnectorError> {
+    let mut splits = Vec::new();
+    while !source.is_finished() {
+        let batch = source.next_batch(2, &DynamicFilterSnapshot::all_complete())?;
+        splits.extend(batch.into_splits());
+    }
+    Ok(splits)
+}
+
+fn window_plan(
+    from: Vec<IcebergPlannedDataFile>,
+    to: Vec<IcebergPlannedDataFile>,
+) -> Result<Vec<IcebergChangeSplit>, ConnectorError> {
+    read_window(window_source(from, to)?)
+}
+
+fn emitted(plan: &[IcebergChangeSplit]) -> BTreeSet<(String, i8)> {
+    plan.iter()
         .map(|split| (split.data().path().to_string(), split.change_op()))
         .collect()
 }
@@ -1082,7 +1099,7 @@ fn long_file_paths_keep_the_same_affinity_in_both_scan_families() {
     let mut ordinary = split_source_for(&handle, vec![planned.clone()]);
     let regular = all_splits(&mut ordinary, 8);
     let changes = window_plan(vec![], vec![planned]).unwrap();
-    let changed = changes.splits()[0].data();
+    let changed = changes[0].data();
     assert_eq!(regular[0].path(), path);
     assert_eq!(changed.path(), path);
     assert_eq!(regular[0].affinity_key(), changed.affinity_key());
@@ -1111,8 +1128,8 @@ fn a_row_written_and_deleted_inside_the_window_is_not_emitted_by_the_forward_sid
     )
     .expect("plan");
 
-    assert_eq!(plan.splits().len(), 1);
-    let split = &plan.splits()[0];
+    assert_eq!(plan.len(), 1);
+    let split = &plan[0];
     assert_eq!(split.side(), IcebergChangeSide::Forward);
     assert_eq!(split.data().deletes().len(), 1);
     assert_eq!(
@@ -1122,8 +1139,7 @@ fn a_row_written_and_deleted_inside_the_window_is_not_emitted_by_the_forward_sid
     // The file did not exist at `from`, so nothing on the reverse side
     // claims those same rows a second time.
     assert!(
-        plan.splits()
-            .iter()
+        plan.iter()
             .all(|split| split.side() == IcebergChangeSide::Forward)
     );
 }
@@ -1175,7 +1191,7 @@ fn the_change_op_of_an_enumerated_split_follows_its_variant() {
     .expect("plan");
 
     let mut seen = BTreeMap::new();
-    for split in plan.splits() {
+    for split in plan {
         let variant = match split {
             IcebergChangeSplit::AddedRows(_) => "added",
             IcebergChangeSplit::VisibilityDifference(_) => "difference",
@@ -1245,11 +1261,11 @@ fn a_new_equality_delete_plans_only_older_data_files() {
     ];
     let plan = window_plan(before, after).unwrap();
     assert_eq!(
-        plan.splits().len(),
+        plan.len(),
         1,
         "same/newer data must not start a difference scan"
     );
-    assert_eq!(plan.splits()[0].data().path(), "older");
+    assert_eq!(plan[0].data().path(), "older");
 }
 
 #[test]
@@ -1259,8 +1275,8 @@ fn same_commit_added_data_keeps_its_dv_in_the_to_closure() {
     dv.content_offset = Some(4);
     dv.content_size_in_bytes = Some(10);
     let plan = window_plan(vec![], vec![endpoint_file("added", vec![dv])]).unwrap();
-    assert_eq!(plan.splits().len(), 1);
-    let IcebergChangeSplit::AddedRows(rows) = &plan.splits()[0] else {
+    assert_eq!(plan.len(), 1);
+    let IcebergChangeSplit::AddedRows(rows) = &plan[0] else {
         panic!("added")
     };
     assert_eq!(rows.data().deletes().len(), 1);
@@ -1280,7 +1296,7 @@ fn removed_file_retains_its_complete_from_closure() {
         vec![],
     )
     .unwrap();
-    let IcebergChangeSplit::DeletedDataFileRows(rows) = &plan.splits()[0] else {
+    let IcebergChangeSplit::DeletedDataFileRows(rows) = &plan[0] else {
         panic!("removed")
     };
     assert_eq!(rows.data().deletes().len(), 1);
@@ -1298,8 +1314,8 @@ fn overlapping_position_and_equality_deletes_have_one_complete_difference() {
         )],
     )
     .unwrap();
-    assert_eq!(plan.splits().len(), 1);
-    let IcebergChangeSplit::VisibilityDifference(rows) = &plan.splits()[0] else {
+    assert_eq!(plan.len(), 1);
+    let IcebergChangeSplit::VisibilityDifference(rows) = &plan[0] else {
         panic!("difference")
     };
     assert!(rows.from_deletes().is_empty());
@@ -1319,7 +1335,7 @@ fn same_puffin_path_different_blobs_do_not_skip_endpoint_difference() {
         vec![endpoint_file("kept", vec![dv(20)])],
     )
     .unwrap();
-    let IcebergChangeSplit::VisibilityDifference(rows) = &plan.splits()[0] else {
+    let IcebergChangeSplit::VisibilityDifference(rows) = &plan[0] else {
         panic!("difference")
     };
     assert_eq!(
@@ -1347,11 +1363,10 @@ fn same_address_changed_application_does_not_skip_and_exact_application_does() {
     assert!(
         window_plan(vec![a.clone()], vec![a.clone()])
             .unwrap()
-            .splits()
             .is_empty()
     );
     let b = endpoint_file("kept", vec![equality_delete_of("same", 13)]);
-    assert_eq!(window_plan(vec![a], vec![b]).unwrap().splits().len(), 1);
+    assert_eq!(window_plan(vec![a], vec![b]).unwrap().len(), 1);
 }
 #[test]
 fn a_no_output_window_still_validates_each_endpoint_domain() {
@@ -1389,7 +1404,7 @@ fn removed_delete_is_evaluated_at_both_endpoints_before_reappearance_decision() 
         vec![endpoint_file("kept", vec![])],
     )
     .unwrap();
-    let IcebergChangeSplit::VisibilityDifference(rows) = &plan.splits()[0] else {
+    let IcebergChangeSplit::VisibilityDifference(rows) = &plan[0] else {
         panic!("difference")
     };
     assert_eq!(rows.from_deletes().len(), 1);
@@ -1411,7 +1426,7 @@ fn one_data_file_listed_twice_at_an_endpoint_is_corrupt_data() {
 
 #[test]
 fn change_window_batches_are_bounded_and_close_is_idempotent() {
-    let plan = window_plan(
+    let mut source = window_source(
         vec![endpoint_file("removed.parquet", Vec::new())],
         vec![
             endpoint_file("added.parquet", Vec::new()),
@@ -1419,10 +1434,8 @@ fn change_window_batches_are_bounded_and_close_is_idempotent() {
         ],
     )
     .expect("plan");
-    assert_eq!(plan.splits().len(), 3);
 
     let filter = DynamicFilterSnapshot::all_complete();
-    let mut source = IcebergChangeWindowSplitEnumerator::new(plan);
     let first = source.next_batch(2, &filter).expect("first batch");
     assert_eq!(first.into_splits().len(), 2);
     // The frozen removal survives a contradictory predicate arriving
@@ -1448,10 +1461,9 @@ fn change_window_batches_are_bounded_and_close_is_idempotent() {
 
 #[test]
 fn an_unsatisfiable_predicate_ends_change_window_enumeration_without_narrowing_it() {
-    let plan =
-        window_plan(Vec::new(), vec![endpoint_file("added.parquet", Vec::new())]).expect("plan");
     for predicate in [TupleDomain::all(), TupleDomain::none()] {
-        let mut source = IcebergChangeWindowSplitEnumerator::new(plan.clone());
+        let mut source =
+            window_source(Vec::new(), vec![endpoint_file("added.parquet", Vec::new())]).unwrap();
         let filter = DynamicFilterSnapshot::new(predicate, true);
         let batch = source.next_batch(4, &filter).expect("batch");
         assert!(batch.no_more_splits());
@@ -1500,8 +1512,9 @@ fn surviving_files_keep_shared_views_on_both_sides_until_encoding() {
         IcebergSplitEnumeratorOptions::default(),
     )
     .unwrap();
-    assert_eq!(plan.splits().len(), 16);
-    for split in plan.splits() {
+    let plan = read_window(plan).unwrap();
+    assert_eq!(plan.len(), 16);
+    for split in &plan {
         let IcebergChangeSplit::VisibilityDifference(rows) = split else {
             panic!("surviving file")
         };
@@ -1611,3 +1624,5 @@ fn only_prepared_source_finishes_the_last_range_after_an_empty_filter() {
         source.close().unwrap();
     }
 }
+
+mod window_cursor;

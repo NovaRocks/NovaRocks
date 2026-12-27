@@ -190,7 +190,7 @@ impl Work {
                 let from = self.endpoints[0]
                     .as_ref()
                     .expect("original From observation");
-                let window_facts = crate::change_planning::finish_change_window(
+                let window_facts = crate::change_planning::analyze_change_window(
                     physical.table.metadata(),
                     &from.files,
                     &self.endpoints[1]
@@ -198,6 +198,7 @@ impl Work {
                         .expect("original To observation")
                         .files,
                     &self.context,
+                    |_| Ok(()),
                 )?;
                 // Both complete observations and the immutable-file checks
                 // must succeed before a From-only limitation can select To.
