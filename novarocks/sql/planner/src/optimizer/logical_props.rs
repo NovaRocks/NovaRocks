@@ -47,6 +47,19 @@ pub(crate) fn derive_for_expr(
 ) -> LogicalProperties {
     let output_ids = output_id_set(&output_columns);
     let mut props = LogicalProperties::from_statistics(output_columns, stats);
+    // Match estimates use both complete inputs. Publish only the result
+    // occurrences, even when the group's representative is commuted.
+    if matches!(
+        expr.op,
+        Operator::LogicalJoin(_)
+            | Operator::PhysicalHashJoin(_)
+            | Operator::PhysicalNestLoopJoin(_)
+    ) {
+        props.row_layout = props.output_columns.iter().map(|c| c.column_id).collect();
+        props
+            .column_statistics
+            .retain(|id, _| output_ids.contains(*id));
+    }
 
     match &expr.op {
         Operator::LogicalFilter(filter) => {
@@ -244,7 +257,7 @@ fn inherit_from_child(
             props.unique_columns.push(key.clone());
         }
     }
-    props.equivalence_classes.retain_subset_of(output_ids);
+    // Restrict once, after merging this operator’s strict equalities.
 }
 
 fn output_id_set(output_columns: &[OutputColumn]) -> ColumnIdSet {

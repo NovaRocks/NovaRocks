@@ -230,6 +230,7 @@ fn idempotent_does_not_repush_already_pushed_plan() {
 
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(cond_id),

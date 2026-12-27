@@ -43,9 +43,7 @@ mod payload_compaction;
 pub(crate) mod rpc_runtime_filter;
 mod typed_gather;
 
-pub(crate) use typed_gather::{
-    CanonicalJoinOutput, JoinPairRow, PagedJoinGather, ProjectedJoinGather,
-};
+pub(crate) use typed_gather::{JoinPairRow, PagedJoinGather, ProjectedJoinGather};
 
 pub(crate) use join_completion::JoinParticipants;
 

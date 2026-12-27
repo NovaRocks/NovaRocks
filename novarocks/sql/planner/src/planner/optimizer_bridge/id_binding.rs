@@ -228,6 +228,18 @@ fn verify_node(
         )
         .into()),
     }?;
+    if matches!(
+        node.op,
+        Operator::PhysicalHashJoin(_) | Operator::PhysicalNestLoopJoin(_)
+    ) {
+        // Conditions bind against both inputs. Only the selected occurrences
+        // (including an explicit empty selection) are visible to the parent.
+        let output = declared_node_output_ids(node)?;
+        for &id in &output {
+            verify_declared_output_id(id, &derived, "Join")?;
+        }
+        return Ok(output);
+    }
     let declared = if uses_declared_node_outputs(&node.op) {
         declared_node_output_ids(node)?
     } else {
@@ -419,7 +431,12 @@ fn verify_join_output(
         output.insert(mark);
         return Ok(output);
     }
-    Ok(union_ids(left, right))
+    use crate::common::JoinKind;
+    Ok(match kind {
+        JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::NullAwareLeftAnti => left.clone(),
+        JoinKind::RightSemi | JoinKind::RightAnti => right.clone(),
+        _ => union_ids(left, right),
+    })
 }
 
 fn verify_table_function(
@@ -665,8 +682,6 @@ fn uses_declared_node_outputs(op: &Operator) -> bool {
         op,
         Operator::PhysicalFilter(_)
             | Operator::PhysicalProject(_)
-            | Operator::PhysicalHashJoin(_)
-            | Operator::PhysicalNestLoopJoin(_)
             | Operator::PhysicalSort(_)
             | Operator::PhysicalTopN(_)
             | Operator::PhysicalLimit(_)
@@ -1132,5 +1147,30 @@ mod tests {
                 .contains("CTEConsume output/producers arity mismatch for cte_id=9"),
             "unexpected err={err}"
         );
+    }
+    #[test]
+    fn a_join_condition_input_is_not_a_parent_binding() {
+        let left = ColumnId::new_for_test(1);
+        let right = ColumnId::new_for_test(2);
+        let result = ColumnId::new_for_test(3);
+        for columns in [vec![], vec![int_col(left, "a")]] {
+            let mut join = values_node(columns);
+            join.op = Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+                join_type: crate::common::JoinKind::Cross,
+                condition: None,
+            });
+            join.children = vec![
+                values_node(vec![int_col(left, "a")]),
+                values_node(vec![int_col(right, "b")]),
+            ];
+            let plan = project_over(join, column_ref(right, "b"), result);
+            let err =
+                verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
+                    .unwrap_err();
+            assert!(
+                err.to_string().contains("not produced by child scope"),
+                "{err}"
+            );
+        }
     }
 }

@@ -23,6 +23,7 @@
 use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
+use crate::common::OutputColumn;
 use crate::optimizer::operator::{FilterOp, LogicalJoinOp, Operator};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
@@ -52,10 +53,99 @@ enum JoinSide {
 // OptExpr-based helpers (new rewrite framework)
 // ---------------------------------------------------------------------------
 
+/// The typed occurrences available to the next logical operator.
+pub(crate) fn opt_output_columns(
+    expr: &OptExpr,
+    arena: &ScalarArena,
+) -> Result<Vec<OutputColumn>, String> {
+    match &expr.op {
+        Operator::LogicalSystemTable(table) => Ok(table.columns.clone()),
+        Operator::LogicalScan(scan) => scan.output_columns(),
+        Operator::LogicalProject(project) => Ok(project
+            .items
+            .iter()
+            .map(|item| OutputColumn {
+                column_id: item.output_column_id,
+                name: item.output_name.clone(),
+                value_type: arena.value_type(item.expr).clone(),
+
+                is_internal: false,
+            })
+            .collect()),
+        Operator::LogicalAggregate(aggregate) => Ok(aggregate.output_columns.clone()),
+        Operator::LogicalPersistentGroupingHash(node) => Ok(node.output_columns.clone()),
+        Operator::LogicalContentApply(node) => Ok(node.output_columns.clone()),
+        Operator::LogicalChangeEventExpand(node) => Ok(node.output_columns.clone()),
+        Operator::LogicalRepeat(node) => Ok(crate::optimizer::stats::repeat_output_columns(
+            opt_output_columns(expr.unary_input(), arena)?,
+            node,
+        )),
+        Operator::LogicalWindow(window) => Ok(window.output_columns.clone()),
+        Operator::LogicalUnion(union) => Ok(union.output_columns.clone()),
+        Operator::LogicalIntersect(intersect) => Ok(intersect.output_columns.clone()),
+        Operator::LogicalExcept(except) => Ok(except.output_columns.clone()),
+        Operator::LogicalValues(values) => Ok(values.columns.clone()),
+        Operator::LogicalTableFunction(table_fn) => {
+            let mut out = opt_output_columns(expr.unary_input(), arena)?;
+            out.extend(table_fn.output_columns.clone());
+            Ok(out)
+        }
+        Operator::LogicalGenerateSeries(series) => Ok(vec![OutputColumn {
+            column_id: series.output_column_id,
+            name: series.column_name.clone(),
+            value_type: novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int64,
+                false,
+            ),
+
+            is_internal: false,
+        }]),
+        Operator::LogicalCTEProduce(produce) => Ok(produce.output_columns.clone()),
+        Operator::LogicalCTEConsume(consume) => Ok(consume.output_columns.clone()),
+        Operator::LogicalFilter(_)
+        | Operator::LogicalSort(_)
+        | Operator::LogicalLimit(_)
+        | Operator::LogicalTopN(_)
+        | Operator::LogicalAssertOneRow(_) => opt_output_columns(expr.unary_input(), arena),
+        Operator::LogicalJoin(join) => {
+            if let Some(output) = &join.output_columns {
+                return Ok(output.to_vec());
+            }
+            let left = opt_output_columns(expr.left(), arena)?;
+            let right = opt_output_columns(expr.right(), arena)?;
+            Ok(crate::optimizer::stats::widen_for_join_kind(
+                join.join_type,
+                left,
+                right,
+            ))
+        }
+        Operator::LogicalCTEAnchor(_) => opt_output_columns(expr.child(1), arena),
+        Operator::LogicalApply(apply) => {
+            let mut out = opt_output_columns(expr.left(), arena)?;
+            out.push(apply.output_column.clone());
+            Ok(out)
+        }
+        Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
+            opt_output_columns(expr.unary_input(), arena)
+        }
+        other if other.is_physical() => Err(format!(
+            "logical rewrite received physical operator {:?}",
+            other
+        )),
+        other => Err(format!(
+            "logical rewrite cannot derive output columns for {:?}",
+            other
+        )),
+    }
+}
+
 /// Return the ordered Vec of [`ColumnId`]s in the output schema of an `OptExpr`.
 pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
     match &expr.op {
-        Operator::LogicalScan(s) => s.columns.iter().map(|c| c.column_id).collect(),
+        Operator::LogicalScan(s) => s
+            .required_columns
+            .clone()
+            .unwrap_or_else(|| s.columns.iter().map(|c| c.column_id).collect()),
         Operator::LogicalProject(p) => p
             .items
             .iter()
@@ -82,8 +172,22 @@ pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
         Operator::LogicalFilter(_)
         | Operator::LogicalSort(_)
         | Operator::LogicalLimit(_)
-        | Operator::LogicalRepeat(_)
+        | Operator::LogicalTopN(_)
         | Operator::LogicalImvVersion(_) => collect_output_ids_ordered_opt(expr.unary_input()),
+        Operator::LogicalRepeat(repeat) => {
+            let mut ids = collect_output_ids_ordered_opt(expr.unary_input());
+            ids.extend(repeat.grouping_fn_ids.iter().map(|&(_, id)| id));
+            ids
+        }
+        Operator::LogicalChangeEventExpand(node) => {
+            node.output_columns.iter().map(|c| c.column_id).collect()
+        }
+        Operator::LogicalContentApply(node) => {
+            node.output_columns.iter().map(|c| c.column_id).collect()
+        }
+        Operator::LogicalPersistentGroupingHash(node) => {
+            node.output_columns.iter().map(|c| c.column_id).collect()
+        }
         Operator::LogicalImvDelta(delta) => {
             let mut ids = collect_output_ids_ordered_opt(expr.unary_input());
             if let Some(action_column) = delta.action_column
@@ -99,13 +203,28 @@ pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
             ids
         }
         Operator::LogicalJoin(join) => {
-            let mut ids = collect_output_ids_ordered_opt(expr.left());
-            if let crate::common::JoinKind::LeftMark { mark } = join.join_type {
-                ids.push(mark);
-            } else {
-                ids.extend(collect_output_ids_ordered_opt(expr.right()));
+            use crate::common::JoinKind;
+            if let Some(output) = &join.output_columns {
+                return output.iter().map(|c| c.column_id).collect();
             }
-            ids
+            match join.join_type {
+                JoinKind::RightSemi | JoinKind::RightAnti => {
+                    collect_output_ids_ordered_opt(expr.right())
+                }
+                JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::NullAwareLeftAnti => {
+                    collect_output_ids_ordered_opt(expr.left())
+                }
+                JoinKind::LeftMark { mark } => {
+                    let mut ids = collect_output_ids_ordered_opt(expr.left());
+                    ids.push(mark);
+                    ids
+                }
+                _ => {
+                    let mut ids = collect_output_ids_ordered_opt(expr.left());
+                    ids.extend(collect_output_ids_ordered_opt(expr.right()));
+                    ids
+                }
+            }
         }
         Operator::LogicalCTEAnchor(_) => collect_output_ids_ordered_opt(expr.child(1)),
         Operator::LogicalAssertOneRow(_) => collect_output_ids_ordered_opt(expr.unary_input()),

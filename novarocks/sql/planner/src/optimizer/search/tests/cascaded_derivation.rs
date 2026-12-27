@@ -160,6 +160,14 @@ fn memo_window_over_broadcast_join(keys: &[u32]) -> (Memo, GroupId, GroupId) {
         children: vec![g_sj, g_small],
     });
 
+    for (group, ids) in [(g_sj, &[10, 11, 20][..]), (g_bj, &[10, 11, 20, 40][..])] {
+        let mut props = crate::optimizer::memo::LogicalProperties::new(
+            ids.iter().copied().map(super::key_column).collect(),
+            1_000_000.,
+        );
+        props.row_count_confidence = crate::optimizer::statistics::Confidence::Exact;
+        memo.groups[group].logical_props = Some(props);
+    }
     let window_expr = crate::planner::payload::WindowExpr {
         name: "max".into(),
         args: vec![col(10)],
@@ -295,7 +303,7 @@ fn broadcast_preserves_the_equivalent_probe_key_and_only_three_shuffles_are_char
         };
         join.distribution = JoinDistribution::Unknown;
     }
-    for id in [a, b, c, d, ab, abd, root] {
+    for id in [a, b, c, d, root] {
         super::set_group_logical_stats_for_test(
             &mut memo,
             id,
@@ -305,7 +313,6 @@ fn broadcast_preserves_the_equivalent_probe_key_and_only_three_shuffles_are_char
         );
     }
     let props = memo.groups[abd].logical_props.as_mut().unwrap();
-    props.output_columns = [10, 11, 20, 40].map(super::key_column).to_vec();
     props
         .equivalence_classes
         .merge_pair(ColumnId(10), ColumnId(20));
