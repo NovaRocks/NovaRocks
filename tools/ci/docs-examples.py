@@ -127,7 +127,9 @@ def query(sql, *, source="SQL", columns=None, error=None):
             page = json.load(response)
         if page.get("error"):
             result = page["error"]
-            if error and result["errorName"] == error and "regexp" in result["message"].lower():
+            # Execution failures carry a structured error name. Their public
+            # messages need not contain the SQL function name.
+            if error and result["errorName"] == error:
                 return []
             raise AssertionError(f"{source}: expected {error or 'success'}, got {result}")
         if page.get("columns"):
