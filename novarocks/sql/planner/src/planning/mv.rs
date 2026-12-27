@@ -2368,8 +2368,8 @@ pub fn extract_join_aliases(query: &Query) -> Result<SqlMvJoinAliases, String> {
         );
     };
     let join = direct_join(select).ok_or_else(|| "extract_join_aliases: expected a two-relation join (FROM ... JOIN ...), but the FROM clause has no joins".to_string())?;
-    let (left_name, left_alias) = table_factor_name_and_alias(&join.left)?;
-    let (right_name, right_alias) = table_factor_name_and_alias(&join.right)?;
+    let (left_name, left_alias) = current_table_name_and_alias(&join.left)?;
+    let (right_name, right_alias) = current_table_name_and_alias(&join.right)?;
     Ok(SqlMvJoinAliases {
         left_table: printer::print_object_name(&left_name),
         left_alias,
@@ -2942,17 +2942,26 @@ fn classify_join_projection_filter_mv_query_for_select(
 pub fn table_factor_name_and_alias(
     relation: &ast::Relation,
 ) -> Result<(ObjectName, String), String> {
+    let pair = current_table_name_and_alias(relation)?;
+    if !is_three_part_object_name(&pair.0) {
+        return Err(
+            "incremental join MV base relation must be a plain 3-part Iceberg table".into(),
+        );
+    }
+    Ok(pair)
+}
+
+// The binding already identifies each table. The original SQL supplies its
+// qualifier even when the saved catalog and schema resolve a short name.
+fn current_table_name_and_alias(relation: &ast::Relation) -> Result<(ObjectName, String), String> {
     let (table, alias) = plain_table(relation)
         .ok_or_else(|| "incremental join MV base relation must be a table".to_string())?;
     let name = &table.name;
     if crate::analyzer::TableNameView::new(name).metadata.is_some()
         || table.query_period.is_some()
         || table.branch.is_some()
-        || !is_three_part_object_name(name)
     {
-        return Err(
-            "incremental join MV base relation must be a plain 3-part Iceberg table".to_string(),
-        );
+        return Err("incremental join MV base relation must be a plain current table".to_string());
     }
     let fallback = name
         .parts
@@ -3939,6 +3948,18 @@ mod tests {
         assert_eq!(aliases.left_alias, "a");
         assert_eq!(aliases.right_table, "ice.ns.dim");
         assert_eq!(aliases.right_alias, "b");
+    }
+
+    #[test]
+    fn refresh_recognizes_self_join_aliases_with_implicit_catalog_and_schema() {
+        let query = parse_query("SELECT a.k FROM edges a JOIN edges b ON a.k = b.k");
+        let aliases = extract_join_aliases(&query).unwrap();
+        assert_eq!(aliases.left_alias, "a");
+        assert_eq!(aliases.right_alias, "b");
+        assert!(matches!(
+            extract_refresh_join_analysis(&query).unwrap(),
+            SqlMvRefreshJoinAnalysis::InnerEquiJoin(keys) if keys.len() == 1
+        ));
     }
 
     #[test]

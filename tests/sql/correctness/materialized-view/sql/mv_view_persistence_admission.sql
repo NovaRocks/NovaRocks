@@ -20,8 +20,6 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_rest.ns_${uuid0};
-USE ice_rest.ns_${uuid0};
 CREATE VIEW default_catalog.default.local_${uuid0} AS SELECT 7 AS v;
 CREATE VIEW default_catalog.default.local_${uuid0}_nested AS SELECT v FROM default_catalog.default.local_${uuid0};
 CREATE VIEW saved_value AS SELECT 4 AS v;
@@ -50,14 +48,14 @@ CREATE OR REPLACE MATERIALIZED VIEW visible_value AS SELECT v FROM default_catal
 SELECT v FROM visible_value;
 
 -- query 7
-SELECT name FROM system.metadata.materialized_views WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' ORDER BY name;
+SELECT name FROM system.metadata.materialized_views WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' ORDER BY name;
 
 -- query 8
 -- @skip_result_check=true
 CREATE OR REPLACE VIEW saved_value AS SELECT 9 AS v;
 
 -- query 9
-SELECT freshness FROM system.metadata.materialized_views WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'visible_value';
+SELECT freshness FROM system.metadata.materialized_views WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name = 'visible_value';
 
 -- query 10
 SELECT v FROM visible_value;
@@ -78,4 +76,3 @@ DROP MATERIALIZED VIEW IF EXISTS rejected_nested;
 DROP VIEW IF EXISTS saved_value;
 DROP VIEW IF EXISTS default_catalog.default.local_${uuid0}_nested;
 DROP VIEW IF EXISTS default_catalog.default.local_${uuid0};
-DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

@@ -185,8 +185,7 @@ fn canonical_mv_select_query_from_source(
     )
 }
 
-/// D's relation shape decides whether one empty source may still refresh.
-/// A two-relation join pair may; a fan-in of independent relations may not.
+/// Match direct join operands by the qualifiers in the stored definition.
 fn definition_has_join(query: &novarocks_sql_parser::ast::Query) -> bool {
     novarocks_sql::planning::mv::extract_join_aliases(query).is_ok()
 }

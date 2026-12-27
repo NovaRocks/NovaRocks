@@ -1149,7 +1149,6 @@ impl ConnectorMetadata for SourceFixture {
         to: &ConnectorExactSemanticRevision,
         _: &ConnectorRequestContext,
     ) -> Result<ConnectorMvSourceWindow, ConnectorError> {
-        let read = self.read.as_ref().unwrap();
         assert_eq!(
             self.read_selector_from_exact_revision(&observed.table, from)?,
             ConnectorReadSelector::SnapshotId(17)
@@ -1158,6 +1157,11 @@ impl ConnectorMetadata for SourceFixture {
             self.read_selector_from_exact_revision(&observed.table, to)?,
             ConnectorReadSelector::SnapshotId(18)
         );
+        let Some(read) = &self.read else {
+            // EXPLAIN observes the append from 17 to 18 on the initial table.
+            assert_eq!(observed.table.payload().as_ref(), b"original-source-18");
+            return Ok(ConnectorMvSourceWindow::Advanced);
+        };
         assert_eq!(
             observed.table.payload().as_ref(),
             if read.partial {

@@ -181,11 +181,11 @@ impl Tables<'_> {
         files.extend(right);
         let before = self.counts();
         require_reason(sql, "StateRebuildRequired")?;
-        let failure = self.proxy.arm_next_for_table(
-            PublicationAction::TableCommit.as_str(),
-            PublicationFault::BeforeDispatchForbidden.as_str(),
+        let failure = self.proxy.fault_mv_commit(
             "ns",
             &self.storage,
+            RetainedMvCommit::Publication,
+            PublicationFault::BeforeDispatchForbidden,
         )?;
         let error = sql
             .execute(REFRESH_SQL)

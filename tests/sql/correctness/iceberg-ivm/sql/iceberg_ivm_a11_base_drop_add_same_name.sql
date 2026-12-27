@@ -232,8 +232,11 @@ REFRESH MATERIALIZED VIEW by_order;
 -- query 36
 -- @skip_result_check=true
 CREATE TABLE grades (id INT, grade INT) WITH (format_version = 3);
+-- Keep the original files large enough for append to win the cost comparison.
+-- The positive ids exercise both the initial default and the write default.
+INSERT INTO grades SELECT CAST(-n AS INTEGER), 0 FROM TABLE(sequence(1, 4096)) t(n);
 INSERT INTO grades VALUES (1, 0), (2, 0);
-CREATE MATERIALIZED VIEW passed AS SELECT id FROM grades WHERE grade = 42;
+CREATE MATERIALIZED VIEW passed AS SELECT id FROM grades WHERE grade = 42 AND id > 0;
 REFRESH MATERIALIZED VIEW passed;
 ALTER TABLE grades DROP COLUMN grade;
 ALTER TABLE grades ADD COLUMN grade INT DEFAULT 42;
@@ -243,7 +246,7 @@ ALTER TABLE grades ADD COLUMN grade INT DEFAULT 42;
 -- @result_rows_where=n=2
 -- @result_rows_expect=total=3
 -- @result_rows_count=1
-SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42;
+SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42 AND id > 0;
 
 -- query 38
 -- @skip_result_check=true
@@ -266,7 +269,7 @@ INSERT INTO grades (id) VALUES (3);
 -- @result_rows_where=n=3
 -- @result_rows_expect=total=6
 -- @result_rows_count=1
-SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42;
+SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42 AND id > 0;
 
 -- query 42
 -- @skip_result_check=true

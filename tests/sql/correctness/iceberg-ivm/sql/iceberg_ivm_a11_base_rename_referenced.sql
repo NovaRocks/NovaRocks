@@ -97,6 +97,8 @@ SELECT id, region, amount FROM ice_rest.ns_a11_rename_${uuid0}.retained_${uuid0}
 -- query 11
 -- @skip_result_check=true
 CREATE TABLE recover (id INT, amount BIGINT) WITH (format_version = 3);
+-- The selective MV must beat a base scan on cost once the column name is restored.
+INSERT INTO recover SELECT CAST(-n AS INTEGER), -n FROM TABLE(sequence(1, 12000)) t(n);
 INSERT INTO recover VALUES (1, 10);
 CREATE MATERIALIZED VIEW recovered GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM recover WHERE amount > 0;
 REFRESH MATERIALIZED VIEW recovered;

@@ -151,6 +151,12 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[fixture_case_local_views]
+mv_view_persistence_admission = [
+    { schema = "default", view = "local_${uuid0}" },
+    { schema = "default", view = "local_${uuid0}_nested" },
+]
+
 [functional]
 primary = "mv.lifecycle"
 
@@ -208,6 +214,7 @@ sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes pr
 primary = "mv.admission"
 
 [case_conditions.mv_view_persistence_admission]
+auto_case_db = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes private Iceberg tables in the MV catalog." }
